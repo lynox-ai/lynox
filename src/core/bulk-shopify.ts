@@ -417,6 +417,8 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   const digests = new Map<string, Readonly<Record<string, string | null>>>();
   const removedAlready = new Set<string>();
   const removedBy = new Set<string>();
+  // Targets whose removal a rate limit held back: the retry reads them fresh before it compares.
+  const reread = new Set<string>();
   const byKey = new Map<string, { set?: ShopifyWrite; removal?: Extract<ShopifyWrite, { op: 'delete' }> }>();
   for (const w of apply.writes) {
     if (w.form !== 'shopify_product_metafields') continue;
@@ -451,17 +453,18 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
     limited = false;
     return null;
   };
+  const read = async (key: string): Promise<ExternalRead> => {
+    const unanswered = await definitionsHold();
+    if (unanswered !== null) return unanswered;
+    const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_read', gid: key, fields: apply.fields });
+    if (got.kind !== 'ok') return got;
+    const image = shopifyMetafieldBeforeImage(got.value, key, apply.fields);
+    if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
+    digests.set(key, image.digests);
+    return { kind: 'ok', value: image.value };
+  };
   return {
-    async read(key): Promise<ExternalRead> {
-      const unanswered = await definitionsHold();
-      if (unanswered !== null) return unanswered;
-      const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_read', gid: key, fields: apply.fields });
-      if (got.kind !== 'ok') return got;
-      const image = shopifyMetafieldBeforeImage(got.value, key, apply.fields);
-      if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
-      digests.set(key, image.digests);
-      return { kind: 'ok', value: image.value };
-    },
+    read,
     async write(key, value, onSend, onRefused): Promise<ExternalRead> {
       removedAlready.delete(key);
       if (unguarded.has(key)) return { kind: 'stale' };
@@ -472,14 +475,22 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
       // A retry of this write (after a 429) does not send the removal again.
       if (at.removal !== undefined && !removedBy.has(key)) {
+        if (reread.has(key)) {
+          // Only a fresh read vouches for the field: one that fails, is limited again, or finds no
+          // image fails the target, and nothing is removed. A resume (where the pass halts) or a
+          // new undo reads it fresh before it removes anything.
+          reread.delete(key);
+          digests.delete(key);
+          const fresh = await read(key);
+          if (fresh.kind !== 'ok') return { kind: 'failed' };
+        }
         const now = digests.get(key);
         const own = at.removal.digests;
         if (now === undefined || Object.keys(at.removal.after).some((f) => now[f] !== own[f])) return { kind: 'stale' };
         const got = await client.graphqlWrite(endpoint, at.removal, undefined, onSend, onRefused);
-        // A removal held back by a rate limit is not sent again in this pass: the digests read
-        // before the wait no longer vouch for the field. The target fails, and a resume reads it
-        // fresh before it removes anything.
-        if (got.kind === 'retry_after' || got.kind === 'rate_limited') return { kind: 'failed' };
+        // A removal held back by a rate limit is waited out like any request, and sent again only
+        // against a fresh read: the digests read before the wait no longer vouch for the field.
+        if (got.kind === 'retry_after' || got.kind === 'rate_limited') reread.add(key);
         if (got.kind !== 'ok') return got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;

@@ -48,6 +48,8 @@ interface Store {
   beforeWrite?: (query: string, variables: Record<string, unknown>) => void;
   /** An answer of the store's own to one request, in place of the usual one; null for the usual one. */
   answer?: (query: string, variables: Record<string, unknown>) => Response | null;
+  /** Armed: the client's own profile limit holds back the next request, before it is sent. */
+  localLimit?: boolean;
 }
 let s: Store;
 
@@ -145,8 +147,12 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       if (out !== undefined) out.pass = mintStorePass(`https://${HOST}`, 'X-Shopify-Access-Token', 'fixture');
       return { id: 'fixture', grantId: 'grant-1' };
     },
-    rateLimit: () => null,
-    rateLimitFreesInMs: () => null,
+    rateLimit: () => {
+      if (s.localLimit !== true) return null;
+      s.localLimit = false;
+      return 'profile limit';
+    },
+    rateLimitFreesInMs: () => 500,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -492,48 +498,125 @@ describe('applying a metafield run, and taking it back', () => {
     expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
   });
 
-  // The first removal sent for product 20 is rate limited; every later one goes through.
-  function limitFirstRemoval(): void {
+  const is20 = (r: { variables: Record<string, unknown> }): boolean => Object.values(r.variables).includes(product(20));
+  const removalsOf20 = () => s.requests.filter((r) => r.query.includes('metafieldsDelete') && is20(r));
+  const readsOf20 = () => s.requests.filter((r) => !r.query.startsWith('mutation') && !r.query.includes('metafieldDefinitions') && is20(r));
+  const tooMany = (): Response => new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
+  // The first removal sent for product 20 is rate limited by the store; `during` is what happens in the wait.
+  function limitFirstRemoval(during: () => void = () => {}, limit: () => Response = tooMany): void {
     let limited = false;
     s.answer = (query, variables) => {
       if (!query.includes('metafieldsDelete') || variables['o'] !== product(20) || limited) return null;
       limited = true;
-      return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
+      during();
+      return limit();
     };
   }
-  const removalsOf20 = () => s.requests.filter((r) => r.query.includes('metafieldsDelete') && r.variables['o'] === product(20));
 
-  it('sends a rate-limited removal once, and counts its target as failed, not as a conflict', async () => {
+  it('waits out a rate-limited removal, reads the target again, and then removes its fields', async () => {
     const id = await written();
     limitFirstRemoval();
+    const started = Date.now();
     const undo = await undone(id);
-    expect(removalsOf20()).toHaveLength(1);
-    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 0 });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(removalsOf20()).toHaveLength(2);
+    // A read of the target stands between the limited removal and the one sent after the wait.
+    const at = (r: unknown): number => s.requests.indexOf(r as (typeof s.requests)[number]);
+    const [first, second] = removalsOf20();
+    expect(readsOf20().some((r) => at(r) > at(first) && at(r) < at(second))).toBe(true);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0 });
+    expect(stored(20)).toEqual({});
   });
 
-  it('counts the target as a conflict on a resume when the field was saved again after the rate limit, even with the same value, and removes nothing', async () => {
+  it('reads the target again before it removes its fields after the store answers the removal as throttled', async () => {
     const id = await written();
-    limitFirstRemoval();
+    limitFirstRemoval(() => {}, () => new Response(JSON.stringify({ errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }] }), { status: 200, headers: { 'Retry-After': '1' } }));
     const undo = await undone(id);
-    s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('f') });
-    s.requests.length = 0;
-    expect(ledger.resume(undo, { checksum: ledger.computeChecksum(undo)! })).toMatchObject({ ok: true });
-    await apply(undo, 'bulk_undo');
-    expect(removalsOf20()).toEqual([]);
+    const [first, second] = removalsOf20();
+    expect(second).toBeDefined();
+    const at = (r: unknown): number => s.requests.indexOf(r as (typeof s.requests)[number]);
+    expect(readsOf20().some((r) => at(r) > at(first) && at(r) < at(second))).toBe(true);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0 });
+    expect(stored(20)).toEqual({});
+  });
+
+  it('counts the target as a conflict when the field was saved again during the wait, even with the same value, and removes nothing more', async () => {
+    const id = await written();
+    limitFirstRemoval(() => { s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('f') }); });
+    const undo = await undone(id);
+    expect(removalsOf20()).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
     expect(s.products.get(20)!.metafields.get('delivery_date')).toEqual({ value: '2026-12-24', digest: digest('f') });
   });
 
-  it('removes the fields on a resume when they are unchanged since the rate limit', async () => {
+  it('fails the target, with no second removal, when the read after the wait is rate limited too, and removes its fields on a resume', async () => {
     const id = await written();
-    limitFirstRemoval();
+    let readLimited = false;
+    limitFirstRemoval(() => {
+      const removal = s.answer!;
+      s.answer = (query, variables) => {
+        if (!readLimited && !query.startsWith('mutation') && !query.includes('metafieldDefinitions') && Object.values(variables).includes(product(20))) {
+          readLimited = true;
+          return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
+        }
+        return removal(query, variables);
+      };
+    });
     const undo = await undone(id);
+    expect(readLimited).toBe(true);
+    expect(removalsOf20()).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 0 });
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    s.answer = undefined;
     s.requests.length = 0;
     expect(ledger.resume(undo, { checksum: ledger.computeChecksum(undo)! })).toMatchObject({ ok: true });
     await apply(undo, 'bulk_undo');
     expect(removalsOf20()).toHaveLength(1);
-    expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 0 });
+    expect(stored(20)).toEqual({});
+  });
+
+  it('counts the target as a conflict, with no second removal, when the read after the wait finds no readable fields', async () => {
+    const id = await written();
+    let unreadable = false;
+    limitFirstRemoval(() => {
+      const removal = s.answer!;
+      s.answer = (query, variables) => {
+        if (!unreadable && !query.startsWith('mutation') && !query.includes('metafieldDefinitions') && Object.values(variables).includes(product(20))) {
+          unreadable = true;
+          return new Response(JSON.stringify({ data: { product: { id: product(20), m0: 'not a metafield', m1: null } } }), { status: 200 });
+        }
+        return removal(query, variables);
+      };
+    });
+    const undo = await undone(id);
+    expect(unreadable).toBe(true);
+    expect(removalsOf20()).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+  });
+
+  it('waits out its own profile limit on a removal it never sent, reads the target again, and then removes its fields', async () => {
+    const id = await written();
+    // The client's limit holds back the removal for product 20: armed by the read before it.
+    let armed = false;
+    s.answer = (query, variables) => {
+      if (!armed && !query.startsWith('mutation') && !query.includes('metafieldDefinitions') && Object.values(variables).includes(product(20))) {
+        armed = true;
+        s.localLimit = true;
+      }
+      return null;
+    };
+    const started = Date.now();
+    const undo = await undone(id);
+    // Its limit frees in 500 ms: the writer waited that out before it read again.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(500);
+    expect(armed).toBe(true);
+    expect(s.localLimit).toBe(false);
+    // Held back before it left: the store saw one removal, after a second read of the target.
+    const [removal] = removalsOf20();
+    expect(removalsOf20()).toHaveLength(1);
+    expect(readsOf20().filter((r) => s.requests.indexOf(r) < s.requests.indexOf(removal!))).toHaveLength(2);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0, sentUnknown: 0 });
     expect(stored(20)).toEqual({});
   });
 
