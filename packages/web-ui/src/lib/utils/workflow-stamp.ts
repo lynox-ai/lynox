@@ -252,8 +252,6 @@ export function visible(text: string): string {
 // a name that described asking would be false for some workflow. A failure strategy is named by
 // what a run does. Under a stop no step of a later phase starts; after a step fails or a gate
 // rejects, the steps of its own phase still start and finish (the view says so under the name).
-// Under `continue` a failing step does not end the run, but an approval that is rejected or expires
-// does: the view says that under the name too.
 // `notify` carries the name of `continue`: it runs the same and tells no one but a debug log, so a
 // name that promised a report would promise what no run does. A value outside these is printed as
 // it came (with hidden characters shown): no name is guessed.

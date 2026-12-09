@@ -3419,7 +3419,6 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.on_failure_stop': { de: 'Keine Folgeschritte starten', en: 'Start no follow-on steps' },
 	'workflow_library.stamp.on_failure_stop_note': { de: 'Schritte, die beim Fehlschlag schon liefen, laufen noch zu Ende. Weitere starten nicht.', en: 'Steps already running when one fails still finish. No others start.' },
 	'workflow_library.stamp.on_failure_continue': { de: 'Weitermachen', en: 'Continue' },
-	'workflow_library.stamp.on_failure_continue_note': { de: 'Wird eine Freigabe abgelehnt oder läuft sie ab, starten keine weiteren Schritte.', en: 'If an approval is rejected or expires, no further steps start.' },
 	'workflow_library.stamp.step': { de: 'Schritt', en: 'Step' },
 	'workflow_library.stamp.changed_mark': { de: 'Geändert', en: 'Changed' },
 	'workflow_library.stamp.removed_steps': { de: 'Nicht mehr dabei:', en: 'No longer included:' },
