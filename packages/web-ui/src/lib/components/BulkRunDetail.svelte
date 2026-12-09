@@ -139,26 +139,28 @@
 	// Rows on screen before the server said whose page this is: the observer does not report them
 	// again, so they wait here and go to the queue once the reader is known to be the owner.
 	const seenEarly = new Set<number>();
-	// A row counts as shown once most of it is on screen, or, for a row taller than the screen, once it
-	// fills most of the screen. Any overlap is not enough: the observer also answers when a row only
-	// touches the edge.
-	const SEEN_SHARE = 0.6;
-	// Answers at every tenth, so a row taller than the screen is weighed again while it scrolls in.
-	const SEEN_STEPS = Array.from({ length: 11 }, (_, i) => i / 10);
-	function rowShown(e: IntersectionObserverEntry): boolean {
-		if (!e.isIntersecting) return false;
-		if (e.intersectionRatio >= SEEN_SHARE) return true;
-		const screen = e.rootBounds?.height ?? 0;
-		return screen > 0 && e.intersectionRect.height >= SEEN_SHARE * screen;
-	}
+	// A row counts as shown once each of its marks came on screen: one before its first cell's content
+	// and one after the last content of each cell, so the whole row, verdict and values to the end, has
+	// passed through the screen. Most of a row on screen is not enough: shop values can make a row tall
+	// and push what matters into a part that never showed. The marks of a row that came on screen so far.
+	const SEEN_MARKS = ['start', 'name-end', 'values-end'] as const;
+	const seenMarks = new Map<number, Set<string>>();
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
 		if (run === null || !run.judgeSeen) return;
 		const early = !isViewerKnown();
 		if (!early && !seenReports) return;
-		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); }
+		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); }
 		for (const e of entries) {
-			const seq = Number((e.target as HTMLElement).dataset['seq']);
-			if (rowShown(e) && Number.isSafeInteger(seq) && !seenSent.has(seq)) (early ? seenEarly : seenQueued).add(seq);
+			// A mark of a row the page no longer shows (another run's, answered late) says nothing.
+			if (!e.isIntersecting || !e.target.isConnected) continue;
+			const el = e.target as HTMLElement;
+			const seq = Number(el.dataset['seq']);
+			const mark = el.dataset['seenMark'];
+			if (!Number.isSafeInteger(seq) || mark === undefined || seenSent.has(seq)) continue;
+			const marks = seenMarks.get(seq) ?? new Set<string>();
+			marks.add(mark);
+			seenMarks.set(seq, marks);
+			if (SEEN_MARKS.every((m) => marks.has(m))) (early ? seenEarly : seenQueued).add(seq);
 		}
 		seenLater();
 	}
@@ -174,10 +176,10 @@
 		if (seenTimer !== null) clearTimeout(seenTimer);
 		seenObserver?.disconnect();
 	});
-	/** Watch a target row for coming on screen; a no-op where the browser has no observer. */
-	function seenRow(node: HTMLElement): { destroy(): void } {
+	/** Watch a mark of a target row for coming on screen; a no-op where the browser has no observer. */
+	function seenMark(node: HTMLElement): { destroy(): void } {
 		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
-		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: SEEN_STEPS });
+		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: 0 });
 		seenObserver.observe(node);
 		return { destroy() { seenObserver?.unobserve(node); } };
 	}
@@ -1170,8 +1172,9 @@
 								{#key run.id}
 								{#each orderedTargets as target (target.seq)}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
-									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq} use:seenRow>
+									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq}>
 										<td role="cell" class={undoApproving ? 'block sm:table-cell pt-1.5 sm:pb-1.5 pr-3' : 'py-1.5 pr-3'}>
+											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="start" use:seenMark></span>
 											{@render targetName(target)}
 											{#if undoApproving && target.undoOpen && !target.deselected}
 												<!-- Of this target it is open whether the source's change arrived: the undo reads it first. -->
@@ -1198,6 +1201,7 @@
 											{:else if bulkTakenBack(target)}
 												<span class="ml-1 inline-block rounded-full bg-bg-muted px-1.5 text-[11px] text-text-subtle" data-testid="bulk-taken-back">{t('bulk.target.taken_back')}</span>
 											{/if}
+											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="name-end" use:seenMark></span>
 										</td>
 										<td role="cell" class={undoApproving ? 'block sm:table-cell pb-1.5 pt-1 sm:pt-1.5' : 'py-1.5'}>
 											<!-- The column's head by the values on a narrow screen: only over a row that shows a pair of values. -->
@@ -1247,6 +1251,7 @@
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged)}</div>
 											{/if}
+											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
 									</tr>
 								{/each}

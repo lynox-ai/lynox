@@ -2960,23 +2960,26 @@ describe('approving an undo, per target (U-466)', () => {
 });
 
 describe('the verdicts a judged run\'s approval view showed', () => {
-	/** A stand-in for the browser's observer: the test says which rows came on screen, and how much of
-	 *  each. A row the test only calls on screen is wholly on it. */
-	type Seen = { target: Element; isIntersecting: boolean; intersectionRatio?: number; rootBounds?: { height: number } | null; intersectionRect?: { height: number } };
+	/** A stand-in for the browser's observer, which watches each row's marks: the test says which marks
+	 *  came on screen. Naming a row stands for all of its marks, as when the whole row was on screen. */
+	type Seen = { target: Element; isIntersecting: boolean };
 	let observed: Element[];
 	let report: ((entries: Seen[]) => void) | null;
+	const marksOf = (row: Element): Element[] => [...row.querySelectorAll('[data-testid="bulk-seen-mark"]')];
 	beforeEach(() => {
 		observed = [];
 		report = null;
 		vi.stubGlobal('IntersectionObserver', class {
 			constructor(cb: (entries: Seen[]) => void) {
-				report = (entries) => cb(entries.map((e) => ({ intersectionRatio: e.isIntersecting ? 1 : 0, rootBounds: null, intersectionRect: { height: 0 }, ...e })));
+				report = (entries) => cb(entries.flatMap((e) => e.target.getAttribute('data-testid') === 'bulk-target-row' ? marksOf(e.target).map((m) => ({ ...e, target: m })) : [e]));
 			}
 			observe(el: Element): void { observed.push(el); }
 			unobserve(el: Element): void { observed = observed.filter((x) => x !== el); }
 			disconnect(): void { observed = []; }
 		});
 	});
+	/** The rows whose marks are watched, in page order. */
+	const watchedRows = (): Element[] => [...new Set(observed.map((m) => m.closest('[data-testid="bulk-target-row"]')!))];
 	const judged = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData => makeRun({
 		judge: { tier: 'balanced', unjudged: 0, judged: 3 } as BulkRunDetailData['judge'], probeConfirmed: true,
 		changes: { update: 60, create: 0, delete: 0, unchanged: 1, invalid: 1 },
@@ -2994,7 +2997,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
 		expect(most.max).toBe('50');
 		expect(most.value).toBe('50');
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		// The unchanged target is folded until the owner unfolds it: a row not on the page is not watched.
 		expect(rows.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
 		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: false }]);
@@ -3041,7 +3044,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		run = judged();
 		seenFails = 1;
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		report!([{ target: rows[0]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
@@ -3062,7 +3065,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await render();
 		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${heldText()}`);
 		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		expect(rows.length).toBeGreaterThan(0);
 		report!([{ target: rows[0]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
@@ -3076,7 +3079,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await render();
 		const most = (): string => target.querySelector<HTMLInputElement>('input[type="number"]')!.max;
 		expect(most()).toBe('50');
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		report!(rows.map((r) => ({ target: r, isIntersecting: true })));
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
@@ -3090,7 +3093,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		run = judged();
 		seenRefuse = [409];
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		report!([{ target: rows[0]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
@@ -3106,7 +3109,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		run = judged();
 		viewerOf = 'mandate';
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		expect(rows.length).toBeGreaterThan(0);
 		report!(rows.map((r) => ({ target: r, isIntersecting: true })));
 		await new Promise((r) => setTimeout(r, 450));
@@ -3122,7 +3125,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			let release!: () => void;
 			configHold = new Promise((r) => { release = r; });
 			await render();
-			const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+			const rows = watchedRows();
 			expect(rows.length).toBeGreaterThan(0);
 			report!(rows.map((r) => ({ target: r, isIntersecting: true })));
 			await new Promise((r) => setTimeout(r, 450));
@@ -3143,7 +3146,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 	it('sends nothing once the page is gone', async () => {
 		run = judged();
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		report!([{ target: rows[0]!, isIntersecting: true }]);
 		unmount(component!);
 		component = undefined;
@@ -3156,7 +3159,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		let release!: () => void;
 		holds['r1/seen'] = new Promise((r) => { release = r; });
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rows = watchedRows();
 		const sendLate = report!;
 		sendLate([{ target: rows[0]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
@@ -3172,34 +3175,46 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(seen()).toEqual([{ seqs: [1] }]);
 	});
 
-	it('reports no row that only touches the screen, and a row once most of it is on screen', async () => {
+	it('reports a row only once each of its marks came on screen, a tall row on scrolling through it', async () => {
 		run = judged();
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
-		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.1, rootBounds: { height: 800 }, intersectionRect: { height: 4 } }]);
+		const rows = watchedRows();
+		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+		const mark = (row: Element, name: string): Element => row.querySelector(`[data-seen-mark="${name}"]`)!;
+		// The top of a row that runs past the screen: its end, with the last values, has not shown.
+		report!([{ target: mark(rows[0]!, 'start'), isIntersecting: true }, { target: mark(rows[0]!, 'name-end'), isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
-		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
-		expect(seen()).toEqual([]);
-		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.6, rootBounds: { height: 800 }, intersectionRect: { height: 24 } }]);
+		expect(seen(), 'a row whose end never showed').toEqual([]);
+		// Scrolled on: the end comes in while the start has gone off screen.
+		report!([{ target: mark(rows[0]!, 'start'), isIntersecting: false }, { target: mark(rows[0]!, 'values-end'), isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
 		expect(seen()).toEqual([{ seqs: [1] }]);
 	});
 
-	it('reports a row taller than the screen once it fills most of the screen, not before', async () => {
+	it('marks the start of each row before all of its content and the end of each cell after all of its', async () => {
 		run = judged();
 		await render();
-		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
-		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
-		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.2, rootBounds: { height: 800 }, intersectionRect: { height: 400 } }]);
-		await new Promise((r) => setTimeout(r, 450));
-		await settle();
-		expect(seen()).toEqual([]);
-		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.3, rootBounds: { height: 800 }, intersectionRect: { height: 600 } }]);
-		await new Promise((r) => setTimeout(r, 450));
-		await settle();
-		expect(seen()).toEqual([{ seqs: [1] }]);
+		const rows = watchedRows();
+		expect(rows.length).toBe(2);
+		for (const row of rows) {
+			const cells = [...row.querySelectorAll(':scope > td')];
+			expect(cells.length).toBe(2);
+			const start = cells[0]!.firstElementChild!;
+			expect(start.getAttribute('data-seen-mark')).toBe('start');
+			expect(cells.map((c) => c.lastElementChild!.getAttribute('data-seen-mark'))).toEqual(['name-end', 'values-end']);
+			for (const [k, cell] of cells.entries()) {
+				const end = cell.lastElementChild!;
+				for (const el of cell.querySelectorAll('*')) {
+					if (el.getAttribute('data-testid') === 'bulk-seen-mark') continue;
+					// In the page's order, not only where the layout draws it.
+					expect(start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, `after the start: ${el.outerHTML.slice(0, 60)}`).not.toBe(0);
+					expect(el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING, `before the end of cell ${String(k)}: ${el.outerHTML.slice(0, 60)}`).not.toBe(0);
+				}
+			}
+			expect(cells[1]!.querySelectorAll(':scope > :not([data-testid="bulk-seen-mark"])').length, 'the values cell holds content between its marks').toBeGreaterThan(0);
+		}
 	});
 
 	it('watches the rows afresh when the page opens another run with the same rows', async () => {
@@ -3209,7 +3224,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
 		component = mount(BulkRunDetail, { target, props });
 		await settle();
-		const rowsOf = (): Element[] => observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const rowsOf = (): Element[] => watchedRows();
 		const before = rowsOf();
 		expect(before.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
 		props.runId = 'r2';
@@ -3217,6 +3232,11 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		const after = rowsOf();
 		expect(after.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
 		expect(after.some((el) => before.includes(el)), 'the new run\'s rows are new rows').toBe(false);
+		// A mark of the old run's row, answered late, says nothing about the new run.
+		report!(before.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r2/seen'))).toEqual([]);
 		report!(after.map((r) => ({ target: r, isIntersecting: true })));
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
