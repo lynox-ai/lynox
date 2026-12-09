@@ -3013,6 +3013,16 @@ function syncSpawnContext(msg: ChatMessage): void {
 	});
 }
 
+/** The events that act on the chat's shared state (a question card, the review, the context
+ *  offer, the link targets) and read nothing of the run's answer bubble. A run whose bubble is not
+ *  in the open list (`idx` addresses nothing: its thread was opened again without its answer)
+ *  still shows its question, or it would wait for an answer no card asks for. Every other event
+ *  writes into the bubble and is dropped without one. */
+const EVENTS_WITHOUT_BUBBLE: ReadonlySet<string> = new Set([
+	'prompt', 'prompt_tabs', 'prompt_error', 'secret_prompt', 'mail_connect_prompt',
+	'changeset_ready', 'compaction_offer', 'context_compacted', 'allowed_target',
+]);
+
 /** `deferErrorDisposition`: do NOT decide the turn's fate on an `error` event —
  *  show it, but leave "is this turn dead" to the caller, which asks the server.
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
@@ -3023,8 +3033,10 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
 	// grows beyond the server heartbeat interval (~10s).
 	lastEventAt = Date.now();
-	const msg = messages[idx];
-	if (!msg) return;
+	const found = messages[idx];
+	if (!found && !EVENTS_WITHOUT_BUBBLE.has(type)) return;
+	// Never put into the list: the events above read nothing of it.
+	const msg: ChatMessage = found ?? { role: 'assistant', content: '' };
 
 	// Diagnostics TTFB: stamp the first streamed content event of the run.
 	// One-shot (clears runStartAt) so later deltas don't overwrite it.

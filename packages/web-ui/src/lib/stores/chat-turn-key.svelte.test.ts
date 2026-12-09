@@ -1129,9 +1129,9 @@ describe('a stop while the message waits, outside an open wait', () => {
 		await settle();
 		expect(users()[0]!.failed, 'failed before the named wait would end').toBe(true);
 		expect(users()[0]!.stoppedByUser).toBe(true);
-		await wait(650);
+		await wait(5300);
 		await settle();
-		expect(runPosts()).toBe(1);
+		expect(runPosts(), 'nothing sent after the named wait').toBe(1);
 	});
 
 	it('a stop after the thread was opened again during the busy poll marks only its own message', async () => {
@@ -1186,7 +1186,7 @@ describe('where a streaming run writes', () => {
 		await settle();
 	});
 	/** A run that streams in t1 while t1 is opened again from a server list that has more before it. */
-	async function reopenWhileStreaming(serverAfter: (key: string) => unknown[]): Promise<(text: string) => void> {
+	async function reopenWhileStreaming(serverAfter: (key: string) => unknown[]): Promise<(type: string, data: Record<string, unknown>) => void> {
 		const enc = new TextEncoder();
 		let ctrl!: ReadableStreamDefaultController<Uint8Array>;
 		const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
@@ -1200,13 +1200,13 @@ describe('where a streaming run writes', () => {
 		await settle();
 		await store.resumeThread('t1');
 		await settle();
-		return (text: string) => ctrl.enqueue(enc.encode(`event: text\ndata: ${JSON.stringify({ text })}\n\n`));
+		return (type, data) => ctrl.enqueue(enc.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
 	}
 
 	it('in its own thread opened again, the next event lands in the answer after its message, found by the key', async () => {
 		const emit = await reopenWhileStreaming((key) => [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }, { role: 'user', content: 'go', client_key: key }, { role: 'assistant', content: 'partial' }]);
 		expect(store.getMessages().map((m) => m.content), 'positive control: the list opened again').toEqual(['zero', 'fine', 'go', 'partial']);
-		emit(' more');
+		emit('text', { text: ' more' });
 		await settle();
 		expect(store.getMessages().map((m) => m.content)).toEqual(['zero', 'fine', 'go', 'partial more']);
 	});
@@ -1214,8 +1214,25 @@ describe('where a streaming run writes', () => {
 	it('in its own thread opened again without its message, the next event writes nowhere', async () => {
 		const emit = await reopenWhileStreaming(() => [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }]);
 		expect(store.getMessages().map((m) => m.content), 'positive control: the list opened again').toEqual(['zero', 'fine']);
-		emit(' more');
+		emit('text', { text: ' more' });
 		await settle();
 		expect(store.getMessages().map((m) => m.content)).toEqual(['zero', 'fine']);
+	});
+	it('in its own thread opened again without its message, a question of the run still shows its card', async () => {
+		const emit = await reopenWhileStreaming(() => [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }]);
+		expect(store.getPendingPermission(), 'positive control: no card yet').toBeNull();
+		emit('prompt', { question: 'May I edit the notes?', options: ['Yes', 'No'], promptId: 'p1' });
+		await settle();
+		expect(store.getPendingPermission()?.promptId).toBe('p1');
+		expect(store.getMessages().map((m) => m.content), 'nothing written into the list').toEqual(['zero', 'fine']);
+	});
+
+	it('in its own thread opened again without its message, a key request of the run still shows its card', async () => {
+		const emit = await reopenWhileStreaming(() => [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }]);
+		expect(store.getPendingSecretPrompt(), 'positive control: no card yet').toBeNull();
+		emit('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's1' });
+		await settle();
+		expect(store.getPendingSecretPrompt()?.promptId).toBe('s1');
+		expect(store.getMessages().map((m) => m.content), 'nothing written into the list').toEqual(['zero', 'fine']);
 	});
 });
