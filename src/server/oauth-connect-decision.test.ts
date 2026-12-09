@@ -412,6 +412,7 @@ describe('the page for a scope the provider preset does not allow', () => {
     expect(flat).toHaveLength(src.split('${').length - 1);
     expect([...new Set(flat)].sort()).toEqual([...FROM_PRESET_OR_LYNOX, ...FILTERED].sort());
     expect(src).toContain('scope.refused.map(shownProfileName)');
+    expect(src).toContain("const shownList = listed.join(', ');");
   });
 
   it('lists two refused scopes that read the same once filtered only once', () => {
