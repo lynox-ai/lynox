@@ -128,8 +128,15 @@ describe('the check before a lifted write, stopped while Google has not answered
     const answer = tool.targetPrivateNow!({ kind: 'document', value: SHEET }, stop.signal);
     await vi.waitFor(() => { expect(driveReadsSince(from)).toBe(1); });
     stop.abort();
-    // The agent takes a check that throws as not private (`_liftedTargetPrivateNow`).
-    await expect(answer).rejects.toThrow();
+    // The request ends with the stop itself, not with the 30-second timeout of each request: within
+    // a second, and rejected (the agent takes a check that throws as not private,
+    // `_liftedTargetPrivateNow`).
+    const outcome = await Promise.race([
+      answer.then(() => 'answered', () => 'rejected'),
+      // run-group-starter: test-only deadline for the race, never part of a run.
+      new Promise<string>((resolve) => { setTimeout(() => { resolve('still waiting'); }, 1000); }),
+    ]);
+    expect(outcome).toBe('rejected');
     expect(sent.slice(from).filter((r) => r.url.includes('/revisions?'))).toEqual([]);
   });
 
