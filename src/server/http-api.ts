@@ -128,7 +128,7 @@ import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-conne
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -11874,6 +11874,12 @@ export class LynoxHTTPApi {
       const contactKnown = new Map<string, boolean>();
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
+      // A bulk run's titles, read once per run for this answer and only for the products this
+      // page's reads name (a run holds thousands of targets, each title encrypted).
+      const bulkKeys = bulkReadKeys(entries);
+      const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
+      // While bulk runs are off the ledger still holds its titles: the owner may be reviewing exactly then.
+      const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         artifact: (id) => {
           if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
@@ -11894,6 +11900,16 @@ export class LynoxHTTPApi {
         workflow: (id) => {
           const run = history?.getPipelineRun(id);
           return run === undefined ? undefined : { id: run.id, name: run.manifest_name };
+        },
+        bulkTarget: (runId, key) => {
+          if (bulkLedger === null) return undefined;
+          const keys = bulkKeys.get(runId);
+          // A key the page's reads did not name names nothing: both read the rows alike, so there is
+          // none, and a walk per such key would undo the bound.
+          if (keys === undefined || !keys.has(key)) return undefined;
+          let titles = bulkTitles.get(runId);
+          if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId, keys); bulkTitles.set(runId, titles); }
+          return titles.get(key);
         },
       });
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.
