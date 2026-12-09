@@ -473,16 +473,17 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       const planned = { ...(at.removal?.after ?? {}), ...(at.set?.after ?? {}) };
       const sent = Object.keys(value);
       if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
-      // A retry of this write (after a 429) does not send the removal again.
+      // A retry of this write (after a 429) does not send a removal that went through again.
       if (at.removal !== undefined && !removedBy.has(key)) {
         if (reread.has(key)) {
-          // Only a fresh read vouches for the field: one that fails, is limited again, or finds no
-          // image fails the target, and nothing is removed. A resume (where the pass halts) or a
-          // new undo reads it fresh before it removes anything.
+          // Only a fresh read vouches for the field. An answer that is not ok goes to the caller,
+          // which halts on it or fails the target (one limited again too: the caller waits only
+          // once). One that finds no image leaves no digest: a conflict. Nothing is removed in
+          // either case; a resume (where the pass halts) or a new undo reads it fresh.
           reread.delete(key);
           digests.delete(key);
           const fresh = await read(key);
-          if (fresh.kind !== 'ok') return { kind: 'failed' };
+          if (fresh.kind !== 'ok') return fresh;
         }
         const now = digests.get(key);
         const own = at.removal.digests;

@@ -152,7 +152,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       s.localLimit = false;
       return 'profile limit';
     },
-    rateLimitFreesInMs: () => 500,
+    rateLimitFreesInMs: () => 100,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -503,11 +503,11 @@ describe('applying a metafield run, and taking it back', () => {
   const readsOf20 = () => s.requests.filter((r) => !r.query.startsWith('mutation') && !r.query.includes('metafieldDefinitions') && is20(r));
   const tooMany = (): Response => new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
   // The first removal sent for product 20 is rate limited by the store; `during` is what happens in the wait.
-  function limitFirstRemoval(during: () => void = () => {}, limit: () => Response = tooMany): void {
-    let limited = false;
+  function limitFirstRemoval(during: () => void = () => {}, limit: () => Response = tooMany, n = 20, times = 1): void {
+    let limited = 0;
     s.answer = (query, variables) => {
-      if (!query.includes('metafieldsDelete') || variables['o'] !== product(20) || limited) return null;
-      limited = true;
+      if (!query.includes('metafieldsDelete') || variables['o'] !== product(n) || limited >= times) return null;
+      limited++;
       during();
       return limit();
     };
@@ -524,7 +524,7 @@ describe('applying a metafield run, and taking it back', () => {
     const at = (r: unknown): number => s.requests.indexOf(r as (typeof s.requests)[number]);
     const [first, second] = removalsOf20();
     expect(readsOf20().some((r) => at(r) > at(first) && at(r) < at(second))).toBe(true);
-    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0 });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0, sentUnknown: 0 });
     expect(stored(20)).toEqual({});
   });
 
@@ -536,8 +536,50 @@ describe('applying a metafield run, and taking it back', () => {
     expect(second).toBeDefined();
     const at = (r: unknown): number => s.requests.indexOf(r as (typeof s.requests)[number]);
     expect(readsOf20().some((r) => at(r) > at(first) && at(r) < at(second))).toBe(true);
-    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0 });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0, sentUnknown: 0 });
     expect(stored(20)).toEqual({});
+  });
+
+  it('fails the target after a second rate limit on its removal, with two removals sent and no third', async () => {
+    const id = await written();
+    limitFirstRemoval(() => {}, tooMany, 20, 2);
+    const undo = await undone(id);
+    expect(removalsOf20()).toHaveLength(2);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 0 });
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+  });
+
+  it('halts the pass on a refused credential in the read after the wait, with no second removal', async () => {
+    const id = await written();
+    let refused = false;
+    limitFirstRemoval(() => {
+      const removal = s.answer!;
+      s.answer = (query, variables) => {
+        if (!refused && !query.startsWith('mutation') && !query.includes('metafieldDefinitions') && Object.values(variables).includes(product(20))) {
+          refused = true;
+          return new Response('no', { status: 401 });
+        }
+        return removal(query, variables);
+      };
+    });
+    const undo = await undone(id);
+    expect(refused).toBe(true);
+    expect(removalsOf20()).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, failed: 0 });
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+  });
+
+  it('waits out a rate-limited removal on a target it also sets back, then removes its field and sets the other back once', async () => {
+    const id = await written();
+    limitFirstRemoval(() => {}, tooMany, 10);
+    const started = Date.now();
+    const undo = await undone(id);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    const of10 = (kind: string) => s.requests.filter((r) => r.query.includes(kind) && r.variables['o'] === product(10));
+    expect(of10('metafieldsDelete')).toHaveLength(2);
+    expect(of10('metafieldsSet')).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0, sentUnknown: 0 });
+    expect(stored(10)).toEqual({ material: 'Cotton' });
   });
 
   it('counts the target as a conflict when the field was saved again during the wait, even with the same value, and removes nothing more', async () => {
@@ -546,6 +588,7 @@ describe('applying a metafield run, and taking it back', () => {
     const undo = await undone(id);
     expect(removalsOf20()).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
     expect(s.products.get(20)!.metafields.get('delivery_date')).toEqual({ value: '2026-12-24', digest: digest('f') });
   });
 
@@ -608,8 +651,11 @@ describe('applying a metafield run, and taking it back', () => {
     };
     const started = Date.now();
     const undo = await undone(id);
-    // Its limit frees in 500 ms: the writer waited that out before it read again.
-    expect(Date.now() - started).toBeGreaterThanOrEqual(500);
+    // Its limit frees in 100 ms: the writer waited that out, not the full second it waits on a
+    // limit that cannot say when it frees.
+    const waited = Date.now() - started;
+    expect(waited).toBeGreaterThanOrEqual(100);
+    expect(waited).toBeLessThan(900);
     expect(armed).toBe(true);
     expect(s.localLimit).toBe(false);
     // Held back before it left: the store saw one removal, after a second read of the target.
