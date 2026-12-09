@@ -65,7 +65,7 @@ import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { WORKER_PROMPT_SUFFIX } from './prompts.js';
-import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall, budgetCapsToWaitFor, budgetCapSetByEnv, type BudgetCapName } from './session-budget.js';
+import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall, budgetCapsToWaitFor, budgetCapSetByEnv, budgetCapIsOwn, type BudgetCapName } from './session-budget.js';
 // Pure budget arithmetic, no I/O. It lives under src/server/ because the HTTP
 // handler was its first consumer; src/core/ is the better home now that there
 // are two. `src/core/config.ts` already imports across the same seam, so this
@@ -335,12 +335,14 @@ const WORKER_MAX_ITERATIONS = 30; // cap agent loops per background task (cost c
 const WORKER_MAX_COST_USD = 15;
 
 /**
- * Whether the owner can raise these caps under Settings → Limits: not on an instance the
- * control plane runs (the page is not shown there, and the plan's caps come by env), and not
- * where an environment variable set the cap (it wins over the settings).
+ * Whether the owner can raise these caps under Settings → Limits: where the owner's own value is
+ * the cap that holds (up to the ceiling), except on a managed plan, whose page does not offer the
+ * caps; and on a self-hosted instance where no environment variable sets a ceiling.
  */
 function canRaiseBudget(caps: readonly BudgetCapName[]): boolean {
-  return !isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')) && caps.every(cap => !budgetCapSetByEnv(cap));
+  const tier = readEnvAlias('LYNOX_BILLING_TIER');
+  if (cpSuppliesLLMKey(tier)) return false;
+  return caps.every(cap => budgetCapIsOwn(cap) || (!isHostedInstance(tier) && !budgetCapSetByEnv(cap)));
 }
 /**
  * The least headroom a scheduled run is started with.
@@ -1107,7 +1109,7 @@ export class WorkerLoop {
     this.#waitingSince.delete(task.id);
     this.#recordNotRun(task, why.kind === 'reached'
       ? { kind: 'cap', ref: budgetNoteRef(why.check) }
-      : { kind: 'too_small', cap: why.cap, limitUSD: why.limitUSD, spentUSD: why.spentUSD, needUSD: estimateUSD, atLeast }, 'admission', null);
+      : { kind: 'too_small', cap: why.cap, limitUSD: why.limitUSD, spentUSD: why.spentUSD, needUSD: estimateUSD, atLeast, ...(why.own === true ? { own: true } : {}) }, 'admission', null);
   }
 
   /**
@@ -4129,8 +4131,11 @@ export class WorkerLoop {
     // plane's balance) stopped the run first, and a new day or month does not lift it.
     const hookCeilingUSD = session.getLastRunHookCeilingUSD?.();
     const budgetBound = capUSD !== null && (hookCeilingUSD === undefined || hookCeilingUSD > capUSD);
+    // A run that acts for a mandate (its plan, or its own run by hand) is read by that mandate too,
+    // who can neither raise the owner's caps nor call them "your own": it gets the plain sentence.
+    const ownerReads = isOwnerPrincipal(runAs);
     const wayOut = stop?.cause === 'budget_cap' && capBy.length > 0 && budgetBound
-      ? notices.budgetCutWaitWayOut(capBy, canRaiseBudget(capBy))
+      ? notices.budgetCutWaitWayOut(capBy, ownerReads && canRaiseBudget(capBy), ownerReads && capBy.every(cap => budgetCapIsOwn(cap)))
       : notices.budgetCutWayOut;
     const budgetCut = capStop === null ? null : `${capStop} ${wayOut}`;
     // Composed BEFORE the truncation, so the reason survives a long result rather than

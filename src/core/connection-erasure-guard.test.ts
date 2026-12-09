@@ -123,11 +123,12 @@ describe('only the api_setup delete writes an erasure record', () => {
     ]);
     // The epoch functions are reached from the engine's glue only, with these arguments.
     const glue = textOf('core/google-epochs.ts');
-    for (const name of ['closeGoogleRemoval', 'closeGoogleOnProviderRefusal', 'closeGoogleEndedUnseen', 'mintGoogleGrant', 'googleEpochOpen']) {
+    for (const name of ['closeGoogleRemoval', 'closeGoogleOnProviderRefusal', 'closeGoogleEndedUnseen', 'mintGoogleGrant', 'googleEpochOpen', 'googleRefusalOfLiveEpoch']) {
       expect(callers(name), name).toEqual(['core/connection-erasure.ts', 'core/google-epochs.ts']);
     }
     expect(callsOf(glue, 'closeGoogleRemoval')).toEqual([['engineDb', 'cause', 'principal', 'grantId', 'now']]);
     expect(callsOf(glue, 'closeGoogleOnProviderRefusal')).toEqual([['engineDb', 'grantId', 'new Date()']]);
+    expect(callsOf(glue, 'googleRefusalOfLiveEpoch')).toEqual([['engineDb', 'grantId', 'liveGrantId']]);
     expect(callsOf(glue, 'closeGoogleEndedUnseen')).toEqual([['engineDb', 'now'], ['engineDb', 'now']]);
     expect(callsOf(glue, 'mintGoogleGrant')).toEqual([
       ['engineDb', 'request.reason', 'request.previousGrantId', 'new Date()'],

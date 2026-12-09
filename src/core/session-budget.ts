@@ -121,11 +121,14 @@ export interface PersistentCaps {
   sessionCapUSD?: number | undefined;
   dailyCapUSD?: number | undefined;
   monthlyCapUSD?: number | undefined;
-  /** The caps an environment variable set: the owner cannot change those in the settings. */
+  /** The caps with a ceiling an environment variable sets. */
   setByEnv?: readonly BudgetCapName[] | undefined;
+  /** The caps where the owner's own value, below any ceiling, is the one that holds. */
+  ownCaps?: readonly BudgetCapName[] | undefined;
 }
 
 let _capsSetByEnv: readonly BudgetCapName[] = [];
+let _ownCaps: readonly BudgetCapName[] = [];
 
 /**
  * Set the caps without touching the cost provider or the runs in flight. Boot sets them
@@ -137,11 +140,17 @@ export function setPersistentCaps(caps: PersistentCaps): void {
   _dailyCapUSD = caps.dailyCapUSD ?? DEFAULT_DAILY_CAP_USD;
   _monthlyCapUSD = caps.monthlyCapUSD ?? DEFAULT_MONTHLY_CAP_USD;
   _capsSetByEnv = caps.setByEnv ?? [];
+  _ownCaps = caps.ownCaps ?? [];
 }
 
-/** True when an environment variable set this cap, so changing it in the settings has no effect. */
+/** True when an environment variable sets a ceiling for this cap: no own value goes above it. */
 export function budgetCapSetByEnv(cap: BudgetCapName): boolean {
   return _capsSetByEnv.includes(cap);
+}
+
+/** True when the owner's own value is the cap that holds: the owner can change it in the settings. */
+export function budgetCapIsOwn(cap: BudgetCapName): boolean {
+  return _ownCaps.includes(cap);
 }
 
 /**
@@ -241,6 +250,7 @@ function unverifiableReason(language: NoticeLanguage): string {
 
 /** A reached budget, as a person reads it. */
 function capReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number, language: NoticeLanguage): string {
+  if (budgetCapIsOwn(cap)) return ownCapReason(cap, limitUSD, spentUSD, language);
   if (language === 'de') {
     return cap === 'daily'
       ? `Tagesbudget von ${usd(limitUSD)} erreicht, heute ${usd(spentUSD)}.`
@@ -249,6 +259,23 @@ function capReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number,
   return cap === 'daily'
     ? `Daily budget of ${usd(limitUSD)} reached, today ${usd(spentUSD)}.`
     : `Monthly budget of ${usd(limitUSD)} reached, this month ${usd(spentUSD)}.`;
+}
+
+/**
+ * A reached budget the owner set below the ceiling, named as set on this instance, so it does not
+ * read as the end of the plan or of the credit. It also reaches a mandate, so it says neither
+ * "your own" nor where it changes: the chat note and the background notice, which know who reads
+ * them, say that.
+ */
+function ownCapReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number, language: NoticeLanguage): string {
+  if (language === 'de') {
+    return cap === 'daily'
+      ? `Das auf dieser Instanz gesetzte Tagesbudget von ${usd(limitUSD)} ist erreicht, heute ${usd(spentUSD)}.`
+      : `Das auf dieser Instanz gesetzte Monatsbudget von ${usd(limitUSD)} ist erreicht, diesen Monat ${usd(spentUSD)}.`;
+  }
+  return cap === 'daily'
+    ? `The daily budget set on this instance, ${usd(limitUSD)}, is reached; today ${usd(spentUSD)}.`
+    : `The monthly budget set on this instance, ${usd(limitUSD)}, is reached; this month ${usd(spentUSD)}.`;
 }
 
 /**
@@ -276,11 +303,15 @@ export function reachedCap(check: PersistentBudgetCheck): 'daily' | 'monthly' | 
   return 'unknown';
 }
 
+function ownMark(cap: BudgetCapName): { own?: true } {
+  return budgetCapIsOwn(cap) ? { own: true } : {};
+}
+
 /** What a chat names about a refused check: the cap reached, its limit and the spend against it. */
 export function budgetNoteRef(check: PersistentBudgetCheck): BudgetNoteRef {
   const cap = reachedCap(check);
-  if (cap === 'daily' && check.dailyLimitUSD !== null) return { cap, limitUSD: check.dailyLimitUSD, spentUSD: check.todayCostUSD };
-  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return { cap, limitUSD: check.monthlyLimitUSD, spentUSD: check.monthCostUSD };
+  if (cap === 'daily' && check.dailyLimitUSD !== null) return { cap, limitUSD: check.dailyLimitUSD, spentUSD: check.todayCostUSD, ...ownMark(cap) };
+  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return { cap, limitUSD: check.monthlyLimitUSD, spentUSD: check.monthCostUSD, ...ownMark(cap) };
   return { cap: 'unknown' };
 }
 
@@ -294,7 +325,7 @@ export function budgetNoteRef(check: PersistentBudgetCheck): BudgetNoteRef {
  */
 export type AdmissionShortfall =
   | { kind: 'reached'; check: PersistentBudgetCheck }
-  | { kind: 'too_small'; cap: 'daily' | 'monthly'; limitUSD: number; spentUSD: number }
+  | { kind: 'too_small'; cap: 'daily' | 'monthly'; limitUSD: number; spentUSD: number; own?: true }
   | { kind: 'in_flight' };
 
 export function admissionShortfall(estimateUSD: number): AdmissionShortfall {
@@ -303,10 +334,10 @@ export function admissionShortfall(estimateUSD: number): AdmissionShortfall {
   const spend = computeRecordedSpend();
   if (spend) {
     if (_dailyCapUSD < Infinity && spend.todayCost + estimateUSD > _dailyCapUSD) {
-      return { kind: 'too_small', cap: 'daily', limitUSD: _dailyCapUSD, spentUSD: spend.todayCost };
+      return { kind: 'too_small', cap: 'daily', limitUSD: _dailyCapUSD, spentUSD: spend.todayCost, ...ownMark('daily') };
     }
     if (_monthlyCapUSD < Infinity && spend.monthCost + estimateUSD > _monthlyCapUSD) {
-      return { kind: 'too_small', cap: 'monthly', limitUSD: _monthlyCapUSD, spentUSD: spend.monthCost };
+      return { kind: 'too_small', cap: 'monthly', limitUSD: _monthlyCapUSD, spentUSD: spend.monthCost, ...ownMark('monthly') };
     }
   }
   return { kind: 'in_flight' };
@@ -503,6 +534,11 @@ export function getSessionCostCeiling(): number {
   return _maxSessionCostUSD;
 }
 
+/** The cap that holds where neither a ceiling nor an own value sets one. */
+export function defaultCapUSD(cap: 'session' | BudgetCapName): number {
+  return cap === 'session' ? DEFAULT_SESSION_COST_USD : cap === 'daily' ? DEFAULT_DAILY_CAP_USD : DEFAULT_MONTHLY_CAP_USD;
+}
+
 /** Reset persistent budget config (for testing). */
 export function resetPersistentBudget(): void {
   _costProvider = null;
@@ -512,4 +548,5 @@ export function resetPersistentBudget(): void {
   _dailyCapUSD = DEFAULT_DAILY_CAP_USD;
   _monthlyCapUSD = DEFAULT_MONTHLY_CAP_USD;
   _capsSetByEnv = [];
+  _ownCaps = [];
 }

@@ -270,6 +270,8 @@ vi.mock('../core/oauth-presets.js', async (importActual) => {
 // The connect callback's exchange pass (`http.ts › storeExchangePassFor`): the real one unless a
 // test stands it in, to see what the callback hands it and what it does with the pass.
 const exchangePassFor = vi.hoisted(() => ({ standIn: null as ((...a: unknown[]) => unknown) | null, calls: [] as unknown[][] }));
+// What `storeConnectOff` answers in a test that sets it; null asks the real one (no control plane here: self-hosted).
+const connectOff = vi.hoisted(() => ({ standIn: null as 'self_hosted' | 'switched_off' | 'none' | null }));
 vi.mock('../tools/builtin/http.js', async (importActual) => {
   const actual = await importActual<typeof import('../tools/builtin/http.js')>();
   return {
@@ -278,6 +280,7 @@ vi.mock('../tools/builtin/http.js', async (importActual) => {
       exchangePassFor.calls.push(a);
       return exchangePassFor.standIn !== null ? exchangePassFor.standIn(...a) : (actual.storeExchangePassFor as (...x: unknown[]) => unknown)(...a);
     },
+    storeConnectOff: () => connectOff.standIn === null ? actual.storeConnectOff() : connectOff.standIn === 'none' ? null : connectOff.standIn,
   };
 });
 
@@ -7988,6 +7991,44 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // A store's connect that the callback refuses after the sign-in whatever it carries: the list
+    // names why per profile whose connect ends at the store exchange, and only there.
+    it('names in the list why a store profile\'s connect would be refused, and only on such a profile', async () => {
+      const { ApiStore } = await import('../core/api-store.js');
+      const store = new ApiStore();
+      const oauth = (id: string, preset: string | undefined) => ({
+        id, name: id, base_url: 'https://api.example.com', description: 'd',
+        auth: { type: 'oauth2' as const, ...(preset === undefined ? {} : { oauth: { preset_id: preset } }) },
+      });
+      store.register(oauth('shop', 'shopify'));
+      store.register(oauth('books', 'bexio'));
+      store.register(oauth('plain', undefined));
+      store.register({ id: 'keyed', name: 'keyed', base_url: 'https://api.example.com', description: 'd', auth: { type: 'bearer' as const, oauth: { preset_id: 'shopify' } } } as never);
+      mockGetApiStore.mockReturnValue(store);
+      const named = async (): Promise<Record<string, unknown>> => {
+        const token = webUiLoginSession(TEST_SECRET, null)!.token;
+        const res = await fetch(`${baseUrl}/api/api-profiles`, { headers: { cookie: `lynox_session=${token}` } });
+        expect(res.status).toBe(200);
+        const list = await res.json() as { profiles: Record<string, unknown>[] };
+        return Object.fromEntries(list.profiles.map((p) => [p['id'] as string, 'connect_off' in p ? p['connect_off'] : 'absent']));
+      };
+      const rest = { books: 'absent', plain: 'absent', keyed: 'absent' };
+      try {
+        connectOff.standIn = 'switched_off';
+        expect(await named()).toEqual({ shop: 'switched_off', ...rest });
+        connectOff.standIn = 'self_hosted';
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+        connectOff.standIn = 'none';
+        expect(await named()).toEqual({ shop: 'absent', ...rest });
+        // The real answer here, without a control plane: self-hosted.
+        connectOff.standIn = null;
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+      } finally {
+        connectOff.standIn = null;
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
     it('starts a mandate\'s connection on a profile it wrote, signing the mandate into the state', async () => {
       const { verifyProfileOAuthState } = await import('../core/oauth-state-cookie.js');
       const r = await connect(TAG, true);
@@ -8915,6 +8956,183 @@ describe('LynoxHTTPApi', () => {
         body: JSON.stringify({ default_tier: 'balanced' }),
       });
       expect(res.status).toBe(200);
+    });
+
+    // ── The owner's own spending caps, held below the ceiling the environment sets ──
+    describe('own spending caps below their ceiling', () => {
+      const DEFAULT_STORED = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
+      const CEILING_ENVS = ['LYNOX_MAX_SESSION_COST_USD', 'LYNOX_MAX_DAILY_COST_USD', 'LYNOX_MAX_MONTHLY_COST_USD'] as const;
+      type ConfigMock = { mockReturnValue: (v: unknown) => void };
+      type SaveMock = { mock: { calls: Array<[Record<string, unknown>]> } };
+      const stored = async (cfg: Record<string, unknown>) => {
+        const { readUserConfig } = await import('../core/config.js');
+        (readUserConfig as unknown as ConfigMock).mockReturnValue(cfg);
+      };
+      const saveCalls = async () => {
+        const { saveUserConfig } = await import('../core/config.js');
+        return (saveUserConfig as unknown as SaveMock).mock.calls;
+      };
+      const put = (body: Record<string, unknown>) => jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify(body) });
+      beforeEach(() => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
+      });
+      afterEach(async () => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
+        await stored(DEFAULT_STORED);
+      });
+
+      it('on a managed plan PUT stays closed for the caps: a changed value is refused by the lock, a null by the schema', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED });
+        const before = (await saveCalls()).length;
+        expect((await put({ max_daily_cost_usd: 10 })).status).toBe(403);
+        repayRateWindow();
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(400);
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('the audit of a save names a cap cleared with null as changed', async () => {
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(200);
+        const update = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; detail: string })
+          .find((e) => e.event_type === 'config_update');
+        expect(JSON.parse(update?.detail ?? '{}').fields_changed).toContain('max_daily_cost_usd');
+      });
+
+      it('the usage budget is the monthly cap that applies: the own value under the ceiling, else the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        api._clearUsageCache();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 40 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(4000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 400 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+      });
+
+      it('GET reads the fixed value against the owner\'s own file, not against the merged config', async () => {
+        repayRateWindow();
+        const { loadConfig } = await import('../core/config.js');
+        // A project's config sets the daily cap; the owner's own file does not.
+        (loadConfig as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce({ default_tier: 'deep', max_daily_cost_usd: 20 });
+        await stored({ ...DEFAULT_STORED });
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        const caps = body['cost_caps'] as Record<string, { default_usd: number | null }>;
+        expect(caps['daily']?.default_usd).toBeNull();
+        expect(caps['session']?.default_usd).toBe(50);
+      });
+
+      it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30, thinking_mode: 'disabled' });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 that the environment variable LYNOX_MAX_DAILY_COST_USD allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        // Not stored, and not cut down to the ceiling either: the file is not written at all.
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT names the plan when the ceiling comes with a plan', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30 });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT refuses an own cap that is not above 0 and stores nothing', async () => {
+        repayRateWindow();
+        const before = (await saveCalls()).length;
+        for (const value of [0, -1]) {
+          const res = await put({ max_monthly_cost_usd: value });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe('Enter an amount above 0, or leave the field empty.');
+        }
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT stores an own cap at or below the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        for (const value of [25, 12.5]) {
+          const res = await put({ max_daily_cost_usd: value });
+          expect(res.status).toBe(200);
+          expect((await saveCalls()).at(-1)![0]['max_daily_cost_usd']).toBe(value);
+        }
+      });
+
+      it('PUT with null removes the stored own value, so the ceiling applies again', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10, max_monthly_cost_usd: 80 });
+        const res = await put({ max_daily_cost_usd: null });
+        expect(res.status).toBe(200);
+        const saved = (await saveCalls()).at(-1)![0];
+        expect('max_daily_cost_usd' in saved).toBe(false);
+        expect(saved['max_monthly_cost_usd']).toBe(80);
+      });
+
+      it('PUT saves another field while a stored own value above a later ceiling is sent back unchanged', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 40 });
+        const res = await put({ max_daily_cost_usd: 40, thinking_mode: 'disabled' });
+        expect(res.status).toBe(200);
+        expect((await saveCalls()).at(-1)![0]['thinking_mode']).toBe('disabled');
+      });
+
+      it('GET names each ceiling and the plan as its source on a hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect(body['cost_caps']).toEqual({
+          session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+          daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+          monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
+        });
+      });
+
+      it('GET names the environment variable as the source on a self-hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD', default_usd: null });
+      });
+
+      it('GET sends no ceilings on a managed plan, whose page does not offer the caps', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect('cost_caps' in body).toBe(false);
+      });
     });
 
     // ── Sonnet-variant selection (balanced_model, Sonnet 5 opt-in) ──
@@ -23984,11 +24202,11 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     // What `exchangeToken` answers a store's exchange without a pass (oauth-token-exchange.ts).
     const refusedExchange = { ok: false, message: 'token exchange refused: no pass', unsentForPass: true };
     it.each([
-      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.'],
+      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only the lynox team can switch them on.'],
       ['self_hosted', 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.'],
-      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.'],
+      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. The lynox team has to fix this, not you; until then, trying again changes nothing.'],
       ['unconfirmed', 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.'],
-      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.'],
+      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only the lynox team can clear it.'],
       ['not_this_store', 'The authorization could not be completed with the provider. Nothing was stored. You can start the connection again.'],
     ])('%s', async (why, text) => {
       repayRateWindow(); // this file shares one per-IP rate window
@@ -23996,6 +24214,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       mockExchangeToken.mockResolvedValue(refusedExchange);
       mockSecretSet.mockClear();
       exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       try {
         const res = await call(signed(good()), cookie);
         expect(res.status).toBe(502);
@@ -24010,6 +24229,52 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
         expect(mockSecretSet).not.toHaveBeenCalled();
       } finally {
         exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // Only `switched_off` gives way to the self-hosted text: any other cause is named as it is.
+    it.each([
+      ['not_set_up', 'the lynox team has to fix this'],
+      ['unconfirmed', 'could not confirm'],
+      ['not_cleared', 'only the lynox team can clear it'],
+      ['not_this_store', 'start the connection again'],
+    ])('%s on a self-hosted instance keeps its own text', async (why, part) => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      mockSecretSet.mockClear();
+      exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'self_hosted';
+      try {
+        const res = await call(signed(good()), cookie);
+        expect(res.status).toBe(502);
+        const page = await res.text();
+        expect(page.toLowerCase()).toContain(part);
+        expect(page).not.toContain('run by lynox');
+        expect(mockSecretSet).not.toHaveBeenCalled();
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // The switch is read first, so a self-hosted instance with it off is refused as `switched_off`:
+    // the page names the cause no switch changes, not the lynox team.
+    it('switched off on a self-hosted instance: the self-hosting text', async () => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      exchangePassFor.standIn = async () => 'switched_off';
+      connectOff.standIn = 'self_hosted';
+      try {
+        const page = await (await call(signed(good()), cookie)).text();
+        expect(page).toContain('<p>lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.</p>');
+        expect(page).not.toContain('switched off');
+        expect(page).not.toContain('lynox team');
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
       }
     });
 
@@ -24049,16 +24314,18 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       repayRateWindow();
       const before = process.env['LYNOX_SHOPIFY_EXCHANGE'];
       delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       const config = loadConfig as unknown as { mockReturnValue: (v: unknown) => void };
       config.mockReturnValue({ default_tier: 'deep', language: 'de' });
       try {
         const { cookie } = await arrange();
         mockExchangeToken.mockResolvedValue(refusedExchange);
         const page = await (await call(signed(good()), cookie)).text();
-        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.</p>');
+        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.</p>');
         expect(page).not.toContain('neu starten');
       } finally {
         config.mockReturnValue({ default_tier: 'deep' });
+        connectOff.standIn = null;
         if (before !== undefined) process.env['LYNOX_SHOPIFY_EXCHANGE'] = before;
       }
     });

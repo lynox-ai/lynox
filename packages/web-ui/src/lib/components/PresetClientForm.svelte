@@ -14,8 +14,9 @@
 
 	// `connectHref`: the engine's connect route for this profile, given by the page only while the
 	// profile has no grant and no revocation of one to show; with the secret saved, the form then
-	// offers the first connect right below the app credentials.
-	let { profileId, connectHref = null }: { profileId: string; connectHref?: string | null } = $props();
+	// offers the first connect right below the app credentials. `connectOff`: the sentence that
+	// stands there instead, when the engine would refuse that connect after the sign-in.
+	let { profileId, connectHref = null, connectOff = null }: { profileId: string; connectHref?: string | null; connectOff?: string | null } = $props();
 
 	interface ClientState {
 		preset: string;
@@ -27,7 +28,8 @@
 	}
 
 	let client = $state<ClientState | null>(null);
-	let loadFailed = $state(false);
+	/** Why the client could not be read, or null while it could; its sentence names a 429. */
+	let loadFailure = $state<{ cause: unknown } | null>(null);
 	let notOwner = $state(false);
 	// Set when the engine answered that this save would replace the app the provider's other
 	// profiles use. The values stay in the fields until the owner confirms or edits them.
@@ -46,6 +48,8 @@
 	const secretInputShown = $derived(client !== null && (!client.client_secret_set || replacing || idDiffers));
 	// Not while another app is being entered: the connect would use the stored one.
 	const connectFirst = $derived(connectHref !== null && client !== null && client.client_secret_set && !secretInputShown);
+	// Where the first connect would stand, and only there.
+	const connectOffShown = $derived(connectOff !== null && client !== null && client.client_secret_set && !secretInputShown);
 	const canSave = $derived(
 		client !== null && !saving && clientId.trim() !== '' && (secretInputShown ? clientSecret.trim() !== '' : true),
 	);
@@ -55,7 +59,7 @@
 	}
 
 	async function load(): Promise<void> {
-		loadFailed = false;
+		loadFailure = null;
 		notOwner = false;
 		try {
 			const res = await fetch(url());
@@ -64,8 +68,8 @@
 			const data = (await res.json()) as ClientState;
 			client = data;
 			clientId = data.client_id ?? '';
-		} catch {
-			loadFailed = true;
+		} catch (e) {
+			loadFailure = { cause: e };
 		}
 	}
 
@@ -116,8 +120,8 @@
 
 {#if notOwner}
 	<p class="text-xs text-text-muted">{t('integrations.preset_client_owner_only')}</p>
-{:else if loadFailed}
-	<p class="text-xs text-danger">{loadFailedText()}</p>
+{:else if loadFailure}
+	<p class="text-xs text-danger">{loadFailedText(loadFailure.cause)}</p>
 {:else if client?.reads_other_names}
 	<p class="text-xs text-warning" data-testid="preset-client-other-names">{t('integrations.preset_client_other_names')}</p>
 {:else if client}
@@ -202,6 +206,8 @@
 				<a href={connectHref} data-sveltekit-reload data-testid="api-connect-first-link"
 					class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.connect_first')}</a>
 			</div>
+		{:else if connectOffShown}
+			<p class="border-t border-border pt-3 text-sm text-text-muted" data-testid="api-connect-off">{connectOff}</p>
 		{/if}
 	</div>
 {/if}
