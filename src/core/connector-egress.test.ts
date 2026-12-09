@@ -635,7 +635,7 @@ describe('source: every authenticated Google call goes through the helper', () =
     expect(offenders).toEqual([]);
   });
 
-  it('all 16 Google sites and all 6 control-plane sites are accounted for', () => {
+  it('all 17 Google sites and all 6 control-plane sites are accounted for', () => {
     // The count is the PRD's, re-measured here rather than trusted: 12 in
     // `integrations/google/`, 3 Gmail-API fetches in `mail/`, 1 in
     // `core/backup-upload-gdrive.ts`. Plus the control-plane calls, which
@@ -653,9 +653,12 @@ describe('source: every authenticated Google call goes through the helper', () =
     // call like Google's, under the same policy.
     // 5 → 6 with the claim preview POST (`POST /api/google/claim-managed/preview`):
     // the dialog asks which account a parked claim belongs to before claiming it.
+    // Google 16 → 17 with the lookup of a reviewed grant's fixed targets
+    // (`integrations/google/contract-targets.ts`): it reads the files, the calendars and the
+    // revisions of a named spreadsheet from Google, under the same policy as every other site.
     const count = (re: RegExp): number => callers
       .reduce((n, f) => n + (f.code.match(re)?.length ?? 0), 0);
-    expect(count(/\bgoogleFetch\s*\(/g)).toBe(16);
+    expect(count(/\bgoogleFetch\s*\(/g)).toBe(17);
     expect(count(/\bcpFetch\s*\(/g)).toBe(6);
     // One Graph site: the mail provider's request helper (`oauth-graph.ts`).
     expect(count(/\bgraphFetch\s*\(/g)).toBe(1);
