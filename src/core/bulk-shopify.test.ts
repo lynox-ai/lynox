@@ -1220,10 +1220,11 @@ describe('who mints a Shopify read grant', () => {
     expect(callers.sort()).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
   }, TREE_SCAN_MS);
 
-  it('is handed a phase written out only by the preview, for its list pages and its read', () => {
+  it('is handed a phase written out only by the preview, for its list pages, its definitions and its reads', () => {
     // permission-guard: the five members of the phase type (two lists, the read, a product's
-    // metafields, their definitions). bulk-preview: the list page (of products or of images) and the read.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 5, 'core/bulk-preview.ts': 3 });
+    // metafields, their definitions). bulk-preview: the list page (of products or of images), a
+    // metafield run's definitions, and the read — of a product, an image, or a product's metafields.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 5, 'core/bulk-preview.ts': 5 });
   }, TREE_SCAN_MS);
 });
 

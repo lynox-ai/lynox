@@ -1062,7 +1062,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel',
+		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];

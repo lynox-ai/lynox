@@ -504,6 +504,9 @@ export const BULK_HALT_REASONS = {
   storeAccessEnded: 'the store connection\'s access could not be renewed and it has to be connected again',
   storeClientMisnamed: 'the store connection does not keep its app\'s client under the provider\'s vault names',
   formCost: 'the store refused a read as too costly for one request',
+  // A metafield run writes each field as the type of the store's own definition of it: one that has
+  // none lynox writes by has nothing to bind, and planning it again is the way on.
+  metafieldDefinitionRefused: 'a metafield the run writes has no definition in the store that lynox can write by: one of the store\'s own (custom), for products, of a plain type',
   shopifyReadOff: 'reading a Shopify store in a bulk run is switched off on this instance',
   shopifyWriteOff: 'writing to a Shopify store in a bulk run is switched off on this instance',
   // Why a request to a store got no pass, one reason per cause (`StoreAttachRefusal`), never
@@ -3919,6 +3922,8 @@ export class BulkLedger {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.phase !== 'planned' || run.halt_reason === null) return { ok: false, reason: 'wrong_phase' };
+    // Final: a field without a definition lynox writes by is the plan's, not a passing state.
+    if (run.halt_reason === BULK_HALT_REASONS.metafieldDefinitionRefused) return { ok: false, reason: 'wrong_phase' };
     const listPending = run.list_state === 'pending';
     // Starting a list read sends requests with the host's credential to an address the planner
     // chose: the owner presents the checksum of the list they were shown (PRD bulk-loop §3.2).

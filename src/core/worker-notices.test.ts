@@ -326,7 +326,7 @@ describe('the notice tables', () => {
       expect([k, BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k])]).toEqual([k, own.en]);
     }
     // The reasons whose German push is the page's sentence word for word: the comparison above ran on them.
-    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'discarded']);
+    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifySelfHosted', 'shopifyNoApiVersion', 'discarded']);
   });
 
   it('says a store\'s own cause in the push and the start check with the run page\'s words (U-232)', () => {
@@ -747,7 +747,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete',
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
-    'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff',
+    'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff',
     'shopifySelfHosted', 'storeRequestRefused', 'shopifyNoApiVersion', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
     'creditRefused', 'judgeModel',
   ]);

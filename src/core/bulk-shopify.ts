@@ -17,7 +17,11 @@
 import { isPlainObject, type ExternalClient, type ExternalRead, type TargetIo } from './bulk-external.js';
 import type { BulkInvalidReason, BulkRunStatus, ListPageItem } from './bulk-ledger.js';
 import type { BulkNotices, ShopifyFilterKind } from './bulk-notices.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, asciiLower, isShopifyFilterValues, isShopifyStatusValues, mediaImageGidNumber, productGidNumber, shopifyFilterValues, type ShopifyListFilterValue, type ShopifyWriteForm } from './shopify-graphql.js';
+import {
+  SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_METAFIELD_NAMESPACE, asciiLower, isShopifyFilterValues, isShopifyMetafieldDigest, isShopifyMetafieldType, isShopifyStatusValues,
+  mediaImageGidNumber, productGidNumber, shopifyFilterValues, shopifyMetafieldField, shopifyMetafieldKeysOf, type ShopifyListFilterValue, type ShopifyWriteForm,
+} from './shopify-graphql.js';
+import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import { isFeatureEnabled } from './features.js';
 import { presetStoreHost, SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
 import type { ApiProfile } from './api-store.js';
@@ -448,7 +452,55 @@ export function shopifyMediaBeforeImage(data: unknown, gid: string): { value: Re
   return { value: { alt: alt === null ? '' : alt } };
 }
 
-/** The before-image of `gid` from a read answer of `form`'s target. */
+/** The before-image of `gid` from a read answer of `form`'s target. A metafield target is read
+ *  over its fields ({@link shopifyMetafieldBeforeImage}): never as a product here. */
 export function shopifyTargetBeforeImage(form: ShopifyWriteForm, data: unknown, gid: string): { value: Record<string, unknown> } | { invalid: BulkInvalidReason } {
-  return form === 'shopify_media_alt' ? shopifyMediaBeforeImage(data, gid) : shopifyBeforeImage(data, gid);
+  switch (form) {
+    case 'shopify_media_alt': return shopifyMediaBeforeImage(data, gid);
+    case 'shopify_product': return shopifyBeforeImage(data, gid);
+    case 'shopify_product_metafields': return { invalid: 'before_not_object' };
+  }
+}
+
+/**
+ * A product's metafields `fields` as one read answered them: each field's value (`null` for one
+ * the product does not have) and the `compareDigest` a write of it must still find (`null` there
+ * too), and the product's title to name it by. Every field must answer as the one asked for, with
+ * text and a digest, or the answer is not one lynox can write from.
+ */
+export function shopifyMetafieldBeforeImage(data: unknown, gid: string, fields: readonly string[]):
+  { value: Record<string, string | null>; digests: Record<string, string | null>; title: string | null } | { invalid: BulkInvalidReason } {
+  const keys = shopifyMetafieldKeysOf(fields);
+  if (keys === null || !isPlainObject(data) || !Object.hasOwn(data, 'product')) return { invalid: 'before_not_object' };
+  const product = data['product'];
+  if (product === null) return { invalid: 'not_found' };
+  if (!isPlainObject(product)) return { invalid: 'before_not_object' };
+  if (product['id'] !== gid) return { invalid: 'list_item_mismatch' };
+  const value: Record<string, string | null> = {};
+  const digests: Record<string, string | null> = {};
+  for (const [i, key] of keys.entries()) {
+    const field = shopifyMetafieldField(key);
+    const m = product[`m${String(i)}`];
+    if (m === null) { value[field] = null; digests[field] = null; continue; }
+    if (!isPlainObject(m) || m['key'] !== key || typeof m['value'] !== 'string' || !isShopifyMetafieldDigest(m['compareDigest'])) return { invalid: 'before_not_object' };
+    value[field] = m['value'];
+    digests[field] = m['compareDigest'];
+  }
+  const title = typeof product['title'] === 'string' ? product['title'] : null;
+  return { value, digests, title };
+}
+
+/**
+ * The binding of the metafield `key` from its definition read: exactly one definition, of
+ * products, in `custom`, under that key, of a type on the closed list. Null for anything else —
+ * none, two, another owner, namespace or key, or a type lynox does not write.
+ */
+export function shopifyMetafieldDefinitionOf(data: unknown, key: string): BulkMetafieldBinding | null {
+  if (!isPlainObject(data)) return null;
+  const defs = data['metafieldDefinitions'];
+  if (!isPlainObject(defs) || !Array.isArray(defs['nodes']) || defs['nodes'].length !== 1) return null;
+  const node: unknown = defs['nodes'][0];
+  if (!isPlainObject(node) || node['namespace'] !== SHOPIFY_METAFIELD_NAMESPACE || node['key'] !== key || node['ownerType'] !== 'PRODUCT') return null;
+  const type = isPlainObject(node['type']) ? node['type']['name'] : undefined;
+  return typeof type === 'string' && isShopifyMetafieldType(type) ? { namespace: SHOPIFY_METAFIELD_NAMESPACE, key, type } : null;
 }

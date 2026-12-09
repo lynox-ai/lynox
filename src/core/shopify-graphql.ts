@@ -386,6 +386,11 @@ const METAFIELD_KEY = /^[a-z0-9_]{2,64}$/;
 /** A `compareDigest` as Shopify returns it: 64 hex digits (measured, 2026-12-09). */
 const METAFIELD_DIGEST = /^[0-9a-f]{64}$/;
 
+/** Whether `v` is a `compareDigest` as Shopify answers one: 64 lower-case hex digits (measured). */
+export function isShopifyMetafieldDigest(v: unknown): v is string {
+  return typeof v === 'string' && METAFIELD_DIGEST.test(v);
+}
+
 /** Whether `key` is a metafield key the engine writes. */
 export function isShopifyMetafieldKey(key: string): boolean {
   return METAFIELD_KEY.test(key);
@@ -420,7 +425,7 @@ function metafieldDocuments(build: (n: number) => string): readonly string[] {
  * metafield the product does not have answers `null`.
  */
 export const SHOPIFY_METAFIELD_READ_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
-  `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
+  `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id title ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
 
 /**
  * The writes of a product's metafields: one `metafieldsSet` with every field, the namespace a
@@ -440,6 +445,12 @@ export const SHOPIFY_METAFIELD_DELETE_DOCUMENTS: readonly string[] = metafieldDo
   `mutation($o: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { metafieldsDelete(metafields: [${range(n).map((i) => `{ownerId: $o, namespace: "custom", key: $k${String(i)}}`).join(', ')}]) { deletedMetafields { ownerId namespace key } userErrors { field message } } }`);
 
 /** The keys of `fields`, sorted, or null when one is not a metafield field, one repeats, or there are none or too many. */
+/** The keys of the metafield fields `fields`, sorted — the order every metafield document takes
+ *  them in — or null when they do not fit (none, too many, one not a metafield field, a repeat). */
+export function shopifyMetafieldKeysOf(fields: readonly string[]): string[] | null {
+  return metafieldKeysOf(fields);
+}
+
 function metafieldKeysOf(fields: readonly string[]): string[] | null {
   if (fields.length === 0 || fields.length > SHOPIFY_METAFIELD_PAIRS_MAX) return null;
   const keys = fields.map(shopifyMetafieldKeyOf);
@@ -521,7 +532,9 @@ export type ShopifyRead =
   | { readonly form: 'shopify_products_list'; readonly afterId: number; readonly filters: ShopifyListFilters }
   | { readonly form: 'shopify_product_read'; readonly gid: string }
   | { readonly form: 'shopify_media_list'; readonly afterId: number }
-  | { readonly form: 'shopify_media_read'; readonly gid: string };
+  | { readonly form: 'shopify_media_read'; readonly gid: string }
+  | { readonly form: 'shopify_metafield_read'; readonly gid: string; readonly fields: readonly string[] }
+  | { readonly form: 'shopify_metafield_definition'; readonly key: string };
 
 /** The room a list search has in its trail row when the caller does not say: the row holds 400
  *  characters (`audit-log.ts` TARGET_MAX) and cuts the rest unmarked, and `POST <host>/admin/api/
@@ -576,6 +589,14 @@ export function shopifyReadRequest(read: ShopifyRead, room = SHOPIFY_READ_DETAIL
   if (read.form === 'shopify_media_list') {
     const body = shopifyMediaListBody(read.afterId);
     return body === null ? null : { body, detail: `${read.form} id:>${String(read.afterId)}` };
+  }
+  if (read.form === 'shopify_metafield_read') {
+    const body = shopifyMetafieldReadBody(read.gid, read.fields);
+    return body === null ? null : { body, detail: `${read.form} ${read.gid}` };
+  }
+  if (read.form === 'shopify_metafield_definition') {
+    const body = shopifyMetafieldDefinitionReadBody(read.key);
+    return body === null ? null : { body, detail: `${read.form} custom.${read.key}` };
   }
   const body = read.form === 'shopify_product_read' ? shopifyProductReadBody(read.gid) : shopifyMediaReadBody(read.gid);
   return body === null ? null : { body, detail: `${read.form} ${read.gid}` };
