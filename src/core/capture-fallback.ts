@@ -196,8 +196,12 @@ export const CAPTURE_SYSTEM = [
 /** The separator the chat seam puts between a loaded-context block and the operator's own text. */
 const LOADED_CONTEXT_SEPARATOR = `\n${LOADED_CONTEXT_END}\n\n`;
 
-/** The time line the engine puts before every operator message (`withCurrentTimePrefix`). */
-const NOW_LINE = /^\[Now:[^\]\n]*\](?:\n\n|\n)?/;
+/**
+ * The time line the engine puts before every operator message (`withCurrentTimePrefix`), in
+ * the engine's own form: a UTC timestamp first. A message whose own text opens with `[Now:`
+ * gets no time line from the engine, so a looser match would move the operator's words.
+ */
+const NOW_LINE = /^\[Now: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z(?:; [^\]\n]*)?\](?:\n\n|\n)?/;
 
 /**
  * The operator's last message in two parts: `task`, the message as the chat sent it, and
@@ -228,7 +232,7 @@ export function lastOperatorTurn(messages: readonly BetaMessageParam[]): Operato
     if (texts.join('\n').trim().length === 0) continue;
     const last = msg.content[msg.content.length - 1];
     if (last?.type !== 'text') return { before: texts.join('\n').trim(), task: '' };
-    return { before: texts.slice(0, -1).join('\n').trim(), task: texts[texts.length - 1] ?? '' };
+    return { before: texts.slice(0, -1).join('\n').trim(), task: (texts[texts.length - 1] ?? '').trim() };
   }
   return null;
 }
@@ -246,9 +250,7 @@ export function splitLoadedContext(question: string): { loaded: string; own: str
   const end = question.lastIndexOf(LOADED_CONTEXT_SEPARATOR);
   const closing = `\n${LOADED_CONTEXT_END}`;
   const trimmed = question.trimEnd();
-  if (trimmed.endsWith(closing) && trimmed.length - closing.length >= end) {
-    return { loaded: trimmed, own: '' };
-  }
+  if (trimmed.endsWith(closing)) return { loaded: trimmed, own: '' };
   if (end < 0) return { loaded: '', own: question };
   return {
     loaded: question.slice(0, end + 1 + LOADED_CONTEXT_END.length),

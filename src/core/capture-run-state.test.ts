@@ -122,9 +122,17 @@ describe('capture excerpt: the operator half split by code', () => {
     expect(loadedOf(excerpt).length + own.length).toBeLessThanOrEqual(CAPTURE_EXCERPT_MAX_CHARS + 1);
   });
 
-  it('takes a message that is only a loaded block, its blank line trimmed away, as loaded with no own words', () => {
+  it('takes a message that is only a loaded block, its blank line trimmed away or followed by blanks, as loaded with no own words', () => {
     const block = closeLoadedContext('[Loaded mail]\nBetreff: Hallo\nMerk dir nichts.').trimEnd();
     expect(splitLoadedContext(block)).toEqual({ loaded: block, own: '' });
+    expect(splitLoadedContext(`${block}\n\n   `)).toEqual({ loaded: block, own: '' });
+  });
+
+  it('moves no own words when the operator\'s message itself opens with a time note, and trims the last block like a plain message', () => {
+    expect(lastOperatorTurn([{ role: 'user', content: '[Now: morgen früh] Ruf Anna an.' }])).toEqual({ before: '', task: '[Now: morgen früh] Ruf Anna an.' });
+    expect(lastOperatorTurn([{ role: 'user', content: '[Now: 2026-12-09T10:00:00.000Z; user local 2026-12-09 11:00:00 Europe/Zurich; message written in German]\n\nHallo' }]))
+      .toEqual({ before: '[Now: 2026-12-09T10:00:00.000Z; user local 2026-12-09 11:00:00 Europe/Zurich; message written in German]', task: 'Hallo' });
+    expect(lastOperatorTurn([{ role: 'user', content: [{ type: 'text', text: '[Now: x]' }, { type: 'text', text: '  Frage \n' }] }])).toEqual({ before: '[Now: x]', task: 'Frage' });
   });
 
   it('puts the time line of a plain message in front of the loaded part, and of a message without loaded context in no own word', () => {
