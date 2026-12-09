@@ -8,6 +8,7 @@ import { parseAndValidatePortable, PortableImportError } from '../../core/workfl
 import { getErrorMessage } from '../../core/utils.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { chatThreadOf } from './private-thread.js';
+import { instructionTakenIn } from './taken-in.js';
 
 interface ImportWorkflowInput {
   block?: string | undefined;
@@ -205,7 +206,7 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'import_workflow#create', kind: 'create', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
         // The chat it is imported in wrote its words (`content-chats.ts`).
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent)), ifReturned);
         w.created('pipeline', workflowId);
       });
     } catch (err: unknown) {
