@@ -391,6 +391,7 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedText(`a${zw.repeat(240)}`).en).toBe('a… is connected to lynox.');
     expect(connectedText(`a${cp(0x1f3fb).repeat(20)}`).en).toBe(`a${cp(0x1f3fb).repeat(15)}… is connected to lynox.`);
     expect(connectedText(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}……${'z'.repeat(10)}`).en).toBe(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… is connected to lynox.`);
+    expect(connectedText(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… ${'z'.repeat(10)}`).en).toBe(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… is connected to lynox.`);
   });
 
   it('cuts a long name between characters: a flag at the cut stays whole, and no space stands before the ellipsis', () => {
