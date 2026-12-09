@@ -63,11 +63,17 @@ function mistralTiers(tierSet: unknown): ModelTier[] {
   return Object.entries(tierSet).filter(([, slot]) => slotPicksMistral(slot)).map(([tier]) => tier as ModelTier);
 }
 
-/** Whether the named preset pins a slot to Mistral. An unknown name pins nothing. */
-function presetPicksMistral(name: unknown): boolean {
+/**
+ * Whether the named preset puts a tier on Mistral: a slot of the preset on Mistral that no slot of
+ * `tierSet` overrides with one that is not (the loader lets a stored slot win over the preset's,
+ * band by band). An unknown name pins nothing.
+ */
+function presetPicksMistral(name: unknown, tierSet: unknown): boolean {
   if (typeof name !== 'string') return false;
   const expanded = expandTierPreset(name);
-  return expanded !== undefined && mistralTiers(expanded.tier_set).length > 0;
+  if (expanded === undefined) return false;
+  const own = typeof tierSet === 'object' && tierSet !== null ? tierSet as Record<string, unknown> : {};
+  return mistralTiers(expanded.tier_set).some((tier) => !Object.hasOwn(own, tier) || slotPicksMistral(own[tier]));
 }
 
 /**
@@ -75,7 +81,7 @@ function presetPicksMistral(name: unknown): boolean {
  * a slot of its `tier_set`, or a `tier_preset` that pins one. The save refusal reads this.
  */
 export function configPicksMistral(config: PickFields): boolean {
-  return picksMistral(config) || mistralTiers(config.tier_set).length > 0 || presetPicksMistral(config.tier_preset);
+  return picksMistral(config) || mistralTiers(config.tier_set).length > 0 || presetPicksMistral(config.tier_preset, config.tier_set);
 }
 
 /**
@@ -115,7 +121,8 @@ export function resetProviderOffList(now: Date = new Date()): ProviderResetNotic
     if (Object.keys(kept).length > 0) next.tier_set = kept;
     else delete next.tier_set;
   }
-  if (presetPicksMistral(file.tier_preset)) delete next.tier_preset;
+  // Read against the slots that stay: a Mistral slot dropped above no longer overrides the preset's.
+  if (presetPicksMistral(file.tier_preset, next.tier_set)) delete next.tier_preset;
   saveUserConfig(next);
   // The line says lynox switched to Anthropic. A dropped slot's tier runs on the preset's slot for
   // it where a preset stays, else on the provider: only the provider moved to Anthropic, or a slot

@@ -128,6 +128,16 @@ describe('a tier slot or a preset on Mistral', () => {
     expect(readProviderResetNotice()).toBeNull();
   });
 
+  it('keeps a preset whose Mistral tier an own slot overrides, and drops it once that slot is Mistral too', () => {
+    const own = { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } };
+    writeConfig({ provider: 'anthropic', tier_preset: 'test-mistral-deep', tier_set: own });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'test-mistral-deep', tier_set: own });
+    writeConfig({ provider: 'anthropic', tier_preset: 'test-mistral-deep', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic' });
+  });
+
   it('reads a config with no provider as Anthropic, and writes the line', () => {
     writeConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
     expect(resetProviderOffList()).not.toBeNull();
