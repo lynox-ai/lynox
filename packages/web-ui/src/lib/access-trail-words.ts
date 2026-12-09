@@ -303,6 +303,7 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 	shopify_media_read: 'access_trail.bulk_read.media',
 	shopify_products_list: 'access_trail.bulk_read.products_list',
 	shopify_media_list: 'access_trail.bulk_read.media_list',
+	shopify_metafield_definition: 'access_trail.bulk_read.metafield_definition',
 };
 
 /**
@@ -315,6 +316,7 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_media_read: ['id', 'alt'],
 	shopify_products_list: ['id'],
 	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
+	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
 };
 
 /**

@@ -83,6 +83,7 @@ const WORDS: ReadonlyArray<[string, string, string]> = [
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
 	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
 	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
+	[`POST ${GQL} shopify_metafield_definition custom.material`, 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', 'Definition of a metafield: namespace, key, type and what it applies to'],
 ];
 
 describe('the reads of a bulk run, in words with their host', () => {
@@ -249,6 +250,11 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	media: { de: /Produktmedien/, en: /product media/ },
 	'media.id': { de: /Kennungen/, en: /ids/ },
 	'media.mediaContentType': { de: /Medientyp/, en: /media type/ },
+	namespace: { de: /Namespace/, en: /namespace/ },
+	key: { de: /Schlüssel/, en: /key/ },
+	ownerType: { de: /wofür es gilt/, en: /what it applies to/ },
+	type: { de: /\bTyp\b/, en: /\btype\b/ },
+	'type.name': { de: /\bTyp\b/, en: /\btype\b/ },
 };
 
 describe('each bulk read word says every field its query selects', () => {
@@ -267,7 +273,7 @@ describe('each bulk read word says every field its query selects', () => {
 	});
 
 	it('and each word says each of them, in German and English', () => {
-		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list' } as Record<string, string>)[form]!}`;
+		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition' } as Record<string, string>)[form]!}`;
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
 			for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) {
