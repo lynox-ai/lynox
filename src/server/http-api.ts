@@ -12381,6 +12381,8 @@ export class LynoxHTTPApi {
         errorResponse(res, 422, 'This is only the assistant\'s placeholder, not a document. Nothing was saved.', 'artifact_placeholder');
         return;
       }
+      // No run saved this version: clear any note for its number.
+      try { engine.getRunHistory()?.recordArtifactRun(artifact.id, artifact.version, undefined, artifact.content); } catch { /* the hash still binds an old note to the text that run saved */ }
       jsonResponse(res, 201, artifact);
     }, ownerOnly('save an artifact'));
 
@@ -12389,15 +12391,18 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      // An artifact no chat made reads its links from the run with no chat that saved it
-      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
-      // chat's thread, as before.
+      // An artifact no chat made reads its links from the run with no chat that saved its current
+      // version with its current text, as run history noted it (`recordArtifactRun`), only those its
+      // text names; one a chat made reads them from that chat's thread, as before.
       if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
         const history = engine.getRunHistory();
         const threads = engine.getThreadStore();
-        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        if (history && threads) {
+          const runId = history.getArtifactRun(artifact.id, artifact.version, artifact.content);
+          allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
       } catch {
         allowedTargets = [];
       }
@@ -12409,6 +12414,8 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const deleted = store.delete(params['id']!);
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
+      // The notes of which run saved which version go with the artifact.
+      try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }
       jsonResponse(res, 200, { deleted: true });
     }, ownerOnly('delete an artifact')));
 

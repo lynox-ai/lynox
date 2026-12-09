@@ -550,6 +550,8 @@ describe('T3 — the fallback blanks every content column it names and keeps the
     // listed, pages it read), deleted with the chat as its messages are. Keyed by `run:<id>` for a
     // run with no chat: deleted with that run's content (no column to blank; tested below).
     allowed_link_targets: 'link targets: a chat\'s go with the chat, a run\'s are deleted with the run',
+    // Artifact id, version, run id and a hash of the saved text: deleted with the run (tested below).
+    artifact_run_refs: 'which run saved an artifact version: deleted with the run',
     bulk_cost_days: 'costs per day',
     chat_turn_author_secret: 'one random key, no content',
     compaction_events: 'counts and the trigger kind',
@@ -783,6 +785,20 @@ describe('T3 — the fallback blanks every content column it names and keeps the
     blankRunHistoryRows(db, { from: '2026-10-01T00:00:00.000Z', to: '2026-10-02T00:00:00.000Z' });
     const keys = (db.prepare('SELECT key FROM allowed_link_targets ORDER BY key').all() as Array<{ key: string }>).map((r) => r.key);
     expect(keys).toEqual(['run:wf-out']);
+  });
+
+  it('deletes which artifact versions a run with no chat saved with the run, by its thread and by period, and of no other', () => {
+    const db = history.getDb();
+    db.prepare(`INSERT INTO pipeline_runs (id, manifest_name, status, manifest_json, started_at) VALUES ('wf-h', 'wf', 'completed', '{}', '2026-09-01 12:00:00'), ('wf-in', 'wf', 'completed', '{}', '2026-10-01 12:00:00'), ('wf-out', 'wf', 'completed', '{}', '2026-10-02 12:00:00')`).run();
+    history.recordArtifactRun('a1b2c3d4', 1, 'wf-h', 'by the asking run');
+    history.recordArtifactRun('a1b2c3d4', 2, 'wf-in', 'by the run in the period');
+    history.recordArtifactRun('e5f6a7b8', 1, 'wf-out', 'by a run after it');
+    blankRunHistoryRows(db, { threadIds: ['wf-h'] });
+    expect(history.getArtifactRun('a1b2c3d4', 1, 'by the asking run')).toBeUndefined();
+    expect(history.getArtifactRun('a1b2c3d4', 2, 'by the run in the period')).toBe('wf-in');
+    blankRunHistoryRows(db, { from: '2026-10-01T00:00:00.000Z', to: '2026-10-02T00:00:00.000Z' });
+    expect(history.getArtifactRun('a1b2c3d4', 2, 'by the run in the period')).toBeUndefined();
+    expect(history.getArtifactRun('e5f6a7b8', 1, 'by a run after it')).toBe('wf-out');
   });
 
   it('names every workflow it reached, nested ones included, and no other', () => {
