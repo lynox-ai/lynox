@@ -14,18 +14,20 @@
  * Profiles are written to ~/.lynox/apis/<id>.json and hot-reloaded into ApiStore.
  */
 
+import { randomBytes } from 'node:crypto';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
 import { API_SETUP_DIALOG, PRESET_NOTE, presetParamDescribe, SECURITY_CHANGE_WORDS, type DialogLanguage, type SecurityChangeWords } from '../dialog-text.js';
 import { join } from 'node:path';
+import { liveIn } from '../../core/mandate-ends.js';
 import type { ToolEntry, IAgent, SecretStoreLike } from '../../types/index.js';
 import { getLynoxDir } from '../../core/config.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
-import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
 import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
-import { compose, engineText, renderFence } from '../../core/data-boundary.js';
+import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
 import { connectCallText, builtInPresetOf, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
@@ -44,12 +46,12 @@ import { toolWordFrame } from '../tool-words.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, SECRET_REF_PATTERN } from '../../core/secret-store.js';
 import { VAULT_SCOPE_ALL, vaultScopeOf } from '../../core/secret-scope.js';
-import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal, grantHasEnded } from '../../core/request-principal.js';
 import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
-import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf } from '../../core/profile-secret-view.js';
+import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
 import { delegatedRedirects, httpTarget, newCorrelationId, outwardReadRecorder } from '../../core/audit-log.js';
@@ -186,6 +188,64 @@ const VALID_PROVENANCE_SOURCES = new Set(['openapi', 'docs_url', 'manual']);
 
 function isPlainRecord<T>(value: T): value is T & Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The fields `sent` names, and every field of `stored` it leaves out. A `null` in `sent` removes the field.
+ * Built with `Object.fromEntries`, which defines each field as the object's own: an assignment of a
+ * field named `__proto__` would set the object's prototype instead, and the key-name checks, which
+ * read own fields only, would not see what it carries.
+ */
+function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const kept = Object.entries(stored ?? {}).filter(([key]) => !Object.hasOwn(sent, key) || sent[key] === undefined);
+  const given = Object.entries(sent).filter(([, value]) => value !== undefined && value !== null);
+  return Object.fromEntries([...kept, ...given]);
+}
+
+/**
+ * The sign-in an `update` saves. A model asked to change one thing (the rate limit) sent `auth`
+ * back with its type and keys only, and the save took that as the whole sign-in: the basic format
+ * and both key names were gone, and every later call over the connection failed. So a field the
+ * update leaves out of `auth` keeps its stored value when the type stays the same, and `null`
+ * removes it. `auth.oauth` is kept the same way, one level down; an object inside it (the
+ * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent. So
+ * is an update that sends the sign-in somewhere else (another base origin, token endpoint or
+ * provider); the caller checks that with `sameCredentialEndpoints` on what this returns.
+ */
+function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
+  const same: unknown = stored !== undefined && stored.type === sent.type ? stored : undefined;
+  const given: unknown = sent;
+  if (!isPlainRecord(given)) return sent;
+  const kept = isPlainRecord(same) ? same : undefined;
+  const auth = keptOrSent(kept, given);
+  const storedOAuth: unknown = kept?.['oauth'];
+  const sentOAuth: unknown = given['oauth'];
+  if (isPlainRecord(sentOAuth)) auth['oauth'] = keptOrSent(isPlainRecord(storedOAuth) ? storedOAuth : undefined, sentOAuth);
+  return auth as unknown as ApiAuth;
+}
+
+/**
+ * Whether two profiles send their credentials to the same places: the origin of `base_url` and
+ * the whole token endpoint (`credentialEndpoints`, what a release is given for). A path on the
+ * same origin is not another place. A stored field kept for an update that moves either one would
+ * send a credential where the user, asked about the move, was not shown that credential going.
+ */
+function sameCredentialEndpoints(a: ApiProfile, b: ApiProfile): boolean {
+  const before = credentialEndpoints(a);
+  const after = credentialEndpoints(b);
+  return before.length > 0 && before.length === after.length && before.every((e) => after.includes(e));
+}
+
+/**
+ * `profile` with the case-insensitive parameters of its built-in provider lower-cased, as the save
+ * stores them (`normalizedPresetParams`). Only for comparing where an update's sign-in goes: the
+ * save still checks what was written.
+ */
+function asSaved(profile: ApiProfile): ApiProfile {
+  const preset = builtInPresetOf(profile);
+  const oauth = profile.auth?.oauth;
+  if (!preset || !profile.auth || !oauth || !isPlainRecord(oauth.preset_params)) return profile;
+  return { ...profile, auth: { ...profile.auth, oauth: { ...oauth, preset_params: normalizedPresetParams(preset, oauth.preset_params) } } };
 }
 
 /**
@@ -475,13 +535,17 @@ function validateProfile(profile: ApiProfile): string | null {
       }
     }
   }
-  if (profile.rate_limit) {
-    const rl = profile.rate_limit;
-    if (rl.requests_per_second !== undefined && (rl.requests_per_second < 0 || !Number.isFinite(rl.requests_per_second))) {
-      return 'Invalid rate_limit.requests_per_second';
+  // A limit written as text ("600/min") was stored as text, and the limiter reads no number from it.
+  const rl: unknown = profile.rate_limit;
+  if (rl !== undefined && rl !== null) {
+    if (!isPlainRecord(rl)) {
+      return 'Invalid rate_limit: must be an object of numbers, for example {"requests_per_minute": 600}, not text';
     }
-    if (rl.requests_per_minute !== undefined && (rl.requests_per_minute < 0 || !Number.isFinite(rl.requests_per_minute))) {
-      return 'Invalid rate_limit.requests_per_minute';
+    for (const field of ['requests_per_second', 'requests_per_minute', 'requests_per_hour', 'requests_per_day'] as const) {
+      const value = rl[field];
+      if (value !== undefined && (typeof value !== 'number' || value < 0 || !Number.isFinite(value))) {
+        return `Invalid rate_limit.${field}`;
+      }
     }
   }
   if (profile.response_shape) {
@@ -1886,13 +1950,33 @@ function releaseDestinations(profile: ApiProfile): { hosts: string[]; withDetail
 }
 
 /**
- * For a profile a mandate wrote: the version of the settings a release binds, as the owner's
- * release question names it. The owner's view is recorded, so that question can say whether the
- * profile changed since (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing
- * it. Empty for the owner's own profiles.
+ * For a profile a mandate wrote: every setting a release binds (`releaseSettingsLines`), and their
+ * version as the owner's release question names it. The question only counts these settings and
+ * points here, so here each is shown whole. A mandate's turn wrote every value, so they stand
+ * inside an untrusted-data block, whatever the profile's provenance says.
+ *
+ * The owner's view is recorded, so that question can say whether the profile changed since
+ * (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing it. It is recorded
+ * only once the call returned the block whole, as the engine delivered the result: after it masked
+ * known secrets and cut the result to its limit (`onCallDelivered`, which says what a return does
+ * not prove). A view that lost any part of the block, or masked a value in it here, records
+ * nothing, and the question keeps naming the way to a view. Empty for the owner's own profiles.
  */
 function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfile): string {
   if (!isMandateAuthored(profile)) return '';
+  const settings = releaseSettingsLines(profile);
+  const block = wrapUntrustedData(settings.lines.join('\n'), 'api_profile.release_settings');
+  // The engine's own mark for this one view: the stored fence above prints a mandate's text, which
+  // could hold a copy of this section made from an earlier view, and only the copy that carries this
+  // mark is the engine's.
+  const mark = randomBytes(6).toString('hex');
+  const shown = [
+    `Settings that a release of this connection binds, as a mandate's session saved them (view ${mark}). Each value is shown whole, as JSON, with any character that does not show written as \\u{…}. A change to any of them ends a release; no other setting is bound.`,
+    block,
+    ...(settings.masked
+      ? ['A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings, and the release question will not say they were read. Tell the owner which setting is masked.']
+      : []),
+  ].join('\n');
   // Only an owner's interactive turn counts as a read the question may name: a workflow or worker
   // run, or an autonomous turn, reads the profile without anyone being shown it. A trigger's,
   // workflow's or task's run carries its run tag as author under the owner's principal, and a
@@ -1903,10 +1987,15 @@ function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfi
   // then keeps saying the settings changed, which is the safe side.
   if (isOwnerPrincipal(agent.principal) && agent.writeAuthor === principalTag(OWNER_PRINCIPAL)
     && agent.sendOrigin === undefined && agent.autonomy !== 'autonomous' && agent.promptUser !== undefined) {
-    apiStore.noteOwnerView(profile.id, bindingOf(profile), new Date());
+    if (!settings.masked) {
+      const binding = bindingOf(profile);
+      onCallDelivered((delivered) => {
+        if (delivered.includes(shown)) apiStore.noteOwnerView(profile.id, binding, new Date());
+      });
+    }
   }
   const trailId = apiStore.trailIdOf(profile.id);
-  return `\n\nRelease settings of API profile ${trailId ?? '(no opaque id)'}: version ${settingsVersion(profile)}.`;
+  return `\n\n${shown}\n\nRelease settings of API profile ${trailId ?? '(no opaque id)'}: version ${settingsVersion(profile)}.`;
 }
 
 /** `at` as the release question names a time: HH:MM in the person's timezone, else in UTC, said. */
@@ -2247,7 +2336,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
   },
   definition: {
     name: 'api_setup',
-    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
+    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object. On update, an `auth` field you leave out keeps its stored value while auth.type stays the same; set it to null to remove it.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -2535,6 +2624,34 @@ ${draftJson}
       // `"undefined"` quoted at it. A value that is there and wrong is still refused.
       const sentVersion: unknown = profile.provenance?.schema_version;
       if (profile.provenance && (sentVersion === '2' || sentVersion === undefined)) profile.provenance = { ...profile.provenance, schema_version: 2 };
+      // Read before the sign-in below is merged: lends sees the profile as it will be saved. Every
+      // correction of a field outside `auth` belongs above that block; one below it would make
+      // the check refuse what the save accepts, and the update would drop the stored sign-in.
+      // (The corrections below it touch `auth` only, which the check replaces with the stored one.)
+      // An update keeps the sign-in fields it does not name (`updatedAuth`). Only from a stored
+      // sign-in that passes validation: a profile loaded from a file is not validated on the way
+      // in, and a refusal below quotes the value it refuses, which must be one the model wrote.
+      // The stored sign-in is checked inside the profile this update sends, not inside the stored
+      // one, so a stored field the update replaces (a limit saved as text) does not keep the
+      // sign-in from the very save that repairs it. And only from one this save's author made:
+      // the owner's save of a mandate's profile replaces it and says what it kept
+      // (`adoptionNote`), so it takes none of the mandate's keys without naming them; another's
+      // save of a profile is refused below anyway.
+      if (input.action === 'update' && isPlainRecord(profile.auth)) {
+        const stored = agent.toolContext?.apiStore?.storedProfile(profile.id);
+        const author = isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal);
+        const lends = stored !== undefined && stored.created_by === author && validateProfile({ ...profile, auth: stored.auth }) === null;
+        const merged = lends ? updatedAuth(stored.auth, profile.auth) : undefined;
+        // An update that moves where the sign-in goes (another base origin, token endpoint or
+        // provider parameter) is a new sign-in: it keeps no stored field, no secret slot included.
+        // The update is compared as it will be saved: a value the provider reads without regard to
+        // case is stored in lower case below, so "Acme" names the store a saved "acme" does. The
+        // stored profile is compared as it is: one in capitals never passed a save, its endpoints do
+        // not derive, and it lends nothing, as the token check before the save also reads it.
+        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, asSaved({ ...profile, auth: merged }))
+          ? merged
+          : updatedAuth(undefined, profile.auth);
+      }
       // A built-in provider's app names are the provider's, so a profile that leaves them out gets
       // them rather than a refusal. Only a missing name is filled: one the model wrote reaches the
       // check below as written, and a different name is refused there.
@@ -3229,7 +3346,16 @@ ${draftJson}
         return `Error: profile "${id}" cannot authorize yet — the vault has no value for ${unfilled.join(' and ')}.${ask}${settled.map((g) => ` ${g}`).join('')} ${turnIsLocked(agent.principal) ? 'Once they are stored, connect.' : 'Then connect.'}`;
       }
       // The two refusals the route gives before anything is sent, asked here as well.
+      // The way on differs by who asks: nothing a mandate's session stores or changes reaches the
+      // owner's names, and on a built-in provider the client id's name is fixed, so the owner
+      // changes the other profile instead.
       if (clientIdKey && !mayServeAsClientId(apiStore, clientIdKey)) {
+        if (!isOwnerPrincipal(agent.principal)) {
+          return `Error: profile "${id}" reads its client id from a name that is also read as a credential, so the route would refuse it. Nothing was sent. Only the owner of this instance can change that; tell the owner.`;
+        }
+        if (appOfProvider && clientIdCredentialReader(apiStore, clientIdKey, profile.id) !== undefined) {
+          return `Error: profile "${id}" reads its client id from "${clientIdKey}", and another profile reads that name as a credential. A client id is sent in the link, so the route would refuse it. On the built-in "${appOfProvider.id}" provider that name is fixed: change the other profile so it reads its credential under a name of its own, then connect.`;
+        }
         return `Error: profile "${id}" names "${clientIdKey}" as its client id, and another profile reads that name as a credential. A client id is sent in the link, so the route would refuse it. Store the client id under a name of its own, update auth.oauth.client_id_key, then connect.`;
       }
       if (!isOwnerPrincipal(agent.principal) && agent.secretStore
@@ -4103,7 +4229,7 @@ ${draftJson}
       // The request names the grant that asked. Once that mandate is no longer active, a release
       // for it could never be read, and a yes would change nothing.
       const ends = agent.toolContext?.mandateEnds ?? null;
-      if (ends === null || !ends.isLive(request.mandateId)) {
+      if (grantHasEnded(request.mandateId, liveIn(ends))) {
         return `The mandate that asked for ${shownName} on API profile "${id}" is no longer active, so a release would not be read by anyone. Nothing was changed. If it is still wanted, the profile asks again when it is next saved in a mandate's session.`;
       }
       const promptUser = agent.promptUser;
@@ -4154,7 +4280,7 @@ ${draftJson}
         || releaseObstacle(agent.secretStore, apiStore, current, name) !== null) {
         return `API profile "${id}" changed while the question was open, so the answer no longer covers it. Nothing was released; ask again if it is still wanted.`;
       }
-      if (!ends.isLive(request.mandateId)) {
+      if (grantHasEnded(request.mandateId, liveIn(ends))) {
         return `The mandate that asked for ${shownName} ended while the question was open. Nothing was released.`;
       }
       if (!recordOwnerAct(agent, 'secret.release', `${id} ${name}`)) {
@@ -4376,7 +4502,7 @@ export function releaseRequestsNote(agent: IAgent): string {
   const releases = agent.toolContext?.secretReleases ?? null;
   const ends = agent.toolContext?.mandateEnds ?? null;
   if (!releases || !ends) return '';
-  const open = releases.pendingReleases().filter((r) => ends.isLive(r.mandateId));
+  const open = releases.pendingReleases().filter((r) => !grantHasEnded(r.mandateId, liveIn(ends)));
   if (open.length === 0) return '';
   // A registered profile's id has passed the id pattern; a name is shaped as a vault name.
   const shown = open.slice(0, 10).map((r) => `${JSON.stringify(shapedForLog(r.name, VAULT_NAME_SHAPE, 64))} for "${r.profileId}"`).join(', ');

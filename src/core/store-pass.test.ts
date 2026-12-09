@@ -388,6 +388,7 @@ describe('a bulk run\'s send (bulk-external) carries the pass its attach minted'
         return { id: 'fixture', grantId: 'grant-1' };
       },
       rateLimit: () => null,
+      rateLimitFreesInMs: () => null,
       scan: () => null,
       connectedAccount: () => false,
       recordRead: null,

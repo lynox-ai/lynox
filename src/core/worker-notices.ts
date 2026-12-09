@@ -14,6 +14,7 @@
  * before, or by an instance in the other language, is said in the owner's language too.
  */
 import type { NoticeLanguage } from './notice-language.js';
+import type { BudgetCapName } from './session-budget.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
 import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
 import type { ShownMandate } from './request-principal.js';
@@ -55,7 +56,7 @@ export const FOREIGN_ANSWER_RESULT = 'The run did not continue: its question had
 /** Said after {@link FOREIGN_ANSWER_RESULT} for a trigger with a schedule of its own (a cron or a watch). */
 export const FOREIGN_ANSWER_NEXT_RUN = 'The next scheduled run asks again if it needs to.';
 /** Said after {@link FOREIGN_ANSWER_RESULT} for a one-shot, which ends with this run (U-484 N2). */
-export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again runs it from the beginning, including the steps before the question; check first what it already did.';
+export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again reruns the steps before the question too; check first what they already did.';
 /** The two results {@link FOREIGN_ANSWER_RESULT} is stored as, whole: lynox's own, shown unfenced. */
 export const FOREIGN_ANSWER_STOPPED_SCHEDULED = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_NEXT_RUN}`;
 export const FOREIGN_ANSWER_STOPPED_ONE_SHOT = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_ONE_SHOT}`;
@@ -170,6 +171,10 @@ export type ResetAt =
   | { readonly day: 'tomorrow'; readonly time: string }
   | { readonly day: 'on'; readonly date: string; readonly time: string };
 
+/** The tiers as the settings page names them (web-ui `llm.tier.*`). */
+const TIER_EN: Readonly<Record<string, string>> = { fast: 'Fast', balanced: 'Balanced', deep: 'Deep' };
+const TIER_DE: Readonly<Record<string, string>> = { fast: 'Schnell', balanced: 'Ausgewogen', deep: 'Tief' };
+
 export interface WorkerNotices {
   /** The summary of more than a few triggers waiting for confirmation. */
   consentManyTitle(count: number): string;
@@ -209,6 +214,14 @@ export interface WorkerNotices {
    * itself is in the body. Owner and mandates alike.
    */
   readonly titleWithNote: (name: string) => string;
+  /**
+   * The name a run's push gives a plan in place of its title, on the devices of the people with
+   * access, where the plan's workflow ran from a chat not all of them may read (`planChatUnreadable`).
+   * Short: a lock screen cuts a title, and it stands after the run's mark and after `titleWithNote`.
+   * The owner keeps the title; so does a person a push goes to alone (the run's planner, starter or
+   * the one it asks) where they may read that chat.
+   */
+  readonly unsharedChatPlan: string;
   readonly chipRunAgain: string;
   readonly chipRetry: string;
   readonly chipExplain: string;
@@ -250,6 +263,20 @@ export interface WorkerNotices {
    */
   helperQuestionTitle(by: ShownMandate | undefined): string;
   readonly helperQuestionFrom: string;
+  /**
+   * The line above a question in the thread of the person a run is for, where the plan's workflow
+   * comes from a chat that person may not read (`unsharedChatPlan` names it for them): the name is
+   * left out, not put in quotes as if it were the workflow's.
+   */
+  readonly questionFromUnshared: string;
+  /**
+   * A run that ended by throwing, pushed to the person it ran for where they may not read the plan's
+   * chat: no name, no error (it can carry the chat's words). Stopped: the stop, and where the push
+   * leaves its result out, that sentence.
+   */
+  readonly failedUnshared: string;
+  readonly stoppedUnshared: string;
+  readonly resultLeftOutUnshared: string;
   readonly errorLabel: string;
   /** The heading over the step lines; each line says what happened to its step (U-201). */
   readonly affectedStepsLabel: string;
@@ -310,6 +337,13 @@ export interface WorkerNotices {
    * room of the result (web push cuts at 240; ux U-099).
    */
   readonly budgetCutWayOut: string;
+  /**
+   * The way out when the room left in the daily or monthly AI budget set the run's grant:
+   * waiting helps there, splitting does not. `caps` names the caps recorded spend left too
+   * short (both when both are); `canRaise`: the owner can raise it under Settings → Limits (not on a plan
+   * the control plane runs, and not where an environment variable set the cap).
+   */
+  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean, /** Every cap named is the owner's own value, and the owner reads it. */ own?: boolean): string;
   /** The ids the agent needs to diagnose the run when the owner replies. */
   workflowRef(runId: string | undefined, workflowId: string | undefined): string;
   workflowReply(ref: string): string;
@@ -346,6 +380,10 @@ export interface WorkerNotices {
   readonly planRunUnrecorded: string;
   /** A trigger effect the engine does not know, quoted (E9). */
   unknownEffect(effect: string): string;
+  /** A run that would call a model while a saved tier holds a model this engine does not know. */
+  slotLocked(tier: string): string;
+  /** Said after {@link slotLocked} for a one-shot, which is switched off with its time kept. */
+  readonly slotLockedSwitchedOff: string;
   /** A resumed run whose new chat could not be contained (W14). */
   resumedRunNotContained(provisioned: boolean): string;
   /**
@@ -367,6 +405,10 @@ export interface WorkerNotices {
   notRunTitle(title: string): string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
+  ownCapReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** Where the owner changes an own budget: on every tier that offers it. */
+  readonly ownCapNext: string;
   /** When the budget's period starts anew ({@link resetAt}): a new day, or a new month. */
   periodStarts(cap: 'daily' | 'monthly', at: ResetAt): string;
   readonly capUnverifiable: string;
@@ -519,6 +561,7 @@ const EN: WorkerNotices = Object.freeze({
     ended: 'The run ended.',
   } satisfies Record<MemberEnd, string>)[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
   titleWithNote: (name: string) => `With a note: ${name}`,
+  unsharedChatPlan: 'Plan from an unshared chat',
   chipRunAgain: 'Run again',
   chipRetry: 'Retry',
   chipExplain: 'Explain',
@@ -545,9 +588,21 @@ const EN: WorkerNotices = Object.freeze({
     ? 'A plan someone you let in set up has a question'
     : by.changed ? `A plan changed by ${by.address} has a question` : `A plan set up by ${by.address} has a question`,
   helperQuestionFrom: 'From a scheduled workflow that someone you let in set up or changed. Its name is left out here, because it can contain text from that person:',
+  questionFromUnshared: 'From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:',
+  failedUnshared: 'The run failed. Its error is left out here, because it can come from a chat that is not shared with you.',
+  stoppedUnshared: 'The run was stopped.',
+  resultLeftOutUnshared: 'Its result is left out here, because it can come from a chat that is not shared with you.',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `Stopped at the ${kind === 'cost' ? `cost ceiling of ${value}` : `turn limit of ${value}`} with work still pending.`,
   budgetCutWayOut: 'Running it again can stop at the same point. Ask lynox in the chat to split the task into smaller plans.',
+  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean, own = false) => {
+    // One named budget: a raised cap holds for the next run, so the sentence says to start again now.
+    const raiseNow = canRaise ? ', or raise it under Settings → Limits and start it again now.' : '.';
+    if (caps.length === 1 && caps[0] === 'daily') return `${own ? 'Your own daily budget' : 'The daily AI budget'} was nearly used up. Start the run again tomorrow${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'monthly') return `${own ? 'Your own monthly budget' : 'The monthly AI budget'} was nearly used up. Start the run again next month${raiseNow}`;
+    const raise = canRaise ? ', or once you raise it under Settings → Limits.' : '.';
+    return `${own ? 'Your own daily or monthly budget' : 'The daily or monthly AI budget'} was nearly used up. Start the run again once the budget allows it: the daily budget the next day, the monthly budget the next month${raise}`;
+  },
   errorLabel: 'Error:',
   affectedStepsLabel: 'Affected steps:',
   writesLabel: 'Writes:',
@@ -590,6 +645,8 @@ const EN: WorkerNotices = Object.freeze({
   planOfAnother: PLAN_OF_ANOTHER_RESULT,
   planRunUnrecorded: PLAN_RUN_UNRECORDED_RESULT,
   unknownEffect: (effect: string) => `Unknown trigger effect '${effect}' — skipped`,
+  slotLockedSwitchedOff: 'This trigger was switched off. Switch it on again under Automation → Triggers once that tier has a model.',
+  slotLocked: (tier: string) => `Not run: the ${TIER_EN[tier] ?? tier} tier has a saved model that this version of lynox does not know. Nothing runs until you choose "Custom" under Settings → LLM Provider → Model per tier and pick a model for that tier.`,
   resumedRunNotContained: (provisioned: boolean) => provisioned
     ? `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, write to support@lynox.ai.`
     : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the lynox server log names the cause.`,
@@ -606,6 +663,10 @@ const EN: WorkerNotices = Object.freeze({
   capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
   holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
   capNextSelf: 'You can change the limit under Settings → Limits.',
+  ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Your own daily budget of ${limit} is reached; today ${spent}.`
+    : `Your own monthly budget of ${limit} is reached; this month ${spent}.`,
+  ownCapNext: 'You can change it under Settings → Limits.',
   capRestart: 'Restart lynox.',
   capSupportIfStays: 'If it stays, write to support@lynox.ai.',
   hookBlocked: (managed: boolean) => managed
@@ -704,6 +765,7 @@ const DE: WorkerNotices = Object.freeze({
     ended: 'Der Lauf ist beendet.',
   } satisfies Record<MemberEnd, string>)[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
   titleWithNote: (name: string) => `Mit Hinweis: ${name}`,
+  unsharedChatPlan: 'Plan aus einem nicht geteilten Chat',
   chipRunAgain: 'Erneut ausführen',
   chipRetry: 'Erneut versuchen',
   chipExplain: 'Erklären',
@@ -734,9 +796,20 @@ const DE: WorkerNotices = Object.freeze({
     ? 'Ein Plan von jemandem, dem du Zugang gegeben hast, hat eine Frage'
     : by.changed ? `Ein Plan, den ${by.address} geändert hat, hat eine Frage` : `Ein Plan von ${by.address} hat eine Frage`,
   helperQuestionFrom: 'Aus einem geplanten Workflow, den jemand, dem du Zugang gegeben hast, eingerichtet oder geändert hat. Der Name des Workflows steht hier nicht, weil er Text dieser Person enthalten kann:',
+  questionFromUnshared: 'Aus einem deiner geplanten Workflows. Er stammt aus einem Chat, der nicht mit dir geteilt ist, darum steht sein Name hier nicht:',
+  failedUnshared: 'Der Lauf ist fehlgeschlagen. Die Fehlermeldung steht hier nicht, weil sie aus einem Chat stammen kann, der nicht mit dir geteilt ist.',
+  stoppedUnshared: 'Der Lauf wurde gestoppt.',
+  resultLeftOutUnshared: 'Sein Ergebnis steht hier nicht, weil es aus einem Chat stammen kann, der nicht mit dir geteilt ist.',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `${kind === 'cost' ? `Gestoppt an der Kostengrenze (${value})` : `Gestoppt am Rundenlimit (${value})`}, obwohl noch Arbeit offen war.`,
   budgetCutWayOut: 'Ein Neustart kann wieder an derselben Stelle stoppen. Bitte lynox im Chat, die Aufgabe in kleinere Pläne aufzuteilen.',
+  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean, own = false) => {
+    const raiseNow = canRaise ? ', oder heb es unter Einstellungen → Limits an und starte ihn gleich neu.' : '.';
+    if (caps.length === 1 && caps[0] === 'daily') return `${own ? 'Dein eigenes Tagesbudget' : 'Das Tagesbudget für KI'} war fast aufgebraucht. Starte den Lauf morgen neu${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'monthly') return `${own ? 'Dein eigenes Monatsbudget' : 'Das Monatsbudget für KI'} war fast aufgebraucht. Starte den Lauf im nächsten Monat neu${raiseNow}`;
+    const raise = canRaise ? ', oder wenn du es unter Einstellungen → Limits anhebst.' : '.';
+    return `${own ? 'Dein eigenes Tages- oder Monatsbudget' : 'Das Tages- oder Monatsbudget für KI'} war fast aufgebraucht. Starte den Lauf neu, sobald es wieder reicht: das Tagesbudget am nächsten Tag, das Monatsbudget im nächsten Monat${raise}`;
+  },
   errorLabel: 'Fehler:',
   affectedStepsLabel: 'Betroffene Schritte:',
   writesLabel: 'Schreibvorgänge:',
@@ -779,6 +852,8 @@ const DE: WorkerNotices = Object.freeze({
   planOfAnother: 'Nicht ausgeführt: Dieser Plan handelt für eine andere Person mit Zugang. Von Hand starten darf ihn nur der Inhaber.',
   planRunUnrecorded: 'Nicht ausgeführt: Dieser Plan handelt für jemanden, dem du Zugang gegeben hast, und sein Start lässt sich gerade nicht im Protokoll der Instanz festhalten.',
   unknownEffect: (effect: string) => `Unbekannte Wirkung „${effect}“ im Auslöser; übersprungen.`,
+  slotLockedSwitchedOff: 'Dieser Auslöser wurde ausgeschaltet. Schalte ihn unter Automation → Trigger wieder ein, sobald die Stufe ein Modell hat.',
+  slotLocked: (tier: string) => `Nicht ausgeführt: Für die Stufe „${TIER_DE[tier] ?? tier}“ ist ein Modell gespeichert, das diese Version von lynox nicht kennt. Bis du unter Einstellungen → LLM-Provider → Modell pro Stufe „Eigene“ und ein Modell für diese Stufe wählst, läuft nichts.`,
   resumedRunNotContained: (provisioned: boolean) => provisioned
     ? `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, schreib an support@lynox.ai.`
     : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das lynox-Server-Log den Grund.`,
@@ -796,6 +871,10 @@ const DE: WorkerNotices = Object.freeze({
   capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
   holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
   capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
+  ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Dein eigenes Tagesbudget von ${limit} ist erreicht, heute ${spent}.`
+    : `Dein eigenes Monatsbudget von ${limit} ist erreicht, diesen Monat ${spent}.`,
+  ownCapNext: 'Ändern lässt es sich unter Einstellungen → Limits.',
   capRestart: 'Starte lynox neu.',
   capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',
   hookBlocked: (managed: boolean) => managed
@@ -972,7 +1051,7 @@ export interface NotRunContext {
  */
 export type NotRunCause =
   | { readonly kind: 'cap'; readonly ref: BudgetNoteRef }
-  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean }
+  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean; readonly own?: boolean }
   | { readonly kind: 'waiting'; readonly since: Date }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
@@ -988,6 +1067,8 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
   const n = WORKER_NOTICES[lang];
   const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
+  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
+  const ownStep = ctx.managed ? '' : ` ${n.ownCapNext}`;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
@@ -997,12 +1078,13 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
       const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
-      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${step}`;
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${cause.own === true ? ownStep : step}`;
     }
     case 'cap': {
       const ref = cause.ref;
       if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
       const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${ownStep}`;
       return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
     }
   }

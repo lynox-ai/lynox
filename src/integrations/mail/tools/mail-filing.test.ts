@@ -145,6 +145,32 @@ describe('mail_reply in a marked call', () => {
     expect(JSON.stringify(f.payload)).not.toContain('acc-forged');
   });
 
+  it('stores the account the original was read through, not the one the reply is sent from, when they differ', async () => {
+    // Read through the default account; the original was addressed to a second mailbox, so the
+    // reply is sent from that one. The uid is the reading mailbox's, and so is the stored account.
+    const personal = new FakeProvider('acc-2', 'me@example.com');
+    registry.add(personal);
+    provider.fetch.mockResolvedValue({ envelope: envelope(45), text: 'Original.', html: undefined, attachments: [], inReplyTo: undefined, references: undefined });
+    const accounts = {
+      'acc-1': { id: 'acc-1', address: 'acc-1@example.com', type: 'business' },
+      'acc-2': { id: 'acc-2', address: 'me@example.com', type: 'business' },
+    } as const;
+    const ctx = {
+      getAccountConfig: (id: string) => accounts[id as keyof typeof accounts] ?? null,
+      findAccountByAddress: (addr: string) => (addr.toLowerCase() === 'me@example.com' ? accounts['acc-2'] : null),
+      notifyOutboundSent: async () => {},
+    } as never;
+    const { agent, filed } = filingAgent();
+    await marked(() => createMailReplyTool(registry, ctx).handler({ uid: 45, folder: 'Kunden', body: 'Danke.' }, agent));
+    expect(provider.fetch).toHaveBeenCalled();
+    expect(personal.fetch).not.toHaveBeenCalled();
+    const f = filed[0]!;
+    if (f.kind !== 'mail_reply') throw new Error('not a reply');
+    expect(f.payload.accountId).toBe('acc-2');
+    expect(f.payload.readAccountId).toBe('acc-1');
+    expect(f.payload.originalFolderUid).toBe('Kunden:45');
+  });
+
   it('keeps the original\'s Reply-To, where the reply goes by default, so the card knows the address', async () => {
     provider.fetch.mockResolvedValue({ envelope: envelope(43, { replyTo: [{ address: 'tickets@example.com' }] }), text: 'Original.', html: undefined, attachments: [], inReplyTo: undefined, references: undefined });
     const { agent, filed } = filingAgent();

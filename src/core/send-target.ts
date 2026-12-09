@@ -1,19 +1,24 @@
 // === Send targets ===
 //
-// Where a tool call sends something: a mail address or a host. A tool declares its targets
+// Where a tool call sends something: a mail address, a host, or a document it writes to (a
+// Google file ID). A tool declares its targets
 // (`ToolEntry.sendTargets`) so a later check can ask whether the person who owns the
 // instance named that target, rather than text the model read somewhere else.
 //
 // Targets are compared as exact tokens, never as substrings: `x@firma.ch` is not
 // `max@firma.ch`, `a.ch` is not `firma.ch`, and `x.firma.ch` is not `firma.ch`. Every value
 // is normalized the same way before it is compared: lower case, an international domain in
-// its ASCII (punycode) form, no trailing dot on a host.
+// its ASCII (punycode) form, no trailing dot on a host. A document ID is compared as written:
+// Google file IDs are case-sensitive, and an ID is read only in the one shape such an ID has.
 
 import { domainToASCII } from 'node:url';
 
 export interface SendTarget {
-  readonly kind: 'mail' | 'host';
+  readonly kind: 'mail' | 'host' | 'document' | 'calendar';
   readonly value: string;
+  /** What a Drive ID stands for in its call, a file or a folder: only the question's words read it,
+   *  never whether the target is known. */
+  readonly role?: 'file' | 'folder' | undefined;
 }
 
 /**
@@ -84,6 +89,43 @@ export function hostTargets(url: string): SendTarget[] {
   const target = normalizeHostTarget(url);
   if (target === null) throw new UnknownSendTargetError('host');
   return [target];
+}
+
+/** A Google file ID (a document, a spreadsheet): letters, digits, `_` and `-`, at least ten. */
+const DOCUMENT_ID = /^[A-Za-z0-9_-]{10,}$/;
+
+/**
+ * The document a write goes to, as a one-element list, or throw: an empty ID, or one in any other
+ * shape (a space, a path, a URL), is unknown, and unknown counts as foreign. Not trimmed and not
+ * lower-cased: the handler puts the ID into the request as written, so the ID checked is the ID
+ * written to.
+ */
+export function documentTargets(id: unknown): SendTarget[] {
+  if (typeof id !== 'string' || !DOCUMENT_ID.test(id)) throw new UnknownSendTargetError('document');
+  return [{ kind: 'document', value: id }];
+}
+
+/** The part of a calendar ID before its `@`: letters, digits and `. _ % + # -` (a holiday calendar has a `#`). */
+const CALENDAR_LOCAL = /^[A-Za-z0-9._%+#-]+$/;
+
+/** The calendar every account has, and the one a call without `calendar_id` writes to. */
+export const PRIMARY_CALENDAR = 'primary';
+
+/**
+ * The calendar a write goes to, as a list: empty for the account's own (`primary`, or no ID), else
+ * one target. A Google calendar ID has the form of a mail address (`…@group.calendar.google.com`,
+ * or a person's address); it is compared in that address's normal form, as Google compares it. Any
+ * other shape (empty, a link, a path) cannot be read, and unknown counts as foreign.
+ */
+export function calendarTargets(id: unknown): SendTarget[] {
+  if (id === undefined || id === PRIMARY_CALENDAR) return [];
+  if (typeof id !== 'string') throw new UnknownSendTargetError('calendar');
+  // The part before the `@` in the characters Google's calendar IDs use: a link or a path, whose
+  // last `@` would otherwise read as one, is no calendar ID.
+  const at = id.lastIndexOf('@');
+  const asAddress = at > 0 && CALENDAR_LOCAL.test(id.slice(0, at)) ? normalizeMailTarget(id) : null;
+  if (asAddress === null || id.trim() !== id) throw new UnknownSendTargetError('calendar');
+  return [{ kind: 'calendar', value: asAddress.value }];
 }
 
 /**

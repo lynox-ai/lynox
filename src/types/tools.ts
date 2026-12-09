@@ -174,6 +174,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   outwardWrite?: ((input: TInput) => string | null) | undefined;
   /**
+   * What a mandate's outward write lands in, beside its label: the object and the place in it the
+   * person would name (a spreadsheet and a range), or `null` where the label says enough. Never
+   * content. Added to the trail row's target (`Agent._beginOutwardTrail`); a declaration that
+   * throws leaves the row with the label alone, since the row itself must still be written.
+   */
+  outwardWriteTarget?: ((input: TInput) => string | null) | undefined;
+  /**
    * What a call reads from OUTSIDE the instance — a provider's API, a third party, the public
    * web — as the target it reads (host and path, an action), or `null` for a call that reads
    * nothing outside. Never content, and never a query or a search text: a search can carry a
@@ -212,6 +219,23 @@ export interface ToolEntry<TInput = unknown> {
    * tool whose writes declare targets and whose reads do not).
    */
   sendTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
+  /**
+   * The item a call WRITES to or acts on: a Google file or folder ID (`documentTargets`), or a
+   * calendar (`calendarTargets`). Read only while the conversation latch was set before this call's
+   * batch: where `sendTargets` is absent or returns `null` for the call, in place of it; where
+   * `sendTargets` returns a list (a share's address, an event's guests), in a pass of its own after
+   * that list passed, with its own question, and never as a filed call (`Agent._writeTargetsAfterSend`).
+   * `null` for a call that acts on no existing item (a read, a create); `[]` for one whose item is
+   * the account's own (My Drive, the main calendar). Unlike `sendTargetsWhenLatched`, these targets are checked as a WRITE: not as a read
+   * (no connected API's host and no search result makes one known), and the question and the
+   * refusals name the item and the call's act (`writeTargetNoun`). On a conversation without
+   * foreign content nothing is checked: no outside text can have chosen the ID. Known are the IDs
+   * the owner named (typed, or a docs.google.com or drive.google.com address that holds it; a
+   * calendar as the address it is written as) and the files this conversation created
+   * (`IAgent.createdDocuments`). Same contract as `sendTargets` otherwise: a declaration that
+   * throws makes the target unknown, and unknown counts as foreign.
+   */
+  writeTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
@@ -433,7 +457,14 @@ export type StreamEvent =
   // is worse than no gate because it looks like a control.
   | { type: 'knowledge_write'; id: string; subject?: string | undefined; kind?: string | undefined;
       status: 'active' | 'pending_review'; text: string; agent: string;
-      cause?: UntrustedCause | undefined };
+      cause?: UntrustedCause | undefined }
+  // bulk_plan recorded a run this turn. A CLIENT-ONLY signal for the button that opens the run's
+  // page: the id is the ledger's own (minted by the ledger, never taken from the model's text), and
+  // the event never enters model context.
+  | { type: 'bulk_run_planned'; runId: string }
+  // An address an answer of this conversation may now show as a link (`AllowedTargets`): a search
+  // listed it or a read opened it. Never enters model context.
+  | { type: 'allowed_target'; address: string; source: 'listed' | 'read' };
 
 export type StreamHandler = (event: StreamEvent) => void | Promise<void>;
 

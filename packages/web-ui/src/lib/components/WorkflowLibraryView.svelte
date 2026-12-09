@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
 	import StampPreviewBody from './StampPreviewBody.svelte';
@@ -11,7 +12,7 @@
 	import MarkedLine from './MarkedLine.svelte';
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
-	import { shownValue, shownWhole } from '../utils/plan-takeover.js';
+	import { personName, shownValue, shownWhole } from '../utils/plan-takeover.js';
 	import { contractLines } from '../utils/stamp-contract.js';
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
@@ -118,15 +119,15 @@
 		error = '';
 		try {
 			const res = await fetch(`${getApiBase()}/workflows/library?limit=100`);
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as { workflows: SavedWorkflow[]; grantEnabled?: boolean; viewer?: string };
 			workflows = data.workflows;
 			grantEnabled = data.grantEnabled === true;
 			viewer = typeof data.viewer === 'string' ? data.viewer : undefined;
 			loading = false;
 			return true;
-		} catch {
-			error = t('common.load_failed');
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 		return false;
@@ -480,11 +481,11 @@
 			const body = res.ok ? await res.json().catch(() => null) : null;
 			if (generation !== stampGeneration) return false;
 			const preview = parseStampPreview(body);
-			if (!preview) { error = t('common.load_failed'); return false; }
+			if (!preview) { error = loadFailedText(res); return false; }
 			stampPreview = preview;
 			return true;
 		} catch {
-			if (generation === stampGeneration) error = t('common.load_failed');
+			if (generation === stampGeneration) error = loadFailedText();
 		} finally {
 			if (generation === stampGeneration) stampLoading = false;
 		}
@@ -680,7 +681,7 @@
 				// and spending. Discarding the key there is what lets the next click pay for
 				// the whole workflow a second time.
 				keepKey = !attemptIsOver({ httpStatus: res.status });
-				const msg = (await res.json().catch(() => null)) as { error?: string; code?: string; runs_as?: string | null } | null;
+				const msg = (await res.json().catch(() => null)) as { error?: string; code?: string; runs_as?: string | null; cap?: string } | null;
 				// The person who shaped it has left (1055, ux U-063): name them and the way out, a new
 				// workflow from the chat, rather than the engine's sentence.
 				// Named, because the message stands above the list, apart from the workflow's card.
@@ -694,6 +695,13 @@
 					error = typeof msg.runs_as === 'string' && msg.runs_as !== '' && !undetermined
 						? tf('workflow_library.takeover.author_ended', { person: shownValue(msg.runs_as), name: shownValue(name) })
 						: tf('workflow_library.takeover.author_ended_unnamed', { name: shownValue(name) });
+					return;
+				}
+				// Not started under the hold: the page's own sentence in the owner's language, with the
+				// amount the run is admitted on, never the engine's English "Run blocked: …".
+				if (msg?.code === 'hold_exhausted' && typeof msg.cap === 'string' && msg.cap !== '') {
+					error = tf('workflow_library.hold_exhausted', { cap: msg.cap });
+					notice = '';
 					return;
 				}
 				error = msg?.error ?? t('workflow_library.run_failed');
@@ -866,7 +874,7 @@
 									{:else if wf.runs_as}
 										<span data-testid="runs-as-badge" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 break-all">
 											<!-- One flex item: the sentence's own space keeps the box from "als". -->
-											<span><MarkedLine text={tf('workflow_library.runs_as', { person: shownValue(wf.runs_as.person) })} /></span>
+											<span><MarkedLine text={tf('workflow_library.runs_as', { person: shownValue(personName(wf.runs_as.person)) })} /></span>
 										</span>
 									{/if}
 								</div>

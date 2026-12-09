@@ -1,5 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
+import { hyphenGlued } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -325,39 +327,58 @@ export const VALUE_SLOT = '\uE000';
  * frame that did would put escaped text somewhere escaping is not sufficient.
  */
 /**
- * The box a value someone else wrote stands in, when the question asks for it (`box`): the same
- * shape as `MarkedLine`'s, an isolated element with a 1 px edge, so the value cannot pass for
- * lynox's words nor turn the direction of the text around it. A value inside a quote (a mail's
- * text, a plan's lines) is set apart by the quote already and stays as it is.
+ * The box every value of a question stands in: the same shape as `MarkedLine`'s, an isolated
+ * element with a 1 px edge, so the value cannot pass for lynox's words nor turn the direction of
+ * the text around it. It means "this is a value, exactly so", in a tool's question and in any
+ * other. A value inside a quote (a mail's text, a plan's lines) is set apart by the quote already
+ * and stays as it is.
+ *
+ * The box is one unit, as `MarkedValue`'s: it moves to the next line whole while the value
+ * fits on one, and a longer value breaks between its pieces (`valueSegments`: after a dot or a
+ * slash, never at a hyphen) or at its own white space. It stays inside the card, whose count of the
+ * lines below its edge sees only what lies below, never what lies to the right:
+ * - the box is `inline-block` only with `max-w-full`, so it is never wider than the card;
+ * - every character of the value stands in a piece that is itself `max-w-full` and `break-all`, so
+ *   a piece longer than a line breaks inside rather than running out of the box; only white space
+ *   stands between pieces;
+ * - `[overflow-wrap:anywhere]` on the box holds even a character a future change left outside a
+ *   piece.
+ * `dir="ltr"`: the pieces are boxes of their own and carry no direction, so a value led by a
+ * right-to-left letter would otherwise show its pieces in reverse (`MarkedValue`, the same reason).
  */
-const VALUE_BOX_OPEN = '<bdi data-foreign-value class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono">';
+const VALUE_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
 const VALUE_BOX_CLOSE = '</bdi>';
+const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
+const VALUE_PIECE_CLOSE = '</span>';
+/** A frame's mark in the box, as the markup carries it (`&quot;` or a mark of a language). */
+const unseenMark = (mark: string): string => `<span class="${VALUE_MARK_CLASS}">${mark}</span>`;
 
 /**
- * Every character the engine escapes in a value it quotes (`escapeQuoted` in `src/tools/dialog-text.ts`):
- * `\\` and each character that reads as a double quotation mark. Kept equal to the engine's by a test.
+ * A value's text for its box: escaped, in pieces. White space stays between the pieces as it is
+ * (it collapses, as in any text, so a value's line break cannot start a line of its own); each run
+ * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between. A
+ * quoted value shows as written, its escapes kept as hidden text (`pieceParts`). Inside a piece a
+ * hyphen stays with the character after it (`gluedHtml`).
  */
-const QUOTE_LIKE = /[\\"“”„‟″‶＂〝〞〟〃ˮ״❝❞❠ʺ˝˵˶⹂🙶🙷🙸‴‷⁗\u{030B}\u{030E}\u{030F}]/gu;
-const ESCAPED_QUOTE_LIKE = new RegExp(`\\\\(${QUOTE_LIKE.source})`, 'gu');
-
-/**
- * The exact inverse of the engine's `escapeQuoted`: a `\` before a character it escapes is dropped,
- * any other `\` stays. Only for a value shown in its box, where the box is the boundary; the
- * question's flat text (a notification, what the model reads) keeps the escapes.
- */
-export function unescapeQuoted(text: string): string {
-	return text.replace(ESCAPED_QUOTE_LIKE, '$1');
+function boxedPieces(value: string, quoted: boolean): string {
+	return valueBoxRuns(value)
+		.map((run) => (run.kind === 'space' ? escapeHtml(run.text) : run.pieces
+			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : gluedHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
+			.join('<wbr>')))
+		.join('');
 }
 
-/** The opening and closing marks a dialog quotes a value in (en “…”, de „…“). */
-const QUOTE_OPEN = /[“„]$/u;
-const QUOTE_CLOSE = /^[”“]/u;
+/** `text` escaped, each hyphen with the character after it in one element that does not wrap, as
+ *  `HyphenGlue` draws it: no line of a value ends right after a hyphen. */
+function gluedHtml(text: string): string {
+	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escapeHtml(part.text)}</span>` : escapeHtml(part.text))).join('');
+}
 
-/** Whether the value at `index` stands between a frame's opening mark and the next frame's closing one. */
-function quotedValue(segments: readonly RenderablePromptSegment[], index: number): boolean {
-	const before = segments[index - 1];
-	const after = segments[index + 1];
-	return before?.kind === 'frame' && QUOTE_OPEN.test(before.text) && after?.kind === 'frame' && QUOTE_CLOSE.test(after.text);
+/** A value's box with the closing punctuation the frame puts right after it (`part`, markup): the
+ *  two in one row (`VALUE_TAIL_CLASS`), as `boxedTails` does in the field. */
+function withTail(box: string, part: string, valueFollows: boolean): string {
+	const tail = tailOf(part, valueFollows);
+	return tail === undefined ? box + part : `<span data-value-tail class="${VALUE_TAIL_CLASS}">${box}${tail}</span>${part.slice(tail.length)}`;
 }
 
 /** Whether `html` ends inside a quote: more blockquotes opened than closed. */
@@ -365,7 +386,19 @@ function insideQuote(html: string): boolean {
 	return (html.match(/<blockquote[\s>]/g)?.length ?? 0) > (html.match(/<\/blockquote>/g)?.length ?? 0);
 }
 
-export function renderPromptSegments(segments: readonly RenderablePromptSegment[], options: { box?: boolean } = {}): string {
+/** Whether `html` ends inside a code block a frame opened: there a value is shown verbatim, its own
+ *  line breaks the only ones, so it takes no box and no break points. */
+function insideCodeBlock(html: string): boolean {
+	return html.lastIndexOf('<pre') > html.lastIndexOf('</pre>');
+}
+
+/** Whether `html` ends inside a tag (a link's target or title a frame built around the value): the
+ *  box's markup there would break the tag open, so the value goes in as escaped text only. */
+function insideTag(html: string): boolean {
+	return html.lastIndexOf('<') > html.lastIndexOf('>');
+}
+
+export function renderPromptSegments(segments: readonly RenderablePromptSegment[]): string {
 	if (segments.length === 0) return renderPromptMarkdown('');
 
 	const values: string[] = [];
@@ -400,11 +433,18 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		const raw = values[index] ?? '';
 		const isQuoted = quoted[index] === true;
 		index++;
-		// In its box a quoted value is shown as written: the box is the boundary, not the escapes.
-		if (options.box === true && !insideQuote(acc)) {
-			return acc + VALUE_BOX_OPEN + escapeValueText(isQuoted ? unescapeQuoted(raw) : raw, lone) + VALUE_BOX_CLOSE + part;
-		}
-		return acc + escapeValueText(raw, lone) + part;
+		if (insideTag(acc)) return acc + escapeHtml(raw) + part;
+		// A value that IS the whole question is the question's prose: there is no frame to set it
+		// apart from. In a quote or a code block the frame set it apart already.
+		if (lone || insideQuote(acc) || insideCodeBlock(acc)) return acc + escapeValueText(raw, lone) + part;
+		// In its box a quoted value is shown as written: the box is the boundary, not the escapes, which
+		// stay in it hidden (`pieceParts`). A pair of the frame's marks right around it moves into the
+		// box, seen by no one, read by a screen reader and in a copy (`FRAME_MARK_BEFORE`).
+		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
+		const close = FRAME_MARK_AFTER.exec(part)?.[0];
+		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 

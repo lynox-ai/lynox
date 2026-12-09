@@ -126,6 +126,11 @@ describe('selectReattachTarget', () => {
 });
 
 describe('scheduledQuestionWaits', () => {
+	it('a member\'s test question, as the owner is told of it, does not wait for the owner', () => {
+		expect(scheduledQuestionWaits({ runs: [{ threadId: 't1', runId: 'q1', status: 'awaiting_input', attachable: false, testQuestionOf: 'helper@example.org' }] }, 't1')).toBe(false);
+		// Control: the same row without the name waits.
+		expect(scheduledQuestionWaits({ runs: [{ threadId: 't1', runId: 'q1', status: 'awaiting_input', attachable: false }] }, 't1')).toBe(true);
+	});
 	it('finds a scheduled run\'s question in the thread', () => {
 		expect(scheduledQuestionWaits({ runs: [{ threadId: 't1', runId: 'q1', status: 'awaiting_input', attachable: false }] }, 't1')).toBe(true);
 	});

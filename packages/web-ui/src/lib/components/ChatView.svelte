@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { getLinkPolicy } from '../stores/chat.svelte.js';
+	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import { insertChecked } from '../utils/allowed-targets.js';
 	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
 	import {
 		sendMessage,
@@ -30,6 +33,7 @@
 		submitSecret,
 		cancelSecret,
 		getPendingMailConnect,
+		getPendingTestQuestion,
 		getMailConnectGeneration,
 		submitMailConnect,
 		cancelMailConnect,
@@ -87,6 +91,7 @@
 	import { footerChipSeparator, footerStatParts } from '../stores/chat-usage.js';
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
 	import { taskPreview } from '../stores/follow-ups.js';
+	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
@@ -107,7 +112,7 @@
 	import { scheduledTaskTurn } from '../utils/scheduled-task-turn.js';
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
-	import { formatCountdown } from '../utils/time.js';
+	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
@@ -125,6 +130,7 @@
 	import ThreadModelControl from './ThreadModelControl.svelte';
 	import OnboardingBasics from './OnboardingBasics.svelte';
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
+	import ProviderResetLine from './ProviderResetLine.svelte';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { tierName } from '../utils/tier-words.js';
 	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
@@ -796,13 +802,17 @@
 		if (!p?.timeoutMs || !p.receivedAt) { promptSecondsLeft = null; return; }
 		const update = () => {
 			const elapsed = Date.now() - p.receivedAt!;
-			const left = Math.max(0, Math.ceil((p.timeoutMs! - elapsed) / 1000));
+			// Rounded down: the card never says more time than there is.
+			const left = Math.max(0, Math.floor((p.timeoutMs! - elapsed) / 1000));
 			promptSecondsLeft = left;
 		};
 		update();
 		const timer = setInterval(update, 1000);
 		return () => clearInterval(timer);
 	});
+
+	/** What the card says about that time: nothing with an hour or more left. */
+	const promptExpiryShown = $derived(promptSecondsLeft !== null ? promptExpiry(promptSecondsLeft) : null);
 
 	// Secret prompt state
 	let secretValue = $state('');
@@ -1772,6 +1782,7 @@
 		pendingSecret ? sanitizeFramingField(pendingSecret.prompt, 1200) : '',
 	);
 	const pendingMailConnect = $derived(getPendingMailConnect());
+	const pendingTestQuestion = $derived(getPendingTestQuestion());
 	const chatError = $derived(getChatError());
 	// After an answer that named no question, focus goes to the sentence, not to a button of the
 	// card that came back: that card may ask something else, and a button with focus is one key away.
@@ -2537,15 +2548,15 @@
 			{/if}
 			<!-- A hold_exhausted note's code carries the whole sentence; its detail is the engine's English copy of it. -->
 			{#if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined && budgetLines}
-				<!-- A capped message's note says it in the reader's words; the engine's English
-				     sentence is for debugging and waits behind Details. -->
+				<!-- A capped message's note says it in the reader's words; the engine's sentence
+				     names the amounts again and waits behind Details. -->
 				<details class="mt-1" data-budget-details>
 					<summary class="cursor-pointer text-[11px] text-text-subtle/80">{t('chat.note.budget.details')}</summary>
-					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words" lang="en">{note.detail}</div>
+					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 				</details>
 			{:else if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined}
-				<!-- A blocked run's reason is the engine's English sentence. -->
-				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words" lang={note.code === 'run_blocked' ? 'en' : undefined}>{note.detail}</div>
+				<!-- A blocked run's reason is the engine's sentence, in the instance's language. -->
+				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 			{/if}
 		</div>
 	</div>
@@ -3043,7 +3054,7 @@
 								{userText}
 							{/if}
 							{#if msg.failed}
-								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t('chat.send_failed')}</span>
+								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t(msg.noResponse || msg.sendUnconfirmed ? 'chat.send_no_response' : 'chat.send_failed')}</span>
 							{:else if msg.held}
 								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-text-subtle mt-1">{t('chat.send_held')}</span>
 							{:else if msg.queued}
@@ -3152,7 +3163,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -3189,12 +3200,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}
@@ -3325,6 +3336,17 @@
 							     sentence names this button. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
 						{/if}
+						{#if msg.plannedBulkRunId}
+							<!-- bulk_plan recorded a run: open its page. The id is the ledger's, from the
+							     stream, never the model's text (U-361). -->
+							<div class="pt-1">
+								<a
+									href={bulkRunHref(msg.plannedBulkRunId)}
+									class="inline-flex items-center rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2.5 py-1 text-[13px] md:text-xs text-accent-text hover:bg-accent/20"
+									data-open-bulk-run
+								>{t('bulk.chat.open_run')}</a>
+							</div>
+						{/if}
 					</div>
 				{/if}
 			{/each}
@@ -3337,7 +3359,8 @@
 			<!-- Follow-up suggestion chips -->
 			{#if !isStreaming && messages.length > 0}
 				{@const lastAssistant = messages[messages.length - 1]}
-				{#if lastAssistant?.role === 'assistant' && lastAssistant.followUps?.length}
+				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId) : []}
+				{#if shownFollowUps.length > 0}
 					<!-- The chip shows what it will SEND, not only what it is called.
 					     Clicking runs `task` as a full agent turn with the whole tool
 					     set and no second confirmation, so the click is the only
@@ -3358,7 +3381,7 @@
 					     When the task only restates the label there is no second line:
 					     a line that always repeats itself is one people stop reading. -->
 					<div class="flex flex-wrap gap-2 mt-1">
-						{#each lastAssistant.followUps as fu}
+						{#each shownFollowUps as fu}
 							{@const preview = taskPreview(fu)}
 							<button
 								onclick={() => takeFollowUp(fu)}
@@ -3714,11 +3737,8 @@
 						     under it say how many lines, as the engine's own confirmation does. -->
 						<div class="flex flex-1 min-w-0 flex-col">
 						<div class="relative flex min-w-0 flex-col">
-						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5">
-							<!-- eslint-disable-next-line svelte/no-at-html-tags -- renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts): marked with escaping overrides, then DOMPurify with a pinned tag/attribute list; segment values are spliced in afterwards, HTML-escaped -->
-							{@html pendingPermission.segments
-								? renderPromptSegments(pendingPermission.segments, { box: toolConsent !== undefined })
-								: renderPromptMarkdown(pendingPermission.question)}
+						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
+							<!-- Filled by insertChecked: renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts), its links checked on the inserted nodes. -->
 						</div>
 						{#if questionBelow > 0}
 							<div data-prompt-fade class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
@@ -3732,8 +3752,10 @@
 					</div>
 					{/if}
 					<div class="flex items-center gap-1.5 shrink-0 self-start">
-						{#if promptSecondsLeft !== null && promptSecondsLeft !== undefined}
-							<span class="text-[11px] font-mono tabular-nums {promptSecondsLeft < 60 ? 'text-warning' : 'text-text-subtle'}" title={t('chat.prompt_timeout_left')}>{formatCountdown(promptSecondsLeft)}</span>
+						<!-- Only when it matters (under an hour), in words; no aria-live, so a screen reader is
+						     not told every tick. -->
+						{#if promptExpiryShown}
+							<span class="text-[11px] tabular-nums {promptExpiryShown.key === 'chat.prompt_expires_s' ? 'text-warning' : 'text-text-subtle'}" data-prompt-expiry>{tf(promptExpiryShown.key, { n: String(promptExpiryShown.n) })}</span>
 						{/if}
 						{#if !isPermissionGuard && !isDeepConsent && !toolConsent}
 							<button onclick={() => answerPrompt('__dismissed__')} class="p-1.5 rounded text-text-subtle hover:text-text hover:bg-bg-muted transition-colors" aria-label={t('chat.dismiss')}>
@@ -3867,6 +3889,15 @@
 					</div>
 				{/if}
 			</div>
+		</div>
+	{/if}
+
+	<!-- A member's test question, as the owner sees it (U-529): whom it waits for, and why the owner
+	     does not answer. The engine refuses the owner's answer, so there is no card to answer it with,
+	     and this line repeats none of the card's fields. -->
+	{#if pendingTestQuestion}
+		<div data-pending-prompt data-prompt-kind="test-question" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
+			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto text-sm text-text-muted break-words">{tf('chat.test_question_owner', { who: pendingTestQuestion.who })}</p>
 		</div>
 	{/if}
 
@@ -4111,6 +4142,10 @@
 		     the same split — its full "Läuft auf: […]" row cost a composer line on
 		     every running thread, so on desktop it now renders compact in the header
 		     (AppShell) and only mobile keeps the row here. -->
+		<!-- The engine put the provider back on Anthropic while the Shopify exchange is on. -->
+		<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto empty:hidden mb-2">
+			<ProviderResetLine />
+		</div>
 		{#if currentSessionId === null}
 			<div class="sm:hidden">
 				<ComposerModelPicker />
@@ -4176,10 +4211,26 @@
 				</div>
 
 				{#if isStreaming && !pendingPermission}
+					<!-- While a turn runs, a typed message queues behind it. On a desktop Enter does that;
+					     on a touch screen Enter is a newline, so without this button the only ways out were
+					     to wait or to stop. It stands LEFT of stop, so stop keeps its place at the right
+					     end whether or not there is text, and typing does not move it under the thumb.
+					     Hidden while recording, as in the idle row. -->
+					{#if !recording && (inputText.trim() || pendingFiles.length > 0)}
+						<button
+							onclick={handleSend}
+							disabled={inputGateDisabled || !!pendingChangeset}
+							class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 disabled:opacity-30 transition-all"
+							aria-label={t('chat.send')}
+						>
+							<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
+						</button>
+					{/if}
 					<button
 						onclick={() => abortRun()}
 						class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full border border-danger/30 bg-danger/15 text-danger hover:bg-danger/25 transition-all"
 						aria-label={t('chat.abort')}
+						title={t('chat.abort')}
 					>
 						<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="5" width="10" height="10" rx="1" /></svg>
 					</button>
@@ -4292,6 +4343,26 @@
 {/if}
 
 <style>
+	/* A link in the permission prompt must read as one at a glance, beside an address shown as text
+	   with its "not checked" note: the accent colour and an opaque underline (the colour alone sits
+	   too close to the text), two pixels on hover. Bold words inside it keep the link's colour. The
+	   same look as a link in a chat answer (MarkdownRenderer). */
+	div[data-prompt-markdown] :global(a[href]) {
+		color: var(--color-accent-text);
+		text-decoration-line: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: currentColor;
+		text-underline-offset: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href]:hover) {
+		text-decoration-thickness: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href] strong) {
+		color: inherit;
+	}
+
 	/* On touch devices (no hover capability), reveal hover-only action buttons
 	   like the per-message copy + speak controls. Without this, the
 	   `opacity-0 group-hover/copy:opacity-100` Tailwind pattern leaves them

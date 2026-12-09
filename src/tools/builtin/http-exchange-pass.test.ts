@@ -18,7 +18,7 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { exchangeToken, serializeTokenBody, vetTokenEndpoint, isTokenEndpointRefused } from '../../core/oauth-token-exchange.js';
 import { SHOPIFY_FETCH_TOKEN } from '../../core/shopify-host.js';
 import type { ToolContext } from '../../core/tool-context.js';
-import { storeExchangePassFor } from './http.js';
+import { storeConnectOff, storeExchangePassFor } from './http.js';
 
 const ORIGIN = 'https://acme.myshopify.com';
 const TOKEN_URL = `${ORIGIN}/admin/oauth/access_token`;
@@ -239,5 +239,24 @@ describe('exchangeToken under the pass', () => {
   it('serializes form and JSON as before', () => {
     expect(serializeTokenBody({ a: 'x y', b: '&' }, 'form')).toBe('a=x%20y&b=%26');
     expect(serializeTokenBody({ a: 'x y' }, 'json')).toBe('{"a":"x y"}');
+  });
+});
+
+// What the pages that offer a store's connect and the page that refuses it name as the cause no
+// request changes: self-hosted first, whatever the switch, then the switch.
+describe('the cause a store connect ends in whatever it carries (`storeConnectOff`)', () => {
+  it('a managed instance with the switch on: none', () => {
+    expect(storeConnectOff()).toBeNull();
+  });
+
+  it.each([['unset', ''], ['0', '0'], ['yes', 'yes']])('a managed instance, switch %s: switched off', (_l, value) => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', value);
+    expect(storeConnectOff()).toBe('switched_off');
+  });
+
+  it.each([['on', '1'], ['off', '']])('no control-plane env, switch %s: self-hosted', (_l, value) => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', value);
+    vi.stubEnv('LYNOX_MANAGED_CONTROL_PLANE_URL', '');
+    expect(storeConnectOff()).toBe('self_hosted');
   });
 });

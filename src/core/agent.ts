@@ -82,13 +82,16 @@ import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.js';
 import { policyNamesHost } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
+import { CreatedDocuments } from './created-documents.js';
+import type { AllowedTargets } from './allowed-targets.js';
+import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
@@ -130,7 +133,7 @@ import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-pr
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -727,6 +730,10 @@ export class Agent implements IAgent {
   ownerKnown?: OwnerKnownReader | undefined;
   /** See `IAgent.searchResultAddresses`. The conversation's: the session and a spawning parent pass theirs. */
   readonly searchResultAddresses: SearchResultAddresses;
+  /** See `IAgent.createdDocuments`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly createdDocuments: CreatedDocuments;
+  /** See `IAgent.allowedTargets`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly allowedTargets: AllowedTargets | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.noticeLanguage`. */
@@ -915,6 +922,8 @@ export class Agent implements IAgent {
   private readonly changesetManager: ChangesetManagerLike | undefined;
   private readonly costGuard: CostGuard | null;
   private knowledgeContext: string | undefined;
+  /** See {@link setKnowledgeContext}. */
+  private _knowledgeContextUntrusted = false;
   /** Durable Knowledge Substrate (DK.1): the pre-rendered always-loaded blocks
    *  (profile + playbook + derived focus) for THIS turn. Set by Session via
    *  {@link setMemoryBlocks} when `durable_memory_enabled` is on; rides the ephemeral
@@ -1874,6 +1883,8 @@ export class Agent implements IAgent {
     };
     this.toolResultBlobStore = config.toolResultBlobStore;
     this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
+    this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
+    this.allowedTargets = config.allowedTargets;
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
     this.changesetManager = config.changesetManager;
@@ -2041,6 +2052,18 @@ export class Agent implements IAgent {
   private _interruptKeep: { count: number; before: number } | null = null;
   /** `before` for the current run, fixed at its start. */
   private _unpersistedAheadOfQuestion = 0;
+  /** The question of the latest `send()` (or `keepUnsentQuestion`), held by identity, with the
+   *  chat client's key that run carried. Set together, so the key is always that question's. */
+  private _currentUserTurn: { message: BetaMessageParam; clientKey: string | undefined } | null = null;
+
+  /** The question of the latest `send()`, as the very object in the buffer, with the chat
+   *  client's key of its run. A writer of the persist delta passes both to
+   *  `ThreadStore.appendMessages` (`keyOn`), so the key goes on that row and no other when the
+   *  Session could not write the question ahead of the run. Identity only: a buffer rebuild that
+   *  replaced the object leaves the row without a key. */
+  currentUserTurn(): { message: BetaMessageParam; clientKey: string | undefined } | null {
+    return this._currentUserTurn;
+  }
 
   takeInterruptKeep(): { count: number; before: number } | null {
     const keep = this._interruptKeep;
@@ -2061,6 +2084,10 @@ export class Agent implements IAgent {
     const end = completedPrefixEnd(this.messages, qIdx);
     this.messages.length = end;
     this.messages[end - 1] = withRunStop(this.messages[end - 1]!, stop);
+    // With no step completed the question itself carries the stop: the copy is now the question.
+    if (end - 1 === qIdx && this._currentUserTurn?.message === userTurn) {
+      this._currentUserTurn = { message: this.messages[qIdx]!, clientKey: this._currentUserTurn.clientKey };
+    }
     this._persistedMark = Math.min(this._persistedMark, end);
     this._interruptKeep = { count: end - qIdx, before: this._unpersistedAheadOfQuestion };
     return true;
@@ -2071,8 +2098,10 @@ export class Agent implements IAgent {
    * joins the context, with the stop, so the history is the same as for a run
    * stopped one moment later. `persisted` = the Session already wrote it.
    */
-  keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean): void {
-    this.messages.push(withRunStop({ role: 'user', content }, { code: 'run_interrupted' }));
+  keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean, clientKey?: string | undefined): void {
+    const question = withRunStop({ role: 'user', content }, { code: 'run_interrupted' });
+    this.messages.push(question);
+    this._currentUserTurn = { message: question, clientKey };
     if (persisted) this._persistedMark = this.messages.length;
     // Nothing of this run is on disk ahead of the question: no checkpoint ran, so
     // from the run's start seq there is at most the question the Session wrote.
@@ -2795,8 +2824,13 @@ export class Agent implements IAgent {
     this.secretsBriefing = text;
   }
 
-  setKnowledgeContext(text: string | undefined): void {
+  /** `holdsUntrusted`: the context carries a memory stored from outside content (its tier is
+   *  `external_unverified`, the rule `recall` reads by). The next `send` then counts the turn as
+   *  untrusted, the way an uploaded document does: the text reaches the model on this turn as
+   *  surely as a tool result would. Every call sets it anew, so a context set without it is clean. */
+  setKnowledgeContext(text: string | undefined, opts?: { holdsUntrusted?: boolean }): void {
     this.knowledgeContext = text;
+    this._knowledgeContextUntrusted = text ? opts?.holdsUntrusted === true : false;
   }
 
   /** DK.1: set the always-loaded memory blocks for this turn (profile + playbook + derived
@@ -2940,6 +2974,9 @@ export class Agent implements IAgent {
        * is nothing to apply it to, so the run is refused before it reaches the provider.
        */
       runCostCeilingUSD?: number | undefined;
+      /** The chat client's key of this message (`ChatRunIdempotency`), kept with the question
+       *  (`currentUserTurn`). */
+      clientKey?: string | undefined;
     },
   ): Promise<string> {
     if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
@@ -2980,6 +3017,7 @@ export class Agent implements IAgent {
     this._unpersistedAheadOfQuestion = opts?.userMessagePrePersisted === true
       ? 0 : Math.max(0, this.messages.length - this._persistedMark);
     this.messages.push(userTurn);
+    this._currentUserTurn = { message: userTurn, clientKey: opts?.clientKey };
     this._interruptKeep = null;
     // The Session writes the user turn durably BEFORE the run (so a crash before
     // the first checkpoint can't lose it). Advance the mark over it so the
@@ -3007,7 +3045,9 @@ export class Agent implements IAgent {
     // latch is only re-derived in `loadMessages`, so without this an upload-bearing turn
     // reads as perfectly clean: a `remember` on it lands `active` and pinnable instead of in
     // the review queue. Placed after the reset above, or it would be cleared again.
-    if (Agent._contentHoldsUntrustedMarker(content)) {
+    // The automatically added knowledge context takes the same path: a memory stored from outside
+    // content reaches the model on this turn without a tool call.
+    if (Agent._contentHoldsUntrustedMarker(content) || this._knowledgeContextUntrusted) {
       this._sawUntrustedData = true;
       this._armConversationLatch();
       // An upload is data from no connection: whatever is written from here on may hold it. A
@@ -3175,6 +3215,10 @@ export class Agent implements IAgent {
         this._turnToolNames.add(PROVIDER_SEARCH_TOOL);
         this._armConversationLatch();
         this.conversationGrants?.add(UNKNOWN_GRANT);
+        // Its result entries, never the answer's text, are addresses an answer may link to. Only
+        // into the set the chat renders against: the read gate's record of search results stays
+        // as it is (`SearchResultAddresses`).
+        for (const search of providerSearchResults(response.content)) this.allowedTargets?.noteListed(search.addresses);
       }
       // A thinking-only response (entire output budget spent on extended
       // thinking before max_tokens) strips to an empty array. Anthropic rejects
@@ -4933,6 +4977,14 @@ export class Agent implements IAgent {
     return new InputRequiredError(this.secretStore ? this.secretStore.maskSecrets(err.question) : maskEngineEnvSecrets(err.question));
   }
 
+  /** The mask a tool call's result passes, and the one the call's slot carries for the texts a
+   *  handler builds itself (`currentCallMask`): one mask, so the two cannot drift apart. Without
+   *  a store (a headless workflow step) the engine's own env secrets are still masked: they
+   *  belong to the process, not to a store. */
+  private _maskCallText(text: string): string {
+    return this.secretStore ? this.secretStore.maskSecrets(text) : maskEngineEnvSecrets(text);
+  }
+
   /** Longest tool input shown whole in a secret prompt; longer inputs are refused, not cut. */
   private static readonly SECRET_PROMPT_MAX_CHARS = 4000;
 
@@ -5271,9 +5323,11 @@ export class Agent implements IAgent {
     const label = tool.outwardWrite ? tool.outwardWrite(tc.input as never) : null;
     if (label === null) return null;
     const input = tc.input as { url?: unknown; action?: unknown };
+    let named: string | null = null;
+    try { named = tool.outwardWriteTarget?.(tc.input as never) ?? null; } catch { named = null; }
     const target = tc.name === 'http_request' && typeof input.url === 'string'
       ? httpTarget(label, input.url)
-      : `${tc.name} ${label}`;
+      : named === null || named === '' ? `${tc.name} ${label}` : `${tc.name} ${label} ${named}`;
     // Who acted and in which run are fixed here, at the attempt: a session reuses its agent
     // across runs and resets `principal` per run, and an abandoned call can settle after the
     // next run, the owner's, has begun.
@@ -5330,6 +5384,9 @@ export class Agent implements IAgent {
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
+    // A document a create call in this conversation made: no outside text chose its ID
+    // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
+    if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
     if (target.kind === 'host') {
       // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
@@ -5376,6 +5433,20 @@ export class Agent implements IAgent {
     return this.noticeLanguage ?? noticeLanguage(undefined);
   }
 
+  /** Whether the call's write target still needs its own pass: the tool declares one, the
+   *  conversation had taken in foreign content before this batch, and the first pass read the
+   *  call's own targets (a list), not the write target. A `sendTargets` that throws reads as "no
+   *  second pass": the first pass refused it as unreadable, or, where the guard refuses unasked,
+   *  left it to the guard. */
+  private _writeTargetsAfterSend(tc: BetaToolUseBlock, tool: ToolEntry, taintedBefore: boolean): boolean {
+    if (!taintedBefore || tool.writeTargetsWhenLatched === undefined || tool.sendTargets === undefined) return false;
+    try {
+      return tool.sendTargets(tc.input) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * The check before a send: are the call's targets ones the owner named (`OwnerKnownReader`)?
    *
@@ -5390,7 +5461,7 @@ export class Agent implements IAgent {
    *   asked with a blocked question, which a run nobody watches refuses before it is stored. A
    *   yes holds for this call only: nothing is added, and the slot is not `allKnown`.
    */
-  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send'): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     // `sendTargetsWhenLatched` counts only when the conversation had taken in foreign content BEFORE
     // this call's batch: a reading tool arms the latch for its own call before this check runs, so
     // the latch as it stands now would gate the first read of a clean conversation. The flags hold
@@ -5398,9 +5469,17 @@ export class Agent implements IAgent {
     // It is read only when the call's own targets are none (`sendTargets` absent or `null`): a tool
     // whose writes declare targets has reads that declare none.
     const whenLatched = taintedBefore ? tool.sendTargetsWhenLatched : undefined;
-    if (tool.sendTargets === undefined && whenLatched === undefined) return {};
+    // The document a call writes to, on the same condition (`writeTargetsWhenLatched`): read before
+    // the read targets, and checked as a write, never as a read.
+    const writeWhenLatched = taintedBefore ? tool.writeTargetsWhenLatched : undefined;
+    // The second pass (`pass: 'write'`, `_writeTargetsAfterSend`) reads only the written file, for a
+    // call whose own targets were a list and so were checked in the first.
+    if (pass === 'write' && writeWhenLatched === undefined) return {};
+    if (tool.sendTargets === undefined && whenLatched === undefined && writeWhenLatched === undefined) return {};
     let targets: readonly SendTarget[] | null;
     let targetsUnread = false;
+    // Checked as a write to a document: its question and refusals name the document and say "write".
+    let writing = false;
     // Checked as a read: the latch made the address a target. Its question and refusals say "read".
     let asRead = false;
     let carried = false;
@@ -5410,8 +5489,14 @@ export class Agent implements IAgent {
     let saveAddress: string | null = null;
     let saving = false;
     try {
-      targets = tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
-      if (targets === null && whenLatched !== undefined) {
+      targets = pass === 'send' && tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      if (targets === null && writeWhenLatched !== undefined) {
+        // Set before the declaration runs: one that throws names a write whose document cannot be read.
+        writing = true;
+        targets = writeWhenLatched(tc.input);
+        if (targets === null) writing = false;
+      }
+      if (targets === null && pass === 'send' && whenLatched !== undefined) {
         // A declaration that throws names a save whose address cannot be read: refused as one.
         try {
           saveAddress = tool.credentialAddress?.(tc.input) ?? null;
@@ -5444,7 +5529,8 @@ export class Agent implements IAgent {
     // empty one, a recipient field that yields none) refuses the whole call, in every session and
     // without a question: a yes to a target nobody can see would hold for anything.
     if (targetsUnread) {
-      const unreadNoun: TargetNoun = saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
+      // Which ID failed is not known: a move names its file and its folder.
+      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : recipientNoun(tc.name, tc.input);
       try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
       if (guardRefuses) return {};
       const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);
@@ -5460,7 +5546,11 @@ export class Agent implements IAgent {
     const lookupFailed = foreign.some((v) => v.verdict === 'unreadable');
     const shownTargets = foreign.map((v) => v.target.value);
     const shown: OriginTargets = { values: shownTargets, unreadable: false };
-    const noun: TargetNoun = saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : 'mail';
+    // A document is named by what the tool writes to (a document, a spreadsheet), never as a
+    // recipient or an address.
+    const noun: TargetNoun = writing || foreign[0]!.target.kind === 'document' || foreign[0]!.target.kind === 'calendar'
+      ? writeTargetNoun(tc.name, tc.input, foreign.map((v) => v.target.role))
+      : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : recipientNoun(tc.name, tc.input);
     // A source that could not be read leaves where the target comes from unchecked: every report of
     // it (the run's result, the approval card, the question, the model texts) says it is not known,
     // never the origin it would have had.
@@ -5681,6 +5771,15 @@ export class Agent implements IAgent {
     }
     const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall);
     if ('refusal' in originCheck) return originCheck.refusal;
+    // A call whose own targets were a list (a share's address, an event's guests) also writes to a
+    // file or a calendar the first pass did not read: checked after it, as a write, with its own
+    // question. Never added to the first pass's list, whose texts name recipients.
+    if (this._writeTargetsAfterSend(tc, tool, taintedBeforeThisCall)) {
+      // Never as a filed call: its card and its later send name only the first pass's targets, so
+      // a file or a calendar is asked about here, whatever the tool's queue.
+      const writeCheck = await this._checkSendOrigin(tc, tool, false, guardRefusesUnasked, taintedBeforeThisCall, 'write');
+      if ('refusal' in writeCheck) return writeCheck.refusal;
+    }
     if (effectiveSignal && !filingCall) {
       if (this.promptUser) {
         // A deep-tier consent gate may offer a cheaper alternative
@@ -5892,12 +5991,15 @@ export class Agent implements IAgent {
     // fields, type mismatches, and enum violations before the handler runs.
     // Returning the error as a tool_result lets the agent self-correct and
     // retry the call with proper arguments on the next turn.
-    const validation = validateToolInput(tool.definition.input_schema, processedInput);
+    // The check reads the input as the model wrote it, before stored values are filled in; its
+    // report goes back to the model and is masked like every other tool result.
+    const validation = validateToolInput(tool.definition.input_schema, tc.input);
     if (!validation.ok) {
+      const report = `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`;
       return {
         type: 'tool_result',
         tool_use_id: tc.id,
-        content: `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`,
+        content: this.secretStore ? this.secretStore.maskSecrets(report) : maskEngineEnvSecrets(report),
         is_error: true,
       };
     }
@@ -5953,6 +6055,8 @@ export class Agent implements IAgent {
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
+      // The mask this call's result passes, for a text the handler builds from its input.
+      mask: (text: string) => this._maskCallText(text),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
@@ -6039,9 +6143,7 @@ export class Agent implements IAgent {
         if (typeof written === 'string' && written) this.changesetManager.recordWritten?.(typeof writeTarget === 'string' ? writeTarget : resolveToolPath(written));
       }
 
-      // Without a store (a headless workflow step) the engine's own env secrets are still
-      // masked: they belong to the process, not to a store.
-      let masked = this.secretStore ? this.secretStore.maskSecrets(result) : maskEngineEnvSecrets(result);
+      let masked = this._maskCallText(result);
       // Extra guard: if ask_user response looks like a secret, mask it pattern-based
       if (tc.name === 'ask_user') {
         masked = maskSecretPatterns(masked);
@@ -6156,6 +6258,10 @@ export class Agent implements IAgent {
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
         await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
+      // What the model reads of this result, now that nothing more is cut from it and nothing
+      // between here and the return can throw it away: a handler that records what it showed
+      // (`api_setup` view) learns here whether it was shown whole.
+      if (!thrownSoftFailure && softFailureReason === null) deliverCallResult(callSlot, sanitizedResult);
       return {
         type: 'tool_result',
         tool_use_id: tc.id,

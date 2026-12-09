@@ -161,6 +161,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'the key an encrypted backup is derived FROM (`deriveBackupKey`); shipping it alongside the ciphertext would defeat the encryption entirely',
   },
   {
+    name: 'backup-check', kind: 'dir', secret: true, backup: false, migrate: false, export: named('temporary space used while a backup is checked'), erase: REMOVE,
+    why: 'a database copied for its integrity check while a backup is made, verified or restored (`backup-verify.ts`, `BACKUP_CHECK_DIR`), one folder per check, removed when the check ends. It holds a plaintext copy of a store for that time, so it is `secret` and never backed up; a process that died mid-check leaves one behind until the erasure removes it. Not a store: carrying it would only duplicate what the stores already carry',
+  },
+  {
     name: 'export-staging', kind: 'dir', secret: true, backup: false, migrate: false, export: named('temporary space used while this export is made'), erase: REMOVE,
     why: 'an export staged on its way out (`workspace-export.ts`, `export-archive.ts`), one directory per request, removed when the request ends and by the boot sweep after a crash. The full archive stages DECRYPTED copies of the stores here (snapshots and parts), so it is `secret` and never backed up; both erasures refuse while a staged archive exists (`export-slot.ts`). Not a store: carrying it would only duplicate what the stores already carry',
   },
@@ -168,6 +172,11 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     name: 'export-slot.lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
     erase: keep('the slot an export and an erasure share, held by the erasure that is running; it names a job and a time, no content'),
     why: 'who holds the one slot an export and an erasure share (`export-slot.ts`): across processes, since the export command runs beside the HTTP API. Bound to this container\'s running jobs, so it never travels',
+  },
+  {
+    name: '.restore-lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: keep('the lock a restore or a migration import holds while it replaces the data dir; it names a process and a time, no content'),
+    why: 'who holds the restore lock (`restore-lock.ts`) for other processes on the same data dir: a restore or import running elsewhere refuses this one. Bound to a running process, so it never travels',
   },
   {
     name: 'owner-sessions-generation', kind: 'file', secret: true, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
@@ -181,6 +190,11 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   {
     name: 'http-secret', kind: 'file', secret: true, backup: false, migrate: false, export: NEVER, erase: keep('this deployment\'s API bearer; deleting it locks the operator out at the next start'),
     why: 'this deployment\'s API bearer; a restore or a migration must not silently re-point existing clients at a new instance holding the old secret',
+  },
+  {
+    // The line that the engine put the provider back on Anthropic (`exchange-provider-reset.ts`).
+    name: 'provider-reset.json', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'), erase: REMOVE,
+    why: 'a notice about this instance\'s own boot (it moved the provider pick off Mistral), shown until the owner dismisses it; on another installation it would be false',
   },
   {
     name: '.cache-salt', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'), erase: keep('a random partition salt for the provider cache key, regenerated on demand; no user content'),

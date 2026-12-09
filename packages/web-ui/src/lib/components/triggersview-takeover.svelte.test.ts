@@ -167,6 +167,60 @@ describe('a completed plan that keeps its pause', () => {
 	});
 });
 
+describe('the line above a waiting row names the way the row offers (U-276)', () => {
+	const hint = (): string | undefined => target.querySelector('[data-trigger-awaits]')?.textContent?.trim();
+	it('a waiting paused plan names the takeover, which the row offers, and neither offers nor marks a confirmation', async () => {
+		rows = [{ ...PAUSED, confirmed_at: null }];
+		await render();
+		expect(hint()).toBe('Pausiert, weil ein Zugang endete. Übernimm den Plan, dann läuft er wieder.');
+		expect(button()).not.toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		// Its mark is the takeover's; "waiting for confirmation" would promise a step it does not have.
+		expect(target.querySelector('[data-trigger-paused]')).not.toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
+	});
+	it('a waiting bulk run\'s trigger names the run\'s preview, and offers neither a confirmation nor a takeover, nor marks one', async () => {
+		rows = [{ id: 'bulk-r1', title: 'Preise anpassen', status: 'open', effect: 'bulk_apply', source: 'manual', confirmed_at: null, created_by: 'mandate:ida@example.invalid' }];
+		await render();
+		expect(hint()).toBe('Gehört zu einem Bulk-Lauf. Freigeben kannst du ihn in der Vorschau des Laufs.');
+		expect(button()).toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
+	});
+	it('control: a waiting plan the owner can stamp keeps "confirm it" and its waiting mark, next to the confirmation', async () => {
+		rows = [{ ...PAUSED, paused: false, paused_who: undefined, paused_ended: undefined, confirmed_at: null }];
+		await render();
+		expect(hint()).toBe('Läuft erst, wenn du ihn bestätigst.');
+		expect(button()).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')?.textContent).toBe('Wartet auf Bestätigung');
+		expect(target.querySelector('[data-stamp-confirm="held"]')).not.toBeNull();
+	});
+	it('a helper at a waiting paused plan reads one way, the owner\'s takeover, and not that the owner confirms', async () => {
+		viewer = 'mandate';
+		rows = [{ ...PAUSED, confirmed_at: null }];
+		await render();
+		expect(hint()).toBeUndefined();
+		expect(target.querySelector('[data-trigger-paused-owner]')?.textContent).toBe('Pausiert, bis der Inhaber den Plan übernimmt.');
+		expect(target.textContent).not.toContain('Läuft erst, wenn der Inhaber diesen Plan bestätigt.');
+	});
+	it('control: a helper at a waiting plan that is not paused is told the owner confirms', async () => {
+		viewer = 'mandate';
+		rows = [{ ...PAUSED, paused: false, paused_who: undefined, paused_ended: undefined, confirmed_at: null }];
+		await render();
+		expect(hint()).toBe('Läuft erst, wenn der Inhaber diesen Plan bestätigt.');
+	});
+	it.each([['owner'], ['mandate']] as const)('a completed plan that keeps its pause and waits names only its own way, a new plan (%s)', async (who) => {
+		viewer = who;
+		rows = [{ ...PAUSED, status: 'completed', confirmed_at: null }];
+		await render();
+		expect(target.querySelector('[data-trigger-paused-done-hint]')?.textContent).toContain('leg einen neuen an');
+		expect(hint()).toBeUndefined();
+		expect(target.querySelector('[data-trigger-consent]')).toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
+	});
+});
+
 describe('a completed plan that keeps its pause (U-275)', () => {
 	const mark = (): Element | null => target.querySelector('[data-trigger-paused-done]');
 	const hint = (): Element | null => target.querySelector('[data-trigger-paused-done-hint]');
@@ -843,6 +897,81 @@ describe('a completed plan says so, and a completed paused one its workflow case
 		rows = [{ ...HELPER, paused_done_workflow: { name: null, refused: 'foreign' } }];
 		await remount();
 		expect(text()).toBe('An access ended. Its workflow was set up or last changed by another person with access, so you cannot create a new plan on it. If the plan should run again, ask the owner to create a new one, or have lynox write a workflow of your own for this task in chat.');
+	});
+
+	it('tells the owner and a person with access when a new plan on its workflow would be refused for what it is, and the way (U-522)', async () => {
+		const tab = t('hub.automation.workflows');
+		const review = t('workflow_library.stamp.review');
+		// Not saved in the library: the same line for both.
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'not_saved' } }];
+		await render();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('not_saved');
+		expect(text()).toBe('Ein Zugang endete. Der Workflow FX-monat ist nicht in der Workflow-Bibliothek gespeichert, darum lässt sich kein neuer Plan darauf anlegen. Soll der Plan wieder laufen, bitte lynox im Chat, ihn in der Bibliothek zu speichern, und leg dann einen neuen Plan an.');
+		expect(foreignPlaces(hint()!)).toEqual([['FX-monat', true]]);
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: null, refused: 'not_saved' } }];
+		await remount();
+		expect(text()).toBe('Ein Zugang endete. Sein Workflow ist nicht in der Workflow-Bibliothek gespeichert, darum lässt sich kein neuer Plan darauf anlegen. Soll der Plan wieder laufen, bitte lynox im Chat, ihn in der Bibliothek zu speichern, und leg dann einen neuen Plan an.');
+		// Asks for more than an answer: the owner changes it or starts it in chat.
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'asks_more' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('asks_more');
+		expect(text()).toBe('Ein Zugang endete. Der Workflow FX-monat kann beim Laufen nach mehr fragen als nach einer Antwort von dir. Das geht nur im Chat, darum kann ihn kein Plan nach Zeitplan laufen lassen. Soll er wieder laufen, starte ihn im Chat, wenn du ihn brauchst, oder lass lynox ihn im Chat so ändern, dass ein Plan ihn laufen lassen kann, und leg dann einen neuen Plan an.');
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: null, refused: 'asks_more' } }];
+		await remount();
+		expect(text()).toBe('Ein Zugang endete. Sein Workflow kann beim Laufen nach mehr fragen als nach einer Antwort von dir. Das geht nur im Chat, darum kann ihn kein Plan nach Zeitplan laufen lassen. Soll er wieder laufen, starte ihn im Chat, wenn du ihn brauchst, oder lass lynox ihn im Chat so ändern, dass ein Plan ihn laufen lassen kann, und leg dann einen neuen Plan an.');
+		// Waits for the owner's review of its steps: where and with which button.
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'awaits_stamp' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('awaits_stamp');
+		expect(text()).toBe(`Ein Zugang endete. Der Workflow FX-monat wartet darauf, dass du seine Schritte prüfst, darum lässt sich noch kein neuer Plan darauf anlegen. Soll der Plan wieder laufen, prüfe und bestätige sie unter „${tab}“ mit „${review}“ und leg dann einen neuen Plan an.`);
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: null, refused: 'awaits_stamp' } }];
+		await remount();
+		expect(text()).toBe(`Ein Zugang endete. Sein Workflow wartet darauf, dass du seine Schritte prüfst, darum lässt sich noch kein neuer Plan darauf anlegen. Soll der Plan wieder laufen, prüfe und bestätige sie unter „${tab}“ mit „${review}“ und leg dann einen neuen Plan an.`);
+		// CONTROL: what the engine says only to a person with access stays the owner's new plan.
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'foreign' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
+		// A refusal a newer engine names that this view does not know: the new plan, never a takeover.
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'from_a_newer_engine' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
+		expect(text()).toBe('Ein Zugang endete. Soll der Plan wieder laufen, leg einen neuen an.');
+		setLocale('en');
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'not_saved' } }];
+		await remount();
+		expect(text()).toBe('An access ended. The workflow FX-monat is not saved in the workflow library, so no new plan can be created on it. If the plan should run again, ask lynox in chat to save it to the library, then create a new plan.');
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'asks_more' } }];
+		await remount();
+		expect(text()).toBe('An access ended. The workflow FX-monat may ask for more than an answer from you while it runs. That only works in chat, so no plan can run it on a schedule. If it should run again, start it in chat when you need it, or have lynox change it in chat so a plan can run it, then create a new plan.');
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'awaits_stamp' } }];
+		await remount();
+		expect(text()).toBe(`An access ended. The workflow FX-monat is waiting for you to review its steps, so no new plan can be created on it yet. If the plan should run again, review and confirm them under “${t('hub.automation.workflows')}” with “${t('workflow_library.stamp.review')}”, then create a new plan.`);
+	});
+
+	it('tells a person with access the same, with their own way where the owner acts, and the new plan where the page creates it (U-522)', async () => {
+		viewer = 'mandate';
+		const HELPER = { ...DONE_WF, paused_who: undefined, paused_ended: undefined };
+		rows = [{ ...HELPER, paused_done_workflow: { name: 'FX-monat', refused: 'not_saved' } }];
+		await render();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('not_saved');
+		expect(text()).toBe('Ein Zugang endete. Der Workflow FX-monat ist nicht in der Workflow-Bibliothek gespeichert, darum lässt sich kein neuer Plan darauf anlegen. Soll der Plan wieder laufen, bitte lynox im Chat, ihn in der Bibliothek zu speichern, und leg dann einen neuen Plan an.');
+		rows = [{ ...HELPER, paused_done_workflow: { name: 'FX-monat', refused: 'asks_more' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('asks_more');
+		expect(text()).toBe('Ein Zugang endete. Der Workflow FX-monat kann beim Laufen nach mehr fragen als nach einer Antwort des Inhabers. Das geht nur im Chat, darum kann ihn kein Plan nach Zeitplan laufen lassen. Soll er wieder laufen, starte ihn im Chat, wenn du ihn brauchst, oder bitte den Inhaber, ihn von lynox so ändern zu lassen, dass ein Plan ihn laufen lassen kann; danach kannst du einen neuen Plan anlegen.');
+		expect(foreignPlaces(hint()!)).toEqual([['FX-monat', true]]);
+		rows = [{ ...HELPER, paused_done_workflow: { name: null, refused: 'asks_more' } }];
+		await remount();
+		expect(text()).toBe('Ein Zugang endete. Sein Workflow kann beim Laufen nach mehr fragen als nach einer Antwort des Inhabers. Das geht nur im Chat, darum kann ihn kein Plan nach Zeitplan laufen lassen. Soll er wieder laufen, starte ihn im Chat, wenn du ihn brauchst, oder bitte den Inhaber, ihn von lynox so ändern zu lassen, dass ein Plan ihn laufen lassen kann; danach kannst du einen neuen Plan anlegen.');
+		// The page creates the plan for a person with access even while the steps wait for review.
+		rows = [{ ...HELPER, paused_done_workflow: { name: 'FX-monat', refused: 'awaits_stamp' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
+		expect(text()).toBe('Ein Zugang endete. Soll der Plan wieder laufen, leg einen neuen an.');
+		setLocale('en');
+		rows = [{ ...HELPER, paused_done_workflow: { name: 'FX-monat', refused: 'asks_more' } }];
+		await remount();
+		expect(text()).toBe('An access ended. The workflow FX-monat may ask for more than an answer from the owner while it runs. That only works in chat, so no plan can run it on a schedule. If it should run again, start it in chat when you need it, or ask the owner to have lynox change it so a plan can run it; after that you can create a new plan.');
 	});
 
 	it('tells a person with access that only the owner may plan on a workflow whose setup lynox cannot read (U-489)', async () => {

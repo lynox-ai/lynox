@@ -249,6 +249,9 @@ describe('every tool the engine can build is classified by where its result come
     inbox_read: { file: 'integrations/mail/tools/inbox-read.ts', wraps: 2 },
     mail_reply: { file: 'integrations/mail/tools/mail-reply.ts', wraps: 2 },
     mail_send: { file: 'integrations/mail/tools/mail-send.ts', wraps: 1 },
+    // memory.ts holds six tools: one of its three wraps is memory_promote's quote, the other two
+    // are memory_recall's and memory_list's; memory-read-carries-mark.test.ts guards each one.
+    memory_promote: { file: 'tools/builtin/memory.ts', wraps: 3 },
     recall_tool_result: { file: 'tools/builtin/recall-tool-result.ts', wraps: 1 },
     set_thread_context: { file: 'tools/builtin/set-thread-context.ts', wraps: 2 },
     spawn_agent: { file: 'tools/builtin/spawn.ts', wraps: 2 },
@@ -292,7 +295,7 @@ describe('every tool the engine can build is classified by where its result come
 
   /** Tools whose results are not classified yet. */
   const NOT_YET_CLASSIFIED: ReadonlySet<string> = new Set([
-    'google_calendar', 'memory_promote', 'run_workflow',
+    'google_calendar', 'run_workflow',
   ]);
 
   const classes = (): ReadonlyArray<readonly [string, ReadonlySet<string>]> => [

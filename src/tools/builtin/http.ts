@@ -57,6 +57,7 @@ import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFU
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
+import { mayHoldVaultValue } from '../../core/allowed-targets.js';
 
 // Network policy (`networkPolicy`, `allowedHosts`, `allowedWildcards`),
 // HTTPS-enforcement (`enforceHttps`), and cross-session rate limits
@@ -2287,13 +2288,25 @@ export function storeAttachRefusal(refusal: string): StoreAttachRefusal | null {
 
 /**
  * Whether the switch of {@link storeExchangePassFor}'s step 0 is on, read at each call. The one
- * reading of it: the exchange asks it, and so does the session that decides whether the system
- * prompt names the store preset (`core/session.ts`). The prompt only follows it; the exchange
- * is the boundary.
+ * reading of it: the exchange asks it, and so do the session that decides whether the system
+ * prompt names the store preset (`core/session.ts`) and {@link storeConnectOff}, which names the
+ * cause on the pages. Those only follow it; the exchange is the boundary.
  */
 export function shopifyExchangeSwitchOn(): boolean {
   const sw = process.env['LYNOX_SHOPIFY_EXCHANGE'];
   return sw === '1' || sw === 'true';
+}
+
+/**
+ * Why a store connect on this instance ends in a refusal whatever the request carries, for the
+ * pages that offer the connect and the page that refuses it: a self-hosted instance first, since
+ * no switch changes that (step 1 of {@link storeExchangePassFor} refuses it once the switch is
+ * on), then the switch of step 0; `null` when neither holds. It decides nothing:
+ * {@link storeExchangePassFor} stays the boundary.
+ */
+export function storeConnectOff(): 'self_hosted' | 'switched_off' | null {
+  if (controlPlaneFromEnv() === null) return 'self_hosted';
+  return shopifyExchangeSwitchOn() ? null : 'switched_off';
 }
 
 /**
@@ -4304,6 +4317,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         stopped,
       ]);
       const status = `${response.status} ${response.statusText}`;
+      // A read a server answered with 2xx opened its final address: an answer may link to it
+      // (`AllowedTargets`). A write, a redirect hop on the way and an error answer open nothing.
+      // An address that carries a vault value (a `secret:` ref resolved into its query) is never
+      // noted: the set is stored, streamed and served, and would hold the value in the clear.
+      if (response.ok && httpOutwardWrite(input) === null && !mayHoldVaultValue(agent, finalRequestUrl)) agent.allowedTargets?.noteRead(finalRequestUrl);
       // After a write turned into a GET on another origin, the answer is that GET's, not the write's.
       answeredStatus = writeFollowedAsRead === undefined ? status : `${status} to the GET it was redirected to on ${urlForNote(finalRequestUrl)}`;
       // Attributed to the final URL after redirects; when that host has no cost but an earlier hop

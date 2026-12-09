@@ -812,8 +812,8 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
       CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY);
       -- and thread_messages (created v22); v67 reads it (conversation_grants fill). Minimal stub.
       CREATE TABLE IF NOT EXISTS thread_messages (thread_id TEXT);
-      -- a real v43 db also has runs (created v1); v48 ALTERs it (trigger_origin). Minimal stub.
-      CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY);
+      -- a real v43 db also has runs (created v1); v48 ALTERs it (trigger_origin), v77 indexes its session_id. Minimal stub.
+      CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, session_id TEXT);
       -- and run_tool_calls (created v1); v54 ALTERs it (connection stamp). Minimal stub.
       CREATE TABLE IF NOT EXISTS run_tool_calls (id TEXT PRIMARY KEY);
       -- and active_runs (created v33); v57 ALTERs it (created_by). Minimal stub.
@@ -866,7 +866,9 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // v57 created_by on threads, pending_prompts and active_runs, and hand_run on prompts,
     // v58 created_by on tasks — who created a to-do,
     // v59 closed_reason on pending_prompts — why a question was closed,
-    // v60 mandate_id on pending_prompts — the grant a mandate's question ends with):
+    // v60 mandate_id on pending_prompts — the grant a mandate's question ends with;
+    // … v76 `unknown` in the grant set of every escalation thread that holds a message;
+    // v77 the chat client's message key on runs and thread_messages, with its author on runs):
     //
     // ⚠ This assertion is the one thing in the repo that makes a new migration announce
     // itself, and it does so by failing in a file whose NAME is about the verb mirror —
@@ -874,7 +876,7 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // ran six other test files and found this only through a review. The roster above is
     // the reason to keep it that way: it is a list of what the schema IS, maintained
     // because the number beside it refuses to be wrong.
-    expect((db.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
+    expect((db.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(78);
     // v45 landed the relocated metrics table:
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='metrics'").get())
       .toEqual({ name: 'metrics' });

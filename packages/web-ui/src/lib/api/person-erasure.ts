@@ -16,6 +16,7 @@ export const PERSON_ERASURE_NOT_COVERED = [
 	'crm_records',
 	'flat_file_memory',
 	'tasks_and_automations',
+	'access_holder_marks',
 	'change_ledger',
 	'other_relationships',
 	'files',
@@ -25,7 +26,7 @@ export const PERSON_ERASURE_NOT_COVERED = [
 ] as const;
 export type PersonErasureNotCovered = (typeof PERSON_ERASURE_NOT_COVERED)[number];
 
-export type PersonErasureStep = 'durable_knowledge' | 'memories_legacy' | 'memories_engine' | 'subject';
+export type PersonErasureStep = 'durable_knowledge' | 'memories_legacy' | 'memories_engine' | 'plan_marks' | 'subject';
 
 export interface PersonErasureEntry {
 	id: string;
@@ -53,6 +54,10 @@ export interface PersonErasurePreview {
 	memories: PersonErasureMemory[];
 	legacyEntities: PersonErasureLegacyEntity[];
 	blocksMentioning: Array<'profile' | 'playbook'>;
+	/** Schedules and workflows that name the person, as someone with access, by their address. */
+	plans?: number | undefined;
+	/** The person's grants beside those marks that the erasure ends (not revoked already). */
+	accessEnds?: number | undefined;
 	plan: string;
 	notCovered: PersonErasureNotCovered[];
 	/** Set-aside copies of the databases it deletes in (names only); `null` when they could not be listed. */
@@ -65,7 +70,7 @@ export interface PersonErasureResult {
 	failed: PersonErasureStep | null;
 	subjectId: string;
 	scrubbed: boolean;
-	counts: { entries: number; memories: number; legacyEntities: number; subjects: number };
+	counts: { entries: number; memories: number; legacyEntities: number; subjects: number; plans?: number | undefined };
 	left: { entries: number; memories: number; legacyEntities: number; blocks: Array<'profile' | 'playbook'> };
 	notCovered: PersonErasureNotCovered[];
 	/** Set-aside copies of the databases it deletes in (names only); `null` when they could not be listed. */
@@ -79,6 +84,7 @@ export type PersonErasureOutcome =
 	| { kind: 'changed' }
 	| { kind: 'busy' }
 	| { kind: 'unreadable' }
+	| { kind: 'access_live' }
 	| { kind: 'forbidden' }
 	| { kind: 'failed' };
 
@@ -106,6 +112,7 @@ function refusal(a: Answer): PersonErasureOutcome {
 	if (code === 'plan_changed') return { kind: 'changed' };
 	if (code === 'runs_active' || code === 'erasure_in_progress') return { kind: 'busy' };
 	if (code === 'key_unavailable') return { kind: 'unreadable' };
+	if (code === 'access_live') return { kind: 'access_live' };
 	return { kind: 'failed' };
 }
 

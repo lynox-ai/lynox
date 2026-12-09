@@ -2,13 +2,15 @@
 	import { untrack } from 'svelte';
 	import { t, tf } from '../i18n.svelte.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
-	import { linesBelow, promptFieldTooLow, type Segment } from '../utils/prompt-head.js';
+	import { linesBelow, promptFieldTooLow } from '../utils/prompt-head.js';
+	import { VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, boxedTails, pieceParts, valueBoxRuns, type BoxedSegment, type TailedSegment } from '../utils/value-box.js';
+	import { hyphenGlued } from '../utils/value-breaks.js';
 
 	interface Props {
 		/** The opening, as segments; stays in view, never scrolls. A short value in it stays a value. */
-		head: Segment[];
-		/** The value's lines; only these scroll. */
-		lines: string[];
+		head: BoxedSegment[];
+		/** The question's lines below the head, each as its segments; only these scroll. */
+		lines: BoxedSegment[][];
 		/** Set when there is no room for about four lines: the card then keeps its height. */
 		tooLow?: boolean;
 	}
@@ -87,16 +89,24 @@
 	}
 </script>
 
+<!-- Every value, in the head and in the field, stands in the same box as every value of a question
+     (`renderPromptSegments`): set apart from the system's words, one unit that breaks only between
+     its pieces, and the frame's pair of marks around it moved inside, read only by a screen reader
+     and in a copy. A full stop or a question mark of the frame right after a box stands with it in
+     one row (`boxedTails`). Rendered as elements, not markup, so nothing in a value is ever read as
+     HTML. -->
+{#snippet box(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#each hyphenGlued(pp.text) as g, h (h)}{#if g.glued}<span data-hyphen-glued class="whitespace-nowrap">{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippet part(b: TailedSegment)}{#if b.seg.kind === 'value'}{#if b.tail !== ''}<span data-value-tail class={VALUE_TAIL_CLASS}>{@render box(b.seg)}{b.tail}</span>{:else}{@render box(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}
+
 <!-- The question opens with its head, which never scrolls; below it the value's lines scroll in
      their own field. While lines lie below the field's edge, a fade on the field and a button on its
      own row under it say how many; the button never covers a line, so the end of a command stays
      readable. -->
-<div data-prompt-question class="flex min-h-0 min-w-0 flex-1 flex-col text-sm text-text-muted font-sans leading-relaxed">
+<div data-prompt-question class="relative flex min-h-0 min-w-0 flex-1 flex-col text-sm text-text-muted font-sans leading-relaxed">
 	{#if head.length > 0}
-		<div data-prompt-head class="shrink-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{#each head as seg, i (i)}{#if seg.kind === 'value'}<span data-prompt-value class="text-text">{seg.text}</span>{:else}{seg.text}{/if}{/each}</div>
+		<div data-prompt-head class="shrink-0 [white-space:break-spaces] [overflow-wrap:anywhere]">{#each boxedTails(head) as b, i (i)}{@render part(b)}{/each}</div>
 	{/if}
 	<div class="relative flex min-h-0 flex-1 flex-col">
-		<pre data-prompt-field bind:this={field} onscroll={schedule} class="min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line class="block">{#if line === ''}<br />{:else}{line}{/if}</span>{/each}</pre>
+		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line class="block">{#if line.length === 0}<br />{:else}{#each boxedTails(line) as b, j (j)}{@render part(b)}{/each}{/if}</span>{/each}</pre>
 		{#if below > 0}
 			<div data-prompt-fade bind:this={fade} class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
 		{/if}
