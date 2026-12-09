@@ -255,6 +255,14 @@ export interface ToolEntry<TInput = unknown> {
    */
   documentRead?: ((input: TInput) => string | null) | undefined;
   /**
+   * Whether a fixed contract target is, right now, a file the connected account owns and shares
+   * with no one, read again from Google at the moment of the call. Asked only for a write the agent
+   * lifted for that target (`contractTargetOf`) to a file this conversation read: such a write is
+   * then not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a
+   * failed read or a throw included, leaves the read-back question in place. Absent: never.
+   */
+  targetPrivateNow?: ((target: SendTarget) => Promise<boolean>) | undefined;
+  /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
    * call whose address a search in this conversation listed as a result

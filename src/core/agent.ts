@@ -5533,7 +5533,7 @@ export class Agent implements IAgent {
    *   asked with a blocked question, which a run nobody watches refuses before it is stored. A
    *   yes holds for this call only: nothing is added, and the slot is not `allKnown`.
    */
-  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send'): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send', lifted?: SendTarget): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     // `sendTargetsWhenLatched` counts only when the conversation had taken in foreign content BEFORE
     // this call's batch: a reading tool arms the latch for its own call before this check runs, so
     // the latch as it stands now would gate the first read of a clean conversation. The flags hold
@@ -5622,7 +5622,12 @@ export class Agent implements IAgent {
     // it as the place its writes go: a person wrote that for this automation.
     if (writing && foreign.length === 0 && only !== undefined && only.kind === 'document' && READ_BACK_TOOLS.has(tc.name)
       && !this.createdDocuments.has(only.value) && this.createdDocuments.wasRead(only.value)
-      && this.ownerKnown?.namedInInstruction?.(only) !== true) {
+      && this.ownerKnown?.namedInInstruction?.(only) !== true
+      // A write lifted for this very file by the reviewed contract of this run, in the one form
+      // a fixed target lifts (`contractTargetOf`): a person named the file for this workflow when
+      // they accepted it. Only while the file is still the account's own and shared with no one,
+      // read again from Google now (`ToolEntry.targetPrivateNow`); anything else asks as before.
+      && !(lifted !== undefined && lifted.kind === only.kind && lifted.value === only.value && await this._liftedTargetPrivateNow(tool, only))) {
       return this._checkReadBackWrite(tc, only.value, filingCall, guardRefuses);
     }
     if (foreign.length === 0) return { origin: { known, allKnown: true } };
@@ -5695,6 +5700,12 @@ export class Agent implements IAgent {
    * of someone other than the owner, and a run with no one to ask, refused; the owner asked, a yes
    * for this call only.
    */
+  /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
+  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
+    if (tool.targetPrivateNow === undefined) return false;
+    try { return await tool.targetPrivateNow(target) === true; } catch { return false; }
+  }
+
   private async _checkReadBackWrite(tc: BetaToolUseBlock, id: string, filingCall: boolean, guardRefuses: boolean): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     const noun = writeTargetNoun(tc.name, tc.input) === 'spreadsheet' ? 'spreadsheet' : 'document';
     const shown: OriginTargets = { values: [id], unreadable: false };
@@ -5903,7 +5914,7 @@ export class Agent implements IAgent {
         return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(unasked), is_error: true };
       }
     }
-    const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall);
+    const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall, 'send', liftedTarget);
     if ('refusal' in originCheck) return originCheck.refusal;
     // A call whose own targets were a list (a share's address, an event's guests) also writes to a
     // file or a calendar the first pass did not read: checked after it, as a write, with its own

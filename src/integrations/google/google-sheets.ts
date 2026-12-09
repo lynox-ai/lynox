@@ -18,6 +18,7 @@ import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
 import { documentTargets, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
 import { currentCallLiftedTarget } from '../../core/call-connection.js';
+import { resolveContractTargets } from './contract-targets.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
 
 // === Types ===
@@ -409,6 +410,16 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     writeTargetsWhenLatched: (input) => ((SHEETS_WRITE_ACTIONS as Set<string>).has(input.action) ? documentTargets(input.spreadsheet_id) : null),
     // The spreadsheet a read takes in: a later write to it after foreign content is asked about.
     documentRead: (input) => (input.action === 'read' && typeof input.spreadsheet_id === 'string' ? input.spreadsheet_id : null),
+    // A fixed contract target, read again from Drive at the moment of the write: still the account's
+    // own and shared with no one (`resolveContractTargets`, the check the grant was accepted under).
+    // Not connected, a failed read or any other answer is `false`.
+    targetPrivateNow: async (target) => {
+      if (target.kind !== 'document') return false;
+      const auth = getAuth();
+      if (auth === null) return false;
+      const resolved = await resolveContractTargets(auth, { documents: [target.value], calendars: [] });
+      return resolved.ok;
+    },
     // The spreadsheet and the range a write lands in, as the read row names them; never a value.
     outwardWriteTarget: (input) => (SHEETS_WRITE_ACTIONS.has(input.action)
       ? namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.action === 'format' || input.range === undefined ? undefined : withoutAddresses(input.range)]]) || null
