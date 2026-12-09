@@ -241,7 +241,7 @@ describe('the same read again, one line (U-306 C)', () => {
 		const list = items();
 		expect(list.map((li) => li.dataset['entryKind'])).toEqual(['repeat', 'event']);
 		const summary = text(list[0]?.querySelector('[data-repeat-summary]'));
-		expect(summary).toMatch(/^Lesezugriff Stand eines Massenlaufs mit Kosten \(3×, .+–.+\) GET \/api\/bulk\/runs\/b-1$/);
+		expect(summary).toMatch(/^Lesezugriff Stand eines Massenlaufs mit Kosten und Hosts aus neuen Werten \(3×, .+–.+\) GET \/api\/bulk\/runs\/b-1$/);
 		// Opening it shows each read.
 		expect(list[0]?.querySelectorAll('details [data-entry-kind="event"]')).toHaveLength(3);
 	});

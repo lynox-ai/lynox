@@ -93,6 +93,14 @@ describe('the query identifiers of a read row, held to the handlers', () => {
     expect([...names].filter((n) => !IDENTIFYING.has(n) && !NOT_IDENTIFYING.has(n))).toEqual([]);
   });
 
+  it('reads the names of a spread line\'s page on its own route only', () => {
+    // `kind`, `group` and `digest` name no object there; on another route they could.
+    const routes = userGetRoutesWithQueryReads();
+    const readers = [...routes].filter(([, r]) => ['kind', 'group', 'digest'].some((n) => r.names.has(n))).map(([k]) => k);
+    expect(readers).toEqual(['GET /api/bulk/runs/:id/spread-hosts']);
+    expect(routes.get('GET /api/bulk/runs/:id/spread-hosts')?.names).toEqual(new Set(['kind', 'group', 'offset', 'limit', 'digest']));
+  });
+
   it('reads the query in no form it cannot check', () => {
     // Every use of `searchParams` is a literal `get`/`has`, the dispatcher handing it to the read
     // trail, or a listed helper. An alias, `getAll`, iteration or `Object.fromEntries` fails here.
