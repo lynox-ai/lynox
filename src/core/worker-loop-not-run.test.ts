@@ -12,6 +12,7 @@ vi.mock('./network-guard.js', async (importActual) => {
 });
 
 import { WorkerLoop, extractWatchSignal, NOT_RUN_KEYS_MAX } from './worker-loop.js';
+import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { WORKER_NOTICES, notRunReason, resetWhen } from './worker-notices.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { admissionShortfall, configurePersistentBudget, releasePersistentBudget, resetPersistentBudget, reservePersistentBudget } from './session-budget.js';
@@ -522,6 +523,23 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
     expect(router.sent[0]!.body).not.toContain('tenant credit');
     expect(lines.join(''), 'the reason is in the instance log').toContain('tenant credit exhausted');
+  });
+
+  describe('on an instance with an exact connection', () => {
+    beforeEach(() => { reduceErrorTextForProcess(); });
+    afterEach(() => { _resetErrorEgress(); });
+
+    it('a hook block: the log line names the cause\'s kind, not the hook\'s sentence', async () => {
+      const { lines } = await runBlocked(blockedSession('Run blocked: order 4711 for Jane Roe failed', undefined));
+      const said = lines.filter((l) => l.includes('Did not run'));
+      expect(said).toEqual(['[lynox:worker] Did not run: task-1 — stopped by hook\n']);
+      expect(lines.join('')).not.toMatch(/4711|Jane Roe/);
+    });
+
+    it('a budget block: the log line names the cap as a cause, not the session\'s sentence', async () => {
+      const { lines } = await runBlocked(blockedSession('Daily spending cap ($5) reached. Today: $5.12.', { cap: 'daily', limitUSD: 5, spentUSD: 5.12 }));
+      expect(lines.filter((l) => l.includes('Did not run'))).toEqual(['[lynox:worker] Did not run: task-1 — stopped by cap\n']);
+    });
   });
 
   it('nothing of the AI budget free: not_run with that reason, not a check before the run', async () => {

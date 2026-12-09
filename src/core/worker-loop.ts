@@ -13,7 +13,7 @@ import { CONSENT_ACTION_LABELS, consentLabel } from '../tools/dialog-text.js';
 import { join } from 'node:path';
 import { claimStoreReconnectHints } from './store-token-refresh.js';
 import { recipientsConfirmable } from './recipient-confirm.js';
-import { errorText, errorTextReduced, FixedTextError, processErrorText, scheduleInLog } from './error-egress.js';
+import { errorText, errorTextReduced, FixedTextError, isErrorTextReducedForProcess, processErrorText, scheduleInLog } from './error-egress.js';
 import { liveIn } from './mandate-ends.js';
 import { containThreadFrom, threadIsContained } from './containment.js';
 import { chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
@@ -1222,7 +1222,8 @@ export class WorkerLoop {
    * A run {@link #didNotRun} says never reached the model: the cap it reached when the session
    * names one, the content check, else a check before the run. The session's sentence goes to
    * the log only: a hook's or the content check's may carry a third party's text, and the notice
-   * says it in the owner's language.
+   * says it in the owner's language. On an instance with an exact connection the log carries the
+   * cause's kind instead of the sentence, as the title beside it is reduced to the id.
    */
   #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false): void {
     const budget = session.getLastRunBudget?.();
@@ -1238,7 +1239,8 @@ export class WorkerLoop {
     if (saidAt === undefined || now - saidAt >= DEFER_RELOG_MS) {
       if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
       this.#blockedSaidAt.set(task.id, now);
-      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${said}\n`);
+      const why = isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said;
+      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${why}\n`);
     }
     this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
   }

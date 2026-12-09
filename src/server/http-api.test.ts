@@ -27,6 +27,7 @@ import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
+import { reduceErrorTextForProcess, _resetErrorEgress } from '../core/error-egress.js';
 import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
@@ -23328,6 +23329,55 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         // happened, so it belongs in `degraded`. Here it succeeds, so neither list
         // carries it.
         expect(body.degraded ?? []).toEqual([]);
+      });
+    });
+
+    describe('the wipe log line names a failed item', () => {
+      const wipeWithFailures = async (): Promise<{ lines: string[]; failed: string[] }> => {
+        const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        try {
+          let failed: string[] = [];
+          await swapEngine({
+            getEngineDb: () => null,
+            getKnowledgeLayer: () => null,
+            getMemory: () => null,
+            getDataStore: () => ({
+              scrubFreedPages: () => undefined,
+              listCollections: () => [{ name: 'contacts' }, { name: 'acme-orders' }],
+              dropCollection: (n: string) => { if (n === 'acme-orders') throw new Error('database is locked'); },
+            }),
+            getSecretStore: () => ({
+              hasVault: true, scrubFreedPages: () => undefined, listVaultNames: () => [], vaultRowCount: 0,
+              listNames: () => ['ACME_SHOP'], deleteSecret: () => { throw new Error('vault is locked'); },
+            }),
+          }, async () => {
+            const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+            failed = (await res.json() as { failed: string[] }).failed;
+          });
+          const lines = stderr.mock.calls.map(c => String(c[0])).filter(l => l.startsWith('⚠ /api/data: '));
+          return { lines, failed };
+        } finally {
+          stderr.mockRestore();
+        }
+      };
+
+      afterEach(() => { _resetErrorEgress(); });
+
+      it('on an instance with an exact connection, by its place: no collection or secret name reaches the log', async () => {
+        reduceErrorTextForProcess();
+        const { lines, failed } = await wipeWithFailures();
+        expect(lines).toContain('⚠ /api/data: datastore:#2 failed: Error\n');
+        expect(lines).toContain('⚠ /api/data: secrets:#1 failed: Error\n');
+        expect(lines.join('')).not.toMatch(/acme-orders|ACME_SHOP/);
+        // The answer goes to the owner and keeps the names.
+        expect(failed).toEqual(expect.arrayContaining(['datastore:acme-orders', 'secrets:ACME_SHOP']));
+      });
+
+      it('elsewhere, by its name, as before', async () => {
+        const { lines, failed } = await wipeWithFailures();
+        expect(lines).toContain('⚠ /api/data: datastore:acme-orders failed: database is locked\n');
+        expect(lines).toContain('⚠ /api/data: secrets:ACME_SHOP failed: vault is locked\n');
+        expect(failed).toEqual(expect.arrayContaining(['datastore:acme-orders', 'secrets:ACME_SHOP']));
       });
     });
 

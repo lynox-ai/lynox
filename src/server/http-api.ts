@@ -7,7 +7,7 @@
  */
 
 import { recipientConfirmDigest, recipientsConfirmable } from '../core/recipient-confirm.js';
-import { errorText, errorTextReduced, processErrorText } from '../core/error-egress.js';
+import { errorText, errorTextReduced, isErrorTextReducedForProcess, processErrorText } from '../core/error-egress.js';
 import { liveIn } from '../core/mandate-ends.js';
 import { jsonFault } from '../core/json-fault.js';
 import { mayAnswerReview } from '../core/changeset.js';
@@ -16797,14 +16797,19 @@ export class LynoxHTTPApi {
         //
         // ⚠ It suppresses the LOG line too, first-wins: a second, different failure of
         // the same key is never written.
+        //
+        // `logKey` is what the log line names in place of `key`: on an instance with an
+        // exact connection a per-item key names the item by its place, not by its name
+        // (`attemptEach`), because the model chooses collection names there. The body
+        // keeps the name; it goes to the owner.
         const noted = new Set<string>();
-        const note = (key: string, err: unknown, list: string[] = failed): void => {
+        const note = (key: string, err: unknown, list: string[] = failed, logKey: string = key): void => {
           if (noted.has(key)) return;
           noted.add(key);
           list.push(key);
           const mask = (t: string): string => maskSecretPatterns(t, { includeGeneric: true });
           // A failed step can name workspace files or quote a store; reduced on an exact instance.
-          process.stderr.write(`⚠ /api/data: ${mask(key)} failed: ${mask(processErrorText(err))}\n`);
+          process.stderr.write(`⚠ /api/data: ${mask(logKey)} failed: ${mask(processErrorText(err))}\n`);
         };
         const attempt = (key: string, fn: () => void): void => {
           try {
@@ -16845,12 +16850,14 @@ export class LynoxHTTPApi {
         // reports the same number twice while the wipe is working perfectly.
         const attemptEach = <T>(key: string, items: readonly T[], fn: (item: T) => void, name: (item: T) => string): number => {
           let done = 0;
+          let place = 0;
           for (const item of items) {
+            place++;
             try {
               fn(item);
               done++;
             } catch (err) {
-              note(`${key}:${name(item)}`, err);
+              note(`${key}:${name(item)}`, err, failed, isErrorTextReducedForProcess() ? `${key}:#${place}` : undefined);
             }
           }
           return done;
