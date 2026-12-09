@@ -435,7 +435,7 @@ describe('a secret the vault refuses with 403', () => {
 		expect(reported).toBe('vault_error');
 	});
 
-	it('shows the settings view\'s advice as the toast for a refused built-in client secret', async () => {
+	it('maps each submit result to its toast key, kind and duration, with the settings view\'s advice for a refused built-in client secret', async () => {
 		expect(store.secretSubmitToast('preset_client')).toEqual({ key: 'secrets.preset_client_use_form', type: 'error', ms: 7000 });
 		expect(store.secretSubmitToast('retired_preset_client')).toEqual({ key: 'secrets.retired_preset_client', type: 'error', ms: 7000 });
 		expect(store.secretSubmitToast('managed_blocked')).toEqual({ key: 'chat.secret_managed_blocked', type: 'error', ms: 7000 });
