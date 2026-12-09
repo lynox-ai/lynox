@@ -117,7 +117,7 @@
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
-	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
 	import PromptQuestionField from './PromptQuestionField.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
@@ -730,6 +730,10 @@
 	 *  below its box's edge. Such a question is rendered markup in a box of fixed height; without a
 	 *  count and a fade the end of it is not seen, and it may be what the yes is for. */
 	let questionBelow = $state(0);
+	/** Set by "read more": the question's box then shows all of it, from its first line, and no
+	 *  longer scrolls on its own. A box that scrolled moved the tool and the act out of sight with
+	 *  nothing to say they were there; a taller card makes the prompt stack scroll as a page. */
+	let questionOpen = $state(false);
 	const questionBelowLabel = $derived(questionBelow === 1 ? t('chat.prompt_read_more_one') : tf('chat.prompt_read_more', { n: String(questionBelow) }));
 	function questionBox(): HTMLElement | null {
 		return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-pending-prompt] [data-prompt-markdown]');
@@ -741,14 +745,29 @@
 		const left = contentLeftBelow({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop, bottom: el.getBoundingClientRect().bottom }, contentBottom);
 		questionBelow = linesLeftBelow(left, parseFloat(getComputedStyle(el).lineHeight) || 22);
 	}
-	/** On by the whole lines seen above the fade (`readOnStep`): no line is passed over. */
+	/** Opens the box to its full height. Its first line stays in view: if the prompt stack has to
+	 *  scroll for the taller card, it is brought to the question's start, not to its end. The button
+	 *  goes once nothing lies below, so focus moves to the card instead of falling to the page. */
 	function readOnQuestion(): void {
-		const el = questionBox();
-		if (!el) return;
-		const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 22;
-		const fade = el.parentElement?.querySelector<HTMLElement>(':scope > [data-prompt-fade]')?.offsetHeight ?? 32;
-		el.scrollBy({ top: readOnStep(el.clientHeight, lineHeight, fade), behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		questionOpen = true;
+		void tick().then(() => {
+			const el = questionBox();
+			const stack = el?.closest<HTMLElement>('[data-chat-stack]');
+			if (!el || !stack) return;
+			// The stack's visible top, or the window's when the stack starts above it (keyboard open).
+			const above = el.getBoundingClientRect().top - Math.max(stack.getBoundingClientRect().top, 0);
+			if (above < 0) stack.scrollBy({ top: above, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+			el.closest<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
+		});
 	}
+	// A new question, or one whose text changed in place, opens closed. Keyed on id and text as one
+	// value, not on the prompt object or its parsed segments, which a reconnect rebuilds for the
+	// same question.
+	const openQuestionKey = $derived.by(() => (pendingPermission ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : ''));
+	$effect(() => {
+		void openQuestionKey;
+		questionOpen = false;
+	});
 	$effect(() => {
 		void pendingPermission?.promptId;
 		void pendingPermission?.question;
@@ -3737,7 +3756,7 @@
 						     under it say how many lines, as the engine's own confirmation does. -->
 						<div class="flex flex-1 min-w-0 flex-col">
 						<div class="relative flex min-w-0 flex-col">
-						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
+						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed {questionOpen ? '' : 'max-h-64 overflow-y-auto scrollbar-thin'} [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
 							<!-- Filled by insertChecked: renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts), its links checked on the inserted nodes. -->
 						</div>
 						{#if questionBelow > 0}
