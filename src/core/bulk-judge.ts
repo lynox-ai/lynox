@@ -278,7 +278,7 @@ export const JUDGE_ENVELOPE2_TEXT =
 /** What the model is told about the literal fields of a rule that has them. An instruction, and a
  *  bound too: a value that does not stand in the context is not written (`bulk-literal.ts`). */
 export function judgeLiteralText(fields: readonly string[]): string {
-  return `The fields ${fields.map((f) => JSON.stringify(f)).join(', ')} take a value only as it stands in the context, word for word or as the same number. If the context does not state it, leave the field out.`;
+  return `The fields ${fields.map((f) => JSON.stringify(f)).join(', ')} take a value only as it stands in the context, word for word in the case it is written, or as the same number. If the context does not state it, leave the field out.`;
 }
 
 /**

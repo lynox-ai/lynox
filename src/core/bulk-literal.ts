@@ -29,8 +29,9 @@
  *   followed by exactly three digits ("1.000", "1,000"), any apostrophe or space grouping
  *   ("1'250", "1 000") and a token with more than one separator denote nothing: an unclear number
  *   in the source writes nothing. A minus or dash directly before a token makes it negative; an
- *   exponent ("1.25e-7") denotes nothing. A token joined to a letter ("A1250X", "4K", "5x10") or
- *   right after a dash that joins it to something before ("10-15", a date) denotes nothing.
+ *   exponent ("1.25e-7") denotes nothing. A token is bounded by what `NUMBER_BOUNDS` allows and by
+ *   nothing else: one joined to a letter, a dash, a fraction or any other character ("A1250X",
+ *   "10-15", "1¼", "SKU:1250") denotes nothing, and a text value's digit edge is bounded the same.
  * - A boolean never stands anywhere: it is not a word of the source.
  *
  * It never throws: the check runs after a paid call, and a value it cannot read is not found.
@@ -39,12 +40,14 @@
 /** The mark a context text cut to its limit ends with, as sent to the judge. */
 export const CONTEXT_CUT = '[…]';
 
-/** A context text as far as it was read whole: a cut text loses its mark and its last, cut word. */
+/** A context text as far as it was read whole: a cut text loses its mark, its last, cut word and
+ *  any digits, separators and spaces before that, which may be the head of a cut number ("1 2[…]"
+ *  of "1 250"). A format character before the mark does not hide the cut. */
 function uncut(text: string): string {
-  if (!text.endsWith(CONTEXT_CUT)) return text;
-  const kept = text.slice(0, -CONTEXT_CUT.length);
-  // A cut right after whitespace may still sit in a number ("1 250"): the last token goes too.
-  return kept.trimEnd().replace(/\S*$/u, '');
+  const plain = text.replace(/\p{Cf}/gu, '');
+  if (!plain.endsWith(CONTEXT_CUT)) return text;
+  return plain.slice(0, -CONTEXT_CUT.length).trimEnd().replace(/\S*$/u, '')
+    .replace(/[\d\s.,'\u2019\-\u2212\u2013]*$/u, '');
 }
 
 /** A text the check reads: plain, without markup or an entity. */
@@ -75,8 +78,8 @@ function numberValuesOf(context: Record<string, unknown>): number[] {
   return Object.values(context).flatMap((v) => scalarsOf(v)).flatMap((v) => (typeof v === 'number' && Number.isFinite(v) ? [v] : []));
 }
 
-/** NFC, format characters removed, case folded, every run of whitespace one space (or one line
- *  break, which a value never spans), trimmed. */
+/** NFC, format characters removed, every run of whitespace one space (or one line break, which a
+ *  value never spans), trimmed; case as written. */
 export function normalizedText(value: string): string {
   return value.normalize('NFC').replace(/\p{Cf}/gu, '')
     .replace(/\s*\n\s*/gu, '\n').replace(/[^\S\n]+/gu, ' ').trim();
@@ -89,22 +92,44 @@ const JOINS_DIGITS = /[.,'\u2019\u00A0\u2009\u202F/\u2044]/u;
 const MINUS = /[-\u2212\u2013]/u;
 const DIGIT = /\d/u;
 
+/**
+ * What may stand beside a number, in a number token and at a text value's digit edge alike: a
+ * list of what is allowed, not of what is not, so a character nobody thought of bounds nothing.
+ * Before: the start, whitespace, an opening bracket or quote. After: the end, whitespace, a
+ * punctuation mark, a closing bracket or quote, or a unit mark. An allowed character with a digit
+ * beyond it joins two numbers ("1'250", "10, 15") and bounds neither.
+ */
+export const NUMBER_BOUNDS = {
+  before: /[\s([{"'\u201C\u201E\u00AB\u2039]/u,
+  after: /[\s.,;:!?)\]}"'\u201D\u201C\u00BB\u203A%\u2030\u00B0\u2032\u2033]/u,
+} as const;
+
+/** Whether a number whose first character is at `at` (its sign, if it has one) opens bounded. */
+function numberOpensAt(hay: string, at: number): boolean {
+  if (at === 0) return true;
+  const before = hay[at - 1]!;
+  return NUMBER_BOUNDS.before.test(before) && !DIGIT.test(hay[at - 2] ?? '');
+}
+
+/** Whether a number whose last character is before `end` closes bounded. */
+function numberClosesAt(hay: string, end: number): boolean {
+  if (end >= hay.length) return true;
+  return NUMBER_BOUNDS.after.test(hay[end]!) && !DIGIT.test(hay[end + 1] ?? '');
+}
+
 /** Whether `needle` occurs in `hay` bounded on both sides by a character that is not part of a word. */
 function occursAsWords(hay: string, needle: string): boolean {
   if (needle === '') return false;
-  const digitFirst = DIGIT.test(needle[0]!);
-  const digitLast = DIGIT.test(needle[needle.length - 1]!);
+  const numberEdgeFirst = DIGIT.test(needle[0]!) || ((MINUS.test(needle[0]!) || JOINS_DIGITS.test(needle[0]!)) && DIGIT.test(needle[1] ?? ''));
+  const numberEdgeLast = DIGIT.test(needle[needle.length - 1]!) || (JOINS_DIGITS.test(needle[needle.length - 1]!) && DIGIT.test(needle[needle.length - 2] ?? ''));
   for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
     const end = at + needle.length;
     const before = at === 0 ? '' : hay[at - 1]!;
     const after = hay.slice(end, end + 1);
-    // A number's edge: not after a minus, and not cut out of a longer number ("5" of "2,5",
-    // "250" of "1 250", "2" of "2,5").
-    if (digitFirst && (MINUS.test(before) || ((JOINS_DIGITS.test(before) || before === ' ') && DIGIT.test(hay[at - 2] ?? '')))) continue;
-    if (digitLast && (JOINS_DIGITS.test(after) || after === ' ') && DIGIT.test(hay[end + 1] ?? '')) continue;
-    // A value whose edge is itself a sign or separator ("-15" of "10-15", "2," of "2,5").
-    if ((MINUS.test(needle[0]!) || JOINS_DIGITS.test(needle[0]!)) && DIGIT.test(needle[1] ?? '') && DIGIT.test(before)) continue;
-    if (JOINS_DIGITS.test(needle[needle.length - 1]!) && DIGIT.test(needle[needle.length - 2] ?? '') && DIGIT.test(after)) continue;
+    // A number's edge, or a sign or separator before a digit there, is bounded as a number token
+    // is (`NUMBER_BOUNDS`): "5 kg" does not stand in "2,5 kg", nor "-15" in "10-15".
+    if (numberEdgeFirst && !numberOpensAt(hay, at)) continue;
+    if (numberEdgeLast && !numberClosesAt(hay, end)) continue;
     const opensBound = before === '' || !WORD_CHAR.test(before) || !WORD_CHAR.test(needle[0]!);
     const closesBound = after === '' || !WORD_CHAR.test(after) || !WORD_CHAR.test(needle[needle.length - 1]!);
     if (opensBound && closesBound) return true;
@@ -127,22 +152,21 @@ export function numberOfToken(token: string): number | null {
 }
 
 /**
- * A run of digits and separators, never cut out of a longer one: "1.000,5", "1'250" and "1 000"
- * are one token each. A space joins digits only before a group of exactly three. An exponent
- * after the run is part of it, so the run denotes nothing.
+ * A run of digits and separators, with a sign before it: "1.000,5", "1'250" and "1 000" are one
+ * run each; a space joins digits only before a group of exactly three. A run counts as a token only
+ * bounded on both sides (`NUMBER_BOUNDS`), so one cut out of something longer ("A1250X", "10-15",
+ * "1¼", "1.25e-7") denotes nothing.
  */
-const NUMBER_RUN = /(?<![\d\p{L}\p{M}.,'\u2019\u00A0\u2009\u202F/\u2044])([-\u2212\u2013]?)(\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*)(?![\d]|[.,'\u2019\u00A0\u2009\u202F/\u2044]\d| \d{3}(?!\d))([eE][-+]?\d)?(?![\p{L}\p{M}])/gu;
+const NUMBER_RUN = /[-\u2212\u2013]?\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*/gu;
 
 /** The values the number tokens of `text` clearly denote. */
 function numbersIn(text: string): number[] {
   const out: number[] = [];
   for (const m of text.matchAll(NUMBER_RUN)) {
-    if (m[3] !== undefined) continue;
-    // Digits right after a dash the run did not take as a sign ("15" of "10-15", "12" of
-    // "2026-12-09", "5" of "A-5") are the tail of something else.
-    if (m[1] === '' && m.index > 0 && /[-\u2212\u2013]/u.test(text[m.index - 1]!)) continue;
-    const n = numberOfToken(m[2]!);
-    if (n !== null) out.push(m[1] === '' ? n : -n);
+    if (!numberOpensAt(text, m.index) || !numberClosesAt(text, m.index + m[0].length)) continue;
+    const signed = MINUS.test(m[0][0]!);
+    const n = numberOfToken(signed ? m[0].slice(1) : m[0]);
+    if (n !== null) out.push(signed ? -n : n);
   }
   return out;
 }

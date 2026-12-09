@@ -122,6 +122,10 @@ describe('standsInContext — only plain text is a source', () => {
   it('does not take the last word of a cut text, nor its cut mark, as a word of the source', () => {
     expect(standsInContext(12, { body: 'Gewicht 12[…]' })).toBe(false);
     expect(standsInContext(1, { body: 'Preis 1 […]' }), 'a cut right after a space may sit in "1 250"').toBe(false);
+    expect(standsInContext(1, { body: 'Gewicht 1 2[…]' }), 'a cut inside "1 250" leaves no head').toBe(false);
+    expect(standsInContext(1, { body: 'Gewicht 1\u202F2[…]' })).toBe(false);
+    expect(standsInContext(1, { body: 'Preis 1 \u200B[…]' }), 'a format character does not hide the cut').toBe(false);
+    expect(standsInContext('Gewicht', { body: 'Gewicht 1 2[…]' })).toBe(true);
     expect(standsInContext('1', { body: 'Preis 1\u202F[…]' })).toBe(false);
     expect(standsInContext('Preis', { body: 'Preis 1 […]' }), 'the word before the dropped token stays').toBe(true);
     expect(standsInContext('Mitternachts', { body: 'Farbe Mitternachts[…]' })).toBe(false);
@@ -167,7 +171,35 @@ describe('standsInContext — a number cut out of a longer one, as a text or a n
     }
     expect(standsInContext(500, { body: 'Packung 500 g' })).toBe(true);
     expect(standsInContext(-5, { body: 'Einsatz bis -5 °C' })).toBe(true);
-    expect(standsInContext(10, { body: 'Breite 10-15 cm' }), 'the head of a span is no tail').toBe(true);
+    expect(standsInContext(10, { body: 'Breite 10-15 cm' }), 'nor the head of a span').toBe(false);
+    expect(standsInContext(2026, { body: 'am 2026-12-09' })).toBe(false);
+    expect(standsInContext(1250, { body: 'Code 1250-AB' })).toBe(false);
+  });
+
+  it('bounds a number only by what it allows, so any other joiner bounds nothing', () => {
+    // Dashes and hyphens of every kind, an underscore, a colon, a plus, a times sign, a fraction,
+    // a superscript and a full-width digit.
+    for (const j of ['\u2010', '\u2011', '\u2012', '\u2014', '\uFE63', '\uFF0D', '_', ':', '+', '\u00D7', '\u00BC', '\u00B3', '\uFF11']) {
+      expect(standsInContext(10, { body: `Mass 10${j}15 cm` }), `10 before ${j}`).toBe(false);
+      expect(standsInContext(15, { body: `Mass 10${j}15 cm` }), `15 after ${j}`).toBe(false);
+      expect(standsInContext(-15, { body: `Mass 10${j}15 cm` }), `-15 after ${j}`).toBe(false);
+    }
+    expect(standsInContext(5, { body: 'Einsatz bis \u20115 \u00B0C' }), 'a hyphen is no sign, and no bound').toBe(false);
+    expect(standsInContext(1, { body: 'Anschluss 1\u00BC"' }), 'a fraction is part of the size').toBe(false);
+    expect(standsInContext(1250, { body: 'SKU:1250' })).toBe(false);
+    for (const body of ['Preis 12.', 'Preis (12)', 'Preis 12, sonst', 'Rabatt 12%', 'bei 12\u00B0', '\u201E12\u201C', 'Preis: 12;']) {
+      expect(standsInContext(12, { body }), body).toBe(true);
+    }
+  });
+
+  it('bounds a text value\'s digit edge with the same set as a number token', () => {
+    const probes = [' ', '(', '"', '\u201E', '.', ',', ';', ':', ')', '%', '\u00B0', '-', '\u2011', '_', '+', '\u00D7', '\u00BC', 'x', 'A', '/', "'"];
+    for (const b of probes) {
+      for (const a of probes) {
+        const body = `Mass${b}12${a}cm`;
+        expect(standsInContext('12', { body }), `text ${JSON.stringify(body)}`).toBe(standsInContext(12, { body }));
+      }
+    }
   });
 
   it('never finds a value without a letter or a digit', () => {
