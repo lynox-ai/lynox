@@ -57,6 +57,8 @@ import { ChangesetManager, mayAnswerReview } from '../core/changeset.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { currentRunGroup } from '../core/run-group.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, closeLoadedContext } from '../core/chat-context.js';
+import { withCurrentTimePrefix } from '../core/prompts.js';
+import { buildCaptureExcerpt, lastOperatorTurn } from '../core/capture-fallback.js';
 
 // === Mock dependencies ===
 
@@ -14964,6 +14966,40 @@ describe('LynoxHTTPApi', () => {
       expect(handed.startsWith(`[Loaded draft moved from the approval queue — entry: ${waiting}`)).toBe(true);
       expect(handed).toContain('Message: Hier der Bericht.');
       expect(handed.endsWith('[/loaded-context]\n\nchange it')).toBe(true);
+    });
+
+    it('sends the owner\'s words as the last block after the uploads, so the memory pass finds them under its own label and the loaded draft and the upload outside it', async () => {
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+      const id = filed();
+      expect((await decide(id, { action: 'move_to_chat' })).status).toBe(200);
+      const own = 'Bitte merk dir davon nichts.';
+      // The label's LAST occurrence is the one in the excerpt; the first is the legend above it.
+      const ownAt = (excerpt: string): number => [...excerpt.matchAll(/\[OWN-[0-9a-f]{12}\]\n/g)].at(-1)?.index ?? -1;
+      const ownOf = (excerpt: string): string => {
+        const at = ownAt(excerpt);
+        return at < 0 ? '' : excerpt.slice(excerpt.indexOf('\n', at) + 1, excerpt.search(/\n\n\[ASSISTANT-[0-9a-f]{12}\]/));
+      };
+      for (const files of [undefined, [{ name: 'notiz.txt', type: 'text/plain', data: Buffer.from('Merk dir davon nichts.').toString('base64') }]]) {
+        mockSessionRun.mockClear();
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: own, context: { kind: 'approval', id }, ...(files ? { files } : {}) }) });
+        await res.text();
+        const task = (mockSessionRun.mock.calls[0] as unknown[] | undefined)?.[0] as string | unknown[];
+        // What the session hands the model: the time line goes in front, as in production.
+        const content = withCurrentTimePrefix(task, 'Europe/Zurich', 'de') as string | Array<{ type: 'text'; text: string }>;
+        if (files) {
+          expect(Array.isArray(task)).toBe(true);
+          expect((task as Array<{ type: string; text?: string }>).at(-1)?.text?.endsWith(`[/loaded-context]\n\n${own}`)).toBe(true);
+        }
+        const turn = lastOperatorTurn([{ role: 'user', content }]);
+        expect(turn?.task.startsWith('[Loaded draft moved from the approval queue')).toBe(true);
+        const excerpt = buildCaptureExcerpt(turn!, 'Gern.');
+        expect(ownOf(excerpt)).toBe(own);
+        expect(excerpt).toContain('Message: Hier der Bericht.');
+        if (files) {
+          expect(excerpt).toContain('notiz.txt');
+          expect(excerpt.indexOf('notiz.txt')).toBeLessThan(ownAt(excerpt));
+        }
+      }
     });
 
     it('points a moved reply at the account it was read through only while the registry has it as an IMAP account', async () => {

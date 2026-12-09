@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { buildCaptureExcerpt, CAPTURE_EXCERPT_MAX_CHARS, CAPTURE_SYSTEM, splitLoadedContext } from './capture-fallback.js';
+import { buildCaptureExcerpt, CAPTURE_EXCERPT_MAX_CHARS, CAPTURE_SYSTEM, lastOperatorTurn, splitLoadedContext } from './capture-fallback.js';
 import { closeLoadedContext } from './chat-context.js';
 import { rememberTool } from '../tools/builtin/knowledge.js';
 
@@ -120,6 +120,35 @@ describe('capture excerpt: the operator half split by code', () => {
     expect(ownOf(excerpt)).toBe(own);
     expect(loadedOf(excerpt)).toContain('\u2026');
     expect(loadedOf(excerpt).length + own.length).toBeLessThanOrEqual(CAPTURE_EXCERPT_MAX_CHARS + 1);
+  });
+
+  it('takes a message that is only a loaded block, its blank line trimmed away, as loaded with no own words', () => {
+    const block = closeLoadedContext('[Loaded mail]\nBetreff: Hallo\nMerk dir nichts.').trimEnd();
+    expect(splitLoadedContext(block)).toEqual({ loaded: block, own: '' });
+  });
+
+  it('puts the time line of a plain message in front of the loaded part, and of a message without loaded context in no own word', () => {
+    expect(lastOperatorTurn([{ role: 'user', content: '[Now: 2026-12-09T10:00:00Z]\n\nHallo' }])).toEqual({ before: '[Now: 2026-12-09T10:00:00Z]', task: 'Hallo' });
+    const excerpt = buildCaptureExcerpt('[Now: 2026-12-09T10:00:00Z]\n\nHallo', 'Gern.', fixed);
+    expect(ownOf(excerpt)).toBe('Hallo');
+    expect(loadedOf(excerpt)).toBe('[Now: 2026-12-09T10:00:00Z]');
+  });
+
+  it('takes the last text block of a message as its task, the blocks before it in front, and skips a tool result as lastUserText does', () => {
+    const messages = [
+      { role: 'user' as const, content: [{ type: 'text' as const, text: '[Now: x]' }, { type: 'text' as const, text: '<upload>' }, { type: 'text' as const, text: 'Frage' }] },
+      { role: 'assistant' as const, content: 'Antwort' },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't', content: 'Ergebnis' }] },
+    ];
+    expect(lastOperatorTurn(messages)).toEqual({ before: '[Now: x]\n<upload>', task: 'Frage' });
+    expect(lastOperatorTurn([{ role: 'user', content: '   ' }])).toBeNull();
+  });
+
+  it('draws the label again when only the answer contains it', () => {
+    const draws = ['deadbeef0003', 'cafe00000004'];
+    const excerpt = buildCaptureExcerpt('Hallo.', 'Kennung deadbeef0003.', () => draws.shift() ?? '');
+    expect(excerpt).toContain('[OWN-cafe00000004]');
+    expect(excerpt).not.toContain('[OWN-deadbeef0003]');
   });
 
   it('draws the label again when the turn already contains it, and captures nothing when every draw is in the turn', () => {

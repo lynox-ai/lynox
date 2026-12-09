@@ -65,7 +65,7 @@ import {
 } from './follow-up-fallback.js';
 import {
   CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_TIMEOUT_MS,
-  CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, parseExtractedFacts,
+  CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, lastOperatorTurn, parseExtractedFacts,
   routeCapturedFact,
 } from './capture-fallback.js';
 import { newToolUseId } from './tool-use-id.js';
@@ -2421,7 +2421,12 @@ export class Agent implements IAgent {
     let inFlight: AbortableHelperCall | undefined;
     try {
       const helper = this._helperModel();
-      const request = buildCaptureRequest(safeQuestion, safeAnswer);
+      // The excerpt takes the message in its parts, so the operator's own words can be told
+      // from what the engine and the app put in front of them; each part is masked like the
+      // joined text above.
+      const turn = lastOperatorTurn(this.messages);
+      const mask = (t: string): string => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t));
+      const request = buildCaptureRequest(turn ? { before: mask(turn.before), task: mask(turn.task) } : safeQuestion, safeAnswer);
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,

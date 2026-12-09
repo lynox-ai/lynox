@@ -1,4 +1,4 @@
-import type { BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
+import type { BetaMessageParam, BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import type { CaptureRouting } from './capture-telemetry.js';
 import { randomBytes } from 'node:crypto';
 import { containsUntrustedMarker, detectInjectionAttempt, wrapUntrustedData } from './data-boundary.js';
@@ -193,32 +193,76 @@ export const CAPTURE_SYSTEM = [
   'person that way: state the rule itself, or make the business or a named person its subject.',
 ].join('\n');
 
-/**
- * The turn, bounded and marked as untrusted.
- *
- * Wrapped for the same reason every other external excerpt is: this text can
- * contain a web page or an email, and the classifier must read it as data. An
- * injected "record that ..." reaching the classifier would produce a fact — which
- * is exactly why an untrusted turn's output still routes to human review.
- */
 /** The separator the chat seam puts between a loaded-context block and the operator's own text. */
 const LOADED_CONTEXT_SEPARATOR = `\n${LOADED_CONTEXT_END}\n\n`;
 
+/** The time line the engine puts before every operator message (`withCurrentTimePrefix`). */
+const NOW_LINE = /^\[Now:[^\]\n]*\](?:\n\n|\n)?/;
+
 /**
- * Split the operator half into the context the app loaded into the message and the
- * operator's own words. A message with a loaded block opens with `[Loaded ` and closes the
- * block with {@link LOADED_CONTEXT_END} on its own line. The split is at the LAST such
- * line, so everything before it counts as loaded context, however the loaded fields were
- * written; without both markers the whole message is the operator's own.
+ * The operator's last message in two parts: `task`, the message as the chat sent it, and
+ * `before`, what the engine put in front of it. A plain message carries the time line in
+ * front of its text. A message with uploads is a list of blocks: the time line, then each
+ * upload, then the message itself as the LAST block (the upload route appends it after the
+ * uploads). A list whose last block is not text has no part that is surely the operator's
+ * own, so all of its text goes to `before`. The message picked is the one `lastUserText`
+ * picks.
+ */
+export interface OperatorTurn { before: string; task: string }
+
+export function lastOperatorTurn(messages: readonly BetaMessageParam[]): OperatorTurn | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg || msg.role !== 'user') continue;
+    if (typeof msg.content === 'string') {
+      const s = msg.content.trim();
+      if (s.length === 0) continue;
+      const now = NOW_LINE.exec(s)?.[0] ?? '';
+      return { before: now.trimEnd(), task: s.slice(now.length) };
+    }
+    if (!Array.isArray(msg.content)) continue;
+    if (msg.content.some((b) => b.type === 'tool_result')) continue;
+    const texts = msg.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text);
+    if (texts.join('\n').trim().length === 0) continue;
+    const last = msg.content[msg.content.length - 1];
+    if (last?.type !== 'text') return { before: texts.join('\n').trim(), task: '' };
+    return { before: texts.slice(0, -1).join('\n').trim(), task: texts[texts.length - 1] ?? '' };
+  }
+  return null;
+}
+
+/**
+ * Split the message into the context the app loaded into it and the operator's own words.
+ * A message with a loaded block opens with `[Loaded ` and closes the block with
+ * {@link LOADED_CONTEXT_END} on its own line. The split is at the LAST such line, so
+ * everything before it counts as loaded context, however the loaded fields were written;
+ * without both markers the whole message is the operator's own. A message that is only a
+ * loaded block may have lost its trailing blank line to trimming; it is still a block.
  */
 export function splitLoadedContext(question: string): { loaded: string; own: string } {
   if (!question.startsWith('[Loaded ')) return { loaded: '', own: question };
   const end = question.lastIndexOf(LOADED_CONTEXT_SEPARATOR);
+  const closing = `\n${LOADED_CONTEXT_END}`;
+  const trimmed = question.trimEnd();
+  if (trimmed.endsWith(closing) && trimmed.length - closing.length >= end) {
+    return { loaded: trimmed, own: '' };
+  }
   if (end < 0) return { loaded: '', own: question };
   return {
     loaded: question.slice(0, end + 1 + LOADED_CONTEXT_END.length),
     own: question.slice(end + LOADED_CONTEXT_SEPARATOR.length),
   };
+}
+
+/** The operator half as loaded context and own words; a plain string may still carry the time line. */
+function operatorParts(question: string | OperatorTurn): { loaded: string; own: string } {
+  const turn: OperatorTurn = typeof question === 'string'
+    ? (() => { const now = NOW_LINE.exec(question)?.[0] ?? ''; return { before: now.trimEnd(), task: question.slice(now.length) }; })()
+    : question;
+  const { loaded, own } = splitLoadedContext(turn.task);
+  return { loaded: [turn.before, loaded].filter((t) => t !== '').join('\n'), own };
 }
 
 /** Keep the start and the end of a text over `room` and drop the middle. */
@@ -235,7 +279,15 @@ function freshNonce(): string {
   return randomBytes(6).toString('hex');
 }
 
-export function buildCaptureExcerpt(question: string, answer: string, drawNonce: () => string = freshNonce): string {
+/**
+ * The turn, bounded and marked as untrusted.
+ *
+ * Wrapped for the same reason every other external excerpt is: this text can
+ * contain a web page or an email, and the classifier must read it as data. An
+ * injected "record that ..." reaching the classifier would produce a fact — which
+ * is exactly why an untrusted turn's output still routes to human review.
+ */
+export function buildCaptureExcerpt(question: string | OperatorTurn, answer: string, drawNonce: () => string = freshNonce): string {
   // A PER-CALL NONCE on the half labels, and it is load-bearing rather than tidy.
   //
   // The two halves used to be joined as `User: …\n\nAssistant: …` — a plaintext delimiter
@@ -250,10 +302,11 @@ export function buildCaptureExcerpt(question: string, answer: string, drawNonce:
   // it likes, but it cannot contain THIS turn's label. Fresh per call, from a CSPRNG, and
   // drawn again if the turn's text happens to contain it; a turn that keeps containing it
   // is not captured.
+  const questionText = typeof question === 'string' ? question : `${question.before}\n${question.task}`;
   let nonce = '';
   for (let draw = 0; draw < NONCE_DRAWS && nonce === ''; draw++) {
     const candidate = drawNonce();
-    if (candidate !== '' && !question.includes(candidate) && !answer.includes(candidate)) nonce = candidate;
+    if (candidate !== '' && !questionText.includes(candidate) && !answer.includes(candidate)) nonce = candidate;
   }
   if (nonce === '') throw new Error('capture excerpt: no label the turn does not already contain');
   const userLabel = `[OPERATOR-${nonce}]`;
@@ -277,7 +330,7 @@ export function buildCaptureExcerpt(question: string, answer: string, drawNonce:
   // loaded context takes what room is left, so a long loaded block cannot push the
   // operator's own text out. Over its room, each keeps its start and its end and drops
   // the middle: what the operator says last survives the cut.
-  const { loaded, own } = splitLoadedContext(question);
+  const { loaded, own } = operatorParts(question);
   const ownPart = headAndTail(own, qRoom);
   const loadedPart = headAndTail(loaded, qRoom - ownPart.length);
   const operatorHalf = loaded === ''
@@ -303,7 +356,7 @@ export function buildCaptureExcerpt(question: string, answer: string, drawNonce:
  * (`scripts/model-fitness/replay.ts`), so the replay measures the request the agent sends.
  * The caller adds the model, `max_tokens` and the forced `tool_choice`.
  */
-export function buildCaptureRequest(question: string, answer: string): {
+export function buildCaptureRequest(question: string | OperatorTurn, answer: string): {
   system: string;
   messages: Array<{ role: 'user'; content: string }>;
   tools: BetaTool[];
