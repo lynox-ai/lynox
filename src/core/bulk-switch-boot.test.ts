@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
+import { bulkRunsPromptSuffix } from './prompts.js';
 import type { LynoxConfig, IAgent } from '../types/index.js';
 import type { Session } from './session.js';
 
@@ -28,6 +29,12 @@ function toolNames(session: Session): string[] {
 
 /** What `Session.run` checks before each turn to rebuild its agent (session.ts, the registry
  *  hot-reload): the registry's version against the one the agent was built from. */
+function promptOf(session: Session): string {
+  const agent = (session as unknown as { agent: { systemPrompt?: string } | null }).agent;
+  if (typeof agent?.systemPrompt !== 'string') throw new Error('no agent prompt on the session — the probe broke, this is not a pass');
+  return agent.systemPrompt;
+}
+
 function sessionIsStale(engine: Engine, session: Session): boolean {
   return engine.getRegistry().version !== (session as unknown as { _registryVersion: number })._registryVersion;
 }
@@ -114,6 +121,25 @@ describe('Engine — bulk runs switched live', () => {
     expect(sessionIsStale(engine, session)).toBe(true);
     rebuild(session);
     expect(toolNames(session)).toEqual(expect.arrayContaining([...BULK_TOOLS]));
+  });
+
+  it('tells the model what a bulk run is either way, and while they are off that they are off and to offer none', async () => {
+    const dir = dataDir({ bulk_runs_enabled: true });
+    const engine = await boot();
+    const session = engine.createSession();
+    expect(promptOf(session)).toContain(bulkRunsPromptSuffix(true));
+    expect(promptOf(session)).not.toContain(bulkRunsPromptSuffix(false));
+
+    writeConfig(dir, { bulk_runs_enabled: false });
+    await engine.reloadUserConfig();
+    rebuild(session);
+    expect(promptOf(session)).toContain(bulkRunsPromptSuffix(false));
+
+    writeConfig(dir, { bulk_runs_enabled: true });
+    await engine.reloadUserConfig();
+    rebuild(session);
+    expect(promptOf(session)).not.toContain(bulkRunsPromptSuffix(false));
+    expect(promptOf(session)).toContain(bulkRunsPromptSuffix(true));
   });
 
   it('a credentials reload installs the fresh config, and the switch follows it there too', async () => {

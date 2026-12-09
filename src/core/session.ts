@@ -58,6 +58,7 @@ import {
   SYSTEM_PROMPT,
   GOOGLE_PROMPT_SUFFIX,
   shopifyPresetSuffix,
+  bulkRunsPromptSuffix,
   PIPELINE_PROMPT_SUFFIX,
   DATASTORE_PROMPT_SUFFIX,
   CRM_PROMPT_SUFFIX,
@@ -1449,6 +1450,7 @@ export class Session {
     let basePrompt = this._systemPrompt ?? SYSTEM_PROMPT;
     basePrompt += languageOverrideSuffix(this.engine.config.language);
     basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn());
+    basePrompt += bulkRunsPromptSuffix(this.engine.getBulkLedger() !== null);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
     // Both the tier map and the identity provider come from the SAME helpers
@@ -3327,6 +3329,9 @@ export class Session {
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
     basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn());
+    // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
+    // agent is rebuilt with the other sentence on the next turn.
+    basePrompt += bulkRunsPromptSuffix(engine.getBulkLedger() !== null);
     // Append pipeline docs only when pipeline tools are registered
     if (engine.getPipelinesEnabled()) {
       basePrompt += PIPELINE_PROMPT_SUFFIX;

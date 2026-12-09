@@ -13,6 +13,7 @@ import {
   safeModelId,
   SHOPIFY_PRESET_PROMPT_SUFFIX,
   shopifyPresetSuffix,
+  bulkRunsPromptSuffix,
 } from './prompts.js';
 import type { TierModelInfo } from './prompts.js';
 import { connectCallText } from './oauth-presets.js';
@@ -945,6 +946,29 @@ describe('the no-install policy', () => {
     expect(policy).toContain('web_research');
     // And it must frame a missing capability as something to REPORT.
     expect(policy).toMatch(/fact to REPORT/i);
+  });
+});
+
+describe('bulkRunsPromptSuffix', () => {
+  it('says what a bulk run is, on or off: preview, approval, taking back, not a workflow with sub-agents', () => {
+    for (const on of [true, false]) {
+      const text = bulkRunsPromptSuffix(on);
+      expect(text).toContain('Massenlauf');
+      expect(text).toContain('preview');
+      expect(text).toContain('only after the owner approves it');
+      expect(text).toContain('can be taken back');
+      expect(text).toContain('It is not a workflow and runs no sub-agents.');
+    }
+  });
+
+  it('while bulk runs are off, says so, where they are switched on, and to offer none, also as a follow-up', () => {
+    const off = bulkRunsPromptSuffix(false);
+    expect(off).toContain('Bulk runs are off on this instance.');
+    expect(off).toContain('Settings → Bulk runs');
+    expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
+    expect(off).toContain('suggest no follow-up that offers or plans one');
+    expect(bulkRunsPromptSuffix(true)).not.toContain('off on this instance');
+    expect(bulkRunsPromptSuffix(true)).not.toContain('follow-up');
   });
 });
 

@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkTemplateParts, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -26,6 +26,9 @@
 	// Whether the last load read the run list. Only then does an empty list mean "no runs": a list
 	// that could not be read shows its error alone.
 	let runsRead = $state(false);
+	// Whether the engine answered that bulk runs are off on this instance (the list route's 404):
+	// the page says so and where they are switched on, instead of "no runs yet".
+	let runsOff = $state(false);
 	let mergeAnswer = $state<{ text: string; ok: boolean; goTo: string | null } | null>(null);
 	// The merge a refusal sent the owner to, marked in the list until the next action.
 	let markedMerge = $state<string | null>(null);
@@ -71,6 +74,7 @@
 		error = '';
 		// Whether this load read the run list; written once, after its answers, like the rest.
 		let read = false;
+		let off = false;
 		try {
 			const [runRes, mergeRes] = await Promise.all([
 				fetch(`${getApiBase()}/bulk/runs`),
@@ -84,6 +88,7 @@
 			} else if (runRes.status === 404) {
 				runs = [];
 				read = true;
+				off = true;
 			}
 			// No subject store answers 404: no merges. Any other failure keeps the list as it was
 			// and says so, so an answer read against it is not read against an empty list.
@@ -95,6 +100,7 @@
 			error = t(bulkLoadErrorKey([null]));
 		}
 		runsRead = read;
+		runsOff = off;
 		loading = false;
 	}
 
@@ -155,6 +161,8 @@
 
 			{#if loading}
 				<p class="text-text-subtle text-sm">{t('common.loading')}</p>
+			{:else if runs.length === 0 && runsRead && runsOff}
+				<p class="text-sm text-text-muted py-6 text-center" data-testid="bulk-off">{#each bulkTemplateParts(t('bulk.off'), ['settings'], {}) as part, i (i)}{#if 'text' in part}{part.text}{:else}<a href="/app/settings/policy-tools" class="text-accent-text underline">{t('bulk.off.settings')}</a>{/if}{/each}</p>
 			{:else if runs.length === 0 && runsRead}
 				<p class="text-sm text-text-subtle py-6 text-center">{t('bulk.empty')}</p>
 			{:else if runs.length === 0}

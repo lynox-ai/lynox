@@ -315,10 +315,59 @@ describe('the run list that could not load', () => {
 		expect(target.textContent).not.toContain(RATE);
 	});
 
-	it('says there are no runs when bulk runs are off (404)', async () => {
+	it('reads a 404 as bulk runs being off, not as a failure to load', async () => {
 		answers.runs = 404;
 		await renderList();
-		expect(target.textContent).toContain(t('bulk.empty'));
+		expect(target.querySelector('[data-testid="bulk-off"]')).not.toBeNull();
 		expect(target.textContent).not.toContain(REACHABLE);
+	});
+});
+
+describe('the run list on an instance where bulk runs are off', () => {
+	const OFF_DE = 'Massenläufe sind auf dieser Instanz aus. Ein Massenlauf ändert viele Einträge auf einmal und wird darum eigens freigeschaltet. Wie, steht unter Einstellungen → Massenläufe.';
+	const OFF_EN = 'Bulk runs are off on this instance. A bulk run changes many entries at once, so it is switched on separately. Settings → Bulk runs says how.';
+	const off = (): HTMLElement | null => target.querySelector('[data-testid="bulk-off"]');
+
+	it('says bulk runs are off and links to where they are switched on, not that there are none yet', async () => {
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe(OFF_DE);
+		const link = off()?.querySelector('a');
+		expect(link?.getAttribute('href')).toBe('/app/settings/policy-tools');
+		expect(link?.textContent).toBe('Einstellungen → Massenläufe');
+		expect(target.textContent).not.toContain(t('bulk.empty'));
+		expect(target.textContent).not.toContain(t('common.load_failed'));
+	});
+
+	it('says it in English', async () => {
+		setLocale('en');
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe(OFF_EN);
+		expect(off()?.querySelector('a')?.textContent).toBe('Settings → Bulk runs');
+	});
+
+	it('says there are no runs yet, not that they are off, when the list is read empty', async () => {
+		await renderList();
+		expect(off()).toBeNull();
+		expect(target.textContent).toContain(t('bulk.empty'));
+	});
+
+	it('shows the error alone, neither off nor empty, when the list fails to load', async () => {
+		answers.runs = 500;
+		await renderList();
+		expect(target.textContent).toContain(t('common.load_failed'));
+		expect(off()).toBeNull();
+		expect(target.textContent).not.toContain(t('bulk.empty'));
+	});
+
+	it('no longer says they are off once a reload reads the list', async () => {
+		answers.runs = 404;
+		await renderList();
+		expect(off()).not.toBeNull();
+		answers.runs = 200;
+		await reloadList();
+		expect(off()).toBeNull();
+		expect(target.textContent).toContain(t('bulk.empty'));
 	});
 });

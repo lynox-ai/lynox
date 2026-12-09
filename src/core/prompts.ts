@@ -325,6 +325,20 @@ A chat that has read a store only reads from then on: it changes nothing in the 
 - The user asks to change collections, pages or metafields: before you read, say "lynox cannot change collections, pages or metafields in Shopify for you. I can read them and tell you what to enter where; you then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
 
+const BULK_RUNS_WHAT = `
+
+## Bulk runs
+A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner approves it on the Bulk runs page; and what it wrote can be taken back as long as nobody changed it since. Anything a run sent cannot be taken back.`;
+
+/** What a bulk run is, always: without it, a model asked about bulk runs while they are off
+ *  described one as a saved workflow run by sub-agents. When they are off it also says so and
+ *  keeps the model from offering one, in its answer or in a follow-up suggestion. */
+export function bulkRunsPromptSuffix(on: boolean): string {
+  if (on) return BULK_RUNS_WHAT;
+  return `${BULK_RUNS_WHAT}
+Bulk runs are off on this instance. When the user asks about them, say that they are off and that Settings → Bulk runs ("Einstellungen → Massenläufe") says how they are switched on. Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one.`;
+}
+
 /** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing. */
 export function shopifyPresetSuffix(switchOn: boolean): string {
   return switchOn ? SHOPIFY_PRESET_PROMPT_SUFFIX : '';
