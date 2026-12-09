@@ -5,7 +5,7 @@ import type { ToolEntry, IAgent, InlinePipelineStep, PlannedPipeline, ModelTier,
 import { estimatePipelineCost, planDAG } from '../../core/dag-planner.js';
 import { debitInRunHelperCost } from '../../core/metered-request.js';
 import { recordSessionCost } from '../../core/session-budget.js';
-import { storePipeline, getPipeline } from './pipeline.js';
+import { storePipeline, getPipeline, rememberVolatileTakenIn } from './pipeline.js';
 import { inferPipelineMode } from '../../orchestrator/human-in-the-loop.js';
 import { assertPlannedPipelineIsValid } from '../../orchestrator/validate.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
@@ -257,6 +257,7 @@ function convertToPipeline(summary: string, phases: PlanPhase[], by: IAgent, his
     if (runHistory) w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, author, undefined, chatThreadOf(by), instructionTakenIn(by)), ifReturned);
     w.created('pipeline', pipelineId);
     storePipeline(pipelineId, planned);
+    if (!runHistory) rememberVolatileTakenIn(planned, instructionTakenIn(by));
     return { id: pipelineId, durable: runHistory !== undefined && runHistory !== null };
   });
 }

@@ -198,6 +198,12 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(history.getContentChats('workflow', chatless.workflow_id)).toEqual([]);
     });
 
+    it('plan_task keeps on the workflow what its chat had read, and nothing for a chat that read nothing', async () => {
+      const plan = async (a: IAgent): Promise<string> => (JSON.parse(await planTaskTool.handler({ summary: 'Planned', phases: [{ name: 'One', steps: ['Do it'] }] }, { ...a, promptUser: undefined } as IAgent)) as { workflow_id: string }).workflow_id;
+      expect(history.workflowTakenIn(await plan({ ...agent({ current: 'c-read' }), conversationLatch: { isSet: () => true } } as unknown as IAgent))).toBe('conversation');
+      expect(history.workflowTakenIn(await plan(agent({ current: 'c-clean' })))).toBe('none');
+    });
+
     it('every other tool that saves a workflow passes the chat it runs in', () => {
       // One call each, its arguments holding nested calls one level deep.
       const CALL = /insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;

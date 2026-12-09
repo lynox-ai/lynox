@@ -104,6 +104,12 @@ describe('import_workflow', () => {
     return JSON.parse(rows[0]!.manifest_json) as Record<string, unknown>;
   }
 
+  it('keeps on the workflow what the importing chat had read', async () => {
+    const reader = { ...makeAgent(history), conversationLatch: { isSet: () => true } } as unknown as IAgent;
+    expect(await importWorkflowTool.handler({ block: asBlock(makePlanned()) }, reader)).toContain('✓ Imported');
+    expect(history.workflowTakenIn(history.getPlannedPipelines()[0]!.id)).toBe('conversation');
+  });
+
   it('imports a valid block, persisting it under a FRESH id, unconfirmed + contract-less (§5 A1)', async () => {
     const out = await importWorkflowTool.handler({ block: asBlock(makePlanned()) }, makeAgent(history));
     expect(out).toContain('✓ Imported "Monthly Report"');

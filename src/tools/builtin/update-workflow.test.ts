@@ -60,6 +60,14 @@ describe('update_workflow_steps (Slice C edit-via-chat tool)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('keeps on the workflow what the editing chat had read', async () => {
+    history.insertPlannedPipeline(makePlanned(), null);
+    const reader = { ...makeAgent(history), conversationLatch: { isSet: () => true } } as unknown as IAgent;
+    const out = await updateWorkflowTool.handler({ workflow_id: 'wf-1', modifications: [{ action: 'update_task', step_id: 'step-1', value: 'Write it' }] }, reader);
+    expect(out).toContain('✓ Updated workflow');
+    expect(history.workflowTakenIn('wf-1')).toBe('conversation');
+  });
+
   it('rewrites a step task and persists it', async () => {
     history.insertPlannedPipeline(makePlanned(), null);
     _resetPipelineStore(); // drop the read-cache so we exercise the SQLite round-trip

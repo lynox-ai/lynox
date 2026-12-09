@@ -68,6 +68,7 @@ import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { RunHistory } from '../../core/run-history.js';
+import { planTaskTool } from './plan-task.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -3075,15 +3076,28 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
 
   it('written in a chat that read nothing, every start stays as clean as before', async () => {
     const history = historyWith('wf-author-clean', 'none');
-    mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow('wf-author-clean', history, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, startedVia: 'library:cookie:owner' });
-    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint).toMatchObject({ seeded: 'none' });
-    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.grants).toBeUndefined();
+    const starts = ['library:cookie:owner', 'library:bearer:user'];
+    for (const startedVia of starts) {
+      mockRunManifest.mockResolvedValueOnce(makeRunState());
+      await runSavedWorkflow('wf-author-clean', history, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, startedVia });
+    }
+    for (const [i] of starts.entries()) {
+      expect((mockRunManifest.mock.calls[i]![2] as { runTaint: RunTaint }).runTaint).toMatchObject({ seeded: 'none' });
+      expect((mockRunManifest.mock.calls[i]![2] as { runTaint: RunTaint }).runTaint.grants).toBeUndefined();
+    }
     const set = ConversationGrants.detached();
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runWorkflowTool.handler({ workflow_id: 'wf-author-clean' }, agentWith(history, set));
-    expect((mockRunManifest.mock.calls[1]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('none');
+    expect((mockRunManifest.mock.calls[starts.length]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('none');
     expect(set.members()).toEqual([]);
+  });
+
+  it('planned without a run history, so held only in memory, a run from a clean chat still carries the writing chat\'s cause', async () => {
+    const writer = { ...makeAutonomyAgent(undefined), conversationLatch: { isSet: () => true } } as unknown as IAgent;
+    const planned = JSON.parse(await planTaskTool.handler({ summary: 'Weekly report', phases: [{ name: 'One', steps: ['Write it'] }] }, writer)) as { workflow_id: string };
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({ workflow_id: planned.workflow_id }, makeAutonomyAgent(undefined));
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('conversation');
   });
 });
 
