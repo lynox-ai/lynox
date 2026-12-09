@@ -85,7 +85,7 @@ export function configPicksMistral(config: PickFields): boolean {
 }
 
 /**
- * At boot, before the configuration is loaded: puts a Mistral pick back on Anthropic and records
+ * At boot, before the engine loads the configuration: puts a Mistral pick back on Anthropic and records
  * the notice. A tier slot on Mistral goes, and a preset that puts a tier on Mistral goes too; the
  * tier then runs where the loaded configuration puts it. The notice says the switch to Anthropic,
  * so it is written only when the provider moved there, or every tier this changed now runs there

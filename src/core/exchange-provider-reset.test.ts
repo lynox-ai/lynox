@@ -137,6 +137,7 @@ describe('a tier slot or a preset on Mistral', () => {
     writeConfig({ provider: 'anthropic', tier_preset: 'efficient', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
     expect(resetProviderOffList()).not.toBeNull();
     expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(readProviderResetNotice()).not.toBeNull();
   });
 
   it('keeps a preset whose Mistral tier an own slot overrides, and drops it once that slot is Mistral too', () => {
