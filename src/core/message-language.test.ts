@@ -72,7 +72,7 @@ describe('messageLanguage', () => {
     expect(messageLanguage(german + ' '.repeat(4000) + english.repeat(200))).toBe('de');
   });
 
-  it('takes the same short time for a long message as for a short one', () => {
+  it('answers within a second for a long message', () => {
     const started = Date.now();
     expect(messageLanguage('Bitte prüfe diesen Wert: ' + 'x7'.repeat(100_000))).toBe('de');
     expect(Date.now() - started).toBeLessThan(1000);
