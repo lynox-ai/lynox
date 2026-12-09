@@ -2770,6 +2770,18 @@ describe('RunHistory', () => {
     });
   });
 
+  describe('getSpawnLink', () => {
+    it('reads where a run was spawned from by its exact id, never a prefix', () => {
+      const h = createHistory();
+      const step = h.insertRun({ sessionId: 'wf-run-1', taskText: 'step', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step', spawnParentId: 'wf-run-1', spawnDepth: 1 });
+      const child = h.insertRun({ sessionId: '', taskText: 'child', modelTier: 'balanced', modelId: 'm', spawnParentId: step, spawnDepth: 2 });
+      expect(h.getSpawnLink(step)).toEqual({ run_type: 'pipeline_step', session_id: 'wf-run-1', spawn_parent_id: 'wf-run-1' });
+      expect(h.getSpawnLink(child)).toEqual({ run_type: 'single', session_id: '', spawn_parent_id: step });
+      expect(h.getSpawnLink(child.slice(0, 8))).toBeUndefined();
+      expect(h.getSpawnLink('no-such-run')).toBeUndefined();
+    });
+  });
+
   // === A2 observability: pipeline_step run rows ===
   describe('pipeline_step observability overlay', () => {
     function insertCompleted(h: RunHistory, params: Parameters<RunHistory['insertRun']>[0], cost: number, createdAt?: string): string {
@@ -3165,7 +3177,7 @@ describe('history.db v58 — who created a to-do', () => {
     const after = new RunHistory(path);
     try {
       expect(after.getDb().prepare('SELECT id, title, created_by FROM tasks').get()).toEqual({ id: 'old1', title: 'kept', created_by: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     } finally { after.close(); }
   });
 });
@@ -3187,7 +3199,7 @@ describe('history.db v59 — why a question was closed', () => {
     const after = new RunHistory(path);
     try {
       expect(after.getDb().prepare("SELECT id, status, closed_reason FROM pending_prompts WHERE id = 'p-old'").get()).toEqual({ id: 'p-old', status: 'pending', closed_reason: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     } finally { after.close(); }
   });
 });
@@ -3210,7 +3222,7 @@ describe('history.db v60 — which mandate asked a question', () => {
     try {
       expect(after.getDb().prepare("SELECT id, status, created_by, mandate_id FROM pending_prompts WHERE id = 'p-old'").get())
         .toEqual({ id: 'p-old', status: 'pending', created_by: 'mandate:old@example.org', mandate_id: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     } finally { after.close(); }
   });
 });
@@ -3240,7 +3252,7 @@ describe('history.db v65 — the grant a call went out under', () => {
         .toEqual({ connection_id: 'shop', grant_id: null });
       const cols = (after.getDb().prepare("SELECT name FROM pragma_index_info('idx_run_tool_calls_connection_grant') ORDER BY seqno").all() as { name: string }[]).map((r) => r.name);
       expect(cols).toEqual(['connection_id', 'grant_id']);
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     } finally { after.close(); }
   });
 
@@ -3292,7 +3304,7 @@ describe('history.db v66 — the tool_use block a call row records', () => {
     try {
       expect(after.getDb().prepare("SELECT connection_id, grant_id, tool_use_id FROM run_tool_calls WHERE id = 'c-old'").get())
         .toEqual({ connection_id: 'shop', grant_id: 'g-1', tool_use_id: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     } finally { after.close(); }
   });
 
@@ -3355,7 +3367,7 @@ describe('history.db v68 — who answered a question', () => {
     try {
       expect(after.getDb().prepare("SELECT answer, status, answered_by, answered_mandate_id FROM pending_prompts WHERE id = 'p-old'").get())
         .toEqual({ answer: 'B', status: 'answered', answered_by: null, answered_mandate_id: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     } finally { after.close(); }
   });
 
@@ -3451,11 +3463,76 @@ describe('RunHistory.getPipelineRunWorkflows — the workflows above a run', () 
     const indexes = (db: BetterSqlite3.Database): string[] => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'pipeline_runs'").all() as Array<{ name: string }>).map((r) => r.name);
     expect(indexes(h.getDb())).toContain('idx_pipeline_runs_workflow');
     const path = h.getDb().name;
-    h.getDb().exec('DROP INDEX idx_pipeline_runs_workflow; DELETE FROM schema_version WHERE version >= 79;');
+    h.getDb().exec('DROP INDEX idx_pipeline_runs_workflow; DELETE FROM schema_version WHERE version >= 80;');
     h.close();
     const again = new RunHistory(path);
     open.push(again);
     expect(indexes(again.getDb())).toContain('idx_pipeline_runs_workflow');
-    expect((again.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+    expect((again.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
+  });
+});
+
+describe('history.db v79 — which run with no chat saved an artifact version', () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); dirs.length = 0; });
+  const RUN = '6c1d3f0e-8a2b-4c5d-9e7f-0a1b2c3d4e5f';
+  const fresh = (): { h: RunHistory; path: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-artifact-run-'));
+    dirs.push(dir);
+    const path = join(dir, 'history.db');
+    return { h: new RunHistory(path), path };
+  };
+
+  it('upgrades a v78 store: the table arrives empty, notes then hold, and a second start changes nothing', () => {
+    const { h: before, path } = fresh();
+    const run = before.insertRun({ sessionId: 'thread-a', taskText: 'kept', modelTier: 'sonnet', modelId: 'm' });
+    before.getDb().exec('DROP INDEX idx_artifact_run_refs_run; DROP TABLE artifact_run_refs; DELETE FROM schema_version WHERE version >= 79;');
+    before.close();
+    const raw = new BetterSqlite3(path);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'artifact_run_refs'").get()).toBeUndefined();
+    expect((raw.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(78);
+    raw.close();
+
+    const shape = (h: RunHistory): unknown => ({
+      columns: (h.getDb().prepare("SELECT name FROM pragma_table_info('artifact_run_refs') ORDER BY cid").all() as Array<{ name: string }>).map((c) => c.name),
+      index: h.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_artifact_run_refs_run'").get(),
+      rows: (h.getDb().prepare('SELECT COUNT(*) n FROM artifact_run_refs').get() as { n: number }).n,
+      version: (h.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v,
+      versions: (h.getDb().prepare('SELECT COUNT(*) n FROM schema_version WHERE version = 79').get() as { n: number }).n,
+      run: (h.getDb().prepare('SELECT task_text IS NOT NULL AS kept FROM runs WHERE id = ?').get(run) as { kept: number }).kept,
+    });
+    const after = new RunHistory(path);
+    const first = shape(after);
+    expect(first).toEqual({ columns: ['artifact_id', 'version', 'run_id', 'content_sha256', 'at'], index: { name: 'idx_artifact_run_refs_run' }, rows: 0, version: 80, versions: 1, run: 1 });
+    expect(after.getArtifactRun('a1b2c3d4', 1, 'text')).toBeUndefined();
+    after.close();
+    const again = new RunHistory(path);
+    try { expect(shape(again)).toEqual(first); } finally { again.close(); }
+  });
+
+  it('reads a note for its version and exact text only, and a save with no run clears it', () => {
+    const { h } = fresh();
+    try {
+      h.recordArtifactRun('a1b2c3d4', 1, RUN, 'the text');
+      expect(h.getArtifactRun('a1b2c3d4', 1, 'the text')).toBe(RUN);
+      expect(h.getArtifactRun('a1b2c3d4', 2, 'the text')).toBeUndefined();
+      expect(h.getArtifactRun('a1b2c3d4', 1, 'the text, edited')).toBeUndefined();
+      expect(h.getArtifactRun('e5f6a7b8', 1, 'the text')).toBeUndefined();
+      h.recordArtifactRun('a1b2c3d4', 1, undefined, 'the text');
+      expect(h.getArtifactRun('a1b2c3d4', 1, 'the text')).toBeUndefined();
+    } finally { h.close(); }
+  });
+
+  it('deleting a run deletes the notes of the runs it started, and no other', () => {
+    const { h } = fresh();
+    try {
+      const parent = h.insertRun({ sessionId: 'thread-a', taskText: 'parent', modelTier: 'sonnet', modelId: 'm' });
+      h.getDb().prepare(`INSERT INTO pipeline_runs (id, manifest_name, status, manifest_json, parent_run_id) VALUES (?, 'wf', 'completed', '{}', ?), ('wf-kept', 'wf', 'completed', '{}', NULL)`).run(RUN, parent);
+      h.recordArtifactRun('a1b2c3d4', 1, RUN, 'by the nested run');
+      h.recordArtifactRun('e5f6a7b8', 1, 'wf-kept', 'by another run');
+      expect(h.deleteRun(parent)).toBe(true);
+      expect(h.getArtifactRun('a1b2c3d4', 1, 'by the nested run')).toBeUndefined();
+      expect(h.getArtifactRun('e5f6a7b8', 1, 'by another run')).toBe('wf-kept');
+    } finally { h.close(); }
   });
 });

@@ -110,13 +110,13 @@ import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, t
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf, headlessRunTargets, targetsNamedIn } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets, targetsNamedIn, workflowRunOfSpawnChild } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
 import { sweepStaleExports } from '../core/export-archive.js';
-import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
+import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { costCapState } from '../core/engine-init.js';
@@ -128,7 +128,7 @@ import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-conne
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -6592,6 +6592,23 @@ export class LynoxHTTPApi {
       session.promptSecret = async (name: string, prompt: string, keyType?: string, meta?: PromptMeta): Promise<SecretOutcome> => {
         if (!promptStore) return 'vault_error';
 
+        // A built-in provider's client secret is refused by the vault PUT on every tier: only the
+        // profile's connection form writes it. Answer before a dialog opens, here and not only in
+        // the tool, so no caller of promptSecret puts the owner in front of a dialog for it.
+        if (isPresetClientSecretName(name)) {
+          try {
+            engine.getSecurityAudit()?.record({
+              event_type: 'secret_blocked',
+              decision: 'blocked',
+              source: 'preset_client_secret',
+              detail: JSON.stringify({ slot: name, tool: 'ask_secret' }),
+            });
+          } catch {
+            // Audit failure must not block the agent's tool result.
+          }
+          return 'preset_client_secret';
+        }
+
         // Predict managed-tier rejection BEFORE opening the UI prompt.
         // On managed mode, names matching INFRA_ADMIN_ONLY_PATTERNS will be
         // 403'd by the vault PUT (engine-internal + channel-managed creds
@@ -6657,6 +6674,7 @@ export class LynoxHTTPApi {
         // answer_error wins over answer_saved when set — see SecretOutcome contract
         // (server-side rejection must not be mistranslated as a user cancel).
         if (row?.answer_error === 'managed_blocked') return 'managed_blocked';
+        if (row?.answer_error === 'preset_client_secret') return 'preset_client_secret';
         if (row?.answer_error === 'vault_error') return 'vault_error';
         if (row?.answer_saved === 1) return 'saved';
         // No row means the prompt expired or the session aborted before the
@@ -7364,7 +7382,7 @@ export class LynoxHTTPApi {
       const rawStatus = b && typeof b['status'] === 'string' ? b['status'] : undefined;
       const legacySaved = b && typeof b['saved'] === 'boolean' ? b['saved'] : undefined;
       let outcome: SecretOutcome;
-      if (rawStatus === 'saved' || rawStatus === 'canceled' || rawStatus === 'managed_blocked' || rawStatus === 'vault_error') {
+      if (rawStatus === 'saved' || rawStatus === 'canceled' || rawStatus === 'managed_blocked' || rawStatus === 'preset_client_secret' || rawStatus === 'vault_error') {
         outcome = rawStatus;
       } else if (legacySaved === true) {
         outcome = 'saved';
@@ -9794,12 +9812,15 @@ export class LynoxHTTPApi {
       }
       // On an instance connected to a Shopify store Mistral is off the provider list
       // (`contained-providers.ts`); the page locks its tile, and this refuses the same pick sent
-      // another way. Only a request that names the provider or its endpoint: a stored Mistral pick
-      // goes back to Anthropic at the next boot and does not block saving the rest.
-      if ('provider' in update || 'api_base_url' in update) {
+      // another way: as the provider, or in a tier slot or a preset that pins one
+      // (`configPicksMistral`). Only a request that names one of those: a stored Mistral pick goes
+      // back at the next boot and does not block saving other settings. A request that names the
+      // provider, its endpoint, a tier set or a preset is read against the result it would store, so
+      // it is refused while a Mistral slot or preset stays in it, and passes once it clears them.
+      if ('provider' in update || 'api_base_url' in update || 'tier_set' in update || 'tier_preset' in update) {
         const { providerListApplies } = await import('../core/contained-providers.js');
-        const base = merged['api_base_url'];
-        if (providerListApplies() && merged['provider'] === 'openai' && typeof base === 'string' && isMistralHost(base)) {
+        const { configPicksMistral } = await import('../core/exchange-provider-reset.js');
+        if (providerListApplies() && configPicksMistral(merged)) {
           errorResponse(res, 400, 'Mistral is not available on this instance. Choose Anthropic.');
           return;
         }
@@ -9920,7 +9941,23 @@ export class LynoxHTTPApi {
       // A person with access names a run whole, as the read guard resolves it.
       const run = history.getRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
-      jsonResponse(res, 200, run);
+      // A run of a chat reads its links from that chat's thread, as before. A run naming no chat
+      // (a sub-agent of a step of a run with no chat) reads them from the run it ran in, found in
+      // the run history from its own row up to its step and that step's outermost run
+      // (`workflowRunOfSpawnChild`), and only those its answer names, as an artifact does.
+      // Anything that run is not: none.
+      if (run.session_id) { jsonResponse(res, 200, run); return; }
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        const threads = engine.getThreadStore();
+        const workflowRun = workflowRunOfSpawnChild(run, (id) => history.getSpawnLink(id), (id) => history.getPipelineRunParent(id));
+        if (threads && workflowRun !== undefined) {
+          allowedTargets = targetsNamedIn(run.response_text ?? '', allowedTargetsOf([], headlessRunTargets(workflowRun, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { ...run, allowedTargets });
     }, readsThread((p) => ({ historyRun: p['id'] ?? '' }))));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/history/runs/:id/tool-calls', async (_req, res, params) => {
@@ -11929,6 +11966,12 @@ export class LynoxHTTPApi {
       const contactKnown = new Map<string, boolean>();
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
+      // A bulk run's titles, read once per run for this answer and only for the products this
+      // page's reads name (a run holds thousands of targets, each title encrypted).
+      const bulkKeys = bulkReadKeys(entries);
+      const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
+      // While bulk runs are off the ledger still holds its titles: the owner may be reviewing exactly then.
+      const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         artifact: (id) => {
           if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
@@ -11949,6 +11992,16 @@ export class LynoxHTTPApi {
         workflow: (id) => {
           const run = history?.getPipelineRun(id);
           return run === undefined ? undefined : { id: run.id, name: run.manifest_name };
+        },
+        bulkTarget: (runId, key) => {
+          if (bulkLedger === null) return undefined;
+          const keys = bulkKeys.get(runId);
+          // A key the page's reads did not name names nothing: both read the rows alike, so there is
+          // none, and a walk per such key would undo the bound.
+          if (keys === undefined || !keys.has(key)) return undefined;
+          let titles = bulkTitles.get(runId);
+          if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId, keys); bulkTitles.set(runId, titles); }
+          return titles.get(key);
         },
       });
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.
@@ -12417,6 +12470,8 @@ export class LynoxHTTPApi {
         errorResponse(res, 422, 'This is only the assistant\'s placeholder, not a document. Nothing was saved.', 'artifact_placeholder');
         return;
       }
+      // No run saved this version: clear any note for its number.
+      try { engine.getRunHistory()?.recordArtifactRun(artifact.id, artifact.version, undefined, artifact.content); } catch { /* the hash still binds an old note to the text that run saved */ }
       jsonResponse(res, 201, artifact);
     }, ownerOnly('save an artifact'));
 
@@ -12425,15 +12480,18 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      // An artifact no chat made reads its links from the run with no chat that saved it
-      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
-      // chat's thread, as before.
+      // An artifact no chat made reads its links from the run with no chat that saved its current
+      // version with its current text, as run history noted it (`recordArtifactRun`), only those its
+      // text names; one a chat made reads them from that chat's thread, as before.
       if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
         const history = engine.getRunHistory();
         const threads = engine.getThreadStore();
-        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        if (history && threads) {
+          const runId = history.getArtifactRun(artifact.id, artifact.version, artifact.content);
+          allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
       } catch {
         allowedTargets = [];
       }
@@ -12445,6 +12503,8 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const deleted = store.delete(params['id']!);
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
+      // The notes of which run saved which version go with the artifact.
+      try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }
       jsonResponse(res, 200, { deleted: true });
     }, ownerOnly('delete an artifact')));
 
