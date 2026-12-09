@@ -425,8 +425,9 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
     byKey.set(w.gid, at);
   }
   let checked = 0;
-  // A rate limit on a definition read is the writer's to wait out once; a second one in a row halts
-  // the pass rather than counting as the read of the target it came before.
+  // A rate limit on a definition read is the writer's to wait out once; a second one before every
+  // definition is checked — on the same field or the next — halts the pass rather than counting as
+  // the read of the target it came before.
   let limited = false;
   const definitionsHold = async (): Promise<ExternalRead | null> => {
     for (; checked < apply.fields.length; checked++) {
@@ -440,7 +441,6 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
         limited = true;
         return got;
       }
-      limited = false;
       if (got.kind !== 'ok') {
         if (DEFINITION_ANSWERS_PASSED.has(got.kind)) return got;
         throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
@@ -448,6 +448,7 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       const binding = shopifyMetafieldDefinitionOf(got.value, key);
       if (binding === null || apply.types[key] !== binding.type) throw new BulkWriterHalt(BULK_HALT_REASONS.metafieldDefinitionRefused);
     }
+    limited = false;
     return null;
   };
   return {

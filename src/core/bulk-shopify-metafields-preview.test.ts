@@ -564,6 +564,24 @@ describe('applying a metafield run, and taking it back', () => {
     expect(mutations()).toEqual([]);
   });
 
+  it('halts the pass, and blames no product, when the next definition is rate limited after a wait on the one before', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    // Sorted: delivery_date, then material. The first read of each is rate limited.
+    const seen = new Set<string>();
+    s.answer = (query, variables) => {
+      if (!query.includes('metafieldDefinitions')) return null;
+      const key = variables['k'] as string;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
+    };
+    await apply(id);
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.unavailable, conflicts: 0, failed: 0, applied: 0 });
+    expect(mutations()).toEqual([]);
+  });
+
   it('leaves a target whose set the store refused after its removal went through as one to check by hand, and a resume as a conflict', async () => {
     const id = await written();
     s.beforeWrite = (query, variables) => {
