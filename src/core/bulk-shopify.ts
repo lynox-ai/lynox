@@ -483,6 +483,9 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
           reread.delete(key);
           digests.delete(key);
           const fresh = await read(key);
+          // A refused credential halts as on any read, whatever its status: the caller would take a
+          // 403 here as the write's own, about this target only.
+          if (fresh.kind === 'unauthorized') throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
           if (fresh.kind !== 'ok') return fresh;
         }
         const now = digests.get(key);

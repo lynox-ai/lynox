@@ -43,7 +43,7 @@ interface Store {
   products: Map<number, { title: string; metafields: Map<string, { value: string; digest: string }> }>;
   /** Key → the definition nodes the store answers for it. */
   definitions: Map<string, unknown[]>;
-  requests: { query: string; variables: Record<string, unknown> }[];
+  requests: { query: string; variables: Record<string, unknown>; at: number }[];
   /** Run before the store answers a write: what someone else does to the store in that moment. */
   beforeWrite?: (query: string, variables: Record<string, unknown>) => void;
   /** An answer of the store's own to one request, in place of the usual one; null for the usual one. */
@@ -73,7 +73,7 @@ function serve(): () => void {
     const body = JSON.parse(req.body?.toString('utf8') ?? '{}') as { query?: string; variables?: Record<string, unknown> };
     const query = body.query ?? '';
     const variables = body.variables ?? {};
-    s.requests.push({ query, variables });
+    s.requests.push({ query, variables, at: Date.now() });
     const own = s.answer?.(query, variables) ?? null;
     if (own !== null) return own;
     if (query.startsWith('mutation')) {
@@ -565,8 +565,33 @@ describe('applying a metafield run, and taking it back', () => {
     const undo = await undone(id);
     expect(refused).toBe(true);
     expect(removalsOf20()).toHaveLength(1);
-    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, failed: 0 });
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, failed: 0, sentUnknown: 0 });
     expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+  });
+
+  it('halts the pass on a forbidden answer to the read after the wait, as on any read, with no second removal', async () => {
+    const id = await written();
+    let forbidden = false;
+    limitFirstRemoval(() => {
+      const removal = s.answer!;
+      s.answer = (query, variables) => {
+        if (!forbidden && !query.startsWith('mutation') && !query.includes('metafieldDefinitions') && Object.values(variables).includes(product(10))) {
+          forbidden = true;
+          return new Response('no', { status: 403 });
+        }
+        return removal(query, variables);
+      };
+    }, tooMany, 10);
+    const undo = await undone(id);
+    expect(forbidden).toBe(true);
+    // Product 20 was taken back first in this pass: a 403 on a write would now fail product 10 alone.
+    const at = (r: unknown): number => s.requests.indexOf(r as (typeof s.requests)[number]);
+    const removals10 = s.requests.filter((r) => r.query.includes('metafieldsDelete') && r.variables['o'] === product(10));
+    expect(removalsOf20().some((r) => at(r) < at(removals10[0]))).toBe(true);
+    expect(stored(20)).toEqual({});
+    expect(removals10).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, failed: 0, sentUnknown: 0 });
+    expect(stored(10)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
   });
 
   it('waits out a rate-limited removal on a target it also sets back, then removes its field and sets the other back once', async () => {
@@ -649,11 +674,11 @@ describe('applying a metafield run, and taking it back', () => {
       }
       return null;
     };
-    const started = Date.now();
     const undo = await undone(id);
-    // Its limit frees in 100 ms: the writer waited that out, not the full second it waits on a
-    // limit that cannot say when it frees.
-    const waited = Date.now() - started;
+    // Its limit frees in 100 ms: the writer waited that out between the two reads, not the full
+    // second it waits on a limit that cannot say when it frees.
+    const [firstRead, secondRead] = readsOf20();
+    const waited = secondRead!.at - firstRead!.at;
     expect(waited).toBeGreaterThanOrEqual(100);
     expect(waited).toBeLessThan(900);
     expect(armed).toBe(true);
