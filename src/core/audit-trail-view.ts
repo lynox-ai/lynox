@@ -746,7 +746,11 @@ export interface TrailNames {
  */
 const NAMED_BULK_FORM = 'shopify_product_read';
 
-/** The product key a bulk read's row names, or undefined for every other bulk read. */
+/**
+ * The product key a bulk read's row names, or undefined for every other bulk read. A row whose
+ * address did not parse (`POST <unparsed url> …`) has more words and names no product here; the
+ * view still says which read it was.
+ */
 function bulkReadKey(target: string | null): string | undefined {
   if (target === null) return undefined;
   const words = target.split(' ');

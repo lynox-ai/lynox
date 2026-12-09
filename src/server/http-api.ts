@@ -11885,8 +11885,9 @@ export class LynoxHTTPApi {
         bulkTarget: (runId, key) => {
           if (bulkLedger === null) return undefined;
           const keys = bulkKeys.get(runId);
-          // A key the page's reads did not name (none, as both read the rows alike) is looked up alone.
-          if (keys === undefined || !keys.has(key)) return bulkLedger.targetTitlesOf(runId, new Set([key])).get(key);
+          // A key the page's reads did not name names nothing: both read the rows alike, so there is
+          // none, and a walk per such key would undo the bound.
+          if (keys === undefined || !keys.has(key)) return undefined;
           let titles = bulkTitles.get(runId);
           if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId, keys); bulkTitles.set(runId, titles); }
           return titles.get(key);
