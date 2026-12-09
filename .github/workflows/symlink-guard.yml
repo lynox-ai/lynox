@@ -5,10 +5,10 @@ name: symlink-guard
 # machine's user and the worktree it points into. `.gitignore` now ignores `node_modules` as a file
 # too; this job is the backstop for a link under another name, or one committed with `--force`.
 #
-# It reads every commit a pull request adds, or a push to main brings, not only the net diff: a
-# link added and removed again is still in the history, and the pull request shows that history. It
-# never prints a link's target, because this job's log is public. A push to main is read after the
-# fact. A range git cannot read (a force push's old tip is not fetched) ends with exit 2.
+# It reads every commit a pull request adds to main, whatever branch it targets, or a push to main
+# brings, not only the net diff: a link added and removed again is still in the history, and the
+# pull request shows that history. It never prints a link's target, because this job's log is
+# public. A push to main is read after the fact. A range git cannot read (a force push's old tip is not fetched) ends with exit 2.
 #
 # It runs in CI only, by design: `.gitignore` is the local layer, and a commit hook would not see a
 # commit made elsewhere.
@@ -17,7 +17,7 @@ name: symlink-guard
 
 on:
   pull_request:
-    # `edited` too: a pull request moved to another base is read again against that base.
+    # `edited` too: a pull request moved to another base is read again.
     types: [opened, synchronize, reopened, edited]
   # A push to main that did not come through a pull request is read too, so the header's
   # assumption (main holds no such link) is checked, not only stated.
@@ -29,8 +29,8 @@ on:
 permissions:
   contents: read
 
-# One run at a time per pull request (or pushed commit): a newer event waits for the running one,
-# so the result of the current base lands last. Nothing is cancelled.
+# One run at a time per pull request (or pushed commit): a newer event waits for the running one
+# and replaces one that is still waiting, so the result of the newest event lands last.
 concurrency:
   group: symlink-guard-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: false
@@ -65,16 +65,19 @@ jobs:
             exit 2
           fi
           if [ "$EVENT" = "pull_request" ]; then
-            git fetch --quiet --no-tags origin main
+            git fetch --quiet --no-tags origin refs/heads/main
             source="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+            # Every commit the head adds to main, whatever branch the pull request targets.
+            from="$(git merge-base "$source" "$HEAD_SHA")"
           else
             source="$BASE_SHA"
+            from="$BASE_SHA"
           fi
           listed="$(git ls-tree "$source" -- scripts/symlink-guard.mjs)"
           if [ -n "$listed" ]; then
             guard="$RUNNER_TEMP/symlink-guard.mjs"
-            git show "$source:scripts/symlink-guard.mjs" > "$guard"
-            node "$guard" check "$BASE_SHA" "$HEAD_SHA"
+            git cat-file blob "$source:scripts/symlink-guard.mjs" > "$guard"
+            node "$guard" check "$from" "$HEAD_SHA"
           else
-            node scripts/symlink-guard.mjs check "$BASE_SHA" "$HEAD_SHA"
+            node scripts/symlink-guard.mjs check "$from" "$HEAD_SHA"
           fi
