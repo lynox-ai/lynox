@@ -178,7 +178,7 @@ export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelp
   const cause = restartHelps
     ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart'
     : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
-  // Hosted: the restart comes first, then one support sentence for it and the settings.
+  // Hosted: the restart comes first, then one support sentence about it.
   const who = !restartHelps ? networkSettingsOwner(provisioned)
     : provisioned
       ? ' lynox sets them for this hosted instance. They allow another search provider, which this instance can use after a restart. Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai.'
@@ -205,8 +205,8 @@ const SEARXNG_REFUSED_RULE: Readonly<Record<string, string>> = {
 };
 
 /**
- * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused the SearXNG URL by an egress
- * rule that still holds (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
+ * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused SearXNG by an egress rule, where
+ * a rule refuses the URL a restart would use (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
  * improvement points at that rule, not at setting SearXNG up; on a hosted instance at lynox support,
  * which sets those settings.
  */

@@ -57,8 +57,7 @@ export function webSearchPromptCase(
   if (status === 'none') return { kind: 'none' };
   if (ddgRefused) return { kind: 'policy-blocks-search', restartHelps: restartSearxngAllowed };
   // The fallback searches. Its text names SearXNG only where the boot refused it by policy: only
-  // then is it known that the policy, not an unreachable SearXNG, keeps it out, and the settings
-  // page reports the same refusal.
+  // then is it known that the policy, not an unreachable SearXNG, kept it out.
   if (bootRefusal === null || !bootRefusal.code.startsWith('policy') || restartUrl === null) return { kind: 'fallback' };
   if (restartRefusal === undefined) return { kind: 'fallback-searxng-after-restart' };
   return { kind: 'fallback-searxng-refused', rule: policyRefusalCode(restartRefusal) };

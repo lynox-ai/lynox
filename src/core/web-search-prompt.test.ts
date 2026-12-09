@@ -83,7 +83,7 @@ describe('which web-search suffix a session gets', () => {
     expect(webSearchPromptCase('configured', null, onlyB, new SearXNGProvider(SEARXNG), SEARXNG)).toEqual(blocked(false));
     expect(webSearchPromptCase('configured', null, onlyB, new SearXNGProvider(SEARXNG), null)).toEqual(blocked(false));
     // The fallback is refused, SearXNG was not reached at boot (no refusal) and is allowed now:
-    // the settings allow it, and the text says lynox can use it after a restart, not that it answers.
+    // the settings allow it, and the text says this instance can use it after a restart, not that it answers.
     expect(webSearchPromptCase('fallback', null, onlyB, null, 'https://b.example.com')).toEqual(blocked(true));
     // A URL the boot would refuse for itself is not one a restart uses, and does not break the prompt.
     expect(webSearchPromptCase('fallback', null, onlyB, null, 'not a url')).toEqual(blocked(false));
