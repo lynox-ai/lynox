@@ -269,9 +269,16 @@ export function decideRunGrant(
   const handed = requestsOn ? contract : withoutRequestGrant(contract);
   // The owner reads why a request was asked or refused, as for every other withdrawal.
   const stripped = !requestsOn && contract.grantedTools.length + contract.httpMethods.length + contract.hostPatterns.length + contract.pathPatterns.length > 0;
+  const named = contract.targets;
+  const targetsOff = !workflowTargetsEnabled() && named !== undefined
+    && (Array.isArray(named.documents) ? named.documents.length : 0) + (Array.isArray(named.calendars) ? named.calendars.length : 0) > 0;
+  const notes = [
+    ...(stripped ? ['Ran without its request grant: granting unattended requests is switched off on this instance.'] : []),
+    ...(targetsOff ? ['Ran without its fixed targets: writing to named files and calendars without asking is switched off on this instance.'] : []),
+  ];
   return {
     contract: withGrantId(withAfterUntrusted(handed, stamp.afterUntrusted), stamp.grantId),
-    note: stripped ? 'Ran without its request grant: granting unattended requests is switched off on this instance.' : null,
+    note: notes.length > 0 ? notes.join(' ') : null,
     boundParams,
   };
 }

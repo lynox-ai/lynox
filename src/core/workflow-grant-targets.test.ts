@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { buildReviewedContract, targetsShapeError, validateContractAgainstSteps, MAX_REVIEWED_TARGETS } from '../orchestrator/contract-validation.js';
 import { contractGrants, isDangerous } from '../tools/permission-guard.js';
@@ -141,6 +141,8 @@ describe('preparing a targets-only grant', () => {
 });
 
 describe('what a run hands on', () => {
+  // A grant names targets only once their switch was on; a test that turns it off says so.
+  beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1'); });
   const rows = new Map<string, WorkflowGrantRow>();
   const recorded = (grantId: string): WorkflowGrantLookup => {
     const grant = rows.get(grantId);
@@ -193,6 +195,23 @@ describe('what a run hands on', () => {
     const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
     expect(d.contract).toBeDefined();
     expect(d.note).toBeNull();
+  });
+
+  it('with the targets switch off at run time: the run says the fixed targets were not used', () => {
+    const { wf, trigger } = granted(targetsOnly());
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '0');
+    const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
+    expect(d.contract).toBeDefined();
+    expect(d.note).toBe('Ran without its fixed targets: writing to named files and calendars without asking is switched off on this instance.');
+  });
+
+  it('with both switches off at run time: the run names both parts', () => {
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
+    const { wf, trigger } = granted(both);
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '0');
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '0');
+    const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
+    expect(d.note).toBe('Ran without its request grant: granting unattended requests is switched off on this instance. Ran without its fixed targets: writing to named files and calendars without asking is switched off on this instance.');
   });
 
   it('CONTROL: with the grant switch on the run says nothing', () => {
