@@ -96,6 +96,7 @@ import { MailError } from '../provider.js';
 import { MailWatcher } from '../watch.js';
 import { MailStateDb } from '../state.js';
 import { previewSendingAccount } from '../send-core.js';
+import { flattenPrompt } from '../../../core/prompt-value.js';
 
 const ACCOUNT: MailAccountConfig = {
   id: 'test-account',
@@ -856,7 +857,7 @@ describe('ImapSmtpProvider — send', () => {
     // so recipients see a friendly sender name, not just the local-part.
     expect(args.from.name).toBe('Test User');
     // The send preview reads the same getter, so the user is shown the name the recipient gets.
-    expect(previewSendingAccount(provider, args.from.address)).toContain(`display name "${args.from.name}"`);
+    expect(flattenPrompt(previewSendingAccount(provider, args.from.address))).toBe(`${args.from.address} (“${args.from.name}”)`);
     // CHANGED 2026-08-17: this asserted the pre-serialized string
     // `'"Bob" <bob@example.com>'`. Recipients now go to nodemailer as STRUCTURED
     // objects, the same shape `from` always used — see the security test below
