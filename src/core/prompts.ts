@@ -206,9 +206,9 @@ const SEARXNG_REFUSED_RULE: Readonly<Record<string, string>> = {
 
 /**
  * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused SearXNG by an egress rule, where
- * a rule refuses the URL a restart would use (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
- * improvement points at that rule, not at setting SearXNG up; on a hosted instance at lynox support,
- * which sets those settings.
+ * a rule refuses the URL a restart would use (\`code\`: \`policy-https\`, \`policy-allowlist\`,
+ * \`policy\`) while the fallback searches: the improvement points at that rule, not at setting
+ * SearXNG up; on a hosted instance at lynox support, which sets those settings.
  */
 export function webSearchFallbackSearxngRefusedPromptSuffix(code: string, provisioned: boolean): string {
   const rule = SEARXNG_REFUSED_RULE[code] ?? 'they do not allow the SearXNG address';
