@@ -577,9 +577,31 @@ describe('applying a metafield run, and taking it back', () => {
       seen.add(key);
       return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
     };
+    s.requests.length = 0;
     await apply(id);
     expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.unavailable, conflicts: 0, failed: 0, applied: 0 });
     expect(mutations()).toEqual([]);
+    // The first limit was waited out and its field read again; the limit on the next one halted.
+    expect(s.requests.map((r) => r.variables['k'])).toEqual(['delivery_date', 'delivery_date', 'material']);
+  });
+
+  it('waits out a single rate limit on a definition read, then checks the rest and writes', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    let limitedOnce = false;
+    s.answer = (query) => {
+      if (!query.includes('metafieldDefinitions') || limitedOnce) return null;
+      limitedOnce = true;
+      return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
+    };
+    s.requests.length = 0;
+    await apply(id);
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 1, failed: 0, conflicts: 0 });
+    expect(ledger.getStatus(id)!.haltReason).not.toBe(BULK_HALT_REASONS.unavailable);
+    const definitionReads = s.requests.filter((r) => r.query === SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition).map((r) => r.variables['k']);
+    expect(definitionReads).toEqual(['delivery_date', 'delivery_date', 'material']);
+    expect(mutations()).toHaveLength(1);
   });
 
   it('leaves a target whose set the store refused after its removal went through as one to check by hand, and a resume as a conflict', async () => {
