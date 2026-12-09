@@ -25,6 +25,7 @@ import { Agent } from '../../core/agent.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
 import { withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
 import { createSheetsTool } from './google-sheets.js';
+import { flattenPrompt } from '../../core/prompt-value.js';
 import type { GoogleAuth } from './google-auth.js';
 import { FULL_SCOPES } from './google-auth.js';
 
@@ -37,6 +38,9 @@ const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
 
 /** What Drive answers for the file at the moment of the write. */
 let drive: { status: number; body: Record<string, unknown> | string } = { status: 200, body: {} };
+/** What Drive answers for the file's revisions at the moment of the write. */
+let revisions: { status: number; body: Record<string, unknown> } = { status: 200, body: {} };
+const unpublished = (): { status: number; body: Record<string, unknown> } => ({ status: 200, body: { revisions: [{ id: '1', published: false }] } });
 const ownPrivate = (): { status: number; body: Record<string, unknown> } => ({ status: 200, body: { id: SHEET, name: 'Plan', mimeType: SPREADSHEET, ownedByMe: true, shared: false } });
 
 const sent: Array<{ method: string; url: string }> = [];
@@ -46,6 +50,7 @@ function json(body: unknown, status = 200): Response {
 vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
   const method = init?.method ?? 'GET';
   sent.push({ method, url });
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) return json(revisions.body, revisions.status);
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
     return typeof drive.body === 'string' ? new Response(drive.body, { status: drive.status }) : json(drive.body, drive.status);
   }
@@ -60,7 +65,7 @@ vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Re
 
 const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
 let savedEnv: string | undefined;
-beforeEach(() => { sent.length = 0; drive = ownPrivate(); savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+beforeEach(() => { sent.length = 0; drive = ownPrivate(); revisions = unpublished(); savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
 afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
 
 function auth(): GoogleAuth {
@@ -112,6 +117,9 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     expect(result.is_error, String(result.content)).not.toBe(true);
     expect(driveReadsSince(from)).toBe(1);
     expect(writesSince(from).length).toBe(1);
+    // Drive is read before the write goes out.
+    const since = sent.slice(from);
+    expect(since.findIndex((r) => r.url.includes('ownedByMe'))).toBeLessThan(since.indexOf(writesSince(from)[0]!));
     // Lifted, so written as plain text: no cell is read as a formula.
     expect(writesSince(from)[0]!.url).toContain('valueInputOption=RAW');
   });
@@ -119,6 +127,28 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
   it('the file was shared after the grant was accepted: the read-back is refused, and nothing is written', async () => {
     const agent = await afterRead();
     drive = { status: 200, body: { ...ownPrivate().body, shared: true } };
+    const from = sent.length;
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    expect(result.is_error).toBe(true);
+    expect(driveReadsSince(from)).toBe(1);
+    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(writesSince(from)).toEqual([]);
+  });
+
+  it('the file was published to the web after the grant was accepted: the read-back is refused, and nothing is written', async () => {
+    const agent = await afterRead();
+    revisions = { status: 200, body: { revisions: [{ id: '1', published: false }, { id: '2', published: true }] } };
+    const from = sent.length;
+    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
+    expect(result.is_error).toBe(true);
+    expect(sent.slice(from).filter((r) => r.url.includes('/revisions?'))).toHaveLength(1);
+    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(writesSince(from)).toEqual([]);
+  });
+
+  it('the revisions cannot be read (403): the read-back is refused, and nothing is written', async () => {
+    const agent = await afterRead();
+    revisions = { status: 403, body: {} };
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
@@ -132,6 +162,8 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const from = sent.length;
     const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
+    expect(driveReadsSince(from)).toBe(1);
+    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
     expect(writesSince(from)).toEqual([]);
   });
 
@@ -145,6 +177,8 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
+    expect(driveReadsSince(from)).toBe(1);
+    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
     expect(writesSince(from)).toEqual([]);
   });
 
@@ -157,12 +191,37 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     expect(writesSince(from)).toEqual([]);
   });
 
-  it('a write with a field the lifted form does not take is refused as a read-back, and Drive is not asked', async () => {
+  it('a write with a field the lifted form does not take is not lifted: the guard refuses it, and Drive is not asked', async () => {
     const agent = await afterRead();
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']], value_input_option: 'USER_ENTERED' });
     expect(result.is_error).toBe(true);
+    // Refused by the guard as any write nobody can be asked about, not by the read-back check.
+    expect(String(result.content)).toBe('Permission denied (non-interactive): google_sheets');
     expect(driveReadsSince(from)).toBe(0);
+    expect(writesSince(from)).toEqual([]);
+  });
+
+  it('a lifted write to the fixed spreadsheet the run did not read is written, and Drive is not asked', async () => {
+    const agent = runAgent();
+    agent.restoreConversationTaint();
+    expect(agent.conversationSawUntrusted).toBe(true);
+    const from = sent.length;
+    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
+    expect(result.is_error, String(result.content)).not.toBe(true);
+    expect(driveReadsSince(from)).toBe(0);
+    expect(writesSince(from).length).toBe(1);
+  });
+
+  it('a run someone watches, the file shared since: the owner is asked about the read-back, and a no writes nothing', async () => {
+    const asked: string[] = [];
+    const agent = await afterRead({ promptUser: async (q: unknown, o?: string[]) => { const t = flattenPrompt(q as Parameters<typeof flattenPrompt>[0]); asked.push(t); return /lynox read the spreadsheet/.test(t) ? 'deny' : (o?.[0] ?? 'allow'); } });
+    drive = { status: 200, body: { ...ownPrivate().body, shared: true } };
+    const from = sent.length;
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    expect(asked.filter((t) => /lynox read the spreadsheet/.test(t))).toHaveLength(1);
+    expect(result.is_error).toBe(true);
+    expect(driveReadsSince(from)).toBe(1);
     expect(writesSince(from)).toEqual([]);
   });
 

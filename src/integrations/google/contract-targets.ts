@@ -3,7 +3,8 @@
 // The grant dialog shows every fixed target by name and owner before a person accepts it, and
 // the acceptance reads them again: what is accepted is what Google says now, not what the
 // preview said a moment ago. Only a file or a calendar the connected account owns, and shares
-// with no one, is taken: a target the owner names must be the owner's alone.
+// with no one, is taken (a file also not published to the web): a target the owner names must be
+// the owner's alone.
 
 import type { ContractTargets } from '../../types/capability-contract.js';
 import type { GoogleAuth } from './google-auth.js';
@@ -42,6 +43,31 @@ async function authorised(auth: GoogleAuth): Promise<TargetFetch> {
   }, auth.hostPolicy);
 }
 
+/** At most this many pages of revisions are read; a file with more counts as published. */
+const REVISION_PAGES = 20;
+
+/**
+ * Whether no revision of a file is published to the web, as Drive lists them. Every page is read;
+ * a failed read, an answer that is not a list, a revision without a `published` flag, or more
+ * pages than `REVISION_PAGES` is `false`.
+ */
+async function unpublished(get: TargetFetch, id: string): Promise<boolean> {
+  let pageToken: string | undefined;
+  for (let page = 0; page < REVISION_PAGES; page++) {
+    const query = `fields=${encodeURIComponent('nextPageToken,revisions(id,published)')}&pageSize=1000${pageToken === undefined ? '' : `&pageToken=${encodeURIComponent(pageToken)}`}`;
+    const res = await get(`${DRIVE_BASE}/files/${encodeURIComponent(id)}/revisions?${query}`, { method: 'GET' });
+    if (!res.ok) return false;
+    let body: { revisions?: unknown; nextPageToken?: unknown };
+    try { body = await res.json() as { revisions?: unknown; nextPageToken?: unknown }; } catch { return false; }
+    if (!Array.isArray(body.revisions)) return false;
+    if (!(body.revisions as Array<{ published?: unknown }>).every((r) => r !== null && typeof r === 'object' && r.published === false)) return false;
+    if (body.nextPageToken === undefined) return true;
+    if (typeof body.nextPageToken !== 'string' || body.nextPageToken === '') return false;
+    pageToken = body.nextPageToken;
+  }
+  return false;
+}
+
 /** A calendar ACL rule as Google lists it. */
 interface AclRule { role?: unknown; scope?: { type?: unknown; value?: unknown } }
 
@@ -71,6 +97,10 @@ export async function resolveContractTargets(auth: GoogleAuth, targets: Contract
     // Shared with anyone (a person, a group, the domain, or everyone with the link): whoever it is
     // shared with reads what a run writes. Absent counts as shared.
     if (file.shared !== false) return { ok: false, error: `${place} is shared with others. Only a spreadsheet no one else can open can be named.` };
+    // Published to the web: anyone with the link reads it, and Google records that on the file's
+    // revisions, not in `shared`. Any revision published, or revisions that cannot be read in full,
+    // counts as published.
+    if (!await unpublished(get, id)) return { ok: false, error: `${place} is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.` };
     rows.push({ kind: 'document', id, name: shown(file.name), owner: shown(file.owners?.[0]?.emailAddress) });
   }
   for (const [at, id] of targets.calendars.entries()) {

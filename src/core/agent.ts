@@ -5693,6 +5693,12 @@ export class Agent implements IAgent {
     return { origin: passed };
   }
 
+  /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
+  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
+    if (tool.targetPrivateNow === undefined) return false;
+    try { return await tool.targetPrivateNow(target) === true; } catch { return false; }
+  }
+
   /**
    * The check before a write to a document or a spreadsheet this conversation read, after foreign
    * content, whose ID the owner named (`_checkSendOrigin`). The same answers as for a target the
@@ -5700,12 +5706,6 @@ export class Agent implements IAgent {
    * of someone other than the owner, and a run with no one to ask, refused; the owner asked, a yes
    * for this call only.
    */
-  /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
-  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
-    if (tool.targetPrivateNow === undefined) return false;
-    try { return await tool.targetPrivateNow(target) === true; } catch { return false; }
-  }
-
   private async _checkReadBackWrite(tc: BetaToolUseBlock, id: string, filingCall: boolean, guardRefuses: boolean): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     const noun = writeTargetNoun(tc.name, tc.input) === 'spreadsheet' ? 'spreadsheet' : 'document';
     const shown: OriginTargets = { values: [id], unreadable: false };

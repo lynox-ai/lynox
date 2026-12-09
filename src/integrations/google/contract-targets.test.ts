@@ -18,7 +18,8 @@ function answering(map: Record<string, { status?: number; body: unknown }>): { f
     urls,
     fetch: async (url) => {
       urls.push(url);
-      const hit = Object.entries(map).find(([k]) => url.includes(k));
+      // The longest key the URL contains: a file's revisions are read under the file's own path.
+      const hit = Object.entries(map).filter(([k]) => url.includes(k)).sort(([a], [b]) => b.length - a.length)[0];
       if (hit === undefined) return new Response('not found', { status: 404 });
       return new Response(JSON.stringify(hit[1].body), { status: hit[1].status ?? 200 });
     },
@@ -32,10 +33,12 @@ const ACL = `/calendars/${encodeURIComponent(CAL)}/acl`;
 const ownAcl = { items: [{ role: 'owner', scope: { type: 'user', value: ME } }, { role: 'freeBusyReader', scope: { type: 'domain', value: 'example.invalid' } }] };
 const ownFile = { id: SHEET, name: 'Monthly\u0000 numbers', mimeType: SPREADSHEET, ownedByMe: true, shared: false, owners: [{ emailAddress: ME }] };
 const ownCal = { id: CAL, summary: 'Team plan', accessRole: 'owner', dataOwner: ME };
+const REVISIONS = `/files/${SHEET}/revisions`;
+const unpublished = { revisions: [{ id: '1', published: false }, { id: '2', published: false }] };
 
 describe('resolving fixed targets for the grant dialog', () => {
   it('names an owned, unshared file and an owned, unshared calendar, each with its owner', async () => {
-    const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, [LIST]: { body: ownCal }, [ACL]: { body: ownAcl } });
+    const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: unpublished }, [LIST]: { body: ownCal }, [ACL]: { body: ownAcl } });
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [CAL] }, fetch)).toEqual({
       ok: true,
       rows: [
@@ -55,6 +58,41 @@ describe('resolving fixed targets for the grant dialog', () => {
       const { fetch } = answering({ [`/files/${SHEET}`]: { body: { ...ownFile, shared } } });
       expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch), String(shared)).toEqual({ ok: false, error: 'File #1 is shared with others. Only a spreadsheet no one else can open can be named.' });
     }
+  });
+
+  it('refuses an owned, unshared file published to the web, on any of its revisions', async () => {
+    const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: { revisions: [{ id: '1', published: true }, { id: '2', published: false }] } } });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toEqual({ ok: false, error: 'File #1 is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.' });
+  });
+
+  it('refuses a file whose revisions cannot be read in full: an error, no list, a revision without the flag, an answer that is not JSON, an endless list', async () => {
+    const answers: Array<[string, Record<string, { status?: number; body: unknown }>]> = [
+      ['403', { [REVISIONS]: { status: 403, body: {} } }],
+      ['no list', { [REVISIONS]: { body: {} } }],
+      ['no flag', { [REVISIONS]: { body: { revisions: [{ id: '1' }] } } }],
+      ['flag not a boolean', { [REVISIONS]: { body: { revisions: [{ id: '1', published: 'false' }] } } }],
+      ['empty page token', { [REVISIONS]: { body: { ...unpublished, nextPageToken: '' } } }],
+      ['endless', { [REVISIONS]: { body: { ...unpublished, nextPageToken: 'again' } } }],
+    ];
+    for (const [what, revisions] of answers) {
+      const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, ...revisions });
+      expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).ok, what).toBe(false);
+    }
+    const notJson: TargetFetch = async (url) => new Response(url.includes('/revisions') ? 'not json' : JSON.stringify(ownFile), { status: 200 });
+    expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, notJson)).ok).toBe(false);
+  });
+
+  it('reads every page of revisions, and takes a file none of whose revisions is published', async () => {
+    const { fetch, urls } = answering({
+      [`/files/${SHEET}`]: { body: ownFile },
+      [REVISIONS]: { body: { ...unpublished, nextPageToken: 'p2' } },
+      [`${REVISIONS}?fields=${encodeURIComponent('nextPageToken,revisions(id,published)')}&pageSize=1000&pageToken=p2`]: { body: { revisions: [{ id: '3', published: false }] } },
+    });
+    expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).ok).toBe(true);
+    expect(urls.filter((u) => u.includes('/revisions'))).toEqual([
+      `https://www.googleapis.com/drive/v3/files/${SHEET}/revisions?fields=${encodeURIComponent('nextPageToken,revisions(id,published)')}&pageSize=1000`,
+      `https://www.googleapis.com/drive/v3/files/${SHEET}/revisions?fields=${encodeURIComponent('nextPageToken,revisions(id,published)')}&pageSize=1000&pageToken=p2`,
+    ]);
   });
 
   it('refuses a file that is not a spreadsheet', async () => {
