@@ -136,14 +136,14 @@ The \`web_research\` tool is **not available** in this session. No SearXNG sidec
 - **You CAN still use \`http_request\`** for direct, user-specified URLs (e.g. "fetch JSON from this endpoint") — that's not search, it's a known target.
 - **Do NOT silently degrade** — if the user expects search and you can't search, *tell them*. Honest "I can't do that without search" beats a confident fabrication every time. This is the F-Halu honesty guardrail extended to web research.`;
 
+/** The improvement line of the fallback suffix, which a SearXNG refused by policy replaces. */
+const WEB_SEARCH_FALLBACK_IMPROVEMENT = '- For high-stakes research (citations, specs, current pricing), tell the user the search backend is the fallback and suggest enabling SearXNG (`docker compose up`, or set `SEARXNG_URL`) for higher-quality results.\n';
+
 /** Appended when web-search is running on the embedded DuckDuckGo HTML-scrape
  *  fallback (best-effort, no API key, no SearXNG sidecar). The user gets
  *  results, but they're noisier than SearXNG — surface the limitation so
  *  the agent knows to caveat findings and to suggest configuring SearXNG
  *  for higher-stakes research. */
-/** The improvement line of the fallback suffix, which a SearXNG refused by policy replaces. */
-const WEB_SEARCH_FALLBACK_IMPROVEMENT = '- For high-stakes research (citations, specs, current pricing), tell the user the search backend is the fallback and suggest enabling SearXNG (`docker compose up`, or set `SEARXNG_URL`) for higher-quality results.\n';
-
 export const WEB_SEARCH_FALLBACK_PROMPT_SUFFIX = `
 
 ## Web search is running on a fallback provider (best-effort)
@@ -155,7 +155,7 @@ export const WEB_SEARCH_FALLBACK_PROMPT_SUFFIX = `
 - If a \`web_research\` call returns 0 results, **try one reformulation**, then either fall back to training-data with the cutoff caveat or tell the user the fallback didn't find anything — do NOT fabricate to fill the gap.`;
 
 /**
- * Who can change the network settings, for {@link POLICY_BLOCKS_SEARCH_PROMPT_SUFFIX}:
+ * Who can change the network settings, for {@link policyBlocksSearchPromptSuffix}:
  * on a hosted instance lynox sets them, so the owner is pointed at support, not at a setting they
  * do not have.
  */
@@ -211,6 +211,22 @@ export function webSearchFallbackSearxngRefusedPromptSuffix(code: string, provis
   return WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.replace(
     WEB_SEARCH_FALLBACK_IMPROVEMENT,
     `- SearXNG is set up for this instance, but its network settings do not allow it: ${rule}, so searches run on the fallback. If the user asks why results are few or how search could be better, tell them this, and ${way} Do not suggest \`docker compose\` or \`SEARXNG_URL\`.\n`,
+  );
+}
+
+/**
+ * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused the SearXNG URL by an egress
+ * rule the network settings no longer hold: SearXNG is allowed now, but the instance picks it up
+ * only when it restarts, so until then the fallback searches. On a hosted instance lynox restarts
+ * it, so the owner is pointed at support.
+ */
+export function webSearchFallbackSearxngAfterRestartPromptSuffix(provisioned: boolean): string {
+  const way = provisioned
+    ? 'add: "lynox restarts this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai."'
+    : 'that the owner of this instance can restart lynox to use SearXNG.';
+  return WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.replace(
+    WEB_SEARCH_FALLBACK_IMPROVEMENT,
+    `- SearXNG is set up for this instance and its network settings now allow it, but lynox uses it only after a restart, so searches run on the fallback until then. If the user asks why results are few or how search could be better, tell them this, and ${way} Do not suggest \`docker compose\` or \`SEARXNG_URL\`.\n`,
   );
 }
 

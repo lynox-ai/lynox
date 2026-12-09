@@ -66,6 +66,7 @@ import {
   WEB_SEARCH_FALLBACK_PROMPT_SUFFIX,
   policyBlocksSearchPromptSuffix,
   webSearchFallbackSearxngRefusedPromptSuffix,
+  webSearchFallbackSearxngAfterRestartPromptSuffix,
   DURABLE_MEMORY_PROMPT_SUFFIX,
   currentDateContext,
   modelIdentityContext,
@@ -3354,13 +3355,15 @@ export class Session {
     //  - 'configured'→ SearXNG wired. No suffix needed.
     //  Under network settings that refuse the fallback, or a SearXNG the boot refused by an egress
     //  rule, the suffix names those settings instead of SearXNG.
-    const searchCase = webSearchPromptCase(engine.getWebSearchStatus(), engine.getSearxngBootRefusal(), engine.getToolContext());
+    const searchCase = webSearchPromptCase(engine.getWebSearchStatus(), engine.getSearxngBootRefusal(), engine.getToolContext(), engine.getSearchProvider());
     if (searchCase?.kind === 'none') {
       basePrompt += NO_WEB_SEARCH_PROMPT_SUFFIX;
     } else if (searchCase?.kind === 'policy-blocks-search') {
       basePrompt += policyBlocksSearchPromptSuffix(isProvisionedInstance());
     } else if (searchCase?.kind === 'fallback-searxng-refused') {
       basePrompt += webSearchFallbackSearxngRefusedPromptSuffix(searchCase.rule, isProvisionedInstance());
+    } else if (searchCase?.kind === 'fallback-searxng-after-restart') {
+      basePrompt += webSearchFallbackSearxngAfterRestartPromptSuffix(isProvisionedInstance());
     } else if (searchCase?.kind === 'fallback') {
       basePrompt += WEB_SEARCH_FALLBACK_PROMPT_SUFFIX;
     }

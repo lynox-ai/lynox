@@ -180,7 +180,8 @@ function validateSearxngUrl(url: string): void {
 
 export class SearXNGProvider implements SearchProvider {
   readonly name = 'searxng';
-  constructor(private readonly baseUrl: string) {
+  /** The SearXNG base URL, as configured: the prompt reads it against the network settings of the moment. */
+  constructor(readonly baseUrl: string) {
     validateSearxngUrl(baseUrl);
   }
 

@@ -2,12 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { webSearchPromptCase } from './web-search-prompt.js';
 import { applyEnforceHttps, applyNetworkPolicy, createToolContext } from './tool-context.js';
 import type { ToolContext } from './tool-context.js';
+import { DuckDuckGoProvider, SearXNGProvider } from '../integrations/search/search-provider.js';
 import {
   NO_WEB_SEARCH_PROMPT_SUFFIX,
   WEB_SEARCH_FALLBACK_PROMPT_SUFFIX,
   policyBlocksSearchPromptSuffix,
   webSearchFallbackSearxngRefusedPromptSuffix,
+  webSearchFallbackSearxngAfterRestartPromptSuffix,
 } from './prompts.js';
+
+const SEARXNG = 'https://searxng.example.com';
+const boot = (code: string) => ({ url: SEARXNG, code });
 
 const ctx = (setup: (c: ToolContext) => void): ToolContext => {
   const c = createToolContext({});
@@ -28,21 +33,56 @@ describe('which web-search suffix a session gets', () => {
     ['no web_research', 'none', null, allowAll, { kind: 'none' }],
     ['fallback, nothing refused', 'fallback', null, allowAll, { kind: 'fallback' }],
     ['fallback refused by deny-all, with no SearXNG', 'fallback', null, denyAll, { kind: 'policy-blocks-search' }],
-    ['fallback refused by deny-all, SearXNG refused too', 'fallback', { code: 'policy-deny' }, denyAll, { kind: 'policy-blocks-search' }],
-    ['fallback not on the allow-list', 'fallback', { code: 'policy-allowlist' }, listWithout, { kind: 'policy-blocks-search' }],
-    ['SearXNG not on the allow-list, fallback is', 'fallback', { code: 'policy-allowlist' }, listWith, { kind: 'fallback-searxng-refused', rule: 'policy-allowlist' }],
-    ['SearXNG over http under enforce_https, fallback is https', 'fallback', { code: 'policy-https' }, https, { kind: 'fallback-searxng-refused', rule: 'policy-https' }],
-    ['SearXNG refused for its URL, not by policy', 'fallback', { code: 'private-ip' }, allowAll, { kind: 'fallback' }],
+    ['fallback refused by deny-all, SearXNG refused too', 'fallback', boot('policy-deny'), denyAll, { kind: 'policy-blocks-search' }],
+    ['fallback not on the allow-list', 'fallback', boot('policy-allowlist'), listWithout, { kind: 'policy-blocks-search' }],
+    ['SearXNG not on the allow-list, fallback is', 'fallback', boot('policy-allowlist'), listWith, { kind: 'fallback-searxng-refused', rule: 'policy-allowlist' }],
+    ['SearXNG over http under enforce_https, fallback is https', 'fallback', { url: 'http://searxng.example.com', code: 'policy-https' }, https, { kind: 'fallback-searxng-refused', rule: 'policy-https' }],
+    ['SearXNG refused for its URL, not by policy', 'fallback', boot('private-ip'), allowAll, { kind: 'fallback' }],
     ['fallback under guarded (search is discovery, open)', 'fallback', null, guarded, { kind: 'fallback' }],
-  ] as const)('%s', (_name, status, boot, c, expected) => {
-    expect(webSearchPromptCase(status, boot, c)).toEqual(expected);
+  ] as const)('%s', (_name, status, refusal, c, expected) => {
+    expect(webSearchPromptCase(status, refusal, c, null)).toEqual(expected);
   });
 
   it('follows a policy changed on the context after boot', () => {
     const c = ctx(() => {});
-    expect(webSearchPromptCase('fallback', null, c)).toEqual({ kind: 'fallback' });
+    expect(webSearchPromptCase('fallback', null, c, null)).toEqual({ kind: 'fallback' });
     applyNetworkPolicy(c, 'deny-all', []);
-    expect(webSearchPromptCase('fallback', null, c)).toEqual({ kind: 'policy-blocks-search' });
+    expect(webSearchPromptCase('fallback', null, c, null)).toEqual({ kind: 'policy-blocks-search' });
+  });
+
+  it('checks a SearXNG in use against the policy of the moment: refused, no search goes out', () => {
+    const c = ctx(() => {});
+    const searxng = new SearXNGProvider(SEARXNG);
+    expect(webSearchPromptCase('configured', null, c, searxng)).toBeNull();
+    applyNetworkPolicy(c, 'deny-all', []);
+    expect(webSearchPromptCase('configured', null, c, searxng)).toEqual({ kind: 'policy-blocks-search' });
+    applyNetworkPolicy(c, 'allow-list', ['searxng.example.com']);
+    expect(webSearchPromptCase('configured', null, c, searxng)).toBeNull();
+    applyNetworkPolicy(c, 'allow-list', ['html.duckduckgo.com']);
+    expect(webSearchPromptCase('configured', null, c, searxng)).toEqual({ kind: 'policy-blocks-search' });
+    // A provider that is not SearXNG is not read as one.
+    expect(webSearchPromptCase('configured', null, c, new DuckDuckGoProvider())).toBeNull();
+  });
+
+  it('says a SearXNG the boot refused is allowed now, once the rule no longer holds', () => {
+    const c = ctx((x) => applyNetworkPolicy(x, 'allow-list', ['html.duckduckgo.com']));
+    expect(webSearchPromptCase('fallback', boot('policy-allowlist'), c, null)).toEqual({ kind: 'fallback-searxng-refused', rule: 'policy-allowlist' });
+    applyNetworkPolicy(c, 'allow-list', ['html.duckduckgo.com', 'searxng.example.com']);
+    expect(webSearchPromptCase('fallback', boot('policy-allowlist'), c, null)).toEqual({ kind: 'fallback-searxng-after-restart' });
+  });
+});
+
+describe('the fallback suffix when SearXNG is allowed but not yet in use', () => {
+  it('names the restart, not the setting, and keeps the rest of the fallback suffix', () => {
+    for (const provisioned of [true, false]) {
+      const text = webSearchFallbackSearxngAfterRestartPromptSuffix(provisioned);
+      expect(text).toContain('now allow it, but lynox uses it only after a restart');
+      expect(text).not.toContain('enabling SearXNG');
+      expect(text.startsWith(WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.slice(0, 200))).toBe(true);
+    }
+    expect(webSearchFallbackSearxngAfterRestartPromptSuffix(true)).toContain('support@lynox.ai');
+    expect(webSearchFallbackSearxngAfterRestartPromptSuffix(false)).toContain('can restart lynox to use SearXNG');
+    expect(webSearchFallbackSearxngAfterRestartPromptSuffix(false)).not.toContain('support@lynox.ai');
   });
 });
 
