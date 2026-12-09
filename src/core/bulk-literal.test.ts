@@ -61,6 +61,18 @@ describe('standsInContext \u2014 a literal field\'s value against the plain text
     }
     expect(standsInContext('Holz-Kiste', { body: 'eine Holz-Kiste' }), 'an inner hyphen is written as it stands').toBe(true);
     expect(standsInContext('rot', { body: 'Farbe (rot).' })).toBe(true);
+    expect(standsInContext('\u0939\u093F\u0902\u0926\u0940', { body: 'Sprache \u0939\u093F\u0902\u0926\u0940.' }), 'a value may end in a mark').toBe(true);
+  });
+
+  it('bounds a value by whole code points: a letter, digit or mark outside the basic plane binds it', () => {
+    for (const [value, body] of [['Holz', 'Kern Holz\u{1D7D3}'], ['Holz', 'Kern Holz\u{1D400}'], ['Holz', 'Kern Holz\u{1D167}'],
+      ['Eiche', 'Kern \u{1D7D3}Eiche'], ['Eiche', 'Kern \u{1D400}Eiche'], ['Eiche', 'Kern \u{1D167}Eiche']] as const) {
+      expect(standsInContext(value, { body }), JSON.stringify(body)).toBe(false);
+    }
+    expect(standsInContext('Holz', { body: 'Kern Holz \u{1D400}' })).toBe(true);
+    expect(standsInContext('Eiche', { body: '\u{1F333} Eiche' }), 'a symbol outside the basic plane bounds').toBe(true);
+    expect(standsInContext('\u{1D400}Eiche', { body: 'Kern \u{1D400}Eiche' }), 'a letter outside the basic plane is a letter at the value\'s end').toBe(true);
+    expect(standsInContext('\u{1D7D3}Eiche', { body: 'Kern \u{1D7D3}Eiche' }), 'a digit outside the basic plane is a digit').toBe(false);
   });
 });
 
@@ -110,7 +122,7 @@ describe('standsInContext \u2014 only plain text is a source', () => {
   });
 });
 
-describe('standsInContext \u2014 only a text, a number or a list of those is a source', () => {
+describe('standsInContext \u2014 only a text, or a list of texts and numbers, is a source, and only its texts', () => {
   it('reads a list of texts, such as tags', () => {
     expect(standsInContext('Eiche', { tags: ['Eiche', 'Stuhl'] })).toBe(true);
     expect(standsInContext('Eiche', { tags: [3, 'Eiche'] })).toBe(true);
@@ -138,5 +150,12 @@ describe('standsInContext \u2014 only a text, a number or a list of those is a s
     expect(standsInContext('rot blau', { body: 'Holz rot\nblau Stuhl' })).toBe(false);
     expect(standsInContext('rot blau', { body: 'Holz rot\r\nblau Stuhl' })).toBe(false);
     expect(standsInContext('blau Stuhl', { body: 'Holz rot\nblau Stuhl' })).toBe(true);
+  });
+
+  it('takes every kind of line break for a line break, never for a space', () => {
+    for (const br of ['\r', '\v', '\f', '\u0085', '\u2028', '\u2029', ' \r ']) {
+      expect(standsInContext('rot blau', { body: `Holz rot${br}blau Stuhl` }), JSON.stringify(br)).toBe(false);
+      expect(standsInContext('blau Stuhl', { body: `Holz rot${br}blau Stuhl` }), JSON.stringify(br)).toBe(true);
+    }
   });
 });

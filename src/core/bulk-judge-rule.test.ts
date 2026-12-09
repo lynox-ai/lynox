@@ -240,8 +240,12 @@ describe('normalizeJudgeRule — no number field is literal', () => {
   it('takes the number field beside a literal text field, unchecked', () => {
     expect(normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['title'] }, opts).literal).toEqual(['title']);
   });
+  it('refuses a field of fixed choices none of which could be found word for word, and takes one with a choice that could', () => {
+    const sizes = { size: { type: 'string', enum: ['38', '40', '-'] }, fit: { type: 'string', enum: ['S', 'M', '38'] } };
+    expect(() => normalizeJudgeRule({ rule: 'r', schema: sizes, context: ['tags'], literal: ['size'] }, opts)).toThrow(/judge\.literal names "size", whose choices are never checked/);
+    expect(normalizeJudgeRule({ rule: 'r', schema: sizes, context: ['tags'], literal: ['fit'] }, opts).literal).toEqual(['fit']);
+  });
 });
-
 
 describe('formattedContextOf — the read fields a start view names as no source for a literal field', () => {
   it('names the formatted read fields of each list form, and none for a data store or an image list', () => {

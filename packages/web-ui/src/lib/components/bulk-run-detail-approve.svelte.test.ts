@@ -1805,9 +1805,9 @@ describe('the start of a judged run, in words', () => {
 		const checks = (): [string | null, string][] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')]
 			.map((li) => [li.querySelector('[data-testid="bulk-start-field-check"]')?.getAttribute('data-check') ?? null, li.querySelector('[data-testid="bulk-start-field-check"]')?.textContent ?? '']);
 		const props = { weight: { type: 'number' }, title: { type: 'string', maxLength: 80 } };
-		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['body_html'], literal: ['weight'] } });
+		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['body_html'], literal: ['title'] } });
 		await render();
-		expect(checks()).toEqual([['literal', t('bulk.start.field_literal')], ['free', t('bulk.start.field_free')]]);
+		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], ['literal', t('bulk.start.field_literal')]]);
 		if (component) unmount(component);
 		component = undefined;
 		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard' } });
@@ -1816,8 +1816,8 @@ describe('the start of a judged run, in words', () => {
 	});
 
 	it('says beside a formatted read field that it is no source for a literal field, and nothing beside a plain one', async () => {
-		const props = { weight: { type: 'number' } };
-		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['descriptionHtml', 'tags'], literal: ['weight'], formattedContext: ['descriptionHtml'] } });
+		const props = { material: { type: 'string', maxLength: 40 } };
+		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['descriptionHtml', 'tags'], literal: ['material'], formattedContext: ['descriptionHtml'] } });
 		await render();
 		const items = [...target.querySelectorAll('[data-testid="bulk-start-context"] li')];
 		expect(items.map((li) => li.querySelector('[data-testid="bulk-start-context-formatted"]')?.textContent ?? null))

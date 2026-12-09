@@ -17,6 +17,7 @@ import type { ExtractSchema, ExtractSchemaProperty } from './llm-helper.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { hiddenCharAt } from './hidden-chars.js';
 import { htmlFieldsOfFormName } from './bulk-html.js';
+import { couldStandAsLiteral } from './bulk-literal.js';
 import { createHash } from 'node:crypto';
 import { isArtifactId, type ArtifactStore } from './artifact-store.js';
 
@@ -404,6 +405,15 @@ function normalizeLiteral(raw: unknown, properties: Readonly<Record<string, Extr
   const number = names.find((n) => properties[n]?.type === 'number' || properties[n]?.type === 'integer');
   if (number !== undefined) {
     throw new BulkSourceError(`judge.literal names ${JSON.stringify(number)}, a number field: numbers are not checked word for word, so leave it out of literal; the start view then shows it as not checked.`);
+  }
+  // A field of fixed choices none of which could ever be found (each has a digit, or no letter at
+  // an end) would never be written either: refused the same way.
+  const choiceless = names.find((n) => {
+    const p = properties[n];
+    return p?.type === 'string' && p.enum !== undefined && !p.enum.some((c) => couldStandAsLiteral(c));
+  });
+  if (choiceless !== undefined) {
+    throw new BulkSourceError(`judge.literal names ${JSON.stringify(choiceless)}, whose choices are never checked word for word (each has a digit, or no letter at its start or end), so leave it out of literal.`);
   }
   if (context === undefined || context.length === 0) {
     throw new BulkSourceError('judge.literal needs judge.context: a value is checked against the fields the judge reads, and without a context there is nothing to find it in.');

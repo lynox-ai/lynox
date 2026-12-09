@@ -6,9 +6,9 @@
  * Only plain text is a source. A context text with markup or an entity in it (`<` or `&`) is not
  * read at all: no reading of markup is right for every element ("Mitternachts<wbr>blau" is one
  * word), and a wrong reading must never confirm a value. A formatted description therefore
- * confirms nothing; the start view says so beside such a field. In the same way only a text, a
- * number or a list of those is read: a record, a list holding one, and a text sent as JSON are no
- * source.
+ * confirms nothing; the start view says so beside such a field. In the same way only a text, or
+ * a list of texts and numbers, is read, and in that list only its texts: a number of the context,
+ * a record, a list holding one, and a text sent as JSON are no source.
  *
  * No number is checked, and no value with a digit in it: every reading of digits in running text
  * has one more reading it gets wrong (a date read as a decimal, a range, a size in fractions, a
@@ -17,9 +17,10 @@
  *
  * What counts as standing there: the value and the context's plain texts go through one
  * normalisation (`normalizedText`: NFC, format characters such as a soft hyphen removed, whitespace
- * collapsed, a line break kept, case as written), and the value occurs in a text bounded on both
- * sides by a character that is not a letter, a digit or a mark (or an end), never across a line
- * break. "Holz" does not stand in "Holzkiste", "Eiche" not in "eiche". The value must be the plain
+ * collapsed, every kind of line break one line break, case as written), and the value occurs in a
+ * text bounded on both sides by a character that is not a letter, a digit or a mark (or an end),
+ * never across a line break. Every character is a code point, never a half of one: a letter or
+ * digit outside the basic plane next to the value binds it as any other does. "Holz" does not stand in "Holzkiste", "Eiche" not in "eiche". The value must be the plain
  * text that is written: one with `<` or `&`, a format character, whitespace other than single
  * spaces between words, one not already in NFC, one with a digit, or one whose first or last
  * character is not a letter or a mark is never found. A text the context was cut in ends before
@@ -46,7 +47,7 @@ function isPlain(text: string): boolean {
 
 /**
  * A context value the check reads, in the same fail-closed form as markup: a text, a number, or a
- * list of those (tags). A record, a list holding one, and a text sent as JSON (`{…}`, `[…]`) are
+ * list of those (tags); of them only the texts are compared (`textsOf`). A record, a list holding one, and a text sent as JSON (`{…}`, `[…]`) are
  * no source: reading them would be a reading of their own, with its own way of going wrong.
  */
 function scalarsOf(value: unknown): unknown[] {
@@ -62,10 +63,13 @@ function textsOf(context: Record<string, unknown>): string[] {
   return Object.values(context).flatMap((v) => scalarsOf(v)).flatMap((v) => (typeof v === 'string' && isPlain(v) ? [uncut(v)] : []));
 }
 
-/** NFC, format characters removed, every run of whitespace one space (or one line break, which a
- *  value never spans), trimmed; case as written. The value and the source both go through it. */
+/** A line break of any kind: a value never spans one. */
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/gu;
+
+/** NFC, format characters removed, every line break one `\n`, every other run of whitespace one
+ *  space, trimmed; case as written. The value and the source both go through it. */
 export function normalizedText(value: string): string {
-  return value.normalize('NFC').replace(/\p{Cf}/gu, '')
+  return value.normalize('NFC').replace(/\p{Cf}/gu, '').replace(LINE_BREAK, '\n')
     .replace(/\s*\n\s*/gu, '\n').replace(/[^\S\n]+/gu, ' ').trim();
 }
 
@@ -73,26 +77,42 @@ const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 /** A value's end: a letter or a mark, never a digit or a sign. */
 const VALUE_END = /[\p{L}\p{M}]/u;
 
-/** Whether `needle` occurs in `hay` bounded on both sides by a character that is not part of a word. */
+/** The code point that ends right before `at`, whole even outside the basic plane. */
+function codePointBefore(hay: string, at: number): string {
+  const low = hay.charCodeAt(at - 1);
+  const pair = low >= 0xDC00 && low <= 0xDFFF && at >= 2;
+  return String.fromCodePoint(hay.codePointAt(pair ? at - 2 : at - 1)!);
+}
+
+/** Whether `needle` occurs in `hay` bounded on both sides by a code point that is not part of a word. */
 function occursAsWords(hay: string, needle: string): boolean {
   for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
     const end = at + needle.length;
-    const opensBound = at === 0 || !WORD_CHAR.test(hay[at - 1]!);
-    const closesBound = end === hay.length || !WORD_CHAR.test(hay[end]!);
+    const opensBound = at === 0 || !WORD_CHAR.test(codePointBefore(hay, at));
+    const closesBound = end === hay.length || !WORD_CHAR.test(String.fromCodePoint(hay.codePointAt(end)!));
     if (opensBound && closesBound) return true;
   }
   return false;
 }
 
+/**
+ * Whether `value` could ever be found as a literal field's value: the plain text it is written
+ * as, without a hidden character, whitespace other than single spaces, or a digit, already in NFC,
+ * and with a letter or a mark as its first and last code point. Planning refuses a literal field
+ * none of whose choices could (`bulk-judge-rule.ts`).
+ */
+export function couldStandAsLiteral(value: string): boolean {
+  if (!isPlain(value) || value.normalize('NFC') !== value || /\p{Cf}/u.test(value) || /[^\S ]| {2}/u.test(value) || value.trim() !== value) return false;
+  if (/\p{N}/u.test(value)) return false;
+  const points = [...value];
+  return VALUE_END.test(points[0] ?? '') && VALUE_END.test(points[points.length - 1] ?? '');
+}
+
 /** Whether `value`, written by the judge into a literal field, stands in `context` as the judge read it. */
 export function standsInContext(value: unknown, context: Record<string, unknown>): boolean {
   // No number is checked (see the module's comment): a number is never found.
-  if (typeof value !== 'string') return false;
-  // The value is written as given: it must be the plain text that is checked, without a hidden
-  // character or whitespace the check would remove, without a digit, with a letter at each end.
-  if (!isPlain(value) || value.normalize('NFC') !== value || /\p{Cf}/u.test(value) || /[^\S ]| {2}/u.test(value) || value.trim() !== value) return false;
-  if (/\p{N}/u.test(value)) return false;
+  // The value is written as given: it must be the plain text that is checked.
+  if (typeof value !== 'string' || !couldStandAsLiteral(value)) return false;
   const needle = normalizedText(value);
-  if (!VALUE_END.test(needle[0] ?? '') || !VALUE_END.test(needle[needle.length - 1] ?? '')) return false;
   return textsOf(context).some((t) => occursAsWords(normalizedText(t), needle));
 }
