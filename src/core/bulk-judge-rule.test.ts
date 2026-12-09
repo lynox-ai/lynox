@@ -219,17 +219,29 @@ describe('normalizeJudgeRule — an HTML field of the run\'s list form takes up 
 });
 
 describe('normalizeJudgeRule — literal fields need a plain-text source', () => {
-  const schema = { weight: { type: 'number' }, title: { type: 'string', maxLength: 70 } };
+  const schema = { weight: { type: 'number' }, count: { type: 'integer' }, title: { type: 'string', maxLength: 70 } };
   const opts = { idField: 'id', htmlFields: htmlFieldsOfFormName('shopify'), contextFields: SHOPIFY_CONTEXT_FIELDS };
   it('refuses a literal rule whose context holds only formatted fields, naming them', () => {
-    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'], literal: ['weight'] }, opts))
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'], literal: ['title'] }, opts))
       .toThrow(/needs a plain-text field in judge\.context: "descriptionHtml" is formatted/);
   });
   it('takes it with one plain field beside them, and a rule without literal with formatted fields alone', () => {
-    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml', 'tags'], literal: ['weight'] }, opts).literal).toEqual(['weight']);
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml', 'tags'], literal: ['title'] }, opts).literal).toEqual(['title']);
     expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'] }, opts).literal).toBeUndefined();
   });
 });
+describe('normalizeJudgeRule — no number field is literal', () => {
+  const schema = { weight: { type: 'number' }, count: { type: 'integer' }, title: { type: 'string', maxLength: 70 } };
+  const opts = { idField: 'id', htmlFields: htmlFieldsOfFormName('shopify'), contextFields: SHOPIFY_CONTEXT_FIELDS };
+  it('refuses a number or an integer field named literal, naming it', () => {
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['weight'] }, opts)).toThrow(/judge\.literal names "weight", a number field/);
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['title', 'count'] }, opts)).toThrow(/judge\.literal names "count", a number field/);
+  });
+  it('takes the number field beside a literal text field, unchecked', () => {
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['title'] }, opts).literal).toEqual(['title']);
+  });
+});
+
 
 describe('formattedContextOf — the read fields a start view names as no source for a literal field', () => {
   it('names the formatted read fields of each list form, and none for a data store or an image list', () => {

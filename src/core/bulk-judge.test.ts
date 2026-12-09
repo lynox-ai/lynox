@@ -1117,6 +1117,37 @@ describe('the second envelope: a field left out, a literal field (PRD shopify-pr
     expect(stored(id)).toEqual([{ sku: 'B', title: 'oak wood', note: `${MARK}-b` }]);
   });
 
+  it('refuses a number field as literal at planning, and a rule stored with one at the start, before any call', async () => {
+    const withWeight = { ...RULE, schema: { ...RULE.schema, weight: { type: 'number' } }, context: ['note'] };
+    await expect(plan(['A'], { ...withWeight, literal: ['weight'] })).rejects.toThrow(/judge\.literal names "weight", a number field/);
+    // A rule planned before the refusal existed: its schema and literal fields as stored then.
+    const id = await plan(['A'], { ...RULE, context: ['note'] });
+    const { hash: _planned, ...planned } = ledger.getJudgeRuleForOwner(id)!;
+    const schema = { ...planned.schema, properties: { ...planned.schema.properties, weight: { type: 'number' } } };
+    const [text, hash] = (ledger as unknown as { judgeColumns(j: unknown): [string, string] }).judgeColumns({ ...planned, schema, literal: ['weight'] });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule = ?, judge_rule_hash = ? WHERE id = ?').run(text, hash, id);
+    const refused = ledger.resumePreview(id, Date.now(), { judgeRuleHash: hash, costCapUsd: 1 });
+    expect(refused).toMatchObject({ ok: false, reason: 'rule_refused' });
+    expect((refused as { message: string }).message).toMatch(/"weight", a number field/);
+    const before = stored(id);
+    const h = harness(() => ({ data: change({ weight: 3 }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(h.calls).toHaveLength(0);
+    expect(stored(id)).toEqual(before);
+    expect((engineDb.getDb().prepare('SELECT judge_started_at FROM bulk_runs WHERE id = ?').get(id) as { judge_started_at: number | null }).judge_started_at).toBeNull();
+  });
+
+  it('keeps a literal text field\'s value when the judge writes a digit into it, even one its note holds', async () => {
+    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }], stamp: TEST_STAMP });
+    const id = await plan(['A', 'D'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old d': 'Kiste 12' };
+    const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['update', 'unchanged']);
+    expect(stored(id)).toEqual([{ sku: 'A', title: `${MARK}-a`, note: `${MARK}-a` }, { sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }]);
+  });
+
   it('refuses a literal field at planning that the schema does not decide, or without a context', async () => {
     await expect(plan(['A'], { ...RULE, context: ['note'], literal: ['note'] })).rejects.toThrow(/judge\.literal names "note"/);
     await expect(plan(['A'], { ...RULE, literal: ['title'] })).rejects.toThrow(/judge\.literal needs judge\.context/);
