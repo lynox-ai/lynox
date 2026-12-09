@@ -465,4 +465,19 @@ describe('a Shopify run halted on a metafield\'s definition', () => {
 		expect([...(cause?.querySelectorAll('[data-testid="bulk-halt-namespace"]') ?? [])].map((b) => b.textContent)).toEqual(['custom']);
 		expect(target.textContent).not.toContain(engine);
 	});
+
+	it('says an undo\'s own sentence while writing, with the namespace boxed and a link that opens the run it undoes', async () => {
+		const engine = 'a metafield the run writes has no definition in the store that lynox can write by';
+		run = makeRun({ kind: 'undo', sourceRunId: 'r0', phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 2, applied: 1,
+			haltKey: 'metafieldDefinitionRefused', haltReason: engine });
+		targets = [written(1, false), written(2, false)];
+		await render();
+		const cause = target.querySelector('[data-testid="bulk-halt-cause"]');
+		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused_undo', { namespace: 'custom', link: t('bulk.resume.none_undo_link') }));
+		expect([...(cause?.querySelectorAll('[data-testid="bulk-halt-namespace"]') ?? [])].map((b) => b.textContent)).toEqual(['custom']);
+		const link = cause?.querySelector<HTMLButtonElement>('[data-testid="bulk-halt-source-link"]');
+		expect(link?.textContent).toBe(t('bulk.resume.none_undo_link'));
+		link?.click();
+		expect(opened).toEqual(['r0']);
+	});
 });

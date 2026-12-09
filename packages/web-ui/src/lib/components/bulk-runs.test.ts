@@ -11,7 +11,7 @@ import {
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -1614,6 +1614,22 @@ describe('going on from a run that halted', () => {
 		}
 		expect(BULK_METAFIELD_NAMESPACE).toBe('custom');
 		expect(bulkResumeKind(w(k))).toBeNull();
+	});
+
+	// An undo halts on the same check before its passes: it is started again from the run it undoes,
+	// so it reads its own sentence, a mandate the one that names the owner (U-618).
+	it('says a metafield definition\'s halt on an undo in the undo\'s own words, the owner\'s and a mandate\'s, with the namespace and the link as slots', () => {
+		const k = 'metafieldDefinitionRefused';
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			const fill = (s: string) => s.replace('{namespace}', 'custom').replace('{link}', t['bulk.resume.none_undo_link']!);
+			for (const phase of ['approved', 'writing'] as const) {
+				const undo = any(k, { phase, kind: 'undo', sourceRunId: 'r0', haltReason: BULK_HALT_REASONS[k] });
+				expect([lang, phase, bulkHaltCause(undo, true, null, i)]).toEqual([lang, phase, fill(t[`bulk.halt.${k}_undo`]!)]);
+				expect([lang, phase, bulkHaltCause(undo, true, null, bulkMandateI18n(i), true)]).toEqual([lang, phase, fill(t[`bulk.halt.${k}_undo_mandate`]!)]);
+				const slots = bulkEveryPhaseCause(undo, i)!.parts.flatMap((p) => ('slot' in p ? [p.slot] : []));
+				expect([lang, phase, slots]).toEqual([lang, phase, ['namespace', 'link']]);
+			}
+		}
 	});
 
 	it('says a start check\'s refusal on a store\'s own cause by its code, approving and writing on (U-232)', () => {
