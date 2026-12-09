@@ -115,6 +115,9 @@ describe('bulkProbeTarget', () => {
 		const shown = bulkProbeTarget(`http:${HOST}`, { key: KEY, title: 'Kanne \u202Egnirts\u202C\u0007' }, i18nStub);
 		expect(shown).toEqual({ kind: 'name', name: bulkVisibleText('Kanne \u202Egnirts\u202C\u0007'), id: '11' });
 		expect(JSON.stringify(shown)).not.toMatch(/[\u202E\u202C\u0007]/);
+		const address = bulkProbeTarget(`http:${HOST}`, { key: `${KEY}\u202E\u0007` }, i18nStub);
+		expect(address).toEqual({ kind: 'key', key: `${KEY}\u27E8U+202E\u27E9\u27E8U+0007\u27E9` });
+		expect(JSON.stringify(address)).not.toMatch(/[\u202E\u0007]/);
 	});
 
 	it('cuts a name only at its spaces', () => {

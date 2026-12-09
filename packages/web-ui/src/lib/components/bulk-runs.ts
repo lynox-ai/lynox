@@ -1203,7 +1203,8 @@ export function bulkTargetName(targetSystem: string, target: { key: string }): B
 /** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
 export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
 	const name = bulkTargetName(targetSystem, target);
-	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleText(target.key);
+	// A key is a name: every hidden character marked, as the target list shows it (U-610).
+	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleName(target.key);
 }
 
 /** A WooCommerce product's id, read from its address only when the address is exactly a product

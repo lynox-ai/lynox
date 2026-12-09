@@ -106,6 +106,8 @@ describe('bulkTargetName', () => {
 	it('names it in a sentence as „Produkt <Zahl>“, anything else by its key', () => {
 		expect(bulkTargetLabel(SHOP, { key: 'gid://shopify/Product/42' }, i18nStub)).toBe('bulk.target.product:42');
 		expect(bulkTargetLabel('local', { key: 'a/b.md' }, i18nStub)).toBe('a/b.md');
+		// A key is a name: a joiner between letters is marked too (U-610).
+		expect(bulkTargetLabel('local', { key: 'a\u200Cb.md' }, i18nStub)).toBe('a\u27E8U+200C\u27E9b.md');
 	});
 });
 
