@@ -17114,9 +17114,10 @@ export class LynoxHTTPApi {
           });
         }
         const files = removeOwedEntries(scan, ackStillValid ? acknowledged.map(a => a.name) : [], undefined, wsErasure);
-        // `.` is lynox's own name for the data dir itself, which could not be listed: kept.
+        // Numbered without exception: the one lynox-written name here (`.`, the data dir
+        // itself could not be listed) is then the only failure, `#1`, and the answer says it.
         files.failures.forEach((f, i) => {
-          note(`data_dir:${f.name}`, new Error(f.reason), failed, isErrorTextReducedForProcess() && f.name !== '.' ? `data_dir:#${i + 1}` : undefined);
+          note(`data_dir:${f.name}`, new Error(f.reason), failed, isErrorTextReducedForProcess() ? `data_dir:#${i + 1}` : undefined);
         });
         // What the engine still holds in memory of the files just removed: the artifact
         // index, the API profiles (listed by the API and sent to the model), the batch index.
