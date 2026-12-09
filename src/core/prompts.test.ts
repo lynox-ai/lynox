@@ -950,17 +950,16 @@ describe('the no-install policy', () => {
 });
 
 describe('bulkRunsPromptSuffix', () => {
-  it('says what a bulk run is, on or off: preview, approval, taking back, not a workflow with sub-agents', () => {
+  it('says what a bulk run is, on or off: preview and approval, not a workflow with sub-agents, and nothing about taking it back', () => {
     for (const on of [true, false]) {
       const text = bulkRunsPromptSuffix(on);
       expect(text).toContain('Massenlauf');
       expect(text).toContain('preview');
       expect(text).toContain('only after the owner approves it');
-      expect(text).toContain('Whether a run can be taken back, and what that does, its page there says.');
-      // What taking a run back does depends on rules the page applies (written or created targets,
-      // changed since, atomic, markup the store added); the text names none, so it promises none.
-      expect(text).not.toMatch(/deleted|restore|as long as/i);
-      expect(text).toContain('What the target\'s provider, or a system it passes changes on to, already did with the change stays, and so does what the run\'s model spent.');
+      // Whether and how a run can be taken back depends on rules its page applies (written or
+      // created targets, changed since, atomic, markup the store added); the text says nothing of
+      // it, so it promises nothing.
+      expect(text).not.toMatch(/taken back|undo|deleted|restore|as long as/i);
       // A bulk run sends no mail and writes no field that sets off a notice or a message at the
       // provider (it refuses mail targets and effect fields): the text must not suggest it does.
       expect(text).not.toMatch(/mail|notice|message/i);
