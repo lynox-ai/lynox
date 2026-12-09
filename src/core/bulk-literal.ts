@@ -12,14 +12,16 @@
  *
  * What counts as standing there:
  * - Text: the context's plain texts, Unicode NFC, format characters (soft hyphen, zero-width space)
- *   removed, case folded and whitespace collapsed; the value occurs bounded by a non-letter,
+ *   removed and whitespace collapsed, case as written ("500 MW" does not stand in "500 mW"); the
+ *   value occurs bounded by a non-letter,
  *   non-digit character (or an end) on both sides. "Holz" does not stand in "Holzkiste". A digit at
  *   the value's edge is not bounded by a minus or dash before it, nor by a separator that joins it
  *   to more digits ("5 kg" does not stand in "2,5 kg", nor "-15" in "10-15"); a value never spans
  *   a line break. The value itself must be the plain text
  *   that is written: one with `<` or `&`, a format character, or whitespace other than single
- *   spaces between words is never found, nor is one without a letter or a digit. A text the context
- *   was cut in ends before its last, cut word.
+ *   spaces between words, or one not already in NFC, is never found, nor is one without a letter or
+ *   a digit. A text the context was cut in ends before its last, cut word, also when the cut follows
+ *   a space.
  * - A number: a number token of the context denotes the same value; a number value of the context
  *   is compared as it is. A token is digits, optionally joined by single `.`, `,`, `'`, `’` or a
  *   space-like grouping. Without a separator it is an integer; with one `.` or `,` followed by other
@@ -27,7 +29,8 @@
  *   followed by exactly three digits ("1.000", "1,000"), any apostrophe or space grouping
  *   ("1'250", "1 000") and a token with more than one separator denote nothing: an unclear number
  *   in the source writes nothing. A minus or dash directly before a token makes it negative; an
- *   exponent ("1.25e-7") denotes nothing.
+ *   exponent ("1.25e-7") denotes nothing. A token joined to a letter ("A1250X", "4K", "5x10") or
+ *   right after a dash that joins it to something before ("10-15", a date) denotes nothing.
  * - A boolean never stands anywhere: it is not a word of the source.
  *
  * It never throws: the check runs after a paid call, and a value it cannot read is not found.
@@ -40,7 +43,8 @@ export const CONTEXT_CUT = '[…]';
 function uncut(text: string): string {
   if (!text.endsWith(CONTEXT_CUT)) return text;
   const kept = text.slice(0, -CONTEXT_CUT.length);
-  return kept.replace(/\S*$/u, '');
+  // A cut right after whitespace may still sit in a number ("1 250"): the last token goes too.
+  return kept.trimEnd().replace(/\S*$/u, '');
 }
 
 /** A text the check reads: plain, without markup or an entity. */
@@ -74,7 +78,7 @@ function numberValuesOf(context: Record<string, unknown>): number[] {
 /** NFC, format characters removed, case folded, every run of whitespace one space (or one line
  *  break, which a value never spans), trimmed. */
 export function normalizedText(value: string): string {
-  return value.normalize('NFC').replace(/\p{Cf}/gu, '').toLocaleLowerCase('und')
+  return value.normalize('NFC').replace(/\p{Cf}/gu, '')
     .replace(/\s*\n\s*/gu, '\n').replace(/[^\S\n]+/gu, ' ').trim();
 }
 
@@ -127,13 +131,16 @@ export function numberOfToken(token: string): number | null {
  * are one token each. A space joins digits only before a group of exactly three. An exponent
  * after the run is part of it, so the run denotes nothing.
  */
-const NUMBER_RUN = /(?<![\d.,'\u2019\u00A0\u2009\u202F/\u2044])([-\u2212\u2013]?)(\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*)(?![\d]|[.,'\u2019\u00A0\u2009\u202F/\u2044]\d| \d{3}(?!\d))([eE][-+]?\d)?/gu;
+const NUMBER_RUN = /(?<![\d\p{L}\p{M}.,'\u2019\u00A0\u2009\u202F/\u2044])([-\u2212\u2013]?)(\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*)(?![\d]|[.,'\u2019\u00A0\u2009\u202F/\u2044]\d| \d{3}(?!\d))([eE][-+]?\d)?(?![\p{L}\p{M}])/gu;
 
 /** The values the number tokens of `text` clearly denote. */
 function numbersIn(text: string): number[] {
   const out: number[] = [];
   for (const m of text.matchAll(NUMBER_RUN)) {
     if (m[3] !== undefined) continue;
+    // Digits right after a dash the run did not take as a sign ("15" of "10-15", "12" of
+    // "2026-12-09", "5" of "A-5") are the tail of something else.
+    if (m[1] === '' && m.index > 0 && /[-\u2212\u2013]/u.test(text[m.index - 1]!)) continue;
     const n = numberOfToken(m[2]!);
     if (n !== null) out.push(m[1] === '' ? n : -n);
   }
@@ -150,7 +157,7 @@ export function standsInContext(value: unknown, context: Record<string, unknown>
   if (typeof value !== 'string') return false;
   // The value is written as given: it must be the plain text that is checked, without a hidden
   // character or whitespace the check would remove.
-  if (!isPlain(value) || /\p{Cf}/u.test(value) || /[^\S ]| {2}/u.test(value) || value.trim() !== value) return false;
+  if (!isPlain(value) || value.normalize('NFC') !== value || /\p{Cf}/u.test(value) || /[^\S ]| {2}/u.test(value) || value.trim() !== value) return false;
   const needle = normalizedText(value);
   if (!WORD_CHAR.test(needle)) return false;
   return textsOf(context).some((t) => occursAsWords(normalizedText(t), needle));

@@ -8,12 +8,27 @@ describe('standsInContext — a literal field\'s value against the plain text th
     tags: ['winter', 'Freeride'],
   };
 
-  it('finds a text in the context case and whitespace aside', () => {
-    expect(standsInContext('eschenholz', ctx)).toBe(true);
-    expect(standsInContext('Kern aus Eschenholz', { body: 'KERN   aus\tEschenholz' })).toBe(true);
+  it('finds a text in the context whitespace aside, in the case it is written', () => {
+    expect(standsInContext('Eschenholz', ctx)).toBe(true);
+    expect(standsInContext('Kern aus Eschenholz', { body: 'Kern   aus\tEschenholz' })).toBe(true);
     expect(standsInContext('Mitternachtsblau', ctx)).toBe(true);
-    expect(standsInContext('freeride', ctx)).toBe(true);
-    expect(standsInContext('snowboard pro', ctx)).toBe(true);
+    expect(standsInContext('Freeride', ctx)).toBe(true);
+    expect(standsInContext('Snowboard Pro', ctx)).toBe(true);
+  });
+
+  it('does not find a value in another case: a unit or a code keeps its meaning', () => {
+    expect(standsInContext('eschenholz', ctx)).toBe(false);
+    expect(standsInContext('500 MW', { body: 'Leistung 500 mW' })).toBe(false);
+    expect(standsInContext('5 MG', { body: 'Dosis 5 mg' })).toBe(false);
+    expect(standsInContext('500 mW', { body: 'Leistung 500 mW' })).toBe(true);
+  });
+
+  it('never finds a value not already in NFC, which would be written as given', () => {
+    expect(standsInContext('\u212A12', { code: 'K12' })).toBe(false);
+    expect(standsInContext('20 \u2126', { body: 'Widerstand 20 \u03A9' })).toBe(false);
+    expect(standsInContext('Cafe\u0301', { body: 'Caf\u00E9' })).toBe(false);
+    expect(standsInContext('Caf\u00E9', { body: 'Cafe\u0301' })).toBe(true);
+    expect(standsInContext('K12', { code: 'K12' })).toBe(true);
   });
 
   it('does not find a text inside a longer word, or not in the context at all', () => {
@@ -106,6 +121,9 @@ describe('standsInContext — only plain text is a source', () => {
 
   it('does not take the last word of a cut text, nor its cut mark, as a word of the source', () => {
     expect(standsInContext(12, { body: 'Gewicht 12[…]' })).toBe(false);
+    expect(standsInContext(1, { body: 'Preis 1 […]' }), 'a cut right after a space may sit in "1 250"').toBe(false);
+    expect(standsInContext('1', { body: 'Preis 1\u202F[…]' })).toBe(false);
+    expect(standsInContext('Preis', { body: 'Preis 1 […]' }), 'the word before the dropped token stays').toBe(true);
     expect(standsInContext('Mitternachts', { body: 'Farbe Mitternachts[…]' })).toBe(false);
     expect(standsInContext('Farbe', { body: 'Farbe Mitternachts[…]' })).toBe(true);
   });
@@ -140,6 +158,16 @@ describe('standsInContext — a number cut out of a longer one, as a text or a n
     expect(standsInContext(-5, { body: 'Einsatz bis \u20135 °C' })).toBe(true);
     expect(standsInContext(7, { body: 'Wert 1.25e-7' })).toBe(false);
     expect(standsInContext(1.25, { body: 'Wert 1.25e-7' })).toBe(false);
+  });
+
+  it('reads no number joined to a letter, nor one right after a dash that joins it to something', () => {
+    for (const [n, body] of [[1250, 'Art. A1250X'], [3, 'Format MP3'], [4, 'Bild 4K'], [5, 'Mass 5x10'], [10, 'Mass 5x10'],
+      [15, 'Breite 10-15 cm'], [12, 'am 2026-12-09'], [9, 'am 2026-12-09'], [5, 'Typ A-5'], [500, 'Packung 500g']] as const) {
+      expect(standsInContext(n, { body }), `${String(n)} in ${body}`).toBe(false);
+    }
+    expect(standsInContext(500, { body: 'Packung 500 g' })).toBe(true);
+    expect(standsInContext(-5, { body: 'Einsatz bis -5 °C' })).toBe(true);
+    expect(standsInContext(10, { body: 'Breite 10-15 cm' }), 'the head of a span is no tail').toBe(true);
   });
 
   it('never finds a value without a letter or a digit', () => {
