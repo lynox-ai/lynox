@@ -742,9 +742,10 @@ let _offlineProbeInFlight = false;
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
 let _userStopEpoch = -1;
-/** The busy polls' (and key waits') controllers the user's stop cut. Only such a cut marks the
- *  waiting message `stoppedByUser`: the same controller is also cut by a review, or by a new send
- *  that finds a question open. A thread switch leaves the loop without cutting it. A set, not the
+/** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
+ *  of the waiting turn (`_userStopEpoch`), marks the waiting message `stoppedByUser`: the same
+ *  controller is also cut by a review, or by a new send that finds a question open, which marks
+ *  nothing. A thread switch leaves the loop without cutting it. A set, not the
  *  last one: a second stop before the loop has read the first must not unmark it. */
 const _userStoppedPolls = new WeakSet<AbortController>();
 let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
@@ -2146,10 +2147,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	const turnKey = turn.userMsg ? turnKeyOf(turn.userMsg) : (runOptions?.turnKey ?? newTurnKey());
 	turn.sentKey = turnKey;
 	/** This turn's message in the open list: the same object while the opening it started in is
-	 *  shown, else the message with its key in the list opened again. Never found by its index,
-	 *  which a removal or a list loaded anew moves to another message. */
+	 *  shown, else the message with its key in the list opened again, as long as no newer turn or
+	 *  re-attach owns the streaming state (a tap on that copy starts a turn with the same key).
+	 *  Never found by its index, which a removal or a list loaded anew moves to another message. */
 	const ownUserMsg = (): ChatMessage | undefined => {
 		if (_resumeGeneration === turnGen) return turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : undefined;
+		if (streamEpoch !== epoch) return undefined;
 		return messages.find((m) => m.role === 'user' && m.turnKey === turnKey);
 	};
 
@@ -2158,20 +2161,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	turn.assistantMsg = messages[assistantIdx] ?? null;
 	/** Where the run's events write: its own bubble, found as the object, so a message removed
 	 *  before it does not move the writes onto another one. In the same thread opened again
-	 *  without a re-attach the bubble is the page's copy: the answer right after this message's
-	 *  key. Only when neither is found, the place the bubble was given at the start. */
+	 *  without a re-attach the bubble is the page's copy: the answer right after this message,
+	 *  found by its key. Otherwise nowhere (-1): the index the bubble was given at the start can
+	 *  address another message by then, and the run's text comes with the thread's server state. */
 	const ownBubbleIdx = (): number => {
 		if (messages[assistantIdx] === turn.assistantMsg) return assistantIdx;
 		const byObject = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
-		if (byObject !== -1) return byObject;
-		const user = messages.findIndex((m) => m.role === 'user' && m.turnKey === turnKey);
-		if (user !== -1 && messages[user + 1]?.role === 'assistant') return user + 1;
-		return assistantIdx;
-	};
-	const ownUserIdx = (): number => {
+		if (byObject !== -1 || _resumeGeneration === turnGen) return byObject;
 		const own = ownUserMsg();
-		const i = own ? messages.indexOf(own) : -1;
-		return i !== -1 ? i : userMsgIdx;
+		const user = own ? messages.indexOf(own) : -1;
+		return user !== -1 && messages[user + 1]?.role === 'assistant' ? user + 1 : -1;
 	};
 
 	// Claim ownership of the shared streaming state so an in-flight re-attach
@@ -2728,9 +2727,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 						// owns that state, they are not this run's to write; the run's end is still read
 						// above.
 						if (streamEpoch === epoch && sessionId === sid) {
+							// The user message's index is read only for an error not deferred, never here.
 							const bubbleAt = ownBubbleIdx();
-							const userAt = ownUserIdx();
-							handleSSEEvent(eventType, data, bubbleAt, userAt, { deferErrorDisposition: true, threadId: sid });
+							handleSSEEvent(eventType, data, bubbleAt, userMsgIdx, { deferErrorDisposition: true, threadId: sid });
 							if (eventSeq > 0) lastAppliedSeq = eventSeq;
 						}
 					} catch { /* skip malformed SSE events */ }
@@ -2938,7 +2937,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// same object, or while the run's thread is open and no newer run or re-attach owns it (its
 	// copy loaded again, which the read loop above wrote into).
 	const ownBubble = messages[assistantIdx] === turn.assistantMsg || (streamEpoch === epoch && sessionId === sid);
-	const lastMsg = reconciledAfterDrop || !ownBubble ? undefined : messages[assistantIdx];
+	const bubbleAt = reconciledAfterDrop || !ownBubble ? -1 : ownBubbleIdx();
+	const lastMsg = bubbleAt < 0 ? undefined : messages[bubbleAt];
 	if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content && !lastMsg.followUps) {
 		const parsed = parseFollowUps(lastMsg.content);
 		if (parsed.suggestions.length > 0) {
@@ -4199,7 +4199,8 @@ export async function abortRun(): Promise<boolean> {
 	// Cancel the 409 "busy" poll first (synchronous) so the loop stops
 	// re-POSTing /run before the server /abort round-trip even begins. The poll it cuts is
 	// named, so the message it held is marked as stopped by the user when the loop ends on it. A stop
-	// while no poll is open cuts nothing and marks nothing.
+	// while no poll is open cuts nothing; the stop stamp below still ends the turn's next wait and
+	// marks its message.
 	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;

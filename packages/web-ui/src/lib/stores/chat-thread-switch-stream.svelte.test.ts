@@ -102,7 +102,7 @@ function keepCopies(): Map<string, string> {
 }
 
 /** Puts a copy of a thread into the page's storage. */
-function seedCopy(saved: Map<string, string>, thread: string, list: Array<{ role: string; content: string }>): void {
+function seedCopy(saved: Map<string, string>, thread: string, list: Array<{ role: string; content: string; turnKey?: string }>): void {
 	const root = JSON.parse(saved.get('lynox-chat') ?? '{"threads":{}}') as { threads: Record<string, unknown> };
 	root.threads[thread] = list;
 	saved.set('lynox-chat', JSON.stringify(root));
@@ -220,10 +220,13 @@ describe('a run that streams on after another thread was opened', () => {
 		void store.sendMessage('edit the notes');
 		await settle();
 		expect(runs.length, 'positive control: the run in t1 streams').toBe(1);
+		const key = store.getMessages()[0]!.turnKey;
+		expect(key, 'positive control: the message has its key').toBeTypeOf('string');
 		await store.resumeThread('t2');
 		await settle();
-		// The page's copy of t1 is ahead of the server, which has only the question so far.
-		seedCopy(saved, 't1', [{ role: 'user', content: 'edit the notes' }, { role: 'assistant', content: '' }]);
+		// The page's copy of t1 is ahead of the server, which has only the question so far. A saved
+		// copy keeps the message's key, by which the run finds its bubble there.
+		seedCopy(saved, 't1', [{ role: 'user', content: 'edit the notes', turnKey: key! }, { role: 'assistant', content: '' }]);
 		t1Running = true;
 		t1Transcript = [{ role: 'user', content: 'edit the notes' }];
 		await store.resumeThread('t1');

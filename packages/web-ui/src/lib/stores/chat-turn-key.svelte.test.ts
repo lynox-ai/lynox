@@ -1114,6 +1114,26 @@ describe('a stop while the message waits, outside an open wait', () => {
 		expect(runPosts()).toBe(1);
 	});
 
+	it('a stop before the first answer to the key ends the wait it names: nothing more is sent, the message is marked stopped at once', async () => {
+		let answer!: () => void;
+		const gate = new Promise<void>((r) => { answer = r; });
+		serve(async (url, n) => {
+			if (url.endsWith('/run') && n === 1) { await gate; return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 5000 }, 409); }
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		await settle();
+		answer();
+		await settle();
+		expect(users()[0]!.failed, 'failed before the named wait would end').toBe(true);
+		expect(users()[0]!.stoppedByUser).toBe(true);
+		await wait(650);
+		await settle();
+		expect(runPosts()).toBe(1);
+	});
+
 	it('a stop after the thread was opened again during the busy poll marks only its own message', async () => {
 		serve((url) => (url.endsWith('/run') ? json({ error: 'A run is already in progress for this session' }, 409) : undefined));
 		void store.sendMessage('go');
@@ -1164,5 +1184,38 @@ describe('where a streaming run writes', () => {
 		ctrl.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`));
 		ctrl.close();
 		await settle();
+	});
+	/** A run that streams in t1 while t1 is opened again from a server list that has more before it. */
+	async function reopenWhileStreaming(serverAfter: (key: string) => unknown[]): Promise<(text: string) => void> {
+		const enc = new TextEncoder();
+		let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+		const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+		serve((url) => (url.endsWith('/sessions/t1/run') ? new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		const key = users()[0]!.turnKey!;
+		expect(store.getMessages().map((m) => m.content), 'positive control: the run has its bubble').toEqual(['go', '']);
+		transcript = { messages: serverAfter(key), activeRun: null };
+		await store.resumeThread('t2');
+		await settle();
+		await store.resumeThread('t1');
+		await settle();
+		return (text: string) => ctrl.enqueue(enc.encode(`event: text\ndata: ${JSON.stringify({ text })}\n\n`));
+	}
+
+	it('in its own thread opened again, the next event lands in the answer after its message, found by the key', async () => {
+		const emit = await reopenWhileStreaming((key) => [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }, { role: 'user', content: 'go', client_key: key }, { role: 'assistant', content: 'partial' }]);
+		expect(store.getMessages().map((m) => m.content), 'positive control: the list opened again').toEqual(['zero', 'fine', 'go', 'partial']);
+		emit(' more');
+		await settle();
+		expect(store.getMessages().map((m) => m.content)).toEqual(['zero', 'fine', 'go', 'partial more']);
+	});
+
+	it('in its own thread opened again without its message, the next event writes nowhere', async () => {
+		const emit = await reopenWhileStreaming(() => [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }]);
+		expect(store.getMessages().map((m) => m.content), 'positive control: the list opened again').toEqual(['zero', 'fine']);
+		emit(' more');
+		await settle();
+		expect(store.getMessages().map((m) => m.content)).toEqual(['zero', 'fine']);
 	});
 });
