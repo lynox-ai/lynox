@@ -1086,3 +1086,83 @@ describe('fixes around the key', () => {
 		expect(store.getIsStreaming()).toBe(false);
 	});
 });
+
+describe('a stop while the message waits, outside an open wait', () => {
+	it('a stop before the first busy answer ends the poll: nothing more is sent, the message is marked stopped and not sent again online', async () => {
+		let answer!: () => void;
+		const gate = new Promise<void>((r) => { answer = r; });
+		serve(async (url, n) => {
+			if (url.endsWith('/run') && n === 1) { await gate; return json({ error: 'A run is already in progress for this session' }, 409); }
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		expect(runPosts()).toBe(1);
+		await store.abortRun();
+		await settle();
+		answer();
+		await settle();
+		await wait(3300);
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.stoppedByUser).toBe(true);
+		listeners['online']!();
+		await settle();
+		await wait(650);
+		await settle();
+		expect(runPosts()).toBe(1);
+	});
+
+	it('a stop after the thread was opened again during the busy poll marks only its own message', async () => {
+		serve((url) => (url.endsWith('/run') ? json({ error: 'A run is already in progress for this session' }, 409) : undefined));
+		void store.sendMessage('go');
+		await wait(300);
+		await settle();
+		const key = users()[0]!.turnKey;
+		expect(isChatRunClientKey(key), 'positive control: the waiting message has its key').toBe(true);
+		// The thread opened again is a list loaded anew, with more before the waiting message.
+		transcript = { messages: [{ role: 'user', content: 'zero' }, { role: 'assistant', content: 'fine' }, { role: 'user', content: 'go', client_key: key }], activeRun: null };
+		await store.resumeThread('t2');
+		await settle();
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getMessages().map((m) => m.content), 'positive control: the list opened again').toEqual(['zero', 'fine', 'go']);
+		await store.abortRun();
+		await settle();
+		const [zero, go] = [users()[0]!, users()[1]!];
+		expect(zero.failed, 'another message is not marked').toBeFalsy();
+		expect(zero.stoppedByUser, 'another message is not marked stopped').toBeFalsy();
+		expect(go.failed, 'its own message is failed').toBe(true);
+		expect(go.stoppedByUser, 'its own message is marked stopped').toBe(true);
+		expect(store.getMessages().map((m) => m.content), 'nothing is removed from the list').toEqual(['zero', 'fine', 'go']);
+	});
+});
+
+describe('where a streaming run writes', () => {
+	it('a message removed before the run\'s bubble leaves the next event in that bubble', async () => {
+		const enc = new TextEncoder();
+		let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+		const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+		const emit = (text: string): void => ctrl.enqueue(enc.encode(`event: text\ndata: ${JSON.stringify({ text })}\n\n`));
+		saveThread([{ role: 'user', content: 'held one', held: true, turnKey: KEY_B, createdAt: '2026-01-01T00:00:00Z' }]);
+		serve((url) => (url.endsWith('/run') ? new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }) : undefined));
+		await store.resumeThread('t1');
+		await settle();
+		const held = store.getMessages().find((m) => m.content === 'held one');
+		expect(held, 'positive control: the held message is before the run').toBeDefined();
+		void store.sendMessage('go');
+		await settle();
+		emit('one');
+		await settle();
+		expect(store.getMessages().map((m) => m.content), 'positive control: the run writes into its bubble').toEqual(['held one', 'go', 'one']);
+		store.removeHeldMessage(held!);
+		await settle();
+		emit(' two');
+		await settle();
+		expect(store.getMessages().map((m) => m.content)).toEqual(['go', 'one two']);
+		ctrl.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`));
+		ctrl.close();
+		await settle();
+	});
+});
