@@ -1,9 +1,27 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { compose } from './data-boundary.js';
-import { runTaskPrompt, runTaskTitle, RUN_TASK_LEAD } from './run-task-turn.js';
+import { runTaskPrompt, runTaskTitle, runTaskWords, RUN_TASK_ANSWERED, RUN_TASK_LEAD } from './run-task-turn.js';
 
 describe('a scheduled run\'s opening turn', () => {
+  it('runTaskWords reads the task\'s words out of the run\'s turn, and nothing out of any other text', () => {
+    const turn = compose(runTaskPrompt('Daily Report', 'Generate it'), '\n');
+    expect(runTaskWords(turn)).toBe('Daily Report\n\nGenerate it');
+    expect(runTaskWords(`[Now: 2026-11-05T09:00:00.000Z; user local 2026-11-05 10:00:00 Europe/Zurich]\n\n${turn}`)).toBe('Daily Report\n\nGenerate it');
+    // A turn that resumes after an answered question: what follows the fence is left out.
+    expect(runTaskWords(`${turn}\n${RUN_TASK_ANSWERED}\n<scheduled_task>\nnot this\n</scheduled_task>`)).toBe('Daily Report\n\nGenerate it');
+    expect(runTaskWords('Task: Daily Report')).toBeNull();
+    // The lead and an opening tag without a closing one.
+    expect(runTaskWords(`${RUN_TASK_LEAD}\n<scheduled_task>\nTask: Daily Report\nno end`)).toBeNull();
+  });
+
+  it('runTaskWords reads a long text in one pass', () => {
+    const text = `${RUN_TASK_LEAD}\n<scheduled_task>\nTask: x\n${'<scheduled_task>\n'.repeat(40_000)}`;
+    const started = Date.now();
+    expect(runTaskWords(text)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
+  }, 60_000);
+
   it('runTaskTitle reads the task\'s title out of the run\'s turn, and nothing out of any other text', () => {
     expect(runTaskTitle(compose(runTaskPrompt('Daily Report', 'Generate it'), '\n'))).toBe('Daily Report');
     expect(runTaskTitle(compose(runTaskPrompt('Daily Report', undefined), '\n'))).toBe('Daily Report');
