@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,17 @@ import type { Server } from 'node:http';
  * on Anthropic, `GET /api/config` names the change for the line the page shows and locks the
  * Mistral tile, `PUT /api/config` refuses Mistral, and "Got it" or a provider pick ends the line.
  */
+// No preset the engine ships pins Mistral today; a test one stands for the next that would.
+vi.mock('../core/tier-presets.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../core/tier-presets.js')>();
+  return {
+    ...real,
+    expandTierPreset: (name: string) => name === 'test-mistral-deep'
+      ? { routing_mode: 'hybrid' as const, tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } }
+      : real.expandTierPreset(name),
+  };
+});
+
 const { LynoxHTTPApi } = await import('./http-api.js');
 const { reloadConfig } = await import('../core/config.js');
 
@@ -102,6 +113,20 @@ describe('the Shopify exchange on an instance that picked Mistral (real engine)'
       expect(String(res.json['error'])).toBe('Mistral is not available on this instance. Choose Anthropic.');
     } finally {
       writeFileSync(join(dir, 'config.json'), before);
+    }
+  });
+
+  it('refuses a tier set or a preset that puts a slot on Mistral, and keeps the stored config', async () => {
+    const before = readFileSync(join(dir, 'config.json'), 'utf-8');
+    for (const update of [
+      { routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } },
+      { routing_mode: 'hybrid', tier_set: { fast: { provider: 'openai', model_id: 'mistral-small', api_base_url: 'https://api.eu.mistral.ai/v1' } } },
+      { tier_preset: 'test-mistral-deep' },
+    ]) {
+      const res = await call('PUT', '/api/config', update);
+      expect(res.status, JSON.stringify(update)).toBe(400);
+      expect(String(res.json['error'])).toBe('Mistral is not available on this instance. Choose Anthropic.');
+      expect(readFileSync(join(dir, 'config.json'), 'utf-8')).toBe(before);
     }
   });
 

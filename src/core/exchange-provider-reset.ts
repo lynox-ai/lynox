@@ -5,8 +5,9 @@ import { getLynoxDir, readUserConfig, saveUserConfig } from './config.js';
 import { processErrorText } from './error-egress.js';
 import { providerListApplies } from './contained-providers.js';
 import { poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { expandTierPreset } from './tier-presets.js';
 import { isMistralHost } from '../types/index.js';
-import type { LynoxUserConfig } from '../types/index.js';
+import type { LynoxUserConfig, ModelTier, TierSet } from '../types/index.js';
 
 /**
  * Turning the Shopify exchange on for a running instance whose owner picked Mistral.
@@ -36,14 +37,52 @@ function noticePath(): string {
   return join(getLynoxDir(), NOTICE_FILENAME);
 }
 
+/** The fields of a configuration that pick a provider, as stored or as a request merges them. */
+interface PickFields {
+  readonly provider?: unknown;
+  readonly api_base_url?: unknown;
+  readonly tier_set?: unknown;
+  readonly tier_preset?: unknown;
+}
+
 /** The pick the store exchange cannot run: the Mistral preset (`openai` on a Mistral host). */
-function picksMistral(config: LynoxUserConfig): boolean {
-  return config.provider === 'openai' && isMistralHost(config.api_base_url);
+function picksMistral(config: PickFields): boolean {
+  return config.provider === 'openai' && typeof config.api_base_url === 'string' && isMistralHost(config.api_base_url);
+}
+
+/** A tier slot the store exchange cannot run: the registry's `mistral`, or a slot on a Mistral host. */
+function slotPicksMistral(slot: unknown): boolean {
+  if (typeof slot !== 'object' || slot === null) return false;
+  const v = slot as Record<string, unknown>;
+  return v['provider'] === 'mistral' || (typeof v['api_base_url'] === 'string' && isMistralHost(v['api_base_url']));
+}
+
+/** The tiers of `tierSet` whose slot picks Mistral. */
+function mistralTiers(tierSet: unknown): ModelTier[] {
+  if (typeof tierSet !== 'object' || tierSet === null) return [];
+  return Object.entries(tierSet).filter(([, slot]) => slotPicksMistral(slot)).map(([tier]) => tier as ModelTier);
+}
+
+/** Whether the named preset pins a slot to Mistral. An unknown name pins nothing. */
+function presetPicksMistral(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  const expanded = expandTierPreset(name);
+  return expanded !== undefined && mistralTiers(expanded.tier_set).length > 0;
+}
+
+/**
+ * Whether a configuration picks Mistral anywhere the store exchange cannot run it: its provider,
+ * a slot of its `tier_set`, or a `tier_preset` that pins one. The save refusal reads this.
+ */
+export function configPicksMistral(config: PickFields): boolean {
+  return picksMistral(config) || mistralTiers(config.tier_set).length > 0 || presetPicksMistral(config.tier_preset);
 }
 
 /**
  * At boot, before the configuration is loaded: puts a Mistral pick back on Anthropic and records
- * the notice. Returns the notice it wrote, or `null` when nothing changed.
+ * the notice. A tier slot on Mistral goes, so its tier runs on the provider; a preset that pins one
+ * goes too. The notice says the switch to Anthropic, so it is written only when that is where the
+ * pick lands. Returns the notice it wrote, or `null` when it wrote none.
  */
 export function resetProviderOffList(now: Date = new Date()): ProviderResetNotice | null {
   // The exchange is off (again): a notice from an earlier boot would say Mistral is unavailable
@@ -55,17 +94,30 @@ export function resetProviderOffList(now: Date = new Date()): ProviderResetNotic
   const anthropicKey = process.env['ANTHROPIC_API_KEY'];
   if (!poolSuppliesLLMKeys() || anthropicKey === undefined || anthropicKey === '') return null;
   const file = readUserConfig();
-  if (!picksMistral(file)) return null;
+  if (!configPicksMistral(file)) return null;
 
-  // The fields the Mistral preset staged go with it: its endpoint, its model and a key stored for
-  // it. On Anthropic the loader fills the key from the control plane's.
-  const next: LynoxUserConfig = { ...file, provider: 'anthropic' };
-  delete next.api_base_url;
-  delete next.openai_model_id;
-  // The Mistral tile also staged the retired residency switch; nothing reads it, and Anthropic is not it.
-  if (next.llm_mode === 'eu-sovereign') delete next.llm_mode;
-  if (next.api_key !== undefined && next.api_key !== anthropicKey) delete next.api_key;
+  const next: LynoxUserConfig = { ...file };
+  if (picksMistral(file)) {
+    // The fields the Mistral preset staged go with it: its endpoint, its model and a key stored for
+    // it. On Anthropic the loader fills the key from the control plane's.
+    next.provider = 'anthropic';
+    delete next.api_base_url;
+    delete next.openai_model_id;
+    // The Mistral tile also staged the retired residency switch; nothing reads it, and Anthropic is not it.
+    if (next.llm_mode === 'eu-sovereign') delete next.llm_mode;
+    if (next.api_key !== undefined && next.api_key !== anthropicKey) delete next.api_key;
+  }
+  const tiers = mistralTiers(file.tier_set);
+  if (tiers.length > 0) {
+    const kept: TierSet = { ...file.tier_set };
+    for (const tier of tiers) delete kept[tier];
+    if (Object.keys(kept).length > 0) next.tier_set = kept;
+    else delete next.tier_set;
+  }
+  if (presetPicksMistral(file.tier_preset)) delete next.tier_preset;
   saveUserConfig(next);
+  // A slot falls back to the provider: the line would be false where that is not Anthropic.
+  if ((next.provider ?? 'anthropic') !== 'anthropic') return null;
 
   const notice: ProviderResetNotice = { from: 'Mistral', at: now.toISOString() };
   try {

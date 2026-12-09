@@ -116,7 +116,7 @@ import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, Promp
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
 import { sweepStaleExports } from '../core/export-archive.js';
-import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
+import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { costCapState } from '../core/engine-init.js';
@@ -9724,12 +9724,13 @@ export class LynoxHTTPApi {
       }
       // On an instance connected to a Shopify store Mistral is off the provider list
       // (`contained-providers.ts`); the page locks its tile, and this refuses the same pick sent
-      // another way. Only a request that names the provider or its endpoint: a stored Mistral pick
-      // goes back to Anthropic at the next boot and does not block saving the rest.
-      if ('provider' in update || 'api_base_url' in update) {
+      // another way: as the provider, or in a tier slot or a preset that pins one
+      // (`configPicksMistral`). Only a request that names one of those: a stored Mistral pick goes
+      // back at the next boot and does not block saving the rest.
+      if ('provider' in update || 'api_base_url' in update || 'tier_set' in update || 'tier_preset' in update) {
         const { providerListApplies } = await import('../core/contained-providers.js');
-        const base = merged['api_base_url'];
-        if (providerListApplies() && merged['provider'] === 'openai' && typeof base === 'string' && isMistralHost(base)) {
+        const { configPicksMistral } = await import('../core/exchange-provider-reset.js');
+        if (providerListApplies() && configPicksMistral(merged)) {
           errorResponse(res, 400, 'Mistral is not available on this instance. Choose Anthropic.');
           return;
         }

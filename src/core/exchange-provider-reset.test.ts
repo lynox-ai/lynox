@@ -6,6 +6,17 @@ import { setDataDir, reloadConfig, loadConfig } from './config.js';
 import { resetProviderOffList, readProviderResetNotice, clearProviderResetNotice } from './exchange-provider-reset.js';
 import { refusedProviderClass } from './contained-providers.js';
 
+// No preset the engine ships pins Mistral today; a test one stands for the next that would.
+vi.mock('./tier-presets.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./tier-presets.js')>();
+  return {
+    ...real,
+    expandTierPreset: (name: string) => name === 'test-mistral-deep'
+      ? { routing_mode: 'hybrid' as const, tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } }
+      : real.expandTierPreset(name),
+  };
+});
+
 // An instance that picked Mistral in Settings gets the Shopify exchange. Left alone, no model call
 // goes out and the page asks a managed customer for an Anthropic key of their own. The engine now
 // puts the pick back on Anthropic at boot and keeps a notice of it for the line the page shows.
@@ -69,6 +80,53 @@ describe('a Mistral pick on an instance that gets the Shopify exchange', () => {
     writeConfig({ ...MISTRAL, api_base_url: 'https://api.mistral.ai/v1' });
     expect(resetProviderOffList()).not.toBeNull();
     expect(readConfig()['provider']).toBe('anthropic');
+  });
+});
+
+describe('a tier slot or a preset on Mistral', () => {
+  const FIREWORKS = 'https://api.fireworks.ai/inference/v1';
+
+  it('drops a slot that names the registry\'s Mistral, and one on a Mistral host; the other slots stay', () => {
+    writeConfig({ provider: 'anthropic', routing_mode: 'hybrid', tier_set: {
+      deep: { provider: 'mistral', model_id: 'mistral-large-2512' },
+      fast: { provider: 'openai', model_id: 'mistral-small', api_base_url: 'https://api.eu.mistral.ai/v1' },
+      balanced: { provider: 'openai', model_id: 'glm-5', api_base_url: FIREWORKS },
+    } });
+    const notice = resetProviderOffList(new Date('2026-12-09T12:00:00Z'));
+    expect(notice).toEqual({ from: 'Mistral', at: '2026-12-09T12:00:00.000Z' });
+    expect(readConfig()).toEqual({ provider: 'anthropic', routing_mode: 'hybrid', tier_set: {
+      balanced: { provider: 'openai', model_id: 'glm-5', api_base_url: FIREWORKS },
+    } });
+  });
+
+  it('drops the tier set once its last slot goes, and resets a Mistral provider in the same pass', () => {
+    writeConfig({ ...MISTRAL, routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', routing_mode: 'hybrid' });
+  });
+
+  it('drops a preset that pins a slot to Mistral, and keeps one that does not', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'test-mistral-deep' });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic' });
+    writeConfig({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+  });
+
+  it('writes no notice where the dropped slot falls back to a provider that is not Anthropic', () => {
+    writeConfig({ provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5', routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5', routing_mode: 'hybrid' });
+    expect(readProviderResetNotice()).toBeNull();
+  });
+
+  it('leaves a Mistral slot alone without the exchange', () => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    const cfg = { provider: 'anthropic', routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } };
+    writeConfig(cfg);
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual(cfg);
   });
 });
 
