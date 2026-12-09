@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkIsolatedName, bulkVisibleName, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -230,7 +230,7 @@
 						<tbody>
 							{#each merges as merge (merge.id)}
 								<tr id="merge-{merge.id}" class="border-b border-border align-top {markedMerge === merge.id ? 'bg-warning/10' : ''}">
-									<td class="py-2 pr-2 sm:pr-3">{bulkVisibleText(merge.dupName)} → {bulkVisibleText(merge.canonicalName)}<div class="text-xs text-text-subtle">{when(merge.createdAt)}</div></td>
+									<td class="py-2 pr-2 sm:pr-3"><bdi data-testid="bulk-merge-dup">{bulkVisibleName(merge.dupName)}</bdi> → <bdi data-testid="bulk-merge-canonical">{bulkVisibleName(merge.canonicalName)}</bdi><div class="text-xs text-text-subtle">{when(merge.createdAt)}</div></td>
 									<td class="py-2 pr-2 sm:pr-3">
 										{#if bulkMergeState(merge) === 'in_effect'}
 											<span class="{chipClass} bg-success/15 text-success">{t('bulk.merges.in_effect')}</span>
@@ -243,7 +243,7 @@
 										{#if bulkMergeTakeable(merge) && ownerActs}
 											{#if confirmingMerge === merge.id}
 												<div class="space-y-2 text-left">
-													<p class="text-xs">{tf('bulk.merges.confirm', { dup: bulkVisibleText(merge.dupName), canonical: bulkVisibleText(merge.canonicalName) })}</p>
+													<p class="text-xs">{tf('bulk.merges.confirm', { dup: bulkIsolatedName(merge.dupName), canonical: bulkIsolatedName(merge.canonicalName) })}</p>
 													<div class="flex gap-2 flex-wrap">
 														<button type="button" class="rounded-[var(--radius-sm)] bg-accent text-accent-fg px-3 py-1 text-xs disabled:opacity-50" disabled={mergeBusy} onclick={() => takeBackMerge(merge)}>{t('bulk.merges.confirm_yes')}</button>
 														<button type="button" class="rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs" onclick={() => { confirmingMerge = null; }}>{t('bulk.not_now')}</button>

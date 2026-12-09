@@ -814,7 +814,7 @@ export function bulkMergeAnswer(
 	merges: readonly Pick<BulkMerge, 'id' | 'dupName' | 'canonicalName' | 'applied' | 'inEffect'>[],
 	i18n: BulkI18n,
 ): { text: string; ok: boolean; goTo: string | null } {
-	const names = { dup: bulkVisibleText(merge.dupName), canonical: bulkVisibleText(merge.canonicalName) };
+	const names = { dup: bulkIsolatedName(merge.dupName), canonical: bulkIsolatedName(merge.canonicalName) };
 	if (status >= 200 && status < 300) return { text: i18n.tf('bulk.merges.done', names), ok: true, goTo: null };
 	const said = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
 	const refused = (key: string): { text: string; ok: boolean; goTo: string | null } =>
@@ -829,7 +829,7 @@ export function bulkMergeAnswer(
 		const blocking = merges.find((m) => m.id === said['blocking'] && m.id !== merge.id && bulkMergeTakeable(m));
 		if (!blocking) return refused('chained_changed');
 		return {
-			text: i18n.tf('bulk.merges.refused.chained_named', { dup2: bulkVisibleText(blocking.dupName), canonical2: bulkVisibleText(blocking.canonicalName) }),
+			text: i18n.tf('bulk.merges.refused.chained_named', { dup2: bulkIsolatedName(blocking.dupName), canonical2: bulkIsolatedName(blocking.canonicalName) }),
 			ok: false,
 			goTo: blocking.id,
 		};
@@ -848,27 +848,39 @@ export function bulkVisibleName(name: string): string {
 	return visibleText(name, { inPlace: false });
 }
 
-/** Above this length a key is not cut: a part per separator would cost a node each, without bound. */
-export const BULK_KEY_PARTS_MAX = 256;
-
-/** A target key cut after each hyphen, dot and underscore, where it may break (U-341). A key longer
- *  than {@link BULK_KEY_PARTS_MAX} stays whole: in the table its column grows, in the list of what an
- *  undo deletes it wraps where it would leave its box. */
-export function bulkKeyParts(key: string): string[] {
-	if (key.length > BULK_KEY_PARTS_MAX) return [key];
-	return key.split(/(?<=[-._])/);
+/** A name inside a sentence (a list filter's value, a merge's name): shown as a name
+ *  ({@link bulkVisibleName}), and isolated from the text around it (FSI … PDI, U-610), so a name
+ *  written right to left cannot pull the words or the other name beside it out of their order. */
+export function bulkIsolatedName(name: string): string {
+	return `\u2068${bulkVisibleName(name)}\u2069`;
 }
 
-/** A field name's parts, each a place its box may break after: an underscore or a dot. A hyphen
- *  is no such place; the page glues it to the character after it (`HyphenGlue`, U-387). A name
- *  longer than {@link BULK_KEY_PARTS_MAX} stays whole. */
-export function bulkFieldNameParts(name: string): string[] {
-	if (name.length > BULK_KEY_PARTS_MAX) return [name];
+/** Above this length a key is not cut: a part per separator would cost a node each, without bound.
+ *  Measured on the key as stored, never on its shown form (U-610): a hidden character counts once,
+ *  not as the length of its mark. */
+export const BULK_KEY_PARTS_MAX = 256;
+
+/** A target key, shown by `show`, cut after each hyphen, dot and underscore, where it may break
+ *  (U-341). A key longer than {@link BULK_KEY_PARTS_MAX} as stored stays whole: in the table its
+ *  column grows, in the list of what an undo deletes it wraps where it would leave its box. A
+ *  hidden character's mark holds no separator, so it cuts the shown key where the stored one is cut. */
+export function bulkKeyParts(key: string, show: (text: string) => string): string[] {
+	const shown = show(key);
+	if (key.length > BULK_KEY_PARTS_MAX) return [shown];
+	return shown.split(/(?<=[-._])/);
+}
+
+/** A field name, shown by `show`, in parts, each a place its box may break after: an underscore or
+ *  a dot. A hyphen is no such place; the page glues it to the character after it (`HyphenGlue`,
+ *  U-387). A name longer than {@link BULK_KEY_PARTS_MAX} as stored stays whole. */
+export function bulkFieldNameParts(name: string, show: (text: string) => string): string[] {
+	const shown = show(name);
+	if (name.length > BULK_KEY_PARTS_MAX) return [shown];
 	// Cut between the characters a reader sees, so a mark that follows a dot or an underscore (an
 	// accent) stays with it rather than opening the next part on its own.
 	const parts: string[] = [];
 	let part = '';
-	for (const g of graphemes(name)) {
+	for (const g of graphemes(shown)) {
 		part += g;
 		if (g[0] === '.' || g[0] === '_') { parts.push(part); part = ''; }
 	}
@@ -924,7 +936,8 @@ export function bulkListFilterFolded(filters: Readonly<Record<string, string | r
 }
 
 /** The line naming a filtered Shopify list's group, where the run is started and approved. The
- *  values are the planner's, so they are shown through {@link bulkVisibleText}. Null without a group.
+ *  values are the planner's and name the scope the owner approves, so each is shown as a name and
+ *  isolated ({@link bulkIsolatedName}). Null without a group.
  *  `folded` shows each list of more than {@link BULK_LIST_FILTER_UNFOLDED_MAX} values folded. */
 export function bulkListFilterText(filters: Readonly<Record<string, string | readonly string[]>> | null, i18n: BulkI18n, folded = false): string | null {
 	if (filters === null) return null;
@@ -942,7 +955,7 @@ export function bulkListFilterText(filters: Readonly<Record<string, string | rea
  *  stays true (U-175). */
 function bulkFilterValues(i18n: BulkI18n, folded: boolean): (v: string | readonly string[]) => string {
 	return (v) => {
-		const quoted = (typeof v === 'string' ? [v] : v).map((x) => i18n.tf('bulk.list.value', { value: bulkVisibleText(x) }));
+		const quoted = (typeof v === 'string' ? [v] : v).map((x) => i18n.tf('bulk.list.value', { value: bulkIsolatedName(x) }));
 		if (folded && quoted.length > BULK_LIST_FILTER_UNFOLDED_MAX) {
 			return `${quoted.slice(0, BULK_LIST_FILTER_FOLDED_SHOWN).join(', ')} ${i18n.tf('bulk.list.more', { n: String(quoted.length - BULK_LIST_FILTER_FOLDED_SHOWN) })}`;
 		}
@@ -1190,7 +1203,8 @@ export function bulkTargetName(targetSystem: string, target: { key: string }): B
 /** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
 export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
 	const name = bulkTargetName(targetSystem, target);
-	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleText(target.key);
+	// A key is a name: every hidden character marked, as the target list shows it (U-610).
+	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleName(target.key);
 }
 
 /** A WooCommerce product's id, read from its address only when the address is exactly a product
@@ -1217,7 +1231,8 @@ export function bulkProbeTarget(targetSystem: string, target: { key: string; tit
 		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
 	}
 	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
-	return { kind: 'key', key: bulkVisibleText(target.key) };
+	// A key is a name: every hidden character marked, and the box shows it in storage order (U-610).
+	return { kind: 'key', key: bulkVisibleName(target.key) };
 }
 
 /** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there
