@@ -5,8 +5,8 @@ import { join } from 'node:path';
 
 // A compaction's summary run takes in retrieved knowledge like any run. A memory stored from
 // outside content arms the conversation's record during that run, and the reload after the
-// compaction reads the record: the shell asks afterwards, though the conversation had read
-// nothing before. The summarising model is stubbed at the seam the code calls, as in
+// compaction reads the record: the conversation counts as having read outside content
+// afterwards, though it had read nothing before. The summarising model is stubbed at the seam the code calls, as in
 // compaction-taint.test.ts; the knowledge layer is stubbed on the engine.
 
 const mockProcess = vi.fn();

@@ -5798,9 +5798,10 @@ export class Agent implements IAgent {
         // stores the question decides whether its reader watches this run, and refuses it for
         // one who does not (`PromptStore.insertQuestion`).
         const askMeta = effectiveSignal.hardBlock === true ? { blocked: true } : undefined;
-        // A shell command that may send data out cannot name its target, so the check before a
-        // send has nothing to compare. Once the conversation read outside content, the question
-        // says so; the decision stays the guard's.
+        // A shell command cannot name its target, so the check before a send has nothing to
+        // compare. Once the conversation read outside content, the question says so for a command
+        // that may send data out and for one asked about only because of that content; the
+        // decision stays the guard's.
         const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && (bashMaySend(tc.input) || effectiveSignal.afterForeign === true)
           ? pv`${effectiveSignal.prompt}\n\n${originBashAfterForeign(this._noticeLanguage())}`
           : effectiveSignal.prompt;

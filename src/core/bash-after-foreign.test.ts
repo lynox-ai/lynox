@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, onTestFinished } from 'vitest';
 import type { ToolEntry, PromptMeta, PromptText } from '../types/index.js';
 import { Agent } from './agent.js';
 import { ConversationLatch, type ConversationLatchSink } from './conversation-latch.js';
 import { flattenPrompt } from './prompt-value.js';
+import { resetShellIsolationForTest, setShellIsolationForTest, shellIsolation, type SidecarRoot } from './shell-isolation.js';
 
 // The shell's question after outside content reads the conversation latch. A shell command is a
 // reader of outside content like any other (it can fetch a page or read an upload), so after the
@@ -68,6 +69,21 @@ describe('after a shell command, the next one is asked about', () => {
     expect(first.is_error).not.toBe(true);
     expect(second.is_error).toBe(true);
     expect(String(second.content)).toContain(REFUSED);
+    expect(bash.calls).toHaveLength(1);
+  });
+
+  it('bash, then bash where the shell runs in the sidecar: the second asks too', async () => {
+    const anchor = { kind: 'anchor', fd: -1, pathBuf: Buffer.from('/workspace') } as unknown as SidecarRoot['anchor'];
+    setShellIsolationForTest({ kind: 'sidecar', socket: '/run/exec.sock', root: { mode: 'sidecar', anchor, label: '/workspace' } });
+    onTestFinished(() => { resetShellIsolationForTest(); });
+    expect(shellIsolation().kind, 'positive control: the sidecar is set').toBe('sidecar');
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = agentOf({ tools: [bash], promptUser: ask.fn });
+    await call(agent, 'bash', { command: 'ls' });
+    await call(agent, 'bash', { command: 'ls' });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toContain(LABEL);
     expect(bash.calls).toHaveLength(1);
   });
 
@@ -150,6 +166,7 @@ describe('a reloaded conversation keeps the question', () => {
     await call(agent, 'bash', { command: GET_WITH_DATA });
     expect(ask.asked).toHaveLength(1);
     expect(ask.asked[0]!.question).toContain(LABEL);
+    expect(bash.calls).toEqual([]);
   });
 
   it('a worker on a reloaded thread that ran a shell command is refused, and the refusal says why', async () => {
@@ -187,7 +204,21 @@ describe('a thread whose record an earlier session set', () => {
     await batch(agent, 'bash', { command: 'ls' });
     expect(ask.asked).toHaveLength(2);
     expect(ask.asked[0]!.question).toContain(LABEL);
+    expect(ask.asked[1]!.question).toContain(LABEL);
     expect(bash.calls).toEqual([]);
+  });
+
+  it('a thread without the record is read once at the load and never again per call', async () => {
+    let reads = 0;
+    const sink: ConversationLatchSink = { armReadOutside: () => {}, readOutside: () => { reads++; return false; } };
+    const ask = asker('deny');
+    const agent = agentOf({ tools: [stub('read_file'), stub('google_docs')], promptUser: ask.fn });
+    agent.conversationLatch = ConversationLatch.forThread('th', sink);
+    agent.loadMessages([]);
+    expect(reads, 'the load reads the record').toBe(1);
+    await batch(agent, 'google_docs', { action: 'list' });
+    await call(agent, 'google_docs', { action: 'list' });
+    expect(reads, 'no read per call').toBe(1);
   });
 
   it('CONTROL: a thread without the record, loaded empty, runs its first shell command unasked', async () => {

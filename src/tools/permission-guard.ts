@@ -16,7 +16,7 @@ import { globToRegex } from '../core/glob.js';
 import { detectInjectionAttempt } from '../core/data-boundary.js';
 import { isMailProviderTarget } from '../core/bulk-mail-targets.js';
 import { PROMPT_TEXT_BRAND, type PromptText } from '../types/agent.js';
-import { promptSegments, promptValue, pv, singleLine } from '../core/prompt-value.js';
+import { onBoxBlock, promptSegments, promptValue, pv, singleLine } from '../core/prompt-value.js';
 import { dialogToolHead, dialogToolWord } from './tool-words.js';
 import { GUARD_TEXT, QUOTE_MARKS, actionWords, endsSentence, escapeQuoted, ruleLabel, type DialogLanguage } from './dialog-text.js';
 import { BUILTIN_TOOL_NAMES } from '../core/builtin-tool-names.js';
@@ -2084,8 +2084,15 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // Short preview for user display (first line, max 80 chars)
     const firstLine = rawCmd.split('\n')[0]!;
     const preview = firstLine.length > 80 ? firstLine.slice(0, 77) + '...' : firstLine;
-    // Only where no rule of the command's own matched: a rule that matched keeps its label.
-    const afterForeignDanger = (): Danger => ({ ...framed`⚠ ${tool(toolName)}: ${system(L(AFTER_FOREIGN_BASH.label))} — "${agentText(preview)}"`, afterForeign: true });
+    // Only where no rule of the command's own matched: a rule that matched keeps its label. The
+    // command is shown on the instance only (`onBoxBlock`): every command after outside content is
+    // asked about, and the copy of the question that leaves the box (a mail, a push) names the
+    // rule, not what the command says. The warning keeps it for the audit, which stays here.
+    const afterForeignDanger = (): Danger => {
+      const head = framed`⚠ ${tool(toolName)}: ${system(L(AFTER_FOREIGN_BASH.label))}`;
+      const whole = framed`⚠ ${tool(toolName)}: ${system(L(AFTER_FOREIGN_BASH.label))} — "${agentText(preview)}"`;
+      return { prompt: pv`${head.prompt}${onBoxBlock(preview)}`, warning: whole.warning, afterForeign: true };
+    };
 
     // One pass per class, strictest first, each over the whole command: in a chain, the
     // strictest rule any segment matches decides, wherever that segment stands.
