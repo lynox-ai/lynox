@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { numberOfToken, standsInContext } from './bulk-literal.js';
+import { normalizedText, numberOfToken, sourceTokens, standsInContext } from './bulk-literal.js';
 
 describe('standsInContext — a literal field\'s value against the plain text the judge read', () => {
   const ctx = {
@@ -152,7 +152,8 @@ describe('standsInContext — a number cut out of a longer one, as a text or a n
   it('does not find a text that starts with a digit right after a minus or dash', () => {
     expect(standsInContext('5 °C', { body: 'Einsatz bis -5 °C' })).toBe(false);
     expect(standsInContext('5 °C', { body: 'Einsatz bis \u20135 °C' })).toBe(false);
-    expect(standsInContext('-5 °C', { body: 'Einsatz bis -5 °C' })).toBe(true);
+    expect(standsInContext('-5 °C', { body: 'Einsatz bis -5 °C' }), 'a text value starting with a sign is never found').toBe(false);
+    expect(standsInContext(-5, { body: 'Einsatz bis -5 °C' }), 'the number still is').toBe(true);
   });
 
   it('compares a number value of the context as it is, reads a minus or dash, and no number from an exponent', () => {
@@ -192,14 +193,56 @@ describe('standsInContext — a number cut out of a longer one, as a text or a n
     }
   });
 
-  it('bounds a text value\'s digit edge with the same set as a number token', () => {
-    const probes = [' ', '(', '"', '\u201E', '.', ',', ';', ':', ')', '%', '\u00B0', '-', '\u2011', '_', '+', '\u00D7', '\u00BC', 'x', 'A', '/', "'"];
+  it('bounds a text value\'s digit edge with the same tokens as a number', () => {
+    const probes = ['', ' ', '(', '"', '\u201E', '\u201A', '\u20AC', '$', '.', ',', ';', ':', ')', '%', '\u00B0', '-', '\u2011', '_', '+', '\u00D7', '\u00BC', 'x', 'A', '/', "'", '\n', '1', ' 3'];
+    let found = 0;
     for (const b of probes) {
       for (const a of probes) {
-        const body = `Mass${b}12${a}cm`;
-        expect(standsInContext('12', { body }), `text ${JSON.stringify(body)}`).toBe(standsInContext(12, { body }));
+        const body = `Mass ${b}12${a} cm`;
+        const asNumber = standsInContext(12, { body });
+        expect(standsInContext('12', { body }), `text ${JSON.stringify(body)}`).toBe(asNumber);
+        if (asNumber) found += 1;
       }
     }
+    // Not vacuous: the allowed marks bound, the rest does not.
+    expect(found).toBeGreaterThan(50);
+    expect(found).toBeLessThan(probes.length * probes.length / 2);
+    expect(standsInContext(12, { body: 'Mass (12) cm' })).toBe(true);
+    expect(standsInContext(12, { body: 'Mass +12+ cm' })).toBe(false);
+  });
+
+  it('puts the source and the value through the same normalisation', () => {
+    for (const t of ['Kern\taus  Eschenholz', 'Preis\u00A012 \u20AC', 'Caf\u00E9\u00AD bar\r\nzwei']) {
+      expect(sourceTokens(t).text).toBe(normalizedText(t));
+    }
+    expect(standsInContext('Kern aus Eschenholz', { body: 'Kern\taus  Eschenholz' })).toBe(true);
+    expect(standsInContext(1, { body: 'Gewicht 1\u00A0250 g' }), 'a no-break space is whitespace, so 1 joins 250').toBe(false);
+  });
+
+  it('reads no number joined to a neighbour number or a lone dash on its line, and every number across a line break', () => {
+    for (const [n, body] of [[38, 'Grössen 38 40 42'], [40, 'Grössen 38 40 42'], [1, 'Preis 1 25'], [1, 'Gewicht 1  250 g'], [250, 'Gewicht 1\t\t250 g'],
+      [10, 'Breite 10 - 15 cm'], [15, 'Breite 10 \u2013 15 cm'], [10, 'Breite 10 -15 cm']] as const) {
+      expect(standsInContext(n, { body }), `${String(n)} in ${JSON.stringify(body)}`).toBe(false);
+      expect(standsInContext(String(n), { body }), `"${String(n)}" in ${JSON.stringify(body)}`).toBe(false);
+    }
+    expect(standsInContext(12, { body: 'Gewicht 12\n2 Jahre Garantie' })).toBe(true);
+    expect(standsInContext(2, { body: 'Gewicht 12\n2 Jahre Garantie' })).toBe(true);
+    expect(standsInContext('Gewicht 12', { body: 'Gewicht 12\n2 Jahre Garantie' })).toBe(true);
+    expect(standsInContext(10, { body: 'Masse 10, 15' }), 'a punctuation mark between them bounds').toBe(true);
+  });
+
+  it('bounds a number by a currency sign and German quotes', () => {
+    for (const body of ['Preis 12\u20AC', 'Preis \u20AC12', 'Preis $12.', 'Preis CHF 12.-', '\u201A12\u2018']) {
+      expect(standsInContext(12, { body }), body).toBe(body !== 'Preis CHF 12.-');
+    }
+  });
+
+  it('never finds a text value with a mark other than a letter or a digit at an end', () => {
+    for (const [value, body] of [['+15', 'Mass 10+15'], [':30', 'um 12:30'], ['20\u00D7', 'Mass 20\u00D730'], ['12:', 'um 12:30'], ['_5', 'Typ A_5'], ['\u201015', 'Mass 10\u201015']] as const) {
+      expect(standsInContext(value, { body }), `${value} in ${body}`).toBe(false);
+    }
+    expect(standsInContext('12', { body: 'um 12:30' }), 'a core is the whole token').toBe(false);
+    expect(standsInContext('Holz', { body: 'Holz-Kiste' }), 'a letter edge is still bounded by a non-letter').toBe(true);
   });
 
   it('never finds a value without a letter or a digit', () => {
@@ -263,7 +306,7 @@ describe('standsInContext — a value whose edge is a sign or separator, a fract
     expect(standsInContext('\u201315 °C', { body: 'Einsatz 10\u201315 °C' })).toBe(false);
     expect(standsInContext('.5 kg', { body: 'Gewicht 2.5 kg' })).toBe(false);
     expect(standsInContext('Gewicht 2,', { body: 'Gewicht 2,5 kg' })).toBe(false);
-    expect(standsInContext('-15 °C', { body: 'Einsatz bis -15 °C' })).toBe(true);
+    expect(standsInContext('15 °C', { body: 'Einsatz bis 15 °C' })).toBe(true);
   });
 
   it('reads no number, and no text, out of a fraction', () => {

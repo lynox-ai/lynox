@@ -10,28 +10,30 @@
  * way only a text, a number or a list of those is read: a record, a list holding one, and a text
  * sent as JSON are no source.
  *
- * What counts as standing there:
- * - Text: the context's plain texts, Unicode NFC, format characters (soft hyphen, zero-width space)
- *   removed and whitespace collapsed, case as written ("500 MW" does not stand in "500 mW"); the
- *   value occurs bounded by a non-letter,
- *   non-digit character (or an end) on both sides. "Holz" does not stand in "Holzkiste". A digit at
- *   the value's edge is not bounded by a minus or dash before it, nor by a separator that joins it
- *   to more digits ("5 kg" does not stand in "2,5 kg", nor "-15" in "10-15"); a value never spans
- *   a line break. The value itself must be the plain text
- *   that is written: one with `<` or `&`, a format character, or whitespace other than single
- *   spaces between words, or one not already in NFC, is never found, nor is one without a letter or
- *   a digit. A text the context was cut in ends before its last, cut word, also when the cut follows
- *   a space.
- * - A number: a number token of the context denotes the same value; a number value of the context
- *   is compared as it is. A token is digits, optionally joined by single `.`, `,`, `'`, `’` or a
- *   space-like grouping. Without a separator it is an integer; with one `.` or `,` followed by other
- *   than three digits it is a decimal, the separator read as the decimal point. One separator
- *   followed by exactly three digits ("1.000", "1,000"), any apostrophe or space grouping
- *   ("1'250", "1 000") and a token with more than one separator denote nothing: an unclear number
- *   in the source writes nothing. A minus or dash directly before a token makes it negative; an
- *   exponent ("1.25e-7") denotes nothing. A token is bounded by what `NUMBER_BOUNDS` allows and by
- *   nothing else: one joined to a letter, a dash, a fraction or any other character ("A1250X",
- *   "10-15", "1¼", "SKU:1250") denotes nothing, and a text value's digit edge is bounded the same.
+ * What counts as standing there. The context's plain texts and the value go through one
+ * normalisation (`normalizedText`: NFC, format characters such as a soft hyphen removed, whitespace
+ * collapsed, a line break kept, case as written) and the source is cut into tokens at whitespace
+ * (`sourceTokens`). A token's core is what is left once the outer marks one list allows are taken
+ * off: before, an opening bracket or quote or a currency sign; after, a punctuation mark, a closing
+ * bracket or quote, a unit mark (`%`, `°`, primes) or a currency sign. Every other character
+ * belongs to the core. A number-like core next to another number-like core or a lone dash on the
+ * same line, with no outer mark between them ("1 250", "38 40 42", "10 - 15"), is joined and
+ * stands for nothing.
+ * - Text: the value occurs in the normalised source bounded by a non-letter, non-digit character
+ *   (or an end) on both sides, never across a line break ("Holz" does not stand in "Holzkiste",
+ *   "500 MW" not in "500 mW"). A digit at its edge must be a token core's edge as well, of a core
+ *   that is not joined ("5 kg" does not stand in "2,5 kg", nor "12" in "12:30"). The value must be
+ *   the plain text that is written: one with `<` or `&`, a format character, whitespace other than
+ *   single spaces between words, one not already in NFC, or one whose first or last character is
+ *   not a letter or a digit is never found. A text the context was cut in ends before its last,
+ *   cut word and any digits, separators and spaces before it.
+ * - A number: a token core that is a number token and not joined denotes the same value; a number
+ *   value of the context is compared as it is. A number token is digits, optionally joined by
+ *   single `.` or `,`, with a minus or dash as its first character for a sign. Without a separator
+ *   it is an integer; with one followed by other than three digits a decimal, the separator read as
+ *   the decimal point. One separator followed by exactly three digits ("1.000", "1,000"), more than
+ *   one separator, an apostrophe or anything else in the core ("1'250", "1.25e-7", "A1250X",
+ *   "10-15", "1¼", "SKU:1250", "500g") denote nothing: an unclear number writes nothing.
  * - A boolean never stands anywhere: it is not a word of the source.
  *
  * It never throws: the check runs after a paid call, and a value it cannot read is not found.
@@ -86,52 +88,72 @@ export function normalizedText(value: string): string {
 }
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
-
-/** Separators that join digits into one number: a digit beside one, with a digit beyond, is part of it. */
-const JOINS_DIGITS = /[.,'\u2019\u00A0\u2009\u202F/\u2044]/u;
-const MINUS = /[-\u2212\u2013]/u;
 const DIGIT = /\d/u;
 
-/**
- * What may stand beside a number, in a number token and at a text value's digit edge alike: a
- * list of what is allowed, not of what is not, so a character nobody thought of bounds nothing.
- * Before: the start, whitespace, an opening bracket or quote. After: the end, whitespace, a
- * punctuation mark, a closing bracket or quote, or a unit mark. An allowed character with a digit
- * beyond it joins two numbers ("1'250", "10, 15") and bounds neither.
- */
-export const NUMBER_BOUNDS = {
-  before: /[\s([{"'\u201C\u201E\u00AB\u2039]/u,
-  after: /[\s.,;:!?)\]}"'\u201D\u201C\u00BB\u203A%\u2030\u00B0\u2032\u2033]/u,
+/** The outer marks a token's core is taken out of; nothing else bounds a number. */
+export const OUTER_MARKS = {
+  before: /[([{"'\u2018\u201A\u201C\u201E\u00AB\u2039\p{Sc}]/u,
+  after: /[.,;:!?)\]}"'\u2018\u2019\u201D\u201C\u00BB\u203A%\u2030\u00B0\u2032\u2033\p{Sc}]/u,
 } as const;
+/** A core that is digits and separators with an optional sign: it joins a neighbour of its kind. */
+const NUMBER_LIKE = /^[-\u2212\u2013]?\d[\d.,'\u2019]*$/u;
+/** A lone dash between two number-like cores joins them as well. */
+const LONE_DASH = /^[-\u2212\u2013\u2014]$/u;
+const NUMBER_TOKEN = /^([-\u2212\u2013]?)(\d+(?:[.,]\d+)*)$/u;
 
-/** Whether a number whose first character is at `at` (its sign, if it has one) opens bounded. */
-function numberOpensAt(hay: string, at: number): boolean {
-  if (at === 0) return true;
-  const before = hay[at - 1]!;
-  return NUMBER_BOUNDS.before.test(before) && !DIGIT.test(hay[at - 2] ?? '');
+/** A token of the normalised source: where its core starts and ends, and whether it is joined. */
+export interface SourceToken {
+  readonly core: string;
+  readonly coreStart: number;
+  readonly coreEnd: number;
+  readonly joined: boolean;
 }
 
-/** Whether a number whose last character is before `end` closes bounded. */
-function numberClosesAt(hay: string, end: number): boolean {
-  if (end >= hay.length) return true;
-  return NUMBER_BOUNDS.after.test(hay[end]!) && !DIGIT.test(hay[end + 1] ?? '');
+/** The normalised source text and its tokens (see the module's comment). One function for both
+ *  paths, so a number token and a text value's digit edge cannot be bounded differently. */
+export function sourceTokens(source: string): { text: string; tokens: SourceToken[] } {
+  const text = normalizedText(source);
+  const raw: { core: string; coreStart: number; coreEnd: number; line: number; lead: boolean; trail: boolean }[] = [];
+  let line = 0;
+  for (const m of text.matchAll(/[^ \n]+|\n/gu)) {
+    if (m[0] === '\n') {
+      line += 1;
+      continue;
+    }
+    let a = 0;
+    let b = m[0].length;
+    while (a < b && OUTER_MARKS.before.test(m[0][a]!)) a += 1;
+    while (b > a && OUTER_MARKS.after.test(m[0][b - 1]!)) b -= 1;
+    raw.push({ core: m[0].slice(a, b), coreStart: m.index + a, coreEnd: m.index + b, line, lead: a > 0, trail: b < m[0].length });
+  }
+  const joined = raw.map(() => false);
+  for (let i = 0; i + 1 < raw.length; i += 1) {
+    const x = raw[i]!;
+    const y = raw[i + 1]!;
+    if (x.line !== y.line || x.trail || y.lead) continue;
+    const xNumber = NUMBER_LIKE.test(x.core);
+    const yNumber = NUMBER_LIKE.test(y.core);
+    if (xNumber && (yNumber || LONE_DASH.test(y.core))) joined[i] = true;
+    if (yNumber && (xNumber || LONE_DASH.test(x.core))) joined[i + 1] = true;
+  }
+  return { text, tokens: raw.map((t, i) => ({ core: t.core, coreStart: t.coreStart, coreEnd: t.coreEnd, joined: joined[i]! })) };
 }
 
-/** Whether `needle` occurs in `hay` bounded on both sides by a character that is not part of a word. */
-function occursAsWords(hay: string, needle: string): boolean {
+/** Whether `needle` occurs in the normalised source bounded on both sides by a character that is
+ *  not part of a word, and with a digit at its edge only at an unjoined token core's edge. */
+function occursAsWords(source: { text: string; tokens: SourceToken[] }, needle: string): boolean {
+  const hay = source.text;
   if (needle === '') return false;
-  const numberEdgeFirst = DIGIT.test(needle[0]!) || ((MINUS.test(needle[0]!) || JOINS_DIGITS.test(needle[0]!)) && DIGIT.test(needle[1] ?? ''));
-  const numberEdgeLast = DIGIT.test(needle[needle.length - 1]!) || (JOINS_DIGITS.test(needle[needle.length - 1]!) && DIGIT.test(needle[needle.length - 2] ?? ''));
+  const digitFirst = DIGIT.test(needle[0]!);
+  const digitLast = DIGIT.test(needle[needle.length - 1]!);
   for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
     const end = at + needle.length;
+    if (digitFirst && !source.tokens.some((t) => t.coreStart === at && !t.joined)) continue;
+    if (digitLast && !source.tokens.some((t) => t.coreEnd === end && !t.joined)) continue;
     const before = at === 0 ? '' : hay[at - 1]!;
     const after = hay.slice(end, end + 1);
-    // A number's edge, or a sign or separator before a digit there, is bounded as a number token
-    // is (`NUMBER_BOUNDS`): "5 kg" does not stand in "2,5 kg", nor "-15" in "10-15".
-    if (numberEdgeFirst && !numberOpensAt(hay, at)) continue;
-    if (numberEdgeLast && !numberClosesAt(hay, end)) continue;
-    const opensBound = before === '' || !WORD_CHAR.test(before) || !WORD_CHAR.test(needle[0]!);
-    const closesBound = after === '' || !WORD_CHAR.test(after) || !WORD_CHAR.test(needle[needle.length - 1]!);
+    const opensBound = before === '' || !WORD_CHAR.test(before);
+    const closesBound = after === '' || !WORD_CHAR.test(after);
     if (opensBound && closesBound) return true;
   }
   return false;
@@ -151,22 +173,15 @@ export function numberOfToken(token: string): number | null {
   return Number(`${parts[0]!}.${fraction}`);
 }
 
-/**
- * A run of digits and separators, with a sign before it: "1.000,5", "1'250" and "1 000" are one
- * run each; a space joins digits only before a group of exactly three. A run counts as a token only
- * bounded on both sides (`NUMBER_BOUNDS`), so one cut out of something longer ("A1250X", "10-15",
- * "1¼", "1.25e-7") denotes nothing.
- */
-const NUMBER_RUN = /[-\u2212\u2013]?\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*/gu;
-
-/** The values the number tokens of `text` clearly denote. */
+/** The values the unjoined number tokens of `text` clearly denote. */
 function numbersIn(text: string): number[] {
   const out: number[] = [];
-  for (const m of text.matchAll(NUMBER_RUN)) {
-    if (!numberOpensAt(text, m.index) || !numberClosesAt(text, m.index + m[0].length)) continue;
-    const signed = MINUS.test(m[0][0]!);
-    const n = numberOfToken(signed ? m[0].slice(1) : m[0]);
-    if (n !== null) out.push(signed ? -n : n);
+  for (const t of sourceTokens(text).tokens) {
+    if (t.joined) continue;
+    const m = NUMBER_TOKEN.exec(t.core);
+    if (m === null) continue;
+    const n = numberOfToken(m[2]!);
+    if (n !== null) out.push(m[1] === '' ? n : -n);
   }
   return out;
 }
@@ -176,13 +191,13 @@ export function standsInContext(value: unknown, context: Record<string, unknown>
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return false;
     if (numberValuesOf(context).some((n) => n === value)) return true;
-    return textsOf(context).some((t) => numbersIn(t.replace(/\p{Cf}/gu, '')).some((n) => n === value));
+    return textsOf(context).some((t) => numbersIn(t).some((n) => n === value));
   }
   if (typeof value !== 'string') return false;
   // The value is written as given: it must be the plain text that is checked, without a hidden
-  // character or whitespace the check would remove.
+  // character or whitespace the check would remove, and with a letter or a digit at each end.
   if (!isPlain(value) || value.normalize('NFC') !== value || /\p{Cf}/u.test(value) || /[^\S ]| {2}/u.test(value) || value.trim() !== value) return false;
   const needle = normalizedText(value);
-  if (!WORD_CHAR.test(needle)) return false;
-  return textsOf(context).some((t) => occursAsWords(normalizedText(t), needle));
+  if (!WORD_CHAR.test(needle[0] ?? '') || !WORD_CHAR.test(needle[needle.length - 1] ?? '')) return false;
+  return textsOf(context).some((t) => occursAsWords(sourceTokens(t), needle));
 }
