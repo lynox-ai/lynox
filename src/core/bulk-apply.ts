@@ -116,6 +116,18 @@ export class BulkRedirectError extends Error {
 }
 
 /**
+ * Thrown by a writer whose host refused a write because the target is no longer what the run
+ * read: a value someone else changed since, or a type that no longer fits it. The host wrote
+ * nothing, so the target is a conflict, as one found changed before the send is.
+ */
+export class BulkWriteConflict extends Error {
+  constructor() {
+    super('conflict');
+    this.name = 'BulkWriteConflict';
+  }
+}
+
+/**
  * Thrown by a writer for a target whose request would carry what looks like a secret. It
  * belongs to the target, not the run: the same target fails the same way on every attempt,
  * so a halt at it would come back on every resume. As a failed target it counts toward the
@@ -724,6 +736,7 @@ async function applyRunEffect(
       if (err instanceof BulkWriterStopped) return { kind: 'stopped' };
       if (err instanceof BulkRedirectError) return { kind: 'redirect' };
       if (err instanceof BulkSecretError) return { kind: 'secret' };
+      if (err instanceof BulkWriteConflict) return { kind: 'conflict' };
       return { kind: 'write_failed' };
     }
   }

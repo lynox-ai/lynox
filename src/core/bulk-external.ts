@@ -31,7 +31,7 @@ import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolic
 import type { StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
-import { BulkRedirectError, BulkSecretError, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
+import { BulkRedirectError, BulkSecretError, BulkWriteConflict, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { BULK_HALT_REASONS, BULK_REQUEST_TIMEOUT_MS } from './bulk-ledger.js';
@@ -55,6 +55,12 @@ export type ExternalRead =
   | { kind: 'not_json' }
   /** A 4xx other than 401/403/404/429: the host will not serve this target. */
   | { kind: 'refused' }
+  /**
+   * A GraphQL write the store refused because the target is no longer what the run read: a value
+   * changed since (`STALE_OBJECT`, `INVALID_COMPARE_DIGEST`) or a type that no longer fits its
+   * definition (`INVALID_TYPE`). Nothing was written; the target is a conflict.
+   */
+  | { kind: 'stale' }
   /** A 5xx, a timeout or a network error. */
   | { kind: 'failed' }
   /** 401/403: the host did not accept the credential the engine attached — or, for a 403, did
@@ -621,6 +627,9 @@ export function graphqlAnswer(read: ExternalRead, retryAfter: string | null, at:
   return { kind: 'ok', value: (answer as { data?: unknown }).data, ...(read.bytes !== undefined ? { bytes: read.bytes } : {}) };
 }
 
+/** The `userErrors` codes of a write the store refused because the target moved on since it was read (measured, 2026-12-09). */
+const STALE_WRITE_CODES: ReadonlySet<string> = new Set(['STALE_OBJECT', 'INVALID_COMPARE_DIGEST', 'INVALID_TYPE']);
+
 /**
  * A GraphQL write's answer, after {@link graphqlAnswer}: `ok` only when the one root field of
  * `data` carries an empty `userErrors` list. A non-empty list is `refused` — Shopify answers it
@@ -636,8 +645,12 @@ export function graphqlWriteAnswer(answer: ExternalRead): ExternalRead {
   if (roots.length !== 1 || !isPlainObject(roots[0])) return { kind: 'graphql_error' };
   const userErrors = roots[0]['userErrors'];
   if (!Array.isArray(userErrors)) return { kind: 'graphql_error' };
-  // A refusal names its errors, and the object it returns is then null: refused, not unclear.
-  if (userErrors.length > 0) return { kind: 'refused' };
+  // A refusal names its errors, and the object it returns is then null: refused, not unclear. One
+  // that says the target moved on since the run read it is a conflict, never a failure.
+  if (userErrors.length > 0) {
+    const stale = userErrors.some((e: unknown) => isPlainObject(e) && typeof e['code'] === 'string' && STALE_WRITE_CODES.has(e['code']));
+    return { kind: stale ? 'stale' : 'refused' };
+  }
   // The object the write returns (`product`, `files`) is null — or, for a list, empty — when
   // nothing was written, even with no userErrors: not a success.
   if (Object.entries(roots[0]).some(([key, value]) => key !== 'userErrors' && (value === null || value === undefined || (Array.isArray(value) && value.length === 0)))) return { kind: 'graphql_error' };
@@ -654,7 +667,7 @@ export function graphqlWriteAnswer(answer: ExternalRead): ExternalRead {
  */
 export function refusedAnswer(answer: ExternalRead): boolean {
   switch (answer.kind) {
-    case 'unauthorized': case 'not_found': case 'retry_after': case 'refused': case 'blocked': case 'store_request_refused':
+    case 'unauthorized': case 'not_found': case 'retry_after': case 'refused': case 'stale': case 'blocked': case 'store_request_refused':
       return true;
     default:
       return false;
@@ -859,6 +872,7 @@ export function externalWriter(client: ExternalClient, opts: {
       // then times out leaves one send without a clear answer.
       const value = after.value as ExternalImage;
       const got = await call(() => io.write(key, value, onSend, onRefused), accepted);
+      if (got.kind === 'stale') throw new BulkWriteConflict();
       if (got.kind !== 'ok') throw new Error('write failed');
       accepted = true;
       // Read back once. When that fails the write stands; the undo then expects what was

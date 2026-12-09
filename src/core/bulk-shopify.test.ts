@@ -1165,8 +1165,8 @@ describe('who mints a Shopify read grant', () => {
     n !== undefined && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
   /** Every identifier or string that names the minting function (an alias, a destructure, a
    *  property, a re-export, an escape: the parser decodes it), and every object or type literal
-   *  that has a `phase` with an `afterId` or `targets` — a read phase written out, in any order or
-   *  quoting, shorthand included. */
+   *  that has a `phase` with an `afterId`, `targets` or `fields` — a read phase written out, in any
+   *  order or quoting, shorthand included. */
   function scan(file: string, text: string): Found {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const found: Found = { mint: 0, phase: 0 };
@@ -1175,7 +1175,7 @@ describe('who mints a Shopify read grant', () => {
       if (ts.isObjectLiteralExpression(node) || ts.isTypeLiteralNode(node)) {
         const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node) ? node.properties : node.members;
         const names = new Set(members.map((m) => nameOf((m as { name?: ts.PropertyName }).name)));
-        if (names.has('phase') && (names.has('afterId') || names.has('targets'))) found.phase++;
+        if (names.has('phase') && (names.has('afterId') || names.has('targets') || names.has('fields'))) found.phase++;
       }
       ts.forEachChild(node, visit);
     };
@@ -1206,7 +1206,7 @@ describe('who mints a Shopify read grant', () => {
   });
 
   it('sees a read phase written out in any order, quoting or shorthand, and not another phase', () => {
-    for (const text of ["f({ phase: 'list', afterId: n })", 'f({ targets: keys, "phase": "read" })', 'f({ phase, targets })', "type P = { readonly phase: 'list'; readonly afterId: number }"]) {
+    for (const text of ["f({ phase: 'list', afterId: n })", 'f({ targets: keys, "phase": "read" })', 'f({ phase, targets })', "type P = { readonly phase: 'list'; readonly afterId: number }", "f({ phase: 'definitions', fields })"]) {
       expect(scan('x.ts', text).phase, text).toBe(1);
     }
     expect(scan('x.ts', "log.record({ phase: 'read', runId })").phase).toBe(0);
@@ -1221,9 +1221,9 @@ describe('who mints a Shopify read grant', () => {
   }, TREE_SCAN_MS);
 
   it('is handed a phase written out only by the preview, for its list pages and its read', () => {
-    // permission-guard: the three members of the phase type. bulk-preview: the list page (of
-    // products or of images) and the read.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 3, 'core/bulk-preview.ts': 3 });
+    // permission-guard: the five members of the phase type (two lists, the read, a product's
+    // metafields, their definitions). bulk-preview: the list page (of products or of images) and the read.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 5, 'core/bulk-preview.ts': 3 });
   }, TREE_SCAN_MS);
 });
 
