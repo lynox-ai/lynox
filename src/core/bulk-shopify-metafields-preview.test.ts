@@ -596,9 +596,13 @@ describe('applying a metafield run, and taking it back', () => {
       return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
     };
     s.requests.length = 0;
+    const started = Date.now();
     await apply(id);
+    // The store asked for one second; the writer waited it before it read again.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
     expect(ledger.getStatus(id)).toMatchObject({ applied: 1, failed: 0, conflicts: 0 });
-    expect(ledger.getStatus(id)!.haltReason).not.toBe(BULK_HALT_REASONS.unavailable);
+    // It stops at the one target the approval allowed, not for the limit.
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.maxTargets);
     const definitionReads = s.requests.filter((r) => r.query === SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition).map((r) => r.variables['k']);
     expect(definitionReads).toEqual(['delivery_date', 'delivery_date', 'material']);
     expect(mutations()).toHaveLength(1);
