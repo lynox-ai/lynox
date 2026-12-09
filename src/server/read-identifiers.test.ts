@@ -96,17 +96,24 @@ describe('the query identifiers of a read row, held to the handlers', () => {
   it('reads the names of a spread line\'s page on its own route only, whatever the method or scope', () => {
     // `kind`, `group` and `digest` name no object there; on another route they could. Every
     // literal `get` or `has` of them in the file must sit inside that one registration.
-    const at = SOURCE.indexOf("parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/spread-hosts'");
-    expect(at).toBeGreaterThan(-1);
-    const next = /addStatic\(|parseDynamicRoute\(/g;
-    next.lastIndex = at + 1;
-    const end = next.exec(SOURCE)?.index ?? SOURCE.length;
-    const outside = (src: string): string[] => [...src.matchAll(/searchParams\.(get|has)\('(kind|group|digest)'\)/g)]
-      .filter((m) => m.index < at || m.index >= end).map((m) => m[0]);
+    const bounds = (src: string): [number, number] => {
+      const at = src.indexOf("parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/spread-hosts'");
+      expect(at).toBeGreaterThan(-1);
+      const next = /addStatic\(|parseDynamicRoute\(/g;
+      next.lastIndex = at + 1;
+      return [at, next.exec(src)?.index ?? src.length];
+    };
+    const outside = (src: string): string[] => {
+      const [at, end] = bounds(src);
+      return [...src.matchAll(/searchParams\.(get|has)\('(kind|group|digest)'\)/g)]
+        .filter((m) => m.index < at || m.index >= end).map((m) => m[0]);
+    };
+    const [at, end] = bounds(SOURCE);
     const inside = [...SOURCE.slice(at, end).matchAll(/searchParams\.get\('([^']+)'\)/g)].map((m) => m[1]!);
     expect(new Set(inside)).toEqual(new Set(['kind', 'group', 'offset', 'limit', 'digest']));
     expect(outside(SOURCE)).toEqual([]);
-    // The control: a read after the route, by any method, is found.
+    // The controls: a read before the route and one after it, by either method, are found.
+    expect(outside(`u.searchParams.get('digest')\n${SOURCE}`)).toEqual(["searchParams.get('digest')"]);
     expect(outside(`${SOURCE}\nu.searchParams.has('kind')`)).toEqual(["searchParams.has('kind')"]);
   });
 
