@@ -543,8 +543,7 @@ describe('the policy reaches every module that threads it', () => {
   it('integrations/google/contract-targets.ts — the lookup of a grant\'s fixed targets', async () => {
     // Its own request helper, `authorised`, is skipped by every test that hands the lookup a
     // fetch of its own; this one hands it none, so the connection's policy is what decides.
-    const { resolveContractTargets } = await import('../integrations/google/contract-targets.js');
-    await expect(resolveContractTargets(fakeAuth(DENY), { documents: ['Sheet_0123456789abc'], calendars: [] }))
+    await expect(resolveContractTargetsUnder(DENY, 'Sheet_0123456789abc'))
       .rejects.toThrow(/network_policy=deny-all/);
     expect(mockFetch).not.toHaveBeenCalled();
   });
