@@ -248,6 +248,33 @@ describe('GoogleAuth', () => {
       expect(vault.delete).not.toHaveBeenCalled();
     });
 
+    // The error reaches the model through every Google and mail tool, and the
+    // agent masks only values it already stores.
+    it('names a refresh failure by its status and error code, never by the body', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      const vaultAuth = new GoogleAuth({
+        clientId: 'test-id',
+        clientSecret: 'test-secret',
+        vault: makeVaultWithExpiredTokens() as unknown as import('../../core/secret-vault.js').SecretVault,
+      });
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'invalid_request', error_description: `bad client ${frag}` }), { status: 400 }));
+      const err = await vaultAuth.getAccessToken().then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toMatch(/^Token refresh failed: 400 \(invalid_request\)\./);
+      expect(err?.message).not.toContain(frag);
+    });
+
+    it('names a malformed refresh answer, never quotes it', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      const vaultAuth = new GoogleAuth({
+        clientId: 'test-id',
+        clientSecret: 'test-secret',
+        vault: makeVaultWithExpiredTokens() as unknown as import('../../core/secret-vault.js').SecretVault,
+      });
+      mockFetch.mockResolvedValueOnce(new Response(`${frag}abcdef`, { status: 200 }));
+      const err = await vaultAuth.getAccessToken().then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toBe('Token refresh failed: the answer is not valid JSON');
+    });
+
     it('keeps the refresh token on a 429 rate limit', async () => {
       const vault = makeVaultWithExpiredTokens();
       const vaultAuth = new GoogleAuth({
@@ -394,6 +421,155 @@ describe('GoogleAuth', () => {
       await expect(vaultAuth.getAccessToken()).rejects.toThrow(/invalid_grant/);
       expect(vault.delete).toHaveBeenCalledWith('GOOGLE_OAUTH_TOKENS');
       expect(vaultAuth.isAuthenticated()).toBe(false);
+    });
+
+    // Two credentials can share one vault: a reload builds a new one, while the mail context keeps
+    // the one it was built with. When the vault already holds another token, a refusal of the old
+    // one must not delete it. One rule across the tests: another refresh token keeps the entry,
+    // another handle keeps it, the same token refreshed elsewhere (a new access token only) and an
+    // entry that does not parse are still deleted. Whether the refusal is recorded is the engine's
+    // decision from the epochs; the credential passes it both grants.
+    describe('a refusal while the vault holds another token', () => {
+      const refusedGrant = (): Response => new Response(
+        JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been expired or revoked' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+      const stored = (over: Record<string, unknown>): string => JSON.stringify({
+        access_token: 'new-token-cccccccc',
+        refresh_token: 'refresh-token-bbbbbbbb',
+        expires_at: Date.now() + 3_600_000,
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        client_id: 'the-one-client-id',
+        ...over,
+      });
+      const staleOn = (vault: ReturnType<typeof makeVaultWithExpiredTokens>) => {
+        const onTokenChange = vi.fn();
+        const onProviderRevoked = vi.fn();
+        const stale = new GoogleAuth({
+          clientId: 'the-one-client-id',
+          clientSecret: 'test-secret',
+          vault: vault as unknown as import('../../core/secret-vault.js').SecretVault,
+          onTokenChange,
+          onProviderRevoked,
+        });
+        return { stale, onTokenChange, onProviderRevoked };
+      };
+
+      it('keeps a token of another refresh token in the vault, records the refusal, and drops only its own copy', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        const newer = stored({ refresh_token: 'refresh-token-dddddddd' });
+        vault.set('GOOGLE_OAUTH_TOKENS', newer);
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(vault.delete).not.toHaveBeenCalled();
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(newer);
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+        // No disconnect is announced: the connection the vault holds is still there.
+        expect(onTokenChange).not.toHaveBeenCalled();
+        // A credential built from the vault now is connected with the newer token.
+        const fresh = new GoogleAuth({
+          clientId: 'the-one-client-id',
+          clientSecret: 'test-secret',
+          vault: vault as unknown as import('../../core/secret-vault.js').SecretVault,
+        });
+        expect(fresh.isAuthenticated()).toBe(true);
+      });
+
+      it('keeps a token that differs from the refused one only by its control-plane handle', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        const { stale, onTokenChange } = staleOn(vault);
+        const newer = stored({ refresh_handle: 'handle-eeeeeeee' });
+        vault.set('GOOGLE_OAUTH_TOKENS', newer);
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(vault.delete).not.toHaveBeenCalled();
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(newer);
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onTokenChange).not.toHaveBeenCalled();
+      });
+
+      it('still deletes the same grant refreshed by another credential, and announces the disconnect', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        const { stale, onTokenChange } = staleOn(vault);
+        vault.set('GOOGLE_OAUTH_TOKENS', stored({}));
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(vault.delete).toHaveBeenCalledWith('GOOGLE_OAUTH_TOKENS');
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBeNull();
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onTokenChange).toHaveBeenCalledWith(expect.objectContaining({ reason: 'disconnect', tokenData: null }));
+      });
+
+      it('deletes an entry that does not parse, and announces the disconnect', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        vault.set('GOOGLE_OAUTH_TOKENS', 'not-json');
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(vault.delete).toHaveBeenCalledWith('GOOGLE_OAUTH_TOKENS');
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBeNull();
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+        expect(onTokenChange).toHaveBeenCalledWith(expect.objectContaining({ reason: 'disconnect', tokenData: null }));
+      });
+
+      // A refresh rotates the token and keeps its grant, or joins the epoch with a new one. The
+      // credential passes the refused grant and the newer token's grant; the engine's handler
+      // decides from the epochs (google-epochs tests).
+      const heldWithGrant = (vault: ReturnType<typeof makeVaultWithExpiredTokens>): void => {
+        vault.set('GOOGLE_OAUTH_TOKENS', JSON.stringify({
+          access_token: 'old-token-aaaaaaaa',
+          refresh_token: 'refresh-token-bbbbbbbb',
+          expires_at: Date.now() - 1000,
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+          client_id: 'the-one-client-id',
+          grant_id: 'grant-one',
+        }));
+      };
+
+      it('passes the refused grant twice when the newer token carries it, and keeps the newer token', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        heldWithGrant(vault);
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        const rotated = stored({ refresh_token: 'refresh-token-rotated', grant_id: 'grant-one' });
+        vault.set('GOOGLE_OAUTH_TOKENS', rotated);
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith('grant-one', 'grant-one');
+        expect(vault.delete).not.toHaveBeenCalled();
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(rotated);
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onTokenChange).not.toHaveBeenCalled();
+      });
+
+      it('passes the refused grant and the newer token\'s other grant, and keeps the newer token', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        heldWithGrant(vault);
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        const newer = stored({ refresh_token: 'refresh-token-dddddddd', grant_id: 'grant-two' });
+        vault.set('GOOGLE_OAUTH_TOKENS', newer);
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith('grant-one', 'grant-two');
+        expect(vault.delete).not.toHaveBeenCalled();
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(newer);
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onTokenChange).not.toHaveBeenCalled();
+      });
     });
 
     it('records the minting client id on a successful refresh, so an existing token stops being unknown', async () => {
@@ -852,6 +1028,16 @@ describe('GoogleAuth', () => {
       expect(auth.grantPending).toBe(false);
     });
 
+    it('exchangeRedirectCode names a failure and a malformed answer without their text', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      mockFetch.mockResolvedValueOnce(new Response(`denied ${frag}`, { status: 400 }));
+      const failed = await auth.exchangeRedirectCode('code', 'https://example.test/cb').then(() => null, (e: unknown) => e as Error);
+      expect(failed?.message).toBe('Token exchange failed: 400');
+      mockFetch.mockResolvedValueOnce(new Response(`${frag}abcdef`, { status: 200 }));
+      const malformed = await auth.exchangeRedirectCode('code', 'https://example.test/cb').then(() => null, (e: unknown) => e as Error);
+      expect(malformed?.message).toBe('Token exchange failed: the answer is not valid JSON');
+    });
+
     it('startLocalAuth, from the wait on', async () => {
       const { authUrl, waitForCode } = await auth.startLocalAuth();
       expect(auth.grantPending).toBe(false);
@@ -898,6 +1084,31 @@ describe('GoogleAuth', () => {
       await vi.advanceTimersByTimeAsync(6_000);
       await run;
       expect(auth.grantPending).toBe(false);
+    });
+
+    it('startDeviceFlow keeps the client error code and drops the rest of the body', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      // The connect page reads `invalid_client` / `unauthorized_client` out of this message.
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'invalid_client', error_description: `client ${frag}` }), { status: 401 }));
+      const failed = await auth.startDeviceFlow().then(() => null, (e: unknown) => e as Error);
+      expect(failed?.message).toBe('Device auth request failed: 401 (invalid_client)');
+      mockFetch.mockResolvedValueOnce(new Response(`${frag}abcdef`, { status: 200 }));
+      const malformed = await auth.startDeviceFlow().then(() => null, (e: unknown) => e as Error);
+      expect(malformed?.message).toBe('Device auth request failed: the answer is not valid JSON');
+    });
+
+    it('startDeviceFlow names a refused poll by its status and code, never by the error text', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      mockFetch.mockResolvedValueOnce(new Response(
+        JSON.stringify({ device_code: 'dc', user_code: 'uc', verification_url: 'https://example.test/d', expires_in: 300, interval: 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ));
+      const { waitForAuth } = await auth.startDeviceFlow();
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: `denied ${frag}` }), { status: 400 }));
+      vi.useFakeTimers();
+      const run = waitForAuth().then(() => null, (e: unknown) => e as Error);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect((await run)?.message).toBe('Device auth failed: 400');
     });
   });
 
@@ -1800,6 +2011,20 @@ describe('GoogleAuth', () => {
       expect(t).toBe('sa-token-after-recovery');
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
+
+    it('names a service-account failure by its status and error code, never by the body', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'invalid_grant', error_description: `jwt ${frag}` }), { status: 400 }));
+      const err = await makeSaAuth().getAccessToken().then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toBe('Service account token exchange failed: 400 (invalid_grant)');
+    });
+
+    it('names a malformed service-account answer, never quotes it', async () => {
+      const frag = ['zq', 'Vx81Lm'].join('');
+      mockFetch.mockResolvedValueOnce(new Response(`${frag}abcdef`, { status: 200 }));
+      const err = await makeSaAuth().getAccessToken().then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toBe('Service account token exchange failed: the answer is not valid JSON');
+    });
   });
 });
 
@@ -2020,6 +2245,14 @@ describe('refresh through the control plane (the client secret stays there)', ()
     expect(body).toEqual({ instance_id: 'inst-1', refresh_handle: 'sealed-handle-1' });
     // And the client secret appears nowhere in the request.
     expect(JSON.stringify(init)).not.toContain('test-secret');
+  });
+
+  it('names a malformed control-plane answer, never quotes it', async () => {
+    setEnv(true);
+    const frag = ['zq', 'Vx81Lm'].join('');
+    mockFetch.mockResolvedValueOnce(new Response(`${frag}abcdef`, { status: 200 }));
+    const err = await authWith(vaultWith({ refresh_handle: 'sealed-handle-1' })).getAccessToken().then(() => null, (e: unknown) => e as Error);
+    expect(err?.message).toBe('Token refresh failed: the answer is not valid JSON');
   });
 
   it('calls Google directly when there is no handle (self-host is unchanged)', async () => {

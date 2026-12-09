@@ -8,7 +8,9 @@ import { googleFetch, cpFetch } from '../../core/connector-egress.js';
 import { readControlPlaneIdentity, validateControlPlaneRefresh } from '../../core/control-plane-client.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { classifyRefreshFailure, reclassifyForeignGrant, type RefreshFailureKind } from '../../core/oauth-refresh-failure.js';
+import { tokenAnswer, tokenErrorCode } from '../../core/oauth-token-answer.js';
 import { GOOGLE_OAUTH_TOKENS_KEY } from './vault-keys.js';
+import { processErrorText } from '../../core/error-egress.js';
 
 // === Types ===
 
@@ -54,6 +56,12 @@ interface TokenData {
    * carry nothing, and must keep behaving exactly as they did.
    */
   client_id?: string;
+  /**
+   * The grant this token belongs to in the engine's ledger, minted before the token is stored and
+   * written with it in one vault write. Absent when the mint failed, the token predates grants, or
+   * no ledger is wired; the engine's boot then gives the token a `backfill` grant.
+   */
+  grant_id?: string;
 }
 
 interface ServiceAccountKey {
@@ -107,6 +115,47 @@ export interface GoogleAuthOptions {
    * `tokenData` is `null` exactly on `disconnect`.
    */
   onTokenChange?: ((event: GoogleTokenChange) => void) | undefined;
+  /**
+   * Mint the grant a token is about to be stored under, SYNCHRONOUSLY, before the vault write:
+   * on a consent (`setTokens`, the minting flows) and on a refresh that comes back with other
+   * scopes (`scope-change`, which names the refreshed token's grant as `previousGrantId`). It
+   * returns the grant id, or null when nothing was minted (a `scope-change` whose previous grant
+   * lies in no open epoch). When it throws, the token is stored without a grant and the error is
+   * logged: a ledger failure never costs the user the connection.
+   */
+  mintGrant?: ((request: GoogleMintRequest) => string | null) | undefined;
+  /**
+   * Told when Google refused the stored grant as revoked, with the grant of the token that was
+   * refused, BEFORE that token is dropped. A throw is logged and does not stop the drop. The second
+   * argument is the grant of the newer token the vault holds instead, when it holds one: the
+   * refusal may then be about an outdated copy of a connection that still lives.
+   */
+  onProviderRevoked?: ((grantId: string | undefined, liveGrantId: string | undefined) => void) | undefined;
+}
+
+/** What {@link GoogleAuthOptions.mintGrant} is asked to mint. */
+export interface GoogleMintRequest {
+  readonly reason: 'consent' | 'scope-change';
+  /** The grant of the token a `scope-change` refreshed. */
+  readonly previousGrantId?: string | undefined;
+}
+
+/**
+ * Thrown by a refresh when the connection was dropped while the refresh was waiting for its answer.
+ * Its message is the one the caller already sees for a missing connection: no new text.
+ */
+export class GoogleDisconnectedDuringRefreshError extends Error {
+  constructor() {
+    super('Not authenticated. Connect your Google account in Settings → Channels → Google.');
+    this.name = 'GoogleDisconnectedDuringRefreshError';
+  }
+}
+
+/** Whether two scope lists hold the same scopes, in any order. */
+function sameScopes(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((x) => right.has(x));
 }
 
 /** Why the stored grant changed. `grant` is a NEW authorisation; `refresh`
@@ -339,6 +388,9 @@ function parseTokenData(raw: string): TokenData | null {
     // non-string here compares unequal to any real client id, which would pin
     // the token as permanently foreign and keep a revoked grant for good.
     if (data['client_id'] !== undefined && typeof data['client_id'] !== 'string') return null;
+    // A grant that is not a string names no grant: the token still loads, without one, and the
+    // boot gives it a grant of its own.
+    if (data['grant_id'] !== undefined && typeof data['grant_id'] !== 'string') delete data['grant_id'];
     return parsed as TokenData;
   } catch {
     return null;
@@ -397,6 +449,19 @@ function saveTokenData(data: TokenData, vault?: SecretVault | undefined): void {
     throw new Error('Cannot save tokens without a vault. Set LYNOX_VAULT_KEY to enable the vault.');
   }
   vault.set(VAULT_TOKEN_KEY, JSON.stringify(data), 'any');
+}
+
+/**
+ * The vault's token when it is another token than `held`, else null: a second credential in the
+ * same process (the mail context keeps the one it was built with across a reload) stored a newer
+ * one there. Compared by what refreshes it, the refresh token and the control plane's handle; the
+ * access token changes with every refresh of the same token. An empty vault or an entry that does
+ * not parse holds no other token.
+ */
+function anotherVaultToken(held: TokenData, vault?: SecretVault | undefined): TokenData | null {
+  const stored = loadTokenData(vault);
+  if (stored === null) return null;
+  return stored.refresh_token !== held.refresh_token || stored.refresh_handle !== held.refresh_handle ? stored : null;
 }
 
 function deleteTokenData(vault?: SecretVault | undefined): void {
@@ -529,6 +594,8 @@ export class GoogleAuth {
   private readonly vault: SecretVault | undefined;
   private readonly configuredScopes: readonly string[] | undefined;
   private readonly onTokenChange: ((event: GoogleTokenChange) => void) | undefined;
+  private readonly mintGrant: ((request: GoogleMintRequest) => string | null) | undefined;
+  private readonly onProviderRevoked: ((grantId: string | undefined, liveGrantId: string | undefined) => void) | undefined;
   /**
    * Read by the four tool modules and by the mail provider, which make their
    * own Google calls with this object's access token — they need the same
@@ -599,6 +666,8 @@ export class GoogleAuth {
     this.vault = options.vault;
     this.configuredScopes = options.scopes;
     this.onTokenChange = options.onTokenChange;
+    this.mintGrant = options.mintGrant;
+    this.onProviderRevoked = options.onProviderRevoked;
     this.hostPolicy = options.hostPolicy;
     this.tokenData = loadTokenData(this.vault);
   }
@@ -713,14 +782,14 @@ export class GoogleAuth {
     if (!Array.isArray(data.scopes) || data.scopes.length === 0 || !data.scopes.every((s) => typeof s === 'string' && s.length > 0)) {
       throw new Error('Invalid token data: scopes must be a non-empty array of strings');
     }
-    this.tokenData = {
+    this.tokenData = this._withMintedGrant({
       access_token: data.access_token,
       refresh_token: data.refresh_token,
       expires_at: data.expires_at,
       scopes: data.scopes,
       ...(data.refresh_handle ? { refresh_handle: data.refresh_handle } : {}),
       ...(data.email ? { email: data.email } : {}),
-    };
+    }, { reason: 'consent' });
     // A fresh grant ends the suppression. The cool-down exists so a fleet-wide
     // bad client secret cannot make every instance hammer Google forever; it is
     // not there to outlive the reconnect that resolves it. Without this line the
@@ -758,6 +827,57 @@ export class GoogleAuth {
    */
   get grantEmail(): string | undefined { return this.tokenData?.email; }
 
+  /** The ledger grant of the stored user grant; undefined when none is stored or it carries none. */
+  get grantId(): string | undefined { return this.tokenData?.grant_id; }
+
+  /**
+   * Write `grantId` onto the stored token through the one write funnel: the boot's `backfill`.
+   * Called inside the mint's engine.db transaction. When the vault write throws, the token in
+   * memory is put back as it was before and the error is rethrown, so the mint rolls back and
+   * memory never carries a grant the ledger does not hold.
+   */
+  storeGrantId(grantId: string): void {
+    const before = this.tokenData;
+    if (before === null) throw new Error('No stored Google token to give a grant to.');
+    this.tokenData = { ...before, grant_id: grantId };
+    try {
+      // `refresh`: the authorisation is the same one, only its grant is now recorded.
+      this._persistTokens('refresh');
+    } catch (err: unknown) {
+      this.tokenData = before;
+      throw err;
+    }
+  }
+
+  /**
+   * `data`, which carries no grant, with the grant minted for it before it is stored. Without a
+   * mint callback it is stored as it is; when the mint throws or mints nothing, it is stored
+   * without a grant and the boot gives it one.
+   */
+  private _withMintedGrant(data: TokenData, request: GoogleMintRequest): TokenData {
+    if (!this.mintGrant) return data;
+    try {
+      const minted = this.mintGrant(request);
+      return minted === null ? data : { ...data, grant_id: minted };
+    } catch (err: unknown) {
+      console.warn(`[lynox] Google grant mint failed (${request.reason}); the token is stored without a grant: ${processErrorText(err)}`);
+      return data;
+    }
+  }
+
+  /**
+   * Tell the engine Google refused `grantId` as revoked, with the grant of the newer token the vault
+   * holds, if any. A throw is logged: the boot closes the epoch then.
+   */
+  private _announceProviderRevoked(grantId: string | undefined, liveGrantId: string | undefined): void {
+    if (!this.onProviderRevoked) return;
+    try {
+      this.onProviderRevoked(grantId, liveGrantId);
+    } catch (err: unknown) {
+      console.warn(`[lynox] Recording Google's refusal of the grant failed: ${processErrorText(err)}`);
+    }
+  }
+
   /** Counts `run` as a pending grant — also for a grant minted elsewhere and handed to `setTokens`. */
   async whileGranting<T>(run: () => Promise<T>): Promise<T> {
     return this._countGrant(run);
@@ -788,7 +908,7 @@ export class GoogleAuth {
    * provenance the caller had not established.
    */
   private _acceptMintedTokens(json: unknown, mintedBy: string): void {
-    this.tokenData = validateTokenResponse(json, mintedBy);
+    this.tokenData = this._withMintedGrant(validateTokenResponse(json, mintedBy), { reason: 'consent' });
     this._clientMisconfigured = null;
     this._persistTokens('grant');
   }
@@ -862,10 +982,10 @@ export class GoogleAuth {
 
         if (!response.ok) {
           const text = await response.text();
-          throw new Error(`Token exchange failed: ${response.status} ${text}`);
+          throw new Error(`Token exchange failed: ${response.status}${tokenErrorCode(text)}`);
         }
 
-        this._acceptMintedTokens(await response.json(), clientId);
+        this._acceptMintedTokens(await tokenAnswer(response, 'Token exchange failed'), clientId);
       } finally {
         close();
       }
@@ -923,10 +1043,10 @@ export class GoogleAuth {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Token exchange failed: ${response.status} ${text}`);
+      throw new Error(`Token exchange failed: ${response.status}${tokenErrorCode(text)}`);
     }
 
-    this._acceptMintedTokens(await response.json(), clientId);
+    this._acceptMintedTokens(await tokenAnswer(response, 'Token exchange failed'), clientId);
   }
 
   /**
@@ -950,10 +1070,10 @@ export class GoogleAuth {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Device auth request failed: ${response.status} ${text}`);
+      throw new Error(`Device auth request failed: ${response.status}${tokenErrorCode(text)}`);
     }
 
-    const data = await response.json() as {
+    const data = await tokenAnswer(response, 'Device auth request failed') as {
       device_code: string;
       user_code: string;
       verification_url: string;
@@ -982,17 +1102,17 @@ export class GoogleAuth {
         }, this.hostPolicy);
 
         if (tokenRes.ok) {
-          this._acceptMintedTokens(await tokenRes.json(), clientId);
+          this._acceptMintedTokens(await tokenAnswer(tokenRes, 'Device auth failed'), clientId);
           return;
         }
 
-        const errorData = await tokenRes.json() as { error: string };
+        const errorData = await tokenAnswer(tokenRes, 'Device auth failed') as { error: string };
         if (errorData.error === 'authorization_pending') continue;
         if (errorData.error === 'slow_down') {
           await new Promise(r => setTimeout(r, pollInterval));
           continue;
         }
-        throw new Error(`Device auth failed: ${errorData.error}`);
+        throw new Error(`Device auth failed: ${tokenRes.status}${tokenErrorCode(JSON.stringify({ error: errorData.error }))}`);
       }
 
       throw new Error('Device auth timed out. Please try again.');
@@ -1240,6 +1360,10 @@ export class GoogleAuth {
   // round-trip. Without this guard, N parallel getAccessToken() calls during
   // an expiry window fire N parallel refresh POSTs to Google, racing to set
   // tokenData and risking rate-limit responses on the refresh endpoint.
+  // Because it is shared, the refresh takes no caller's stop signal: the callers
+  // waiting on it can belong to different runs, or to none, and one run's stop
+  // would fail the others. The control-plane request and the direct one each
+  // carry their own 30 s limit instead.
   private async _refreshToken(): Promise<void> {
     if (this.refreshInFlight) return this.refreshInFlight;
     this.refreshInFlight = this._doRefresh().finally(() => {
@@ -1305,6 +1429,12 @@ export class GoogleAuth {
     // only — so this is an expectation on the endpoint being built, written
     // here so it is not discovered by a misclassification later.
     const handle = this.tokenData.refresh_handle;
+    // Captured beside the handle, before anything is awaited: the grant this refresh is about, and
+    // the token object itself. A consent or a disconnect during the await replaces the object, and
+    // then neither the drop nor the merge below may touch what replaced it. Identity, not the
+    // grant: two tokens whose mint both failed carry the same (absent) grant.
+    const refused = this.tokenData.grant_id;
+    const held = this.tokenData;
     const cp = handle ? readControlPlaneIdentity() : null;
 
     // The direct call below reads `refresh_token`. A handle-only token whose
@@ -1362,7 +1492,7 @@ export class GoogleAuth {
       // Passing `undefined` makes that true instead of asserting it.
       const presentedBy = cp && handle ? undefined : this.clientId;
       const classified = classifyRefreshFailure(response.status, text);
-      const failure = reclassifyForeignGrant(classified, this.tokenData.client_id, presentedBy);
+      const failure = reclassifyForeignGrant(classified, held.client_id, presentedBy);
       // Kept as its own boolean rather than re-derived from `failure`: after the
       // reclassification the two causes are the same KIND, and only the step
       // that changed it knows which text belongs to the user.
@@ -1381,21 +1511,37 @@ export class GoogleAuth {
         : cp && failure === 'client-misconfigured'
           ? CP_CLIENT_MISCONFIGURED_REMEDY
           : REFRESH_FAILURE_REMEDY[failure];
+      // The token changed while the answer was awaited: what Google refused is not what is held now.
+      const replaced = this.tokenData !== held;
       if (failure === 'grant-revoked') {
-        this._dropTokens();
+        // Only this instance's copy goes when the vault already holds another token: deleting the
+        // entry would disconnect the connection that replaced the refused one.
+        const newer = replaced ? null : anotherVaultToken(held, this.vault);
+        // Recorded before the drop, by the grant of the token Google refused, together with the grant
+        // of the newer token: the engine decides from the epochs whether the refusal is about an
+        // outdated copy of a connection that still lives.
+        this._announceProviderRevoked(refused, newer?.grant_id);
+        if (!replaced) {
+          if (newer !== null) this.tokenData = null;
+          else this._dropTokens();
+        }
       } else if (failure === 'client-misconfigured') {
         // The remedy is stored with the deadline so every suppressed attempt in
         // the window repeats THIS answer, not the generic one. Two texts about
         // one situation, contradicting each other, is worse than either.
         this._clientMisconfigured = { until: Date.now() + CLIENT_MISCONFIGURED_COOLDOWN_MS, remedy };
       }
-      throw new Error(`Token refresh failed: ${response.status} ${text}.${remedy}`);
+      if (replaced && this.tokenData === null) throw new GoogleDisconnectedDuringRefreshError();
+      // Status and the error code only: the body is Google's, open-ended, and would
+      // reach the model through a tool result.
+      throw new Error(`Token refresh failed: ${response.status}${tokenErrorCode(text)}.${remedy}`);
     }
 
     if (cp && handle) {
-      const body = validateControlPlaneRefresh(await response.json(), REFRESH_FAILURE_REMEDY.transient);
+      const body = validateControlPlaneRefresh(await tokenAnswer(response, 'Token refresh failed'), REFRESH_FAILURE_REMEDY.transient);
+      if (this._replacedDuringRefresh(held)) return;
       this.tokenData = {
-        ...this.tokenData,
+        ...held,
         access_token: body.access_token,
         expires_at: body.expires_at,
         // Google may rotate the refresh token on any refresh. Dropping a
@@ -1408,13 +1554,14 @@ export class GoogleAuth {
       return;
     }
 
-    const refreshed = validateTokenResponse(await response.json());
+    const refreshed = validateTokenResponse(await tokenAnswer(response, 'Token refresh failed'));
+    if (this._replacedDuringRefresh(held)) return;
     // A rotated refresh token invalidates whatever the control plane sealed:
     // its handle stands for the token Google just replaced. Carrying it forward
     // would present an invalidated handle at the next CP refresh, which arrives
     // as `invalid_grant` — indistinguishable from a real revocation, so it would
     // delete a living grant. Drop it; a fresh claim seals a new one.
-    const rotated = refreshed.refresh_token !== '' && refreshed.refresh_token !== this.tokenData.refresh_token;
+    const rotated = refreshed.refresh_token !== '' && refreshed.refresh_token !== held.refresh_token;
     // Preserve refresh_token and scopes from previous auth if not returned.
     //
     // `client_id` is stamped here too, and this line is what makes the foreign-
@@ -1424,16 +1571,34 @@ export class GoogleAuth {
     // pair owns the token — the same evidence the mint sites record, arriving
     // later. Without it the fix would only ever protect connections made after
     // it shipped, which is the smaller half of the fleet.
-    this.tokenData = {
-      ...this.tokenData,
+    const scopes = refreshed.scopes.length > 0 ? refreshed.scopes : held.scopes;
+    const { grant_id: kept, ...merged } = {
+      ...held,
       ...(this.clientId ? { client_id: this.clientId } : {}),
       access_token: refreshed.access_token,
-      refresh_token: refreshed.refresh_token || this.tokenData.refresh_token,
+      refresh_token: refreshed.refresh_token || held.refresh_token,
       expires_at: refreshed.expires_at,
-      scopes: refreshed.scopes.length > 0 ? refreshed.scopes : this.tokenData.scopes,
+      scopes,
     };
-    if (rotated) delete this.tokenData.refresh_handle;
+    if (rotated) delete merged.refresh_handle;
+    // Other scopes than the held token's (as sets: a reordered answer is no change) mint a
+    // `scope-change` grant that joins the epoch of the refreshed grant, when that grant lies in the
+    // open one; otherwise the token is stored without a grant. The same scopes keep the grant.
+    this.tokenData = this.mintGrant && !sameScopes(scopes, held.scopes)
+      ? this._withMintedGrant(merged, { reason: 'scope-change', previousGrantId: refused })
+      : { ...merged, ...(kept !== undefined ? { grant_id: kept } : {}) };
     this._persistTokens('refresh');
+  }
+
+  /**
+   * Whether the token was replaced while a refresh awaited its answer, so the refresh must not
+   * merge into what replaced it. Throws when it was replaced by nothing: the connection was
+   * dropped, and the caller would otherwise read the access token of no token.
+   */
+  private _replacedDuringRefresh(held: TokenData): boolean {
+    if (this.tokenData === held) return false;
+    if (this.tokenData === null) throw new GoogleDisconnectedDuringRefreshError();
+    return true;
   }
 
   private _loadServiceAccountKey(): ServiceAccountKey {
@@ -1544,10 +1709,10 @@ export class GoogleAuth {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Service account token exchange failed: ${response.status} ${text}`);
+      throw new Error(`Service account token exchange failed: ${response.status}${tokenErrorCode(text)}`);
     }
 
-    const tokenData = validateTokenResponse(await response.json());
+    const tokenData = validateTokenResponse(await tokenAnswer(response, 'Service account token exchange failed'));
     this.serviceAccountTokenCache = {
       token: tokenData.access_token,
       expires_at: tokenData.expires_at,

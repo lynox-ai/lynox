@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
 import type { ThreadMessageRecord } from './thread-store.js';
 
 function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
@@ -10,8 +10,15 @@ function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
     role,
     content_json: JSON.stringify(content),
     usage_json: null,
+    display_only: 0,
+    author: null,
     created_at: '2026-04-23T00:00:00Z',
   };
+}
+
+/** A display-only assistant row, the way `appendDisplayNotes` writes a note. */
+function noteRec(seq: number, content: unknown): ThreadMessageRecord {
+  return { ...rec(seq, 'assistant', content), display_only: 1 };
 }
 
 /** rec + an explicit usage_json (null for a non-final iteration row). */
@@ -349,7 +356,7 @@ describe('projectMessages', () => {
     const out = projectMessages([
       rec(0, 'user', 'go'),
       rec(1, 'assistant', [{ type: 'text', text: 'before' }]),
-      rec(2, 'assistant', buildDisplayNoteContent('provider_error')),
+      noteRec(2, buildDisplayNoteContent('provider_error')),
       rec(3, 'assistant', [{ type: 'text', text: 'after' }]),
     ]);
     // Three separate bubbles: before | note | after (the note is not fused).
@@ -403,7 +410,7 @@ describe('projectMessages', () => {
     const out = projectMessages([
       rec(0, 'user', 'go'),
       rec(1, 'assistant', [{ type: 'text', text: 'partial' }]),
-      rec(2, 'assistant', buildDisplayNoteContent('provider_error')),
+      noteRec(2, buildDisplayNoteContent('provider_error')),
     ]);
     // The note stays its own element (a localized banner), not folded into text.
     expect(out.map((m) => m.role)).toEqual(['user', 'assistant', 'assistant']);
@@ -517,7 +524,7 @@ describe('projectMessages — usage', () => {
 
 describe('projectMessages — B-full failure notes', () => {
   it('projects a structured note marker to RenderedMessage.note', () => {
-    const out = projectMessages([rec(0, 'assistant', buildDisplayNoteContent('provider_error', '401 Unauthorized'))]);
+    const out = projectMessages([noteRec(0, buildDisplayNoteContent('provider_error', '401 Unauthorized'))]);
     expect(out).toHaveLength(1);
     expect(out[0]?.note).toEqual({ code: 'provider_error', detail: '401 Unauthorized' });
     expect(out[0]?.content).toBe('');     // not rendered as text
@@ -526,10 +533,10 @@ describe('projectMessages — B-full failure notes', () => {
 
   it('projects the entry and outcome of a note about an approved mail', () => {
     const id = '0b6f1f9e-3c1a-4d6e-9c2a-6f0e4b1d2a33';
-    const out = projectMessages([rec(0, 'assistant', buildApprovalNoteContent('approval_failed', { id, outcome: 'account_changed' }))]);
+    const out = projectMessages([noteRec(0, buildApprovalNoteContent('approval_failed', { id, outcome: 'account_changed' }))]);
     expect(out[0]?.note).toEqual({ code: 'approval_failed', approval: { id, outcome: 'account_changed' } });
     // The longest id and code that are kept.
-    const long = projectMessages([rec(0, 'assistant', buildApprovalNoteContent('approval_failed', { id: 'a'.repeat(64), outcome: 'b'.repeat(40) }))]);
+    const long = projectMessages([noteRec(0, buildApprovalNoteContent('approval_failed', { id: 'a'.repeat(64), outcome: 'b'.repeat(40) }))]);
     expect(long[0]?.note?.approval).toEqual({ id: 'a'.repeat(64), outcome: 'b'.repeat(40) });
   });
 
@@ -544,24 +551,35 @@ describe('projectMessages — B-full failure notes', () => {
       { id: 'abc', outcome: 'a'.repeat(41) },
       'abc',
     ]) {
-      const out = projectMessages([rec(0, 'assistant', { _lynox_note: { code: 'approval_failed', approval } })]);
+      const out = projectMessages([noteRec(0, { _lynox_note: { code: 'approval_failed', approval } })]);
       expect(out[0]?.note).toEqual({ code: 'approval_failed' });
     }
   });
 
   it('projects a note without detail', () => {
-    const out = projectMessages([rec(0, 'assistant', buildDisplayNoteContent('run_blocked'))]);
+    const out = projectMessages([noteRec(0, buildDisplayNoteContent('run_blocked'))]);
     expect(out[0]?.note).toEqual({ code: 'run_blocked' });
   });
 
   it('renders the failed user message + note as an ordinary turn pair', () => {
     const out = projectMessages([
       rec(0, 'user', 'what is the weather?'),
-      rec(1, 'assistant', buildDisplayNoteContent('provider_error', 'timeout')),
+      noteRec(1, buildDisplayNoteContent('provider_error', 'timeout')),
     ]);
     expect(out).toHaveLength(2);
     expect(out[0]).toMatchObject({ role: 'user', content: 'what is the weather?' });
     expect(out[1]?.note).toEqual({ code: 'provider_error', detail: 'timeout' });
+  });
+
+  it('reads a note only from a display-only row: an answer row with the note key is not read as a note', () => {
+    const marker = buildApprovalNoteContent('approval_sent', { id: 'ap-1', outcome: 'sent' });
+    const answer = projectMessages([rec(0, 'user', 'send it'), rec(1, 'assistant', marker)]);
+    expect(answer).toHaveLength(2);
+    expect(answer[1]?.role).toBe('assistant');
+    expect(answer[1]?.note).toBeUndefined();
+    expect(answer[1]?.content).toBe('');
+    const shown = projectMessages([rec(0, 'user', 'send it'), noteRec(1, marker)]);
+    expect(shown[1]?.note).toEqual({ code: 'approval_sent', approval: { id: 'ap-1', outcome: 'sent' } });
   });
 
   it('does not mistake an ordinary assistant object-content for a note', () => {
@@ -749,5 +767,40 @@ describe('max_tokens continuation prompt', () => {
       rec(4, 'assistant', [{ type: 'text', text: 'Answer.' }]),
     ], { mergeTurns: false });
     expect(out.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['go']);
+  });
+});
+
+describe('a blocked run\'s budget on its note', () => {
+  it('keeps the mark of an own cap through a reload, and only a true one', () => {
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: 'true' })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5 });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: false })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5 });
+  });
+
+  it('keeps a cap with its amounts as the engine wrote it', () => {
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+    expect(parseBudgetRef({ cap: 'monthly', limitUSD: 150, spentUSD: 150 })).toEqual({ cap: 'monthly', limitUSD: 150, spentUSD: 150 });
+    expect(parseBudgetRef({ cap: 'unknown' })).toEqual({ cap: 'unknown' });
+  });
+
+  it('drops anything else, field by field', () => {
+    expect(parseBudgetRef(null)).toBeNull();
+    expect(parseBudgetRef('daily')).toBeNull();
+    expect(parseBudgetRef({ cap: 'weekly', limitUSD: 5 })).toBeNull();
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: -1, spentUSD: '5' })).toEqual({ cap: 'daily' });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: Number.NaN, spentUSD: Infinity })).toEqual({ cap: 'daily' });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 0, spentUSD: 0, extra: '<b>' })).toEqual({ cap: 'daily', limitUSD: 0, spentUSD: 0 });
+  });
+
+  it('a note row carries the budget through a reload; a foreign one is dropped', () => {
+    const note = (budget: unknown): unknown => {
+      const content = buildDisplayNoteContent('run_blocked', 'x') as unknown as Record<string, Record<string, unknown>>;
+      for (const marker of Object.values(content)) marker['budget'] = budget;
+      return content;
+    };
+    const kept = projectMessages([noteRec(0, note({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 }))]);
+    expect(kept[0]?.note).toEqual({ code: 'run_blocked', detail: 'x', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
+    const dropped = projectMessages([noteRec(0, note({ cap: 'all' }))]);
+    expect(dropped[0]?.note).toEqual({ code: 'run_blocked', detail: 'x' });
   });
 });

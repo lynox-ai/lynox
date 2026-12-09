@@ -126,6 +126,20 @@ export interface DisplayNoteMarker {
    *  the approvals page shows for it (`approval-view.ts`), so the chat can name the reason and
    *  lead to the entry. */
   approval?: { id: string; outcome: string };
+  /** For a run the instance's own spending cap blocked: which cap, and the amounts the chat names
+   *  ("the daily limit of $5 is reached, today $5.12"). The page words the sentence; the engine's
+   *  English reason stays the note's `detail`. */
+  budget?: BudgetNoteRef;
+}
+
+/** Which cap a blocked run reached, with its limit and the spend held against it, in USD. */
+export interface BudgetNoteRef {
+  cap: 'daily' | 'monthly' | 'unknown';
+  limitUSD?: number;
+  spentUSD?: number;
+  /** The cap that stopped the run is the owner's own value, below the ceiling the environment
+   *  sets: the chat names it as the owner's own and where to change it. */
+  own?: boolean;
 }
 
 export interface RenderedMessage {
@@ -138,6 +152,9 @@ export interface RenderedMessage {
   /** Set when this row is a B-full failure note — the client renders a
    *  localized banner from `note.code` instead of `content`. */
   note?: DisplayNoteMarker;
+  /** On a user row: the key the chat client gave this message (`ChatRunIdempotency`), when it
+   *  sent one. The client recognises its own message by it after a reload. */
+  client_key?: string;
   created_at: string;
 }
 
@@ -159,6 +176,22 @@ export function buildApprovalNoteContent(code: string, approval: { id: string; o
 /** An entry id and an outcome code as the engine writes them; anything else on read is dropped. */
 const APPROVAL_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const APPROVAL_OUTCOME_RE = /^[a-z_]{1,40}$/;
+
+/** A budget reference as the engine writes it; anything else on read is dropped, field by field. */
+export function parseBudgetRef(v: unknown): BudgetNoteRef | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const r = v as Record<string, unknown>;
+  const cap = r['cap'];
+  if (cap !== 'daily' && cap !== 'monthly' && cap !== 'unknown') return null;
+  const ref: BudgetNoteRef = { cap };
+  const amount = (x: unknown): number | undefined => typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : undefined;
+  const limitUSD = amount(r['limitUSD']);
+  const spentUSD = amount(r['spentUSD']);
+  if (limitUSD !== undefined) ref.limitUSD = limitUSD;
+  if (spentUSD !== undefined) ref.spentUSD = spentUSD;
+  if (r['own'] === true) ref.own = true;
+  return ref;
+}
 
 function parseApprovalRef(v: unknown): { id: string; outcome: string } | null {
   if (typeof v !== 'object' || v === null) return null;
@@ -193,6 +226,8 @@ function parseDisplayNote(raw: string): DisplayNoteMarker | null {
           const note: DisplayNoteMarker = typeof detail === 'string' ? { code, detail } : { code };
           const approval = parseApprovalRef((m as Record<string, unknown>)['approval']);
           if (approval !== null) note.approval = approval;
+          const budget = parseBudgetRef((m as Record<string, unknown>)['budget']);
+          if (budget !== null) note.budget = budget;
           return note;
         }
       }
@@ -428,6 +463,7 @@ export function projectMessages(
         seq: r.seq,
         role: 'user',
         content: text,
+        ...(typeof r.client_key === 'string' ? { client_key: r.client_key } : {}),
         created_at: r.created_at,
       });
       continue;
@@ -436,8 +472,10 @@ export function projectMessages(
     // role === 'assistant'
     // B-full failure note: a display-only assistant row whose content is a
     // structured marker. Emit it as `note` (localized client-side) rather than
-    // running it through the normal text/block projection.
-    const note = parseDisplayNote(r.content_json);
+    // running it through the normal text/block projection. Only a display-only row is read as a
+    // note: the engine writes every note that way (`appendDisplayNotes`), and an ordinary
+    // answer row is never read as a note, whatever its content looks like.
+    const note = r.display_only === 1 ? parseDisplayNote(r.content_json) : null;
     if (note) {
       out.push({ seq: r.seq, role: 'assistant', content: '', note, created_at: r.created_at });
       continue;

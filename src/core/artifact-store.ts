@@ -40,15 +40,19 @@ export interface ArtifactMeta {
   createdAt: string;
   updatedAt: string;
   threadId: string;
+  /** The run with no chat whose save made this version (`AllowedTargets.runId`): the artifact may
+   *  show as links what that run opened. Set by every save from such a run, and dropped by any
+   *  other save and by an edit through the file tools, so the set belongs to whoever wrote the
+   *  content last. Absent otherwise. */
+  runId?: string;
   /** Bumped on every save AND on every external edit (file tools / bash)
    *  detected by reconcile(). Legacy entries without it normalize to 1. */
   version: number;
-  /** Set when the content file is the engine's placeholder for a saved body
-   *  rather than a document: a save that stored the placeholder lost the
-   *  document. `artifact_save` and the file tools refuse such content now;
-   *  this marks files written before they did, or by a path without that
-   *  check. Computed on read, never written to the index; absent when the file
-   *  is fine, larger than a placeholder can leave, or unreadable. */
+  /** Set when the content file is the engine's placeholder rather than a document: a save that
+   *  stored the placeholder lost the document. `artifact_save` and the file tools refuse such
+   *  content now; this marks files written before they did, or by a path without that check.
+   *  Computed on read, never written to the index; absent when the file is fine, larger than a
+   *  placeholder can leave, or unreadable. */
   lostOnSave?: true;
 }
 
@@ -88,11 +92,11 @@ function isLostOnSave(bytes: number, content: string): boolean {
   return bytes <= LOST_ON_SAVE_MAX_BYTES && containsEvictionMarker(content);
 }
 
-/** Thrown by {@link ArtifactStore.save} for content that holds only the engine's placeholder for
- *  an already saved document ({@link isLostOnSave}). Each caller words it for whoever reads it. */
+/** Thrown by {@link ArtifactStore.save} for content that holds only the engine's placeholder, not
+ *  a document ({@link isLostOnSave}). Each caller words it for whoever reads it. */
 export class ArtifactPlaceholderError extends Error {
   constructor() {
-    super('The content holds only the engine\'s placeholder for a saved document, not a document. Nothing was saved.');
+    super('The content holds only the engine\'s placeholder, not a document. Nothing was saved.');
     this.name = 'ArtifactPlaceholderError';
   }
 }
@@ -350,6 +354,8 @@ export class ArtifactStore {
       if (Number.isFinite(indexedMs) && mtimeMs > indexedMs + 1000) {
         meta.updatedAt = new Date(mtimeMs).toISOString();
         meta.version += 1;
+        // Edited outside a save: no run wrote this text, so it reads no run's links.
+        delete meta.runId;
         changed = true;
       }
     }
@@ -493,7 +499,7 @@ export class ArtifactStore {
     return p;
   }
 
-  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; id?: string }): Artifact {
+  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; runId?: string; id?: string }): Artifact {
     // In the store, so every way that saves (the gallery route, a restore, a later caller) is
     // held to it, before anything is written: an update cannot replace a real document with it.
     // The same test as the "lost on save" mark: content no larger than the placeholder leaves.
@@ -530,6 +536,8 @@ export class ArtifactStore {
       existing.title = opts.title || existing.title;
       existing.description = opts.description ?? existing.description;
       existing.type = opts.type ?? existing.type;
+      if (opts.runId !== undefined) existing.runId = opts.runId;
+      else delete existing.runId;
       existing.updatedAt = now;
       existing.version += 1;
       this.saveIndex();
@@ -560,6 +568,7 @@ export class ArtifactStore {
       createdAt: now,
       updatedAt: now,
       threadId: opts.threadId ?? '',
+      ...(opts.runId !== undefined ? { runId: opts.runId } : {}),
       version: 1,
     };
     this.contentPath(id); // validates the id
@@ -581,6 +590,19 @@ export class ArtifactStore {
     } catch {
       return null;
     }
+  }
+
+  /** An artifact's title, without reading its content: what the owner's access log names a read
+   *  of it by (`nameReads`). Undefined for an id that is not an artifact id, that the index has
+   *  not, or whose file is missing. (A read also refuses a link or a file with a second name;
+   *  this does not, and names such an artifact by its own title.) No `reconcile()`: a page of the log
+   *  can ask this for hundreds of rows, and opening the log must not write the index. */
+  titleOf(id: string): string | undefined {
+    let path: string;
+    try { path = this.contentPath(id); } catch { return undefined; }
+    const meta = this.index.find(a => a.id === id);
+    if (meta === undefined || !existsSync(path)) return undefined;
+    return meta.title;
   }
 
   list(): ArtifactMeta[] {

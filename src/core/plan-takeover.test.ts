@@ -13,9 +13,13 @@ import {
 } from './plan-pause.js';
 import { TAKEOVER_DIGEST_PREFIX, takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverPrompts } from './plan-takeover.js';
 import { stampExpect } from './plan-stamp.js';
-import { creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate } from './request-principal.js';
+import { COVER_FROM_MARKS } from './takeover-core.js';
+import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps } from './workflow-takeover.js';
+import { creatorCovered, editorCovered, erasedMandateEmail, isErasedMandateEmail, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate } from './request-principal.js';
+import { erasePlanMarks, grantsNaming, holdsWholeAddress, planMarksNaming } from './plan-mark-erasure.js';
+import { advanceWarning, pauseNotice } from './plan-pause.js';
 import { savedWorkflowSource } from '../orchestrator/run-source.js';
-import { planOfTrigger } from './plan-stamp.js';
+import { planActsFor, planAsks, planOfTrigger } from './plan-stamp.js';
 import { _resetPipelineStore } from '../tools/builtin/pipeline.js';
 import { TaskManager } from './task-manager.js';
 
@@ -43,6 +47,7 @@ afterEach(() => {
 
 interface Box {
   history: RunHistory;
+  engineDb: EngineDb;
   db: ReturnType<EngineDb['getDb']>;
   triggers: TriggerStore;
   workflows: WorkflowStore;
@@ -76,7 +81,7 @@ function box(): Box {
     },
   };
   return {
-    history, db: engineDb.getDb(), triggers: new TriggerStore(engineDb), workflows: new WorkflowStore(engineDb),
+    history, engineDb, db: engineDb.getDb(), triggers: new TriggerStore(engineDb), workflows: new WorkflowStore(engineDb),
     ends: new MandateEnds(engineDb.getDb()), audit: new AuditLog(engineDb.getDb()), prompts,
   };
 }
@@ -241,6 +246,65 @@ describe('the workflow’s side', () => {
     expect(p.kind === 'preview' && [p.preview.runsAs, p.preview.workflow]).toEqual(['owner', { id: 'w', name: 'W', takenOver: true, from: { name: 'h@x.ch', role: 'workflow-created' } }]);
     take(b, 'p');
     expect(planMandate(planAuthorshipOfWorkflow(b.workflows.authorship('w')!))).toBeUndefined();
+  });
+
+  // Two plans on one workflow: taking the first over covers the workflow's mark, so nothing on it is
+  // left to take over with the second. The preview then shows no workflow, and no member is said to
+  // have created or changed one: a role line would name a workflow the preview does not carry.
+  it('a workflow whose marks are all covered is not in the preview, and no member keeps a workflow role', () => {
+    const b = box();
+    workflow(b, 'w', { email: 'h@x.ch' });
+    plan(b, 'p1', { by: 'h@x.ch', effect: 'run_workflow', workflow: 'w' });
+    plan(b, 'p2', { by: 'h@x.ch', effect: 'run_workflow', workflow: 'w' });
+    ended(b, 'h@x.ch');
+    pause(b, 'p1', 'h@x.ch');
+    pause(b, 'p2', 'h@x.ch');
+    take(b, 'p1');
+    expect(planMandate(planAuthorshipOfWorkflow(b.workflows.authorship('w')!))).toBeUndefined();
+    const p = takeoverPreview(deps(b), 'p2');
+    expect(p.kind === 'preview' && [p.preview.workflow, p.preview.members.map((m) => [m.name, m.roles])])
+      .toEqual([null, [['h@x.ch', ['created']]]]);
+    // The workflow is there, only its marks are covered: not gone (beside the deleted case below).
+    expect(p.kind === 'preview' && p.preview.workflowGone).toBe(false);
+  });
+
+  it('control: a plan without a workflow has none in the preview, and none gone', () => {
+    const b = box();
+    plan(b, 'p', { by: 'h@x.ch' });
+    ended(b, 'h@x.ch');
+    pause(b, 'p', 'h@x.ch');
+    const p = takeoverPreview(deps(b), 'p');
+    expect(p.kind === 'preview' && [p.preview.workflow, p.preview.workflowGone]).toEqual([null, false]);
+  });
+
+  // Deleting a workflow clears the plan's reference (`ON DELETE SET NULL`) and leaves it a workflow
+  // plan: the preview says the workflow is gone, so the owner does not take over a plan that runs nothing unawares.
+  // A reference that matches more than one workflow is stored empty when the plan is written: the
+  // plan never had its workflow, and the preview says the same as after a deletion.
+  it('a workflow plan bound to no workflow (an ambiguous short id) is said to miss its workflow', () => {
+    const b = box();
+    workflow(b, 'wf-a1', { email: 'h@x.ch' });
+    workflow(b, 'wf-a2', { email: 'h@x.ch' });
+    plan(b, 'p', { by: 'h@x.ch', effect: 'run_workflow', workflow: 'wf-a' });
+    expect(row(b, 'p')['target_workflow_id']).toBeNull();
+    ended(b, 'h@x.ch');
+    pause(b, 'p', 'h@x.ch');
+    const p = takeoverPreview(deps(b), 'p');
+    expect(p.kind === 'preview' && [p.preview.workflow, p.preview.workflowGone]).toEqual([null, true]);
+  });
+
+  it('a workflow plan whose workflow was deleted is said to use one that is gone', () => {
+    const b = box();
+    workflow(b, 'w', { email: 'h@x.ch' });
+    plan(b, 'p', { by: 'h@x.ch', effect: 'run_workflow', workflow: 'w' });
+    ended(b, 'h@x.ch');
+    pause(b, 'p', 'h@x.ch');
+    const before = takeoverPreview(deps(b), 'p');
+    expect(before.kind === 'preview' && [before.preview.workflow?.id, before.preview.workflowGone]).toEqual(['w', false]);
+    b.db.prepare("DELETE FROM workflows WHERE id = 'w'").run();
+    expect(row(b, 'p')['target_workflow_id']).toBeNull();
+    const p = takeoverPreview(deps(b), 'p');
+    expect(p.kind === 'preview' && [p.preview.workflow, p.preview.workflowGone]).toEqual([null, true]);
   });
 
   it('a pause from a login whose workflow read failed knows no roles: the preview reads them, so the owner is told the workflow moves', () => {
@@ -576,9 +640,169 @@ describe('the workflow’s side', () => {
       ended(b, 'h@x.ch');
       pause(b, 'p', 'h@x.ch');
       take(b, 'p');
-      b.workflows.upsertCopy({ id: 'w-copy', name: 'W copy', definitionJson: '{"steps":[]}' }, { kind: 'mandate', email: 'm2@x.ch', mandateId: 'g-m2@x.ch' }, 'w');
+      b.workflows.upsertCopy({ id: 'w-copy', name: 'W copy', definitionJson: '{"steps":[]}', isTemplate: false }, { kind: 'mandate', email: 'm2@x.ch', mandateId: 'g-m2@x.ch' }, 'w');
       expect([from, planMandate(planAuthorshipOfWorkflow(b.workflows.authorship('w-copy')!))?.principal.email]).toEqual([from, 'm2@x.ch']);
     }
+  });
+});
+
+describe('after the workflow was taken over on its own, a plan takeover names no role on it', () => {
+  // The trigger's creator also created the workflow; the plan was paused for its editor only.
+  const setup = (b: Box): void => {
+    workflow(b, 'w', { email: 'c@x.ch' });
+    plan(b, 'p', { by: 'c@x.ch', effect: 'run_workflow', workflow: 'w' });
+    editor(b, 'triggers', 'p', 'e@x.ch');
+    renewed(b, 'c@x.ch');
+    ended(b, 'e@x.ch');
+    writePause(b.db, 'p', [{ mandateId: 'g-e@x.ch', email: 'e@x.ch', reason: 'expired', endsAt: nowS() - H, roles: ['edited', 'workflow-created'], closedPrompt: false }]);
+  };
+  const rolesShown = (b: Box): unknown => {
+    const p = takeoverPreview(deps(b), 'p');
+    return p.kind === 'preview' && [p.preview.workflow, p.preview.members.map((m) => [m.name, m.roles])];
+  };
+
+  it('CONTROL: before the workflow cover, the creator outside the pause and the pause’s stored role both name the workflow', () => {
+    const b = box();
+    setup(b);
+    expect(rolesShown(b)).toEqual([
+      { id: 'w', name: 'W', takenOver: false, from: { name: 'c@x.ch', role: 'workflow-created' } },
+      [['e@x.ch', ['edited', 'workflow-created']], ['c@x.ch', ['created', 'workflow-created']]],
+    ]);
+  });
+
+  it('with the workflow covered, neither the stored role of the pause nor the creator read through its mark names the workflow', () => {
+    const b = box();
+    setup(b);
+    b.db.prepare(`UPDATE workflows SET ${COVER_FROM_MARKS} WHERE id = 'w'`).run(nowS());
+    expect(rolesShown(b)).toEqual([null, [['e@x.ch', ['edited']], ['c@x.ch', ['created']]]]);
+  });
+});
+
+// A pause records the roles as the marks stood then (`paused_for`). Once the owner has taken the
+// workflow over, those roles are the owner's: the plan's takeover names them no more, also when
+// another member changed the workflow since, so the workflow is in the preview again. Only the
+// product's writers set the marks, the pause, the cover and the times here.
+describe('a role the pause recorded is not named once the owner took it over', () => {
+  const as = (email: string): Extract<Parameters<WorkflowStore['upsert']>[1], { kind: 'mandate' }> =>
+    ({ kind: 'mandate', email, mandateId: `g-${email}` });
+  const save = (b: Box, by: string, n: number): void =>
+    b.workflows.upsert({ id: 'w', name: 'W', definitionJson: JSON.stringify({ id: 'w', name: 'W', steps: [], n }) }, as(by));
+  const sweep = (b: Box, atS: number): string[] => pauseEndedPlans({ db: b.db, endOf: (id) => b.ends.endRow(id), nowS: atS }).paused;
+  /** The owner takes the workflow over on its own, with the takeover's clock at `atS`. */
+  const takeWorkflow = (b: Box, atS: number): void => {
+    const d: WorkflowTakeoverDeps = {
+      db: b.db, triggers: b.triggers, isLive: (id) => b.ends.isLive(id), audit: b.audit, prompts: b.prompts,
+      workflows: b.workflows, hasher: b.engineDb, profiles: null, now: () => new Date(atS * 1000),
+    };
+    const p = workflowTakeoverPreview(d, 'w');
+    if (p.kind !== 'preview') throw new Error(`no workflow preview: ${JSON.stringify(p)}`);
+    expect(takeOverWorkflow(d, 'w', p.preview.expect).kind).toBe('taken_over');
+  };
+  const shown = (b: Box): unknown => {
+    const p = takeoverPreview(deps(b), 'p');
+    return p.kind === 'preview' && p.preview.members.map((m) => [m.name, m.roles]);
+  };
+  /** c creates the workflow; m sets up the plan on it and changes the workflow; m's access ends and the sweep pauses the plan at `atS`. */
+  const changedByTheEnded = (b: Box, atS: number): void => {
+    renewed(b, 'c@x.ch');
+    renewed(b, 'x@x.ch');
+    save(b, 'c@x.ch', 1);
+    plan(b, 'p', { by: 'm@x.ch', effect: 'run_workflow', workflow: 'w' });
+    save(b, 'm@x.ch', 2);
+    ended(b, 'm@x.ch');
+    expect(sweep(b, atS)).toEqual(['p']);
+  };
+
+  it('a change the pause recorded is not named once the workflow was taken over after it; without that takeover, it is', () => {
+    const at = nowS();
+    const b = box();
+    changedByTheEnded(b, at);
+    takeWorkflow(b, at + 1);
+    save(b, 'x@x.ch', 3);
+    expect(shown(b)).toEqual([['m@x.ch', ['created']], ['x@x.ch', ['workflow-edited']]]);
+
+    const control = box();
+    changedByTheEnded(control, at);
+    save(control, 'x@x.ch', 3);
+    expect(shown(control)).toEqual([['m@x.ch', ['created', 'workflow-edited']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('a takeover in the same second as the pause leaves the recorded change named', () => {
+    const at = nowS();
+    const b = box();
+    changedByTheEnded(b, at);
+    takeWorkflow(b, at);
+    save(b, 'x@x.ch', 3);
+    expect(shown(b)).toEqual([['m@x.ch', ['created', 'workflow-edited']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('a change recorded by a second pause after the workflow takeover is named: the entry keeps its own time, not the first pause’s', () => {
+    const at = nowS();
+    const b = box();
+    // c has no recorded end: no sweep pauses for it, and it cannot be told live, so the workflow
+    // takeover is not refused for a live member.
+    renewed(b, 'x@x.ch');
+    save(b, 'c@x.ch', 1);
+    plan(b, 'p', { by: 'm@x.ch', effect: 'run_workflow', workflow: 'w' });
+    ended(b, 'm@x.ch');
+    expect(sweep(b, at)).toEqual(['p']);
+    takeWorkflow(b, at + 10);
+    // After the takeover, e changes the workflow, and e's access ends: the plan, still paused for
+    // m, is paused for e too. Then x changes it, so e's mark is no longer the workflow's.
+    save(b, 'e@x.ch', 2);
+    ended(b, 'e@x.ch');
+    expect(sweep(b, at + 20)).toEqual(['p']);
+    save(b, 'x@x.ch', 3);
+    expect(row(b, 'p')['paused_at']).toBe(at);
+    expect(shown(b)).toEqual([['m@x.ch', ['created']], ['e@x.ch', ['workflow-edited']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('the creation the pause recorded is not named once the creator’s mark is covered; without the takeover, it is', () => {
+    const setup = (b: Box): void => {
+      renewed(b, 'x@x.ch');
+      save(b, 'c@x.ch', 1);
+      plan(b, 'p', { by: 'c@x.ch', effect: 'run_workflow', workflow: 'w' });
+      ended(b, 'c@x.ch');
+      expect(sweep(b, nowS())).toEqual(['p']);
+    };
+    const b = box();
+    setup(b);
+    takeWorkflow(b, nowS() + 1);
+    save(b, 'x@x.ch', 2);
+    expect(shown(b)).toEqual([['c@x.ch', ['created']], ['x@x.ch', ['workflow-edited']]]);
+
+    const control = box();
+    setup(control);
+    save(control, 'x@x.ch', 2);
+    expect(shown(control)).toEqual([['c@x.ch', ['created', 'workflow-created']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('a mark on the plan the owner took over before names nobody when the plan is paused again', () => {
+    const b = box();
+    plan(b, 'p', { by: 'c@x.ch' });
+    ended(b, 'c@x.ch');
+    pause(b, 'p', 'c@x.ch');
+    take(b, 'p');
+    // e changes the plan, the owner stamps it again, and e's access ends.
+    expect(b.triggers.markEditedBy('p', as('e@x.ch'), true)).toBe(true);
+    b.triggers.setConfirmedAt('p', new Date().toISOString(), 'owner');
+    ended(b, 'e@x.ch');
+    expect(sweep(b, nowS())).toEqual(['p']);
+    expect(shown(b)).toEqual([['e@x.ch', ['edited']]]);
+  });
+
+  it('a change to the plan the owner took over is not recorded when the same member is paused for a later change to the workflow', () => {
+    const b = box();
+    b.workflows.upsert({ id: 'w', name: 'W', definitionJson: JSON.stringify({ id: 'w', name: 'W', steps: [] }) }, { kind: 'owner' });
+    plan(b, 'p', { by: 'c@x.ch', effect: 'run_workflow', workflow: 'w' });
+    expect(b.triggers.markEditedBy('p', as('e@x.ch'), true)).toBe(true);
+    b.triggers.setConfirmedAt('p', new Date().toISOString(), 'owner');
+    ended(b, 'e@x.ch');
+    expect(sweep(b, nowS())).toEqual(['p']);
+    take(b, 'p');
+    save(b, 'e@x.ch', 2);
+    expect(sweep(b, nowS())).toEqual(['p']);
+    expect(shown(b)).toEqual([['e@x.ch', ['workflow-edited']]]);
   });
 });
 
@@ -989,7 +1213,7 @@ describe('no other write touches the cover', () => {
     const tasks = new TaskManager(b.history);
     tasks.complete('p');
     tasks.reopen('p');
-    b.workflows.upsertCopy({ id: 'w-copy', name: 'W copy', definitionJson: '{"steps":[]}' }, { kind: 'owner' }, 'w');
+    b.workflows.upsertCopy({ id: 'w-copy', name: 'W copy', definitionJson: '{"steps":[]}', isTemplate: false }, { kind: 'owner' }, 'w');
     expect(cover()).toEqual(before);
     expect(memberOf(b, 'p')).toBeUndefined();
   });
@@ -1007,5 +1231,176 @@ describe('no other write touches the cover', () => {
     b.triggers.setConfirmedAt('p', '2026-03-01T00:00:00.000Z', 'owner');
     b.triggers.markEditedBy('p', { kind: 'owner' }, false);
     expect(pauseOf()).toEqual(before);
+  });
+});
+
+describe('after a person erasure took the address of a person with access', () => {
+  const ADDR = 'h@x.ch';
+  /** Every column of every schedule and workflow, as text: the address is in none of them. */
+  const holdsAddress = (b: Box): boolean => ['triggers', 'workflows']
+    .some((t) => JSON.stringify(b.db.prepare(`SELECT * FROM ${t}`).all()).toLowerCase().includes(ADDR));
+  const pauseFor = (b: Box, id: string, grants: string[]): void => {
+    writePause(b.db, id, grants.map((g) => ({ mandateId: g, email: ADDR, reason: 'expired', endsAt: nowS() - H, roles: ['created'], closedPrompt: false })));
+  };
+  const members = (b: Box, id: string): Array<{ name: string; roles: string[] }> => {
+    const p = takeoverPreview(deps(b), id);
+    if (p.kind !== 'preview') throw new Error(p.kind);
+    return p.preview.members.map((m) => ({ name: m.name, roles: [...m.roles] }));
+  };
+
+  it('a pseudonym is never an address, and an address never a pseudonym', () => {
+    expect(isErasedMandateEmail(erasedMandateEmail('g1'))).toBe(true);
+    expect(isErasedMandateEmail('~x@y.ch')).toBe(false);
+    expect(isErasedMandateEmail(ADDR)).toBe(false);
+    expect(isErasedMandateEmail('')).toBe(false);
+    // A grant id that could read as an address gives the bare mark.
+    expect(erasedMandateEmail('a@b.ch')).toBe('~');
+  });
+
+  it('writes every mark and the pause of that address, compared trimmed and in any case, in schedules, workflows and a copy', () => {
+    const b = box();
+    workflow(b, 'w', { email: 'H@X.ch', grant: 'g1' });
+    // A copy carries the source's mark as its editor's (`upsertCopy`).
+    b.workflows.upsertCopy({ id: 'w2', name: 'W2', definitionJson: '{"steps":[]}', isTemplate: false }, { kind: 'owner' }, 'w');
+    plan(b, 'p', { by: ADDR, grant: 'g1', effect: 'run_workflow', workflow: 'w' });
+    editor(b, 'triggers', 'p', ADDR, 'g1');
+    b.db.prepare("UPDATE triggers SET edited_by = ?, covered_created_by = ?, covered_created_id = 'g1', covered_edited_by = ?, covered_edited_id = 'g1' WHERE id = 'p'").run(tag(ADDR), tag(ADDR), tag(ADDR));
+    plan(b, 'other', { by: 'o@x.ch', grant: 'g9' });
+    ended(b, ADDR, 'g1');
+    pauseFor(b, 'p', ['g1']);
+    expect(planMarksNaming(b.db, ' H@x.CH ')).toEqual(['triggers:p', 'workflows:w', 'workflows:w2']);
+    expect(erasePlanMarks(b.db, ' H@x.CH ')).toBe(3);
+    expect(holdsAddress(b)).toBe(false);
+    const r = row(b, 'p');
+    expect([r['created_by'], r['edited_by'], r['mandate_editor'], r['covered_created_by'], r['covered_edited_by']]).toEqual(Array(5).fill('mandate:~g1'));
+    const wf = (id: string): unknown[] => Object.values(b.db.prepare('SELECT created_by, mandate_editor FROM workflows WHERE id = ?').get(id) as object);
+    expect(wf('w')).toEqual(['mandate:~g1', null]);
+    expect(wf('w2')[1]).toBe('mandate:~g1');
+    expect((JSON.parse(r['paused_for'] as string) as PausedFor[]).map((e) => [e.mandateId, e.email])).toEqual([['g1', '~g1']]);
+    expect(r['paused_at']).not.toBeNull();
+    // Someone else's plan is left as it was, and a second run finds nothing.
+    expect(row(b, 'other')['created_by']).toBe(tag('o@x.ch'));
+    expect(erasePlanMarks(b.db, ADDR)).toBe(0);
+  });
+
+  it('the takeover lists the person once per access, before and after, and names no address and no pseudonym', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    editor(b, 'triggers', 'p', ADDR, 'g2');
+    ended(b, ADDR, 'g1');
+    ended(b, ADDR, 'g2');
+    pauseFor(b, 'p', ['g1', 'g2']);
+    const before = members(b, 'p');
+    erasePlanMarks(b.db, ADDR);
+    const after = members(b, 'p');
+    expect(after.length).toBe(before.length);
+    expect(after.map((m) => m.roles)).toEqual(before.map((m) => m.roles));
+    expect(after.every((m) => m.name === '')).toBe(true);
+    const p = takeoverPreview(deps(b), 'p');
+    expect(JSON.stringify(p)).not.toMatch(/~|h@x\.ch/i);
+    const done = take(b, 'p');
+    expect(done.kind).toBe('taken_over');
+    expect(JSON.stringify(done.kind === 'taken_over' ? done.runsAs : null)).not.toContain('~');
+  });
+
+  it('the editor\'s own grant names the editor\'s marks', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    editor(b, 'triggers', 'p', ADDR, 'g2');
+    b.db.prepare("UPDATE triggers SET edited_by = ? WHERE id = 'p'").run(tag(ADDR));
+    erasePlanMarks(b.db, ADDR);
+    const r = row(b, 'p');
+    expect([r['created_by'], r['mandate_editor'], r['edited_by']]).toEqual(['mandate:~g1', 'mandate:~g2', 'mandate:~g2']);
+  });
+
+  it('marks without a grant get one value per person within a run, not a bare mark two people would share', () => {
+    const b = box();
+    plan(b, 'p1', { by: ADDR, grant: null });
+    plan(b, 'p2', { by: ADDR, grant: null });
+    plan(b, 'q', { by: 'o@x.ch', grant: null });
+    erasePlanMarks(b.db, ADDR);
+    erasePlanMarks(b.db, 'o@x.ch');
+    const [p1, p2, q] = ['p1', 'p2', 'q'].map((id) => row(b, id)['created_by'] as string);
+    expect(p1).toBe(p2);
+    expect(p1).not.toBe(q);
+    expect(p1).not.toBe('mandate:~');
+    expect(isErasedMandateEmail(p1.slice('mandate:'.length))).toBe(true);
+    expect(isErasedMandateEmail(q.slice('mandate:'.length))).toBe(true);
+  });
+
+  it('names the grants beside the address, for the erasure to check whether one is live', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    plan(b, 'q', { by: 'o@x.ch', grant: 'g9' });
+    pauseFor(b, 'q', ['g3']);
+    expect(grantsNaming(b.db, ADDR)).toEqual(['g1', 'g3']);
+  });
+
+  it('reads an address in an unreadable record only as a whole address', () => {
+    expect(holdsWholeAddress('{"email":"a@x.ch"', 'a@x.ch')).toBe(true);
+    expect(holdsWholeAddress('{"email":"ba@x.ch"', 'a@x.ch')).toBe(false);
+    expect(holdsWholeAddress('{"email":"x.a@x.ch"', 'a@x.ch')).toBe(false);
+    expect(holdsWholeAddress('{"email":"a@x.chx"', 'a@x.ch')).toBe(false);
+    expect(holdsWholeAddress('{"email":"a@x.ch"', 'x.ch')).toBe(false);
+    const b = box();
+    plan(b, 'p', {});
+    b.db.prepare("UPDATE triggers SET paused_for = ? WHERE id = 'p'").run('[{"email":"ba@x.ch"');
+    erasePlanMarks(b.db, 'a@x.ch');
+    expect(row(b, 'p')['paused_for']).toBe('[{"email":"ba@x.ch"');
+  });
+
+  it('the workflow takeover names the plans that change by no pseudonym', () => {
+    const b = box();
+    workflow(b, 'w', { email: ADDR, grant: 'g1' });
+    plan(b, 'owners', { effect: 'run_workflow', workflow: 'w' });
+    ended(b, ADDR, 'g1');
+    erasePlanMarks(b.db, ADDR);
+    const d: WorkflowTakeoverDeps = {
+      db: b.db, triggers: b.triggers, isLive: (id) => b.ends.isLive(id), audit: b.audit, prompts: b.prompts,
+      workflows: b.workflows, hasher: b.engineDb, profiles: null, now: () => new Date(),
+    };
+    const p = workflowTakeoverPreview(d, 'w');
+    if (p.kind !== 'preview') throw new Error(p.kind);
+    expect(p.preview.memberChanges.map((c) => [c.id, c.before, c.after])).toEqual([['owners', 'mandate:', null]]);
+    expect(JSON.stringify(p.preview)).not.toMatch(/~|h@x\.ch/i);
+  });
+
+  it('the push names a description, never the pseudonym', () => {
+    const entry: PausedFor = { mandateId: 'g1', email: '~g1', reason: 'revoked', endsAt: nowS() - H, roles: ['created'], closedPrompt: false };
+    const texts = [
+      pauseNotice(entry, 1, 'none', 'en'), pauseNotice(entry, 2, 'none', 'de'),
+      advanceWarning('~g1', nowS() + H, 1, false, 'en'), advanceWarning('~g1', nowS() + H, 1, false, 'de'),
+    ].map((m) => `${m.title}\n${m.body}`);
+    for (const t of texts) expect(t).not.toContain('~');
+    expect(texts[0]).toContain('A deleted person');
+    expect(texts[1]).toContain('einer gelöschten Person');
+  });
+
+  it('a grant no login recorded an end for: a later login would make the plan act for and ask the erased person, unless the erasure ended it with the marks', async () => {
+    const isLive = (b: Box) => (id: string): boolean => b.ends.isLive(id);
+    // Without ending the grant: the case the erasure has to close.
+    const open = box();
+    plan(open, 'p', { by: ADDR, grant: 'g1' });
+    expect(open.ends.endRow('g1')).toBeUndefined();
+    erasePlanMarks(open.db, ADDR);
+    renewed(open, ADDR, 'g1');
+    expect((await planActsFor(open.history.getTrigger('p')!, open.history, isLive(open)))?.kind).toBe('mandate');
+    expect(await planAsks(open.history.getTrigger('p')!, open.history, isLive(open))).toMatchObject({ kind: 'mandate', email: '~g1' });
+    // Ending it in the same step: the login stays ended, the plan neither acts for the person nor asks them.
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    erasePlanMarks(b.db, ADDR, (g) => { b.ends.revokeInTransaction(g); });
+    renewed(b, ADDR, 'g1');
+    expect(b.ends.isLive('g1')).toBe(false);
+    expect(await planActsFor(b.history.getTrigger('p')!, b.history, isLive(b))).toBeUndefined();
+    expect(await planAsks(b.history.getTrigger('p')!, b.history, isLive(b))).toBeUndefined();
+  });
+
+  it('the German title says whose access ended without a name to put in it', () => {
+    const entry: PausedFor = { mandateId: 'g1', email: '~g1', reason: 'revoked', endsAt: nowS() - H, roles: ['created'], closedPrompt: false };
+    expect([1, 2].map((c) => pauseNotice(entry, c, 'none', 'de').title)).toEqual([
+      '⏸ Plan pausiert: Zugang einer gelöschten Person beendet',
+      '⏸ 2 Pläne pausiert: Zugang einer gelöschten Person beendet',
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import BetterSqlite3 from 'better-sqlite3';
@@ -10,9 +10,10 @@ import { EngineDb, UndecryptableTextError } from './engine-db.js';
 import { MemoryGraphStore } from './memory-graph-store.js';
 import { SelfSubjectErasureError, SubjectStore } from './subject-store.js';
 import { KnowledgeStore } from './knowledge-store.js';
+import { MandateEnds } from './mandate-ends.js';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
 import {
-  PERSON_ERASURE_NOT_COVERED, PERSON_ERASURE_REACH, erasePerson, personMatcher, previewPersonErasure,
+  PERSON_ERASURE_NOT_COVERED, PERSON_ERASURE_REACH, erasePerson, personErasureSetAsideCopies, personMatcher, previewPersonErasure,
   type PersonErasureDeps, type PersonErasurePreview, type PersonErasureResult,
 } from './person-erasure.js';
 
@@ -44,7 +45,7 @@ describe('person erasure', () => {
     await layer.init();
     const subjects = new SubjectStore(engine);
     const knowledge = new KnowledgeStore(engine, subjects, null);
-    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t };
+    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t, isLive: () => false, grants: new MandateEnds(engine.getDb()) };
     return { deps, engine, layer, subjects, knowledge, stubs: new MemoryGraphStore(engine), raw: engine.getDb() };
   }
 
@@ -113,13 +114,123 @@ describe('person erasure', () => {
     const p = preview(f, f.anna);
     const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
     expect(r.erased).toBe(true);
-    expect(r.done).toEqual(['durable_knowledge', 'memories_legacy', 'memories_engine', 'subject']);
-    expect(r.counts).toEqual({ entries: 1, memories: 1, legacyEntities: 0, subjects: 1 });
+    expect(r.done).toEqual(['durable_knowledge', 'memories_legacy', 'memories_engine', 'plan_marks', 'subject']);
+    expect(r.counts).toEqual({ entries: 1, memories: 1, legacyEntities: 0, subjects: 1, plans: 0 });
     expect(entryExists(f, f.annaEntry)).toBe(false);
     expect(f.layer.getDb().getMemory(f.annaMemory)).toBeNull();
     expect(f.stubs.getStub(f.annaMemory)).toBeNull();
     expect(subjectExists(f, f.anna)).toBe(false);
     expect(f.subjects.getPersonDetail(f.anna)).toBeNull();
+  });
+
+  it('gives the plans that name the person, as someone with access, a pseudonym, counts them, and binds the plan to them', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    const without = preview(f, f.anna).plan;
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', ?, 'g1')").run('mandate:Anna@Wiesental.invalid');
+    db.prepare("INSERT INTO workflows (id, name, definition_json, mandate_editor, mandate_editor_id) VALUES ('w1', 'W', '{}', ?, 'g1')").run('mandate:anna@wiesental.invalid');
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t2', 'T', 'mandate:other@wiesental.invalid', 'g2')").run();
+    const p = preview(f, f.anna);
+    expect(p.plans).toBe(2);
+    expect(p.plan).not.toBe(without);
+    const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
+    expect(r.counts.plans).toBe(2);
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't1'").get() as { created_by: string }).created_by).toBe('mandate:~g1');
+    expect((db.prepare("SELECT mandate_editor FROM workflows WHERE id = 'w1'").get() as { mandate_editor: string }).mandate_editor).toBe('mandate:~g1');
+    expect(JSON.stringify(db.prepare('SELECT * FROM triggers').all()) + JSON.stringify(db.prepare('SELECT * FROM workflows').all())).not.toMatch(/anna@/i);
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't2'").get() as { created_by: string }).created_by).toBe('mandate:other@wiesental.invalid');
+  });
+
+  it('refuses, preview and erase, while the person\'s access is live, and rewrites nothing', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const live = { ...f.deps, isLive: (id: string) => id === 'g1' };
+    expect(previewPersonErasure(live, f.anna)).toEqual({ refused: 'access_live' });
+    const plan = preview(f, f.anna).plan;
+    expect(erasePerson(live, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] })).toEqual({ refused: 'access_live' });
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't1'").get() as { created_by: string }).created_by).toBe('mandate:anna@wiesental.invalid');
+    expect(subjectExists(f, f.anna)).toBe(true);
+  });
+
+  /** The fixture's deps over a store of ends that also answers liveness, and whose revokes are heard. */
+  function withEnds(f: Awaited<ReturnType<typeof seed>>): { deps: PersonErasureDeps; ends: MandateEnds; heard: string[] } {
+    const ends = new MandateEnds(f.engine.getDb());
+    const heard: string[] = [];
+    ends.onRevoke((id) => heard.push(id));
+    return { deps: { ...f.deps, isLive: (id: string) => ends.isLive(id), grants: ends }, ends, heard };
+  }
+
+  it('ends the person\'s grant beside the marks, says so in the preview, is heard once it committed, and a later login does not open it again', async () => {
+    const f = await seed();
+    const { deps, ends, heard } = withEnds(f);
+    f.engine.getDb().prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    // No login recorded an end for g1: not live, so the erasure is not refused.
+    expect(ends.endRow('g1')).toBeUndefined();
+    const p = previewPersonErasure(deps, f.anna);
+    if ('refused' in p) throw new Error(p.refused);
+    expect(p.accessEnds).toBe(1);
+    erased(erasePerson(deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
+    expect(ends.endRow('g1')?.revoked_at).not.toBeNull();
+    expect(heard).toEqual(['g1']);
+    const nowS = Math.floor(Date.now() / 1000);
+    ends.record({ kind: 'mandate', email: 'anna@wiesental.invalid', mandateId: 'g1', mandateExp: nowS + 3600 }, nowS);
+    expect(ends.isLive('g1')).toBe(false);
+  });
+
+  it('a rewrite of the marks that fails takes the ended grant back with it, and no one hears of a revoke', async () => {
+    const f = await seed();
+    const { deps, ends, heard } = withEnds(f);
+    const db = f.engine.getDb();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const plan = preview({ deps }, f.anna).plan;
+    db.exec("CREATE TRIGGER fail_mark BEFORE UPDATE OF created_by ON triggers BEGIN SELECT RAISE(ABORT, 'mark write failed'); END");
+    const r = erasePerson(deps, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] });
+    if ('refused' in r) throw new Error(r.refused);
+    expect(r.failed).toBe('plan_marks');
+    expect(ends.endRow('g1')).toBeUndefined();
+    expect(heard).toEqual([]);
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't1'").get() as { created_by: string }).created_by).toBe('mandate:anna@wiesental.invalid');
+  });
+
+  it('a grant that fails to end takes the rewritten marks back with it', async () => {
+    const f = await seed();
+    const { deps, ends } = withEnds(f);
+    const db = f.engine.getDb();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t2', 'T', 'mandate:anna@wiesental.invalid', 'g2')").run();
+    const plan = preview({ deps }, f.anna).plan;
+    const failing = { ...deps, grants: { revokeInTransaction: (id: string): boolean => { if (id === 'g2') throw new Error('end write failed'); return ends.revokeInTransaction(id); }, announceRevoked: (id: string): void => ends.announceRevoked(id), endRow: (id: string) => ends.endRow(id) } };
+    const r = erasePerson(failing, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] });
+    if ('refused' in r) throw new Error(r.refused);
+    expect(r.failed).toBe('plan_marks');
+    expect(ends.endRow('g1')).toBeUndefined();
+    expect((db.prepare('SELECT created_by FROM triggers ORDER BY id').all() as Array<{ created_by: string }>).map((x) => x.created_by)).toEqual(['mandate:anna@wiesental.invalid', 'mandate:anna@wiesental.invalid']);
+  });
+
+  it('refuses, preview and erase, when a grant stands beside the marks and no store of ends can end it', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const plan = preview(f, f.anna).plan;
+    expect(previewPersonErasure({ ...f.deps, grants: null }, f.anna)).toEqual({ refused: 'access_live' });
+    expect(erasePerson({ ...f.deps, grants: null }, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] })).toEqual({ refused: 'access_live' });
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't1'").get() as { created_by: string }).created_by).toBe('mandate:anna@wiesental.invalid');
+  });
+
+  it('counts only the grants the erasure ends, not one revoked already, and a grant added beside the same plan changes the plan', async () => {
+    const f = await seed();
+    const { deps, ends } = withEnds(f);
+    const db = f.engine.getDb();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const one = preview({ deps }, f.anna);
+    expect(one.accessEnds).toBe(1);
+    db.prepare("UPDATE triggers SET mandate_editor = 'mandate:anna@wiesental.invalid', mandate_editor_id = 'g2' WHERE id = 't1'").run();
+    const two = preview({ deps }, f.anna);
+    expect([two.plans, two.accessEnds]).toEqual([1, 2]);
+    expect(two.plan).not.toBe(one.plan);
+    ends.revoke('g2');
+    expect(preview({ deps }, f.anna).accessEnds).toBe(1);
   });
 
   it('leaves a name match the owner did not select', async () => {
@@ -308,7 +419,7 @@ describe('person erasure', () => {
     const p = preview(f, f.anna);
     vi.spyOn(f.subjects, 'eraseSubject').mockImplementationOnce(() => { throw new Error('constraint failed'); });
     const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
-    expect(r).toMatchObject({ erased: false, done: ['durable_knowledge', 'memories_legacy', 'memories_engine'], failed: 'subject' });
+    expect(r).toMatchObject({ erased: false, done: ['durable_knowledge', 'memories_legacy', 'memories_engine', 'plan_marks'], failed: 'subject' });
     expect(subjectExists(f, f.anna)).toBe(true);
     const again = preview(f, f.anna);
     expect(erased(erasePerson(f.deps, { subjectId: f.anna, plan: again.plan, entryIds: [], memoryIds: [] })).erased).toBe(true);
@@ -389,7 +500,7 @@ describe('person erasure, legacy store and scrub', () => {
     await layer.init();
     const subjects = new SubjectStore(engine);
     const knowledge = new KnowledgeStore(engine, subjects, null);
-    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t };
+    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t, isLive: () => false, grants: new MandateEnds(engine.getDb()) };
     const legacy = layer.getDb();
     const anna = subjects.createSubject({ kind: 'person', name: 'Anna Wiesental', aliases: ['Anna Wiesental', 'Anni'] });
     // The legacy store's own link: a person entity under her alias, and the memories mentioning
@@ -630,5 +741,19 @@ describe('PERSON_ERASURE_REACH', () => {
     const used = new Set<string>();
     for (const v of Object.values(PERSON_ERASURE_REACH)) if (Array.isArray(v)) for (const k of v) used.add(k);
     expect(PERSON_ERASURE_NOT_COVERED.filter(k => !used.has(k))).toEqual(['exports']);
+  });
+});
+
+describe('personErasureSetAsideCopies', () => {
+  it('throws when the data directory cannot be listed, whoever runs it (a file in its place)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-erasure-set-aside-'));
+    try {
+      const notADir = join(dir, 'data');
+      writeFileSync(notADir, '');
+      expect(() => personErasureSetAsideCopies(notADir)).toThrow();
+      expect(personErasureSetAsideCopies(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

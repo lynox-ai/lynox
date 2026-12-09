@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { redirectTmpdirForRun, summariseRunRoot } from './test-run-tmpdir.js';
+import { makeShmRootForRun, redirectTmpdirForRun, summariseRunRoot } from './test-run-tmpdir.js';
 import { redirectHomeForRun } from './test-run-home.js';
 import { sweepStaleVitestTmp } from './vitest-tmp-cleanup.js';
 
@@ -36,8 +36,19 @@ export default function setup(): () => void {
   // And one home inside it, so no test reaches the machine's real `~/.lynox` (see
   // `test-run-home.ts`). After `svelte-kit sync` above, which still runs with the real home.
   redirectHomeForRun(runRoot);
+  // And a second root on tmpfs, only for the test files that read `RUN_SHM_ENV`; `null` when the
+  // machine has no room for it, and then those files stay on the run root.
+  const shmRoot = makeShmRootForRun();
 
   return () => {
+    // The tmpfs root first: it holds memory, and the run root's throw below must not skip it.
+    const shm = shmRoot === null ? null : summariseRunRoot(shmRoot);
+    if (shm !== null) {
+      console.error(
+        `test tmpfs root (${shm.state}): ${String(shm.entries)} ` +
+          `entr${shm.entries === 1 ? 'y' : 'ies'} left behind`,
+      );
+    }
     const outcome = summariseRunRoot(runRoot);
     // Printed, because a number nobody sees is not a measurement: this is how many directories
     // the suite left behind, and it is meant to go DOWN as fixtures are fixed at the source.
@@ -54,6 +65,12 @@ export default function setup(): () => void {
       throw new Error(
         `test temp root survived at ${runRoot} — it could not be removed (${outcome.reason}). ` +
           `Every entry under it is now leaked into the shared temp directory.`,
+      );
+    }
+    if (shm?.state === 'failed') {
+      throw new Error(
+        `test tmpfs root survived at ${String(shmRoot)} — it could not be removed (${shm.reason}). ` +
+          `It holds memory until it is removed by hand.`,
       );
     }
   };
