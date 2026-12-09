@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -198,17 +198,37 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(history.getContentChats('workflow', chatless.workflow_id)).toEqual([]);
     });
 
-    it('every other tool that saves a workflow passes the chat it runs in', () => {
-      // One call each, with at most one nested call among its arguments.
-      const CALL = /insertPlannedPipeline\([^()]*(?:\([^()]*\))?[^()]*\)/g;
-      const src = (file: string): string => readFileSync(new URL(`../tools/builtin/${file}`, import.meta.url), 'utf8');
-      // save_workflow, both ways: from an existing workflow and from what the session did.
-      expect(src('process.ts').match(CALL)).toEqual([
-        'insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent))',
-        'insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent))',
-      ]);
-      expect(src('import-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent))']);
-      expect(src('update-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent))']);
+    it('every other caller that saves a workflow passes the chat it runs in', () => {
+      // Every call in the engine's sources, with at most one nested call among its arguments. A
+      // call this cannot read (deeper nesting) fails the count below rather than slipping past.
+      const CALL = /\.insertPlannedPipeline\([^()]*(?:\([^()]*\))?[^()]*\)/g;
+      // Files whose calls save a workflow from no chat, each with the reason. None today: a new
+      // caller that has no chat to pass is added here, by name, with why.
+      const EXEMPT: Readonly<Record<string, string>> = {};
+      const SRC = join(process.cwd(), 'src');
+      const calls: Array<[string, string]> = [];
+      const callers = new Set<string>();
+      for (const entry of readdirSync(SRC, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.ts') || entry.name.endsWith('.test.ts')) continue;
+        const full = join(entry.parentPath, entry.name);
+        const rel = full.slice(SRC.length + 1);
+        const text = readFileSync(full, 'utf8');
+        const found = text.match(CALL) ?? [];
+        expect(found.length, `${rel}: a call to insertPlannedPipeline this test cannot read`).toBe(text.split('.insertPlannedPipeline(').length - 1);
+        if (found.length > 0) callers.add(rel);
+        for (const call of found) calls.push([rel, call]);
+      }
+      // The scan reads the tools it is known to cover: save_workflow (both ways), import, update, plan.
+      for (const file of ['tools/builtin/process.ts', 'tools/builtin/import-workflow.ts', 'tools/builtin/update-workflow.ts', 'tools/builtin/plan-task.ts']) {
+        expect(callers.has(file), file).toBe(true);
+      }
+      expect(calls.length).toBeGreaterThanOrEqual(5);
+      // An exempt file that no longer calls it leaves the list.
+      for (const file of Object.keys(EXEMPT)) expect(callers.has(file), file).toBe(true);
+      for (const [file, call] of calls) {
+        if (EXEMPT[file] !== undefined) continue;
+        expect(call, file).toMatch(/, chatThreadOf\([A-Za-z_$][\w$]*\)\)$/);
+      }
     });
   });
 });

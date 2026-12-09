@@ -123,7 +123,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     expect(store.get('abc-2')!.name).toBe('Old');
     expect(store.rename('abc-2', 'New', null)).toBe(true);
     expect(store.rename('abc-', 'X', null)).toBe(false); // still a prefix of two
-    store.remove('abc-1');
+    store.remove('abc-1', null);
     expect(store.rename('abc', 'Short', null)).toBe(true); // now a prefix of one
     expect(store.get('abc-2')!.name).toBe('Short');
   });
@@ -149,7 +149,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
   it('remove deletes by exact id and by an unambiguous prefix', () => {
     const { store } = make();
     store.upsert({ id: 'abcdef-1234', name: 'W', definitionJson: '{}', isTemplate: false }, null);
-    expect(store.remove('abcdef')).toBe(true); // prefix of one row
+    expect(store.remove('abcdef', null)).toBe(true); // prefix of one row
     expect(store.get('abcdef-1234')).toBeUndefined();
   });
 
@@ -191,7 +191,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
 
     it('deleting', () => {
       const store = two();
-      expect(store.remove('wf-a')).toBe(true);
+      expect(store.remove('wf-a', null)).toBe(true);
       expect(store.list().map((w) => w.id)).toEqual(['wf-ab']);
     });
   });
@@ -200,7 +200,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     const { store } = make();
     for (const id of ['wf-ab', 'wf-ac']) store.upsert({ id, name: id, definitionJson: JSON.stringify({ id, name: id }), isTemplate: true }, null);
     expect(store.stampCurrent('wf-a', '2026-11-01T00:00:00Z')).toBe(false);
-    expect(store.remove('wf-a')).toBe(false);
+    expect(store.remove('wf-a', null)).toBe(false);
     expect(store.list().map((w) => w.id).sort()).toEqual(['wf-ab', 'wf-ac']);
     for (const w of store.list()) expect((JSON.parse(w.definitionJson) as { confirmedAt?: string }).confirmedAt).toBeUndefined();
     expect(store.stampCurrent('wf-ab', '2026-11-01T00:00:00Z')).toBe(true);   // the exact id still writes
@@ -218,7 +218,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     store.upsert({ id: 'wf1', name: 'A', definitionJson: '{}', isTemplate: false }, null);
     store.upsert({ id: 'wf2', name: 'B', definitionJson: '{}', isTemplate: false }, null);
     // Without ESCAPE, remove('%') → LIKE '%%' would delete every row.
-    expect(store.remove('%')).toBe(false);
+    expect(store.remove('%', null)).toBe(false);
     expect(store.list()).toHaveLength(2);
   });
 
@@ -228,7 +228,7 @@ describe('WorkflowStore (Foundation Rework v2 — S3a)', () => {
     store.upsert({ id: 'wf2', name: 'B', definitionJson: '{}', isTemplate: false }, null);
     // likePrefix('') would be a bare '%' → match ALL rows; every prefix method
     // must short-circuit an empty id to a no-match instead of a table-wipe.
-    expect(store.remove('')).toBe(false);
+    expect(store.remove('', null)).toBe(false);
     expect(store.rename('', 'X', null)).toBe(false);
     expect(store.stampCurrent('', '2026-07-01T00:00:00Z')).toBe(false);
     expect(store.get('')).toBeUndefined();

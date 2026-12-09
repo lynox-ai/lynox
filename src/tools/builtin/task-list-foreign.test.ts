@@ -10,6 +10,9 @@ import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
+import { ThreadStore } from '../../core/thread-store.js';
+import { Containment } from '../../core/containment.js';
+import { WORKER_NOTICES } from '../../core/worker-notices.js';
 
 /**
  * What a mandate's chat reads of the schedules another mandate set up or changed (`task_list`):
@@ -88,5 +91,99 @@ describe('task_list shows a mandate another mandate\'s schedules without their v
   it('lists every value to the owner', async () => {
     const out = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
     for (const value of ['owner-value', 'ida-value', 'ole-value']) expect(out).toContain(value);
+  });
+});
+
+/**
+ * What a chat of a person with access reads of a plan whose words come from a chat that person may
+ * not read (`planChatUnreadable`): `task_list` and `task_update` name it as a push does, without its
+ * title, its parameters, its last result or the page it watches, as the trigger list answers them.
+ */
+describe('task_list and task_update keep the words of a plan from a chat the reader may not read', () => {
+  let dir: string;
+  let history: RunHistory;
+  let engine: EngineDb;
+  let tm: TaskManager;
+  let threads: ThreadStore;
+  let containment: Containment;
+
+  const agent = (principal: RequestPrincipal): IAgent => {
+    const ctx = createToolContext({});
+    ctx.taskManager = tm;
+    ctx.runHistory = history;
+    ctx.threadStore = threads;
+    ctx.containment = containment;
+    ctx.auditLog = testAuditLog().log;
+    return { name: 't', model: 'm', memory: null, tools: [], onStream: null, activeScopes: undefined, toolContext: ctx, principal } as IAgent;
+  };
+  const plan = (id: string, chat: string, extra: { pipelineParams?: string; watchConfig?: string } = {}): void => {
+    history.insertTrigger({
+      id, title: `Words of ${id}`, description: `instruction of ${id}`, source: extra.watchConfig !== undefined ? 'watch' : 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: chat, ...extra,
+    });
+  };
+  const NOTICE = WORKER_NOTICES.en.unsharedChatPlan;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-task-list-unread-'));
+    history = new RunHistory(join(dir, 'h.db'));
+    engine = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engine);
+    tm = new TaskManager(history);
+    threads = new ThreadStore(history.getDb());
+    containment = new Containment(engine.getDb(), null);
+    threads.createThread('c-owner-closed', { title: 'a', created_by: 'owner' });
+    threads.createThread('c-open', { title: 'b', created_by: 'owner' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    plan('t-closed', 'c-owner-closed', { pipelineParams: '{"region":"closed-value"}' });
+    plan('t-watch', 'c-owner-closed', { watchConfig: JSON.stringify({ url: 'https://watched.example.invalid/private-page', selector: '#private-price', interval_minutes: 60 }) });
+    plan('t-open', 'c-open');
+  });
+  afterEach(() => {
+    try { engine.close(); } catch { /* already closed */ }
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('lists a person with access such a plan by the notice, without its words, and a plan from an open chat whole', async () => {
+    const out = await taskListTool.handler({}, agent(IDA));
+    expect(out).not.toContain('Words of t-closed');
+    expect(out).not.toContain('closed-value');
+    expect(out).not.toContain('Words of t-watch');
+    expect(out).not.toContain('watched.example.invalid');
+    expect(out).not.toContain('#private-price');
+    expect(out).toContain(`t-closed ${NOTICE}`);
+    expect(out).toContain(`t-watch ${NOTICE}`);
+    expect(out).toContain('Words of t-open');
+  });
+
+  it('lists every plan whole to the owner', async () => {
+    const out = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
+    for (const words of ['Words of t-closed', 'closed-value', 'Words of t-watch', 'Words of t-open']) expect(out).toContain(words);
+    expect(out).not.toContain(NOTICE);
+  });
+
+  it('reports a person with access\'s change or completion of such a plan without its words; the owner\'s with them', async () => {
+    const updated = await taskUpdateTool.handler({ task_id: 't-closed', schedule: '0 10 * * 1' }, agent(IDA));
+    expect(updated).toContain('Task updated');
+    expect(updated).toContain(NOTICE);
+    expect(updated).not.toContain('Words of t-closed');
+    expect(updated).not.toContain('closed-value');
+    const completed = await taskUpdateTool.handler({ task_id: 't-closed', status: 'completed' }, agent(IDA));
+    expect(completed).toContain('Task completed');
+    expect(completed).toContain(NOTICE);
+    expect(completed).not.toContain('Words of t-closed');
+    const open = await taskUpdateTool.handler({ task_id: 't-open', schedule: '0 10 * * 1' }, agent(IDA));
+    expect(open).toContain('Words of t-open');
+    const byOwner = await taskUpdateTool.handler({ task_id: 't-watch', schedule: '0 10 * * 1' }, agent(OWNER_PRINCIPAL));
+    expect(byOwner).toContain('Words of t-watch');
+    expect(byOwner).not.toContain(NOTICE);
+  });
+
+  it('keeps the words from a person with access when the chat that wrote them is gone', async () => {
+    threads.deleteThread('c-open');
+    const out = await taskListTool.handler({}, agent(IDA));
+    expect(out).not.toContain('Words of t-open');
+    expect(out).toContain(`t-open ${NOTICE}`);
   });
 });

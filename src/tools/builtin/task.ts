@@ -1,4 +1,4 @@
-import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
+import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerRecord, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
 import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
@@ -25,6 +25,7 @@ import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
 import { chatThreadOf } from './private-thread.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
 
@@ -407,6 +408,50 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
       return planned === undefined ? null : newPlanRefusalKind(planned, () => history.workflowStampState(planned), true);
     },
     owner);
+}
+
+/**
+ * `t` as `agent` may read it: a plan whose words come from a chat that agent's reader may not read,
+ * or from a chat that is gone (`planChatUnreadable`, the rule of the trigger routes and the worker
+ * loop's pushes), is listed without them, as GET /api/triggers lists it (`withoutChatWords`): no
+ * title (`unsharedChatPlan` names it instead, as a push does), no instruction, no parameters, no
+ * last result, no watched page, and no workflow name in a completed plan's hint (`hiddenWords`).
+ * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
+ * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
+ */
+function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): { row: T; hiddenWords: boolean } {
+  if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return { row: t, hiddenWords: false };
+  const plan = t as T & { effect: TriggerRecord['effect']; pipeline_id?: string | undefined };
+  const ctx = agent.toolContext;
+  const hidden = planChatUnreadable(plan, ctx.runHistory, {
+    unreadable: (chats) => chatsReaderCannotRead(agent.principal, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+    gone: (chats) => chatsGone(ctx.threadStore, chats),
+  });
+  if (!hidden) return { row: t, hiddenWords: false };
+  return {
+    row: {
+      ...t,
+      title: WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan,
+      description: '',
+      pipeline_params: undefined,
+      last_run_result: undefined,
+      last_run_member_notes: undefined,
+      watch_config: undefined,
+    },
+    hiddenWords: true,
+  };
+}
+
+/** {@link formatTaskLine} for `t` as `agent` may read it ({@link forChatReader}). */
+function formatTaskLineFor(
+  agent: IAgent,
+  t: Parameters<typeof formatTaskLine>[0] & { title: string },
+  suffix = '',
+  workflowReader?: PausedDoneWorkflowReader | null,
+): string {
+  const { row, hiddenWords } = forChatReader(agent, t);
+  // A hidden plan's hint names no workflow: its name is the plan's words too.
+  return formatTaskLine(row, taskReaderOf(agent), suffix, hiddenWords ? null : workflowReader);
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
@@ -1000,7 +1045,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         if (input.status === 'completed') {
           const task = w.run('apply', () => managerRef.complete(input.task_id, scopeFilter, agent.principal, mark), ifNonNull);
           if (!task) return `Task not found: ${input.task_id}`;
-          return `Task completed: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), '', doneReader(agent))}`;
+          return `Task completed: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), '', doneReader(agent))}`;
         }
 
         const task = w.run('apply', () => managerRef.update(input.task_id, {
@@ -1038,7 +1083,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // (`trigger-store.ts`), so the row just edited may be held back again — and
         // this report is the only place that says so.
         // A mandate may change another mandate's schedule; the report reads it as the trigger list does.
-        return `Task updated: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
+        return `Task updated: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_update', e);
@@ -1139,7 +1184,8 @@ export const taskListTool: ToolEntry<TaskListInput> = {
     const limited = tasks.slice(0, input.limit ?? 20);
     if (limited.length === 0) return 'No tasks found.';
 
-    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent)));
+    // A plan whose words come from a chat this reader may not read is listed without them.
+    const lines = limited.map(t => formatTaskLineFor(agent, t, '', doneReader(agent)));
     if (tasks.length > limited.length) {
       lines.push(`... and ${tasks.length - limited.length} more`);
     }

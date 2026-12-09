@@ -287,6 +287,134 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-reuse-2')!);
   });
 
+  describe('a plan whose workflow is deleted', () => {
+    // Plans on a workflow carry its name as their title. Once the workflow is gone they name no
+    // workflow any more, and keep the chats that wrote it and that it ran from as their own.
+    const setUp = (): { history: NonNullable<ReturnType<Engine['getRunHistory']>>; recorded: (id: string) => string[] } => {
+      const engine = (api as unknown as Inner).engine;
+      const history = engine.getRunHistory()!;
+      const raw = engine.getEngineDb()!.getDb();
+      const recorded = (id: string): string[] => (raw.prepare("SELECT thread_id FROM content_chats WHERE kind = 'trigger' AND row_id = ? ORDER BY thread_id").all(id) as Array<{ thread_id: string }>).map((r) => r.thread_id);
+      return { history, recorded };
+    };
+    const saveOn = (history: NonNullable<ReturnType<Engine['getRunHistory']>>, id: string, template: boolean, chat?: string): void => {
+      history.insertPlannedPipeline({
+        id, name: `Name of ${id}`, goal: 'g', steps: [{ id: 's1', task: 't' }], reasoning: '', estimatedCost: 0,
+        createdAt: '2026-01-01T00:00:00.000Z', template,
+      }, { kind: 'owner' }, undefined, chat);
+    };
+    const planOn = (history: NonNullable<ReturnType<Engine['getRunHistory']>>, id: string, workflowId: string, chat?: string): void => {
+      history.insertTrigger({
+        id, title: `Name of ${workflowId}`, description: `words of ${id}`, source: 'cron', effect: 'run_workflow',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: workflowId, createdBy: 'owner',
+        ...(chat !== undefined ? { contentChat: chat } : {}),
+      });
+    };
+    const readWhole = (row: Row, workflowId: string): void => {
+      expect(row['title']).toBe(`Name of ${workflowId}`);
+      expect(row['description']).toBe(`words of ${row.id}`);
+      expect(row).not.toHaveProperty('chat_unreadable');
+    };
+
+    it('keeps from a person with access the words of a plan whose deleted workflow was written in another person\'s contained chat; the owner reads them', async () => {
+      const { history } = setUp();
+      saveOn(history, 'wf-del-wrote', false, 'c-owner-closed');
+      planOn(history, 'p-del-wrote', 'wf-del-wrote');
+      hidden((await triggers(asMandate())).get('p-del-wrote')!);
+      expect(history.deletePlannedPipeline('wf-del-wrote')).toBe(true);
+      const row = (await triggers(asMandate())).get('p-del-wrote')!;
+      // It names no workflow any more, and its title is still the deleted workflow's name.
+      expect(row['pipeline_id']).toBeUndefined();
+      hidden(row);
+      expect(JSON.stringify(row)).not.toContain('Name of wf-del-wrote');
+      readWhole((await triggers(asOwner())).get('p-del-wrote')!, 'wf-del-wrote');
+    });
+
+    it('keeps from a person with access the words of a plan whose deleted workflow ran from another person\'s contained chat', async () => {
+      const { history, recorded } = setUp();
+      saveOn(history, 'wf-del-ran', false);
+      history.insertPipelineRun({ id: 'r-del-ran', manifestName: 'wf-del-ran', status: 'completed', manifestJson: '{}', workflowId: 'wf-del-ran', originThreadId: 'c-owner-closed' });
+      planOn(history, 'p-del-ran', 'wf-del-ran');
+      hidden((await triggers(asMandate())).get('p-del-ran')!);
+      expect(history.deletePlannedPipeline('wf-del-ran')).toBe(true);
+      expect(recorded('p-del-ran')).toEqual(['c-owner-closed']);
+      hidden((await triggers(asMandate())).get('p-del-ran')!);
+      readWhole((await triggers(asOwner())).get('p-del-ran')!, 'wf-del-ran');
+    });
+
+    it('keeps the chats on every plan of the deleted workflow, adds them to a plan\'s own, and records none twice', async () => {
+      const { history, recorded } = setUp();
+      saveOn(history, 'wf-del-two', false, 'c-owner-closed');
+      planOn(history, 'p-del-two-a', 'wf-del-two');
+      planOn(history, 'p-del-two-b', 'wf-del-two', 'c-open');
+      planOn(history, 'p-del-two-c', 'wf-del-two', 'c-owner-closed');
+      expect(history.deletePlannedPipeline('wf-del-two')).toBe(true);
+      expect(recorded('p-del-two-a')).toEqual(['c-owner-closed']);
+      expect(recorded('p-del-two-b')).toEqual(['c-open', 'c-owner-closed']);
+      expect(recorded('p-del-two-c')).toEqual(['c-owner-closed']);
+      const rows = await triggers(asMandate());
+      for (const id of ['p-del-two-a', 'p-del-two-b', 'p-del-two-c']) hidden(rows.get(id)!);
+      const owner = await triggers(asOwner());
+      for (const id of ['p-del-two-a', 'p-del-two-b', 'p-del-two-c']) readWhole(owner.get(id)!, 'wf-del-two');
+    });
+
+    it('keeps the chats on the plans of a one-shot that ran', async () => {
+      const { history, recorded } = setUp();
+      saveOn(history, 'wf-del-once', false, 'c-owner-closed');
+      planOn(history, 'p-del-once', 'wf-del-once');
+      expect(history.markPipelineExecuted('wf-del-once')).toBe(true);
+      expect(recorded('p-del-once')).toEqual(['c-owner-closed']);
+      hidden((await triggers(asMandate())).get('p-del-once')!);
+    });
+
+    it('gives the plans of a deleted saved workflow none of its chats, and a plan of an open chat\'s workflow stays whole', async () => {
+      const { history, recorded } = setUp();
+      saveOn(history, 'wf-del-saved', true, 'c-owner-closed');
+      planOn(history, 'p-del-saved', 'wf-del-saved');
+      saveOn(history, 'wf-del-open', false, 'c-open');
+      planOn(history, 'p-del-open', 'wf-del-open');
+      expect(history.deletePlannedPipeline('wf-del-saved')).toBe(true);
+      expect(history.deletePlannedPipeline('wf-del-open')).toBe(true);
+      expect(recorded('p-del-saved')).toEqual([]);
+      expect(recorded('p-del-open')).toEqual(['c-open']);
+      const rows = await triggers(asMandate());
+      readWhole(rows.get('p-del-saved')!, 'wf-del-saved');
+      readWhole(rows.get('p-del-open')!, 'wf-del-open');
+    });
+
+    it('deletes nothing when the runs of the workflow cannot be read: the plan keeps its workflow', async () => {
+      const { history, recorded } = setUp();
+      saveOn(history, 'wf-del-fails', false);
+      planOn(history, 'p-del-fails', 'wf-del-fails');
+      failRunsOf = 'wf-del-fails';
+      try {
+        expect(() => history.deletePlannedPipeline('wf-del-fails')).toThrow('run list read failed');
+      } finally {
+        failRunsOf = null;
+      }
+      expect(history.getWorkflowExact('wf-del-fails')).toBeDefined();
+      expect(recorded('p-del-fails')).toEqual([]);
+      expect((await triggers(asOwner())).get('p-del-fails')!['pipeline_id']).toBe('wf-del-fails');
+    });
+  });
+
+  it('keeps from a person with access the page a plan watches when its words are kept; the owner reads it', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    history.insertTrigger({
+      id: 'a-watch', title: 'Agent a-watch', description: 'words of a-watch', source: 'watch', effect: 'run_agent',
+      watchConfig: JSON.stringify({ url: 'https://watched.example.invalid/private-page', selector: '#private-price', interval_minutes: 60 }),
+      createdBy: 'owner', contentChat: 'c-owner-closed',
+    });
+    const row = (await triggers(asMandate())).get('a-watch')!;
+    expect(row['chat_unreadable']).toBe(true);
+    expect(row).not.toHaveProperty('watch_config');
+    expect(JSON.stringify(row)).not.toContain('watched.example.invalid');
+    expect(JSON.stringify(row)).not.toContain('#private-price');
+    const owner = (await triggers(asOwner())).get('a-watch')!;
+    expect(String(owner['watch_config'])).toContain('https://watched.example.invalid/private-page');
+    expect(String(owner['watch_config'])).toContain('#private-price');
+  });
+
   it('gives a person with access a plan that is not a workflow\'s whole, though it names a workflow', async () => {
     const row = (await triggers(asMandate())).get('p-agent')!;
     expect(row['title']).toBe('Agent plan');
@@ -346,7 +474,7 @@ describe('the trigger list and a plan written in, or whose workflow was written 
 describe('withoutChatWords', () => {
   const row = {
     id: 'p', title: 'Name', title_workflow: 'Name', description: 'words', pipeline_params: '{"a":1}', last_run_result: 'result',
-    schedule_cron: '0 9 * * 1', status: 'completed',
+    watch_config: '{"url":"https://watched.example.invalid/","selector":"#x"}', schedule_cron: '0 9 * * 1', status: 'completed',
   };
 
   it('leaves the title empty, drops the words and says why', () => {
@@ -359,5 +487,11 @@ describe('withoutChatWords', () => {
     expect(withoutChatWords({ ...row, paused_done_workflow: { name: 'Name', refused: 'foreign' } }).paused_done_workflow).toEqual({ name: null, refused: 'foreign' });
     expect(withoutChatWords({ ...row, paused_done_workflow: null }).paused_done_workflow).toBeNull();
     expect(withoutChatWords(row)).not.toHaveProperty('paused_done_workflow');
+  });
+
+  it('drops the reason a watch is held when it names the page\'s host, and keeps a reason that names none', () => {
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_allow_list' as const, host: 'watched.example.invalid' } })).not.toHaveProperty('blocked_reason');
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_deny_all' as const } }).blocked_reason).toEqual({ kind: 'watch_deny_all' });
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_https' as const } }).blocked_reason).toEqual({ kind: 'watch_https' });
   });
 });
