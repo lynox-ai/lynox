@@ -11,6 +11,16 @@ const TRIGGER_MARKS = [
 ] as const satisfies readonly (readonly [keyof TriggerRecord, keyof TriggerRecord | null])[];
 
 /**
+ * Whether a stored mark is the reader's own: exactly the tag the reader's requests are stamped
+ * with (`principalTag`), nothing normalized. A reader with no tag of its own owns no mark.
+ * Masking ({@link withoutForeignMarks}) and naming (`markGrantIn` in `approval-view.ts`) both
+ * read a mark by this, so a change to the rule reaches both.
+ */
+export function isOwnMark(tag: unknown, ownTag: string | null): boolean {
+  return ownTag !== null && tag === ownTag;
+}
+
+/**
  * A trigger's columns as a mandate may read them. A mark that names another mandate says only
  * that a mandate set it, never which one: the tag keeps its prefix, so the view still tells a
  * helper's schedule from the owner's (`awaitsOwnerStamp`), and the grant id beside it leaves.
@@ -24,7 +34,7 @@ const TRIGGER_MARKS = [
 export function withoutForeignMarks<T extends object>(stored: T, principal: RequestPrincipal): T {
   if (isOwnerPrincipal(principal)) return stored;
   const own = principal.kind === 'mandate' ? principalTag(principal) : null;
-  const isForeign = (tag: unknown): boolean => typeof tag === 'string' && tag.startsWith(MANDATE_TAG_PREFIX) && tag !== own;
+  const isForeign = (tag: unknown): boolean => typeof tag === 'string' && tag.startsWith(MANDATE_TAG_PREFIX) && !isOwnMark(tag, own);
   const out: Record<string, unknown> = { ...(stored as Record<string, unknown>) };
   let foreignSchedule = false;
   for (const [tagKey, idKey] of TRIGGER_MARKS) {
@@ -33,7 +43,7 @@ export function withoutForeignMarks<T extends object>(stored: T, principal: Requ
     if (idKey !== null) delete out[idKey];
     if (tagKey === 'created_by' || tagKey === 'edited_by' || tagKey === 'mandate_editor') foreignSchedule = true;
   }
-  if (foreignSchedule && (own === null || (stored as Partial<TriggerRecord>).created_by !== own)) delete out['pipeline_params'];
+  if (foreignSchedule && !isOwnMark((stored as Partial<TriggerRecord>).created_by, own)) delete out['pipeline_params'];
   return out as T;
 }
 

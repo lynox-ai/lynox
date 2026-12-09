@@ -11108,10 +11108,24 @@ describe('LynoxHTTPApi', () => {
         'thread:t-own': [{ address: 'https://own.example/', source: 'read' }],
       };
       const threadStore = { getThread: (id: string) => ({ id }), getMessages: () => [], ownerTypedTexts: () => [], allowedTargets: (key: string) => RECORDED[key] ?? [] };
+      // Which run saved which artifact version: a real run history, as the artifact tool writes it.
+      // Opened once: a new store runs every migration, which under load can outlast a hook's
+      // timeout. Every test starts with no notes for the one artifact they use.
+      let refsDir: string;
+      let refs: RunHistory;
+      beforeAll(() => { refsDir = mkdtempSync(join(tmpdir(), 'artifact-run-refs-')); refs = new RunHistory(join(refsDir, 'history.db')); }, 60_000);
+      afterAll(() => { refs.close(); rmSync(refsDir, { recursive: true, force: true }); });
+      beforeEach(() => { refs.forgetArtifactRuns('a1b2c3d4'); });
       async function withOrigins(test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
         const orig = engineRef.getRunHistory;
-        engineRef.getRunHistory = () => ({ ...orig(), getPipelineRunOrigin: (id: string) => ORIGINS[id] });
+        engineRef.getRunHistory = () => ({
+          ...orig(),
+          getPipelineRunOrigin: (id: string) => ORIGINS[id],
+          getArtifactRun: (id: string, version: number, content: string) => refs.getArtifactRun(id, version, content),
+          recordArtifactRun: (id: string, version: number, runId: string | undefined, content: string) => { refs.recordArtifactRun(id, version, runId, content); },
+          forgetArtifactRuns: (id: string) => { refs.forgetArtifactRuns(id); },
+        });
         try { await test(); } finally { engineRef.getRunHistory = orig; }
       }
       const servedFor = async (path: string): Promise<string[]> => {
@@ -11140,40 +11154,194 @@ describe('LynoxHTTPApi', () => {
         });
       });
 
+      const LINKED = '[Goldpreis](https://www.gold.de/kurse/goldpreis/)';
       async function withArtifact(meta: Record<string, unknown>, test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getArtifactStore: () => { get: ReturnType<typeof vi.fn> } } }).engine;
-        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: '[Goldpreis](https://www.gold.de/kurse/goldpreis/)', ...meta });
+        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, ...meta });
         await test();
       }
 
-      it('an artifact a run with no chat saved arrives with that run\'s links', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+      it('an artifact version a run with no chat saved arrives with that run\'s links', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
         })));
       });
 
-      it('an artifact gets only the addresses of its run that its own text names', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN, content: 'A report that links nothing.' }, async () => {
+      it('a run named in the artifact index gives no links: only the run history note counts', async () => {
+        // Only the run history note counts: a run named in an index entry is ignored.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // Nor does it move a note to another run.
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: CHAT_RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        })));
+      });
+
+      it('a later version no run saved, or text other than the run saved, arrives with none', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        // v2 with the same text, saved with no run (the save clears any note for v2): the note of v1 is not read.
+        refs.recordArtifactRun('a1b2c3d4', 2, undefined, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', version: 2 }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // v1 whose text was changed outside a save while the index was set back to v1.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: `${LINKED} and more` }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
         })));
       });
 
-      it('an artifact naming no run, an unknown run or a chat\'s run arrives with none', async () => {
-        await withThreadStore(threadStore, () => withOrigins(async () => {
-          for (const meta of [{ threadId: '' }, { threadId: '', runId: '' }, { threadId: '', runId: 'f00dbabe-0000-4000-8000-000000000000' }, { threadId: '', runId: CHAT_RUN }]) {
-            await withArtifact(meta, async () => {
-              const res = await jsonFetch('/api/artifacts/a1b2c3d4');
-              expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
-            });
-          }
-        }));
+      it('an artifact gets only the addresses of its run that its own text names', async () => {
+        const text = 'A report that links nothing.';
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, text);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: text }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+      });
+
+      it('an artifact noted for no run, an unknown run or a chat\'s run arrives with none', async () => {
+        for (const runId of [undefined, 'f00dbabe-0000-4000-8000-000000000000', CHAT_RUN]) {
+          refs.recordArtifactRun('a1b2c3d4', 1, runId, LINKED);
+          await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
+            const res = await jsonFetch('/api/artifacts/a1b2c3d4');
+            expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
+          })));
+        }
+      });
+
+      it('a save over the API is a version no run saved: it clears a note left for its number', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { save: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().save.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, threadId: '' });
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts', { method: 'POST', body: JSON.stringify({ title: 'Report', content: LINKED, type: 'markdown' }) });
+          expect(res.status).toBe(201);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+      });
+
+      it('deleting an artifact over the API removes the notes of every version', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        refs.recordArtifactRun('a1b2c3d4', 2, RUN, 'second');
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { delete: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().delete.mockReturnValueOnce(true);
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts/a1b2c3d4', { method: 'DELETE' });
+          expect(res.status).toBe(200);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+        expect(refs.getArtifactRun('a1b2c3d4', 2, 'second')).toBeUndefined();
       });
 
       it('a chat\'s artifact is served as before, with no set of its own (the chat\'s thread serves it)', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own', runId: RUN }, async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own' }, async () => {
           const res = await jsonFetch('/api/artifacts/a1b2c3d4');
           expect('allowedTargets' in ((await res.json()) as object)).toBe(false);
         })));
+      });
+
+      describe('the history entry of a sub-agent of a workflow step', () => {
+        const ANSWER = '[Goldpreis](https://www.gold.de/kurse/goldpreis/) und mehr.';
+        const UNKNOWN_RUN = 'f00dbabe-0000-4000-8000-000000000000';
+        // A nested run started in RUN, and one whose outer run has no row.
+        const NESTED_RUN = '3e2d1c0b-0000-4000-8000-000000000001';
+        const NESTED_ORPHAN = '3e2d1c0b-0000-4000-8000-000000000002';
+        // Workflow run → the run it was started in: `null` for none, absent for no such run.
+        const PARENTS: Record<string, string | null> = { [RUN]: null, [CHAT_RUN]: null, [NESTED_RUN]: RUN, [NESTED_ORPHAN]: 'a-run-with-no-row' };
+        // Run rows as the runner and spawn_agent record them: a step names its workflow run as parent
+        // and session; a sub-agent of a step names the step as parent and no chat.
+        type Row = { id: string; session_id: string; run_type: string; spawn_parent_id: string | null; response_text: string };
+        const child = (id: string, parent: string | null): Row => ({ id, session_id: '', run_type: 'single', spawn_parent_id: parent, response_text: ANSWER });
+        const step = (id: string, run: string): Row => ({ id, session_id: run, run_type: 'pipeline_step', spawn_parent_id: run, response_text: '' });
+        const ROWS: Record<string, Row> = {
+          'step-headless': step('step-headless', RUN),
+          'step-chat': step('step-chat', CHAT_RUN),
+          'step-unknown': step('step-unknown', UNKNOWN_RUN),
+          'step-nested': step('step-nested', NESTED_RUN),
+          'step-nested-orphan': step('step-nested-orphan', NESTED_ORPHAN),
+          'child-nested': child('child-nested', 'step-nested'),
+          'child-nested-orphan': child('child-nested-orphan', 'step-nested-orphan'),
+          'child-headless': child('child-headless', 'step-headless'),
+          'child-quiet': { ...child('child-quiet', 'step-headless'), response_text: 'Nichts verlinkt.' },
+          'child-chat': child('child-chat', 'step-chat'),
+          'child-unknown': child('child-unknown', 'step-unknown'),
+          'child-orphan': child('child-orphan', 'step-gone'),
+          'child-unlinked': child('child-unlinked', null),
+          'run-of-chat': { id: 'run-of-chat', session_id: 't-own', run_type: 'single', spawn_parent_id: null, response_text: ANSWER },
+        };
+        // Only the outer run with no chat holds a set; it names the address the answer names.
+        const GOLD_SET = [{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' as const }];
+        const store = { ...threadStore, allowedTargets: (key: string) => (key === `run:${RUN}` ? GOLD_SET : []) };
+        let spawnLinkThrows = false;
+        async function withRows(test: () => Promise<void>, origins: Record<string, string | null> = ORIGINS): Promise<void> {
+          const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
+          const orig = engineRef.getRunHistory;
+          engineRef.getRunHistory = () => ({
+            ...orig(),
+            getRun: (id: string) => ROWS[id],
+            getSpawnLink: (id: string) => {
+              if (spawnLinkThrows) throw new Error('database is locked');
+              const r = ROWS[id];
+              return r && { run_type: r.run_type, session_id: r.session_id, spawn_parent_id: r.spawn_parent_id };
+            },
+            getPipelineRunParent: (id: string) => PARENTS[id],
+            getPipelineRunOrigin: (id: string) => origins[id],
+          });
+          try { await withThreadStore(store, test); } finally { engineRef.getRunHistory = orig; spawnLinkThrows = false; }
+        }
+        const entryOf = async (id: string): Promise<Record<string, unknown>> => {
+          const res = await jsonFetch(`/api/history/runs/${id}`);
+          expect(res.status).toBe(200);
+          return (await res.json()) as Record<string, unknown>;
+        };
+        const targetsOf = async (id: string): Promise<unknown> => (await entryOf(id))['allowedTargets'];
+
+        it('serves the addresses of the run with no chat it ran in that its answer names', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-headless')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+            expect(await targetsOf('child-quiet')).toEqual([]);
+          });
+        });
+
+        it('a sub-agent of a step of a nested run serves the outermost run\'s set, which the nested run shares', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-nested')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+          });
+        });
+
+        it('when the outermost run was started from a chat, its sub-agents serve none, though its key holds a set', async () => {
+          await withRows(async () => {
+            for (const id of ['child-headless', 'child-nested']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          }, { ...ORIGINS, [RUN]: 'chat-1' });
+        });
+
+        it('a sub-agent of a step of a chat\'s run, of an unknown run, or one whose step cannot be found, serves none', async () => {
+          await withRows(async () => {
+            for (const id of ['child-chat', 'child-unknown', 'child-orphan', 'child-unlinked', 'child-nested-orphan']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          });
+        });
+
+        it('a history that fails while it is read serves none', async () => {
+          await withRows(async () => {
+            spawnLinkThrows = true;
+            expect(await targetsOf('child-headless')).toEqual([]);
+          });
+        });
+
+        it('a run of a chat is served as before, with no set of its own (its chat\'s thread serves it)', async () => {
+          await withRows(async () => {
+            const entry = await entryOf('run-of-chat');
+            expect('allowedTargets' in entry).toBe(false);
+            expect(entry['response_text']).toBe(ANSWER);
+          });
+        });
       });
     });
 
@@ -11880,6 +12048,67 @@ describe('LynoxHTTPApi', () => {
         expect(body).not.toMatch(/Ghost (user|tabs|secret)\?/);
         expect(body).not.toContain('ghost-mail@example.com');
         expect(ps.getPending('sse-ghost')).toBeUndefined();
+      });
+    });
+
+    // The vault refuses a built-in provider's client secret on every tier (only the profile's
+    // connection form writes it), so the secret question never opens a dialog for one, whoever
+    // calls promptSecret: the owner would type it in for nothing. The answer is its own outcome.
+    it('a secret question for a built-in provider\'s client secret answers preset_client_secret without opening a dialog', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        const { presetClientKeys, presetIds, RETIRED_PRESET_IDS } = await import('../core/oauth-presets.js');
+        const names = [...presetIds(), ...RETIRED_PRESET_IDS].map((id) => presetClientKeys(id).secret);
+        expect(names.length, 'positive control: there are built-in client secret names').toBeGreaterThan(0);
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        const live = new AbortController();
+        const outcomes: unknown[] = [];
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          for (const name of names) outcomes.push(await s['promptSecret']!(name, `Preset secret ${name}?`, 'api_key', { signal: live.signal }));
+          // Positive control on the same stream: a secret question for another name IS announced.
+          void s['promptSecret']!('SHOP_TOKEN', 'Live secret?', 'api_key', { signal: live.signal });
+          await new Promise((r) => setImmediate(r));
+          live.abort();
+          return 'done';
+        });
+        const body = await (await jsonFetch('/api/sessions/sse-preset/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) })).text();
+        expect(body).toContain('Live secret?');
+        expect(body).not.toContain('Preset secret');
+        expect(outcomes).toEqual(names.map(() => 'preset_client_secret'));
+        const blocked = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; source?: string; detail: string })
+          .filter((e) => e.event_type === 'secret_blocked' && e.source === 'preset_client_secret');
+        expect(blocked.map((e) => (JSON.parse(e.detail) as { slot: string }).slot)).toEqual(names);
+        expect(ps.getPending('sse-preset')).toBeUndefined();
+      });
+    });
+
+    // The card reports the vault's refusal of a built-in client secret as its own status; the
+    // question ends with that outcome, not as managed_blocked (whose advice is another name).
+    it('a secret card the vault refused as a built-in client secret ends its question as preset_client_secret', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        let outcome: unknown;
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          outcome = await s['promptSecret']!('SHOP_TOKEN', 'Paste the shop token', 'api_key');
+          return 'done';
+        });
+        const run = jsonFetch('/api/sessions/sse-preset-card/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) }).then((r) => r.text());
+        for (let i = 0; i < 400 && ps.getPending('sse-preset-card') === undefined; i++) await new Promise<void>((r) => setTimeout(r, 5));
+        const promptId = ps.getPending('sse-preset-card')?.id;
+        expect(promptId, 'positive control: the card was asked').toBeDefined();
+        const res = await jsonFetch('/api/sessions/sse-preset-card/secret-saved', { method: 'POST', body: JSON.stringify({ status: 'preset_client_secret', promptId }) });
+        expect(res.status).toBe(200);
+        await run;
+        expect(ps.getById(promptId!)?.answer_error).toBe('preset_client_secret');
+        expect(outcome).toBe('preset_client_secret');
       });
     });
 
