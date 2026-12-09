@@ -1146,6 +1146,9 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   let everyField = false;
   // A part not read may name a `rest_route`; it counts where the request may reach WordPress.
   let routeUnread = false;
+  // A part not read in a body declared as multipart, which a server parses as such, may name any
+  // field, on any path.
+  let partUnread = false;
   const routes = [path];
   const fields = new Set<string>();
   const jsonBodies: unknown[] = [];
@@ -1185,7 +1188,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     if (large) { everyField = true; routeUnread = true; continue; }
     for (const params of queryReadings(text)) readNamed(params);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
-    if (parts.unread) { everyField = true; routeUnread = true; }
+    if (parts.unread) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; }
     for (const name of parts.names) {
       const names = phpFieldNames(name);
       for (const n of names) fields.add(n);
@@ -1207,7 +1210,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') ||
     routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
     (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
-  unclear = ((unclear || routeUnread) && wordpress) || namesLegacyApi(url, body);
+  unclear = ((unclear || routeUnread) && wordpress) || partUnread || namesLegacyApi(url, parsed, body);
   return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField };
 }
 
@@ -1215,7 +1218,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
  * `wc-api` anywhere in the URL or a body, in any case, each character as written or escaped
  * (`%2d`, `%252d`, `%u002d`, `\u002d`). WooCommerce's legacy API takes its route from query
  * variables of that name on any path, in a query or a form body; the request is not taken apart
- * to find them, so a value that only mentions the word counts too.
+ * to find them, so a value that only mentions the word counts too. The URL is read as written and
+ * as parsed, which is the form that is sent.
  */
 const LEGACY_API_WORD = new RegExp(
   [...'wc-api'].map((c) => {
@@ -1225,8 +1229,8 @@ const LEGACY_API_WORD = new RegExp(
   }).join(''),
   'i',
 );
-function namesLegacyApi(url: string, body: BodyReadings | undefined): boolean {
-  if (LEGACY_API_WORD.test(url)) return true;
+function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
+  if (LEGACY_API_WORD.test(url) || LEGACY_API_WORD.test(parsed.href)) return true;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (LEGACY_API_WORD.test(text)) return true;
   return false;
 }

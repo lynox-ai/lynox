@@ -978,6 +978,29 @@ describe('isOutboundEffectFieldWrite', () => {
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
+    // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
+    it.each([
+      ['a tab', 'https://shop.example.com/shop/x?w\tc-api-route=/orders/5'],
+      ['a line feed', 'https://shop.example.com/shop/x?wc-\napi-route=/orders/5'],
+      ['a carriage return', 'https://shop.example.com/shop/x?wc-ap\ri-route=/orders/5'],
+    ] as const)('holds a legacy API name in the query that holds %s', (_how, url) => {
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{"order":{"status":"completed"}}', JSON_CT)).toBe(true);
+    });
+    describe('a multipart body', () => {
+      const MULTIPART = { 'Content-Type': 'multipart/form-data; boundary=b' };
+      it.each([
+        ['a part whose name runs over two lines', '--b\r\nContent-Disposition: form-data; name="wc\r\n-api-route"\r\n\r\n/orders/5\r\n--b--'],
+        ['a part with only a Content-Type', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n'],
+      ] as const)('holds %s, which is not read, on a path no entry names', (_how, body) => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a body not declared as multipart whose part is not read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n')).toBe(false);
+      });
+      it('holds nothing for a part that is read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Disposition: form-data; name="title"\r\n\r\nx\r\n--b--', MULTIPART)).toBe(false);
+      });
+    });
     // A write under the legacy API's path says what that API does, not only that the route is unclear.
     it.each([
       ['an order', 'https://shop.example.com/wc-api/v3/orders/5'],
