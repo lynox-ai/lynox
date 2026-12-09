@@ -956,10 +956,11 @@ describe('bulkRunsPromptSuffix', () => {
       expect(text).toContain('Massenlauf');
       expect(text).toContain('preview');
       expect(text).toContain('only after the owner approves it');
-      expect(text).toContain('can be taken back as long as nobody changed them since — an atomic run only as a whole');
-      expect(text).toContain('What cannot be taken back: anything the target\'s provider itself did in response to a write, and what the run\'s model spent.');
-      // A bulk run sends no mail (it refuses mail targets): the text must not suggest it does.
-      expect(text).not.toMatch(/(e-?)?mail|notice|message/i);
+      expect(text).toContain('What it wrote can be taken back there as long as nobody changed it since, an atomic run only as a whole; the run\'s page says for each run whether and what it can take back.');
+      expect(text).toContain('Taking back restores the values on the target only: what the target\'s provider, or a system it passes changes on to, already did with them stays, and so does what the run\'s model spent.');
+      // A bulk run sends no mail and writes no field that sets off a notice or a message at the
+      // provider (it refuses mail targets and effect fields): the text must not suggest it does.
+      expect(text).not.toMatch(/mail|notice|message/i);
       expect(text).toContain('It is not a workflow and runs no sub-agents.');
     }
   });
