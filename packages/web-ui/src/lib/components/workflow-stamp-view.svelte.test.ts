@@ -619,8 +619,15 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(q('stamp-on-failure')!.nextElementSibling).toBe(q('stamp-on-failure-note'));
 	});
 
-	it.each(['continue', 'notify', 'halt'])('the %s strategy carries no such line', async (onFailure) => {
+	it.each(['continue', 'notify'])('the %s strategy keeps its name and says under it that a rejected approval still starts no further step', async (onFailure) => {
 		await openStamp(twoSteps('d1', undefined, { onFailure }));
+		expect(q('stamp-on-failure')?.textContent?.trim()).toBe('Weitermachen');
+		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Wird eine Freigabe abgelehnt, starten keine weiteren Schritte.');
+		expect(q('stamp-on-failure')!.nextElementSibling).toBe(q('stamp-on-failure-note'));
+	});
+
+	it('a strategy the view does not know carries no line under it', async () => {
+		await openStamp(twoSteps('d1', undefined, { onFailure: 'halt' }));
 		expect(q('stamp-on-failure')).not.toBeNull();
 		expect(q('stamp-on-failure-note')).toBeNull();
 	});
