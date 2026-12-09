@@ -385,7 +385,7 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedWithMoreText([...hidden, 'admin', 'write_all']).en).toContain('asks for: admin, write_all, and 10 more. The token');
   });
 
-  it('marks a name cut at its read bound or inside one long character with one ellipsis', () => {
+  it('marks a name cut at its read bound, at the length limit or inside one long character with one ellipsis', () => {
     const zw = cp(0x200b);
     expect(connectedText(`a${zw.repeat(239)}`).en).toBe('a is connected to lynox.');
     expect(connectedText(`a${zw.repeat(240)}`).en).toBe('a… is connected to lynox.');
