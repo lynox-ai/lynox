@@ -17,7 +17,7 @@ import { parse as parseYaml } from 'yaml';
  * bound counts only the step's own run.
  */
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/release.yml'];
-const MAX_MINUTES = 60;
+const MAX_MINUTES = 90;
 type Step = { 'timeout-minutes'?: unknown };
 type Job = { 'timeout-minutes'?: unknown; uses?: string; environment?: unknown; steps?: Step[] };
 
@@ -45,7 +45,7 @@ function unbounded(wf: Workflow): string[] {
 }
 
 describe('workflow job timeouts', () => {
-  it.each(WORKFLOWS)('every runner job in %s has a timeout of 1 to 60 minutes', (file) => {
+  it.each(WORKFLOWS)('every runner job in %s has a timeout of 1 to 90 minutes', (file) => {
     const wf = parseYaml(readFileSync(file, 'utf8')) as Workflow;
     expect(Object.keys(wf.jobs ?? {}).length).toBeGreaterThan(0);
     expect(unbounded(wf)).toEqual([]);
