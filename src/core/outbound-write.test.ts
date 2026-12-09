@@ -991,7 +991,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
       ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
       ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
-      // Where two reasons hold, the sentence names the more specific one.
+      // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
       ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
       ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
     ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
