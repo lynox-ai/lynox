@@ -112,6 +112,8 @@ const HTML_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obj
   shopify_media: Object.freeze([]),
   // The same store's products, narrowed to a group: the same fields.
   shopify_filtered: Object.freeze(['descriptionHtml']),
+  // A metafield of the scalar types a run writes holds no markup Shopify renders as HTML.
+  shopify_metafields: Object.freeze([]),
   woocommerce: Object.freeze(['description', 'short_description']),
 });
 

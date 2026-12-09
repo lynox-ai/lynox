@@ -373,8 +373,9 @@ async function applyRunEffect(
   if (!restoresOnly) {
     const grant = host === null ? undefined : deps.shopifyGrantOf?.(host);
     // The product form writes only through a connection that asked for `write_products` and was
-    // granted it (`shopifyProductWriteAccess`), read on every call like the grant below.
-    if (apply !== null && apply.form === 'shopify_product') {
+    // granted it (`shopifyProductWriteAccess`), read on every call like the grant below. A
+    // product's metafields are written under the same scope.
+    if (apply !== null && (apply.form === 'shopify_product' || apply.form === 'shopify_product_metafields')) {
       const access = shopifyProductWriteAccess(grant);
       if (access !== 'writable') {
         if (ledger.halt(runId, BULK_HALT_REASONS.productWriteNotAsked, lease) === 'lease') return displaced();

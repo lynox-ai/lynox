@@ -453,13 +453,19 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-ledger.ts | if (this.shopifyFormOfRun(run) === \'shopify_product\') for (c',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
-    // The image list: every other stored form, filtered or not, is read and written as products.
-    'core/bulk-ledger.ts | import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type ',
-    'core/bulk-ledger.ts | return this.listFormOfFamily(run) === SHOPIFY_MEDIA_LIST_FOR',
+    // The write form of each stored form: the image list writes images, the metafield list a
+    // product's metafields, every other stored form, filtered or not, products.
+    'core/bulk-ledger.ts | import { isShopifyListForm, shopifyWriteFormOfList, type Bul',
+    'core/bulk-ledger.ts | return form !== null && isShopifyListForm(form) ? shopifyWri',
+    'core/bulk-list.ts | case SHOPIFY_LIST_FORM: case SHOPIFY_FILTERED_LIST_FORM: ret',
+    'core/bulk-list.ts | case SHOPIFY_MEDIA_LIST_FORM: return \'shopify_media_alt\';',
+    'core/bulk-list.ts | case SHOPIFY_METAFIELDS_LIST_FORM: return \'shopify_product_m',
+    // The metafield list: a stored one is offered only with its after-state still one it may write.
+    'core/bulk-list.ts | export const SHOPIFY_METAFIELDS_LIST_FORM = \'shopify_metafie',
+    'core/bulk-list.ts | if (source.form === SHOPIFY_METAFIELDS_LIST_FORM) {',
     'core/bulk-list.ts | const perPage = form === SHOPIFY_MEDIA_LIST_FORM ? SHOPIFY_M',
     'core/bulk-list.ts | export const SHOPIFY_MEDIA_LIST_FORM = \'shopify_media\';',
     'core/bulk-list.ts | if (source.form === SHOPIFY_MEDIA_LIST_FORM) return source.p',
-    'core/bulk-list.ts | return form === SHOPIFY_MEDIA_LIST_FORM ? \'shopify_media_alt',
     'core/bulk-preview.ts | const media = source.form === SHOPIFY_MEDIA_LIST_FORM;',
   ];
   const INPUT = [
@@ -479,7 +485,7 @@ describe('where the stored Shopify list form is read', () => {
     'tools/builtin/bulk.ts | if (access.kind !== \'writable\' && (form === \'shopify_media\' ',
     'tools/builtin/bulk.ts | throw new ShopifyAccessRefusal(SHOPIFY_MEDIA_NO_SCOPE[access',
     'tools/builtin/bulk.ts | const images = form !== \'shopify\' ? \'\' : access.kind === \'wr',
-    'tools/builtin/bulk.ts | import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, isEmpty',
+    'tools/builtin/bulk.ts | import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY',
     // The planner's own after-state names `shopify`, filtered or not: an empty description is refused.
     'tools/builtin/bulk.ts | const after = judgeInput === undefined && form === SHOPIFY_L',
     'tools/builtin/bulk.ts | if (isPlainObject(after) && Object.hasOwn(after, \'descriptio',
@@ -490,6 +496,9 @@ describe('where the stored Shopify list form is read', () => {
     // parseShopifyMediaListSource: the planner's image form and the form it is stored under.
     'core/bulk-list.ts | if (form === SHOPIFY_MEDIA_LIST_FORM) return parseShopifyMed',
     'core/bulk-list.ts | return { form: SHOPIFY_MEDIA_LIST_FORM, path: \'\', filters: {',
+    // parseShopifyMetafieldListSource: the planner's metafield form and the form it is stored under.
+    'core/bulk-list.ts | if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopi',
+    'core/bulk-list.ts | return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: \'\', filte',
   ];
   // Lines that name the provider `shopify` (its OAuth preset), not a list form.
   const NOT_A_LIST_FORM = [
@@ -501,7 +510,7 @@ describe('where the stored Shopify list form is read', () => {
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
   ];
-  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media)?'|isListForm\(/;
+  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields)?'|isListForm\(/;
 
   function places(): string[] {
     const out: string[] = [];

@@ -1,7 +1,7 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
-import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
+import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
@@ -16,7 +16,7 @@ import {
 } from '../../core/bulk-plan.js';
 import { htmlFieldsOfFormName } from '../../core/bulk-html.js';
 import { JUDGE_MAX_HTML, contextFieldsOfListForm, judgeFields, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
-import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
+import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
 import { chatThreadOf } from './private-thread.js';
 import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-names.js';
 import { scanToolResult } from '../../core/output-guard.js';
@@ -246,8 +246,8 @@ function refusePlannerStartDomains(input: BulkPlanInput): void {
 
 /** The Shopify forms a planner may name. The stored `shopify_filtered` is not one: parseListSource
  *  refuses it, and it has no rules of its own to say. */
-function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM {
-  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM;
+function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM {
+  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM;
 }
 
 /** What a Shopify form takes, said with every refusal of a plan in that form: its checks stop at
@@ -256,6 +256,7 @@ function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM |
 const SHOPIFY_FORM_RULES: Record<string, string> = {
   shopify: `Form shopify plans the products of target_host (<store>.myshopify.com), all of them or those of some product types and/or vendors and/or statuses: no path, id_field or write_method. All of them means every product in every status, gift cards included. To leave out drafts and archived products, name status active — it leaves out unlisted products too, an active product is not always published, and a gift card can be active, so a status does not leave gift cards out. source_list.filters may name product_type, vendor, status or several; status is one of ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} as written, or a list of 2 or more of them; a status narrows a group, it never replaces it: for the products of one type or vendor, name that too, with the status beside it; product_type and vendor each take one value as text or several (2 to ${String(SHOPIFY_LIST_FILTER_MAX_VALUES)}) as a list, of which a product matches any one — one run for several groups, not a run per group; each value as the store shows it (letter case of A-Z aside, nothing else), which may hold ${SHOPIFY_FILTER_VALUE_RULE} (a value that does not fit is refused, never changed); source_list.after sets only ${SHOPIFY_WRITABLE_FIELDS.join(', ')}, each as text or null, descriptionHtml only as text that is not empty; a judge (then without after) sets only the same fields, each of type "string".`,
   shopify_media: `Form shopify_media plans the images of the products of target_host (<store>.myshopify.com): no path, filters, id_field, write_method or judge; source_list.after sets only ${SHOPIFY_MEDIA_WRITABLE_FIELDS.join(', ')}, as text of at most ${String(SHOPIFY_ALT_MAX_CHARS)} characters or null. For product fields, use form shopify.`,
+  shopify_metafields: `Form shopify_metafields plans metafields of the products of target_host (<store>.myshopify.com), every product: no path, filters, id_field, write_method or judge; source_list.after sets 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, each named metafield:custom.<key> (the key as the store's metafield definition names it: lower-case letters, digits and _) and set to text that is not empty. Only a metafield the store has a definition for, of a plain type (text, number, true/false, date, dimension, weight or volume), can be written: lynox reads its type from the store when the run is started, and a field without one stops the run before anything is written.`,
 };
 
 /** Record a run whose targets come from a list on the host (PRD bulk-loop §3.2): nothing
@@ -635,7 +636,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           // keyword lookup in a chat opened from a read-only one. A plan that breaks one gets them all
           // with its refusal (`SHOPIFY_FORM_RULES`), since the checks name only the first they meet.
           properties: {
-            form: { type: 'string', enum: ['woocommerce', 'shopify', 'shopify_media'], description: 'The API\'s list form. Default woocommerce. shopify: the products of the store at target_host (<store>.myshopify.com); shopify_media: the images of its products, only where the store connection may write files (scope write_files or write_themes).' },
+            form: { type: 'string', enum: ['woocommerce', 'shopify', 'shopify_media', 'shopify_metafields'], description: 'The API\'s list form. Default woocommerce. shopify: the products of the store at target_host (<store>.myshopify.com); shopify_media: the images of its products, only where the store connection may write files (scope write_files or write_themes); shopify_metafields: metafields of its products, named metafield:custom.<key> in after.' },
             path: { type: 'string', description: 'The list\'s path, e.g. /wp-json/wc/v3/products. Not for the Shopify forms.' },
             filters: { type: 'object', description: `Filter name → value, names of the form only (woocommerce: category, tag, status, sku, type, stock_status; values are 1–64 letters, digits, - or _). shopify: product_type, vendor, status or several. product_type and vendor each one value, or a list of 2–${String(SHOPIFY_LIST_FILTER_MAX_VALUES)} values of which a product matches any one; each value as the store shows it (letter case of A-Z aside, nothing else). status: ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} or a list of them; without it every status is read, gift cards included. Not for shopify_media.` },
             id_field: { type: 'string', description: 'The top-level field of an element holding its id. Default id.' },

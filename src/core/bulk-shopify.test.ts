@@ -1025,7 +1025,7 @@ describe('bulk_plan with a Shopify source', () => {
       expect(ledger.getListRun(id)!.source).toMatchObject({ form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' } });
       engineDb.getDb().prepare('DELETE FROM bulk_runs').run();
       // The stored form is no input: it would skip the filter checks of the shopify form.
-      expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } } })).toMatch(/source_list\.form must be one of: woocommerce, shopify, shopify_media\./);
+      expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } } })).toMatch(/source_list\.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields\./);
       // Refused as a form, not as a Shopify form that lacks something: it is no Shopify form to the planner.
       expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } }, write_method: 'PATCH' })).toMatch(/source_list\.form must be one of/);
       expect(await plan({ source_list: { form: 'shopify', filters: { product_type: 'Tee OR Mug' }, after: { title: 'x' } } })).toMatch(/is OR, AND or NOT in any letter case/);

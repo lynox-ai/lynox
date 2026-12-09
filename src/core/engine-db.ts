@@ -1827,6 +1827,12 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
+  // v86: the metafield definitions a Shopify metafield run writes by — namespace, key and the
+  // type read from the store's definition, as JSON — bound by the ledger at the run's first
+  // preview and never from input. Part of the checksum where it is set, and not written once the
+  // run is approved. NULL on every existing run: none writes metafields.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+   ALTER TABLE bulk_runs ADD COLUMN metafield_types TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

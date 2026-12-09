@@ -25,7 +25,8 @@ import type { BulkInvalidReason } from './bulk-ledger.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { LIST_QUERY_MAX } from '../tools/permission-guard.js';
 import {
-  SHOPIFY_ALT_MAX_CHARS, SHOPIFY_LIST_FILTER_KEYS, SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_WRITABLE_FIELDS,
+  SHOPIFY_ALT_MAX_CHARS, SHOPIFY_LIST_FILTER_KEYS, SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS,
+  shopifyMetafieldKeyOf,
   isShopifyAltLength, isShopifyFilterValue, isShopifyFilterValues, isShopifyListFilters, isShopifyStatusValues, isShopifyStoreHostName, SHOPIFY_STATUS_REFUSAL, shopifyFilterListRefusal, shopifyFilterRefusal,
   type ShopifyListFilterValue, type ShopifyWriteForm,
 } from './shopify-graphql.js';
@@ -94,12 +95,19 @@ export const SHOPIFY_FILTERED_LIST_FORM = 'shopify_filtered';
  * writes one form, so its probe and its apply grant are that form's (`shopify_media_alt`).
  */
 export const SHOPIFY_MEDIA_LIST_FORM = 'shopify_media';
-export type ShopifyListSourceForm = typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_FILTERED_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM;
+
+/**
+ * A Shopify store's products, read like {@link SHOPIFY_LIST_FORM}, with metafields of `custom`
+ * as the fields a run sets. A run of its own, written with `shopify_product_metafields`: each
+ * field's type is the one its definition in the store holds, bound to the run at its preview.
+ */
+export const SHOPIFY_METAFIELDS_LIST_FORM = 'shopify_metafields';
+export type ShopifyListSourceForm = typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_FILTERED_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM;
 export type BulkListSourceForm = BulkListForm | ShopifyListSourceForm;
 
-/** Whether `form` is one of a Shopify store's list forms as stored: its products, filtered or not, or their images. */
+/** Whether `form` is one of a Shopify store's list forms as stored: its products, filtered or not, their images, or their metafields. */
 export function isShopifyListForm(form: unknown): form is ShopifyListSourceForm {
-  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_FILTERED_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM;
+  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_FILTERED_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM;
 }
 
 /** Elements that only hold text: a description built of these and nothing else shows only its text. */
@@ -140,7 +148,11 @@ export function isEmptyShopifyDescription(form: BulkListSourceForm | null, field
 
 /** The write form a Shopify list's targets are written with. */
 export function shopifyWriteFormOfList(form: ShopifyListSourceForm): ShopifyWriteForm {
-  return form === SHOPIFY_MEDIA_LIST_FORM ? 'shopify_media_alt' : 'shopify_product';
+  switch (form) {
+    case SHOPIFY_MEDIA_LIST_FORM: return 'shopify_media_alt';
+    case SHOPIFY_METAFIELDS_LIST_FORM: return 'shopify_product_metafields';
+    case SHOPIFY_LIST_FORM: case SHOPIFY_FILTERED_LIST_FORM: return 'shopify_product';
+  }
 }
 
 /** What a list source holds once checked: everything the engine needs to read and plan it. */
@@ -212,6 +224,9 @@ export function isOfferedListSource(source: BulkListSource): boolean {
   if (source.form === SHOPIFY_FILTERED_LIST_FORM) return source.path === '' && source.method === null && isShopifyListFilters(source.filters);
   // A media list reads every image: one stored with filters would be read past them.
   if (source.form === SHOPIFY_MEDIA_LIST_FORM) return source.path === '' && source.method === null && Object.keys(source.filters).length === 0;
+  if (source.form === SHOPIFY_METAFIELDS_LIST_FORM) {
+    return source.path === '' && source.method === null && Object.keys(source.filters).length === 0 && isShopifyMetafieldAfter(source.after);
+  }
   if (!isOfferedListPath(source)) return false;
   const spec: BulkListFormSpec = BULK_LIST_FORMS[source.form as BulkListForm];
   // The filters by the rule `parseListSource` holds them to: a stored source cannot have been
@@ -243,7 +258,8 @@ export function parseListSource(host: string, input: unknown, method: BulkWriteM
   const form = input['form'] ?? 'woocommerce';
   if (form === SHOPIFY_LIST_FORM) return parseShopifyListSource(host, input, scan);
   if (form === SHOPIFY_MEDIA_LIST_FORM) return parseShopifyMediaListSource(host, input, scan);
-  if (!isListForm(form)) throw new BulkSourceError(`source_list.form must be one of: ${[...Object.keys(BULK_LIST_FORMS), SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM].join(', ')}.`);
+  if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopifyMetafieldListSource(host, input, scan);
+  if (!isListForm(form)) throw new BulkSourceError(`source_list.form must be one of: ${[...Object.keys(BULK_LIST_FORMS), SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM].join(', ')}.`);
   const spec: BulkListFormSpec = BULK_LIST_FORMS[form];
 
   const path = input['path'];
@@ -381,6 +397,34 @@ function parseShopifyMediaListSource(host: string, input: Record<string, unknown
     throw new BulkSourceError(`source_list.after.alt is longer than the ${String(SHOPIFY_ALT_MAX_CHARS)} characters Shopify stores.`);
   }
   return { form: SHOPIFY_MEDIA_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { alt: alt ?? '' } };
+}
+
+/**
+ * Whether `after` is a metafield run's after-state: 1 to {@link SHOPIFY_METAFIELD_PAIRS_MAX}
+ * metafields of `custom` the engine writes, each set to text that is not empty — Shopify refuses
+ * an empty value (measured), and clearing a field is not a plan's to do.
+ */
+function isShopifyMetafieldAfter(after: Readonly<Record<string, unknown>>): boolean {
+  const fields = Object.keys(after);
+  return fields.length > 0 && fields.length <= SHOPIFY_METAFIELD_PAIRS_MAX
+    && fields.every((f) => shopifyMetafieldKeyOf(f) !== null && typeof after[f] === 'string' && after[f] !== '');
+}
+
+/**
+ * A metafield list as the planner gave it: a store's products, each set to the same metafield
+ * values. Which type each is written as is not the planner's to say: the preview reads it from
+ * the store's definition and binds it to the run.
+ */
+function parseShopifyMetafieldListSource(host: string, input: Record<string, unknown>, scan: (text: string) => string | null): BulkListSource {
+  if (!isShopifyStoreHostName(host)) throw new BulkSourceError('source_list.form shopify_metafields reads a store: target_host must be <store>.myshopify.com.');
+  for (const key of ['path', 'filters', 'id_field']) {
+    if (input[key] !== undefined) throw new BulkSourceError(`source_list.${key} is not given for form shopify_metafields: it reads the store's products.`);
+  }
+  const checked = checkAfter(input['after'], 'id', scan);
+  if (!isShopifyMetafieldAfter(checked)) {
+    throw new BulkSourceError(`source_list.after may only set 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, named metafield:custom.<key> (lower-case letters, digits and _), each to text that is not empty.`);
+  }
+  return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { ...checked } };
 }
 
 /** A list's after-state, checked: a non-empty object of scalars, not the id field, within the
