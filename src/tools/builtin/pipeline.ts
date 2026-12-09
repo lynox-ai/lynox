@@ -1700,7 +1700,7 @@ export const runWorkflowTool: ToolEntry<RunPipelineInput> = {
         on_failure: {
           type: 'string',
           enum: ['stop', 'continue'],
-          description: 'Failure strategy (default: stop): stop ends the run at the first failed step, continue runs the remaining steps.',
+          description: 'Failure strategy (default: stop)',
         },
         context: {
           type: 'object',
