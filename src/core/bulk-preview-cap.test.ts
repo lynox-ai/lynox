@@ -155,8 +155,8 @@ describe('the cap of unapproved runs', () => {
   });
 });
 
-// Only the owner's own chat, signed in by cookie, clears others' previews over the cap
-// (`ownerWatching`). Anything else the owner plans (a workflow step, a task, a spawned child; any
+// Only the owner signed in by cookie (its chat run, or the undo route) clears others' previews
+// over the cap (`ownerWatching`). Anything else the owner plans (a workflow step, a task, a spawned child; any
 // planning that does not say so) can be steered by what it read before: it drops only runs already
 // given up, and is refused when those are too few.
 describe('the cap for the owner\'s planning the owner does not watch', () => {
