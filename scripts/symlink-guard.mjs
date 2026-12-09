@@ -2,9 +2,11 @@
 // === Symlink guard ===
 //
 // A symlink is committed as a blob with mode 120000 whose content is its target. A worktree whose
-// `node_modules` is a link to another checkout is not covered by `.gitignore`'s `node_modules/`
-// (the slash matches only a directory), so `git add -A` commits the link, and its target, an
-// absolute path, names the machine's user and the worktree it points into.
+// `node_modules` is a link to another checkout was not covered by a `.gitignore` entry
+// `node_modules/` (the slash matches only a directory), so `git add -A` committed the link, and its
+// target, an absolute path, names the machine's user and the worktree it points into. `.gitignore`
+// now names `node_modules` without the slash; this check is the backstop for a link under another
+// name, or one added with `--force`.
 //
 // `check <base> <head>` reads every commit in base..head and fails on each link a commit adds or
 // changes whose target is absolute, climbs with `..`, or holds a backslash, a colon or a control
@@ -34,6 +36,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** What each problem is called in the job's log. */
@@ -89,16 +92,27 @@ export function check(base, head) {
   return { commits: commits.length, found };
 }
 
+/** A path as the job's log shows it: quoted, with control, format (bidi) and C1 characters escaped, so a name cannot reorder or hide the line. */
+export function shownPath(path) {
+  return JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`);
+}
+
 // Run as a script, not when imported (the tests import `linkProblem`). Both sides resolved: a bare
-// comparison of `argv[1]` with `import.meta.url` fails through a symlinked path, and the guard
-// would then exit 0 without reading anything.
+// comparison of `argv[1]` with `import.meta.url` fails through a symlinked path. A run whose
+// `argv[1]` names this script but cannot be matched to it fails with 2 instead of exiting 0
+// without reading anything: a required check must not turn green on a run that read nothing.
+const argvPath = process.argv[1];
 let invoked = null;
 try {
-  invoked = process.argv[1] === undefined ? null : realpathSync(process.argv[1]);
+  invoked = argvPath === undefined ? null : realpathSync(argvPath);
 } catch {
-  process.stderr.write(`entrypoint self-check: ${import.meta.url} could not resolve process.argv[1]\n`);
+  invoked = null;
 }
 if (invoked !== null && realpathSync(fileURLToPath(import.meta.url)) === invoked) main();
+else if (argvPath !== undefined && basename(argvPath) === 'symlink-guard.mjs') {
+  process.stderr.write('symlink-guard: run as a script, but could not confirm that it is this file; nothing was read\n');
+  process.exit(2);
+}
 
 function main() {
   const [mode, base, head] = process.argv.slice(2);
@@ -114,7 +128,7 @@ function main() {
     process.exit(2);
   }
   for (const f of result.found) {
-    console.error(`symlink-guard: ${f.commit.slice(0, 12)} adds the link ${JSON.stringify(f.path)} with ${PROBLEM_WORDS[f.problem]}. Remove it from the commit (git rm --cached ${JSON.stringify(f.path)}); a link to node_modules belongs in no commit.`);
+    console.error(`symlink-guard: ${f.commit.slice(0, 12)} adds or changes the link ${shownPath(f.path)} with ${PROBLEM_WORDS[f.problem]}. Remove it from the commit (git rm --cached ${shownPath(f.path)}); a link to node_modules belongs in no commit.`);
   }
   if (result.found.length > 0) process.exit(1);
   console.log(`symlink-guard: clean — ${result.commits} commit(s) read, no link whose target is absolute, climbs or holds unusual characters.`);

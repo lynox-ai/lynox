@@ -9,10 +9,19 @@ name: symlink-guard
 # again is still in the branch's history, and the pull request shows that history. It never prints
 # a link's target, because this job's log is public.
 #
+# It runs in CI only, by design: `.gitignore` is the local layer, and a commit hook would not see a
+# commit made elsewhere.
+#
 # Honesty note: this is only a gate if it is a REQUIRED status check.
 
 on:
   pull_request:
+    # `edited` too: a pull request moved to another base is read again against that base.
+    types: [opened, synchronize, reopened, edited]
+  # A push to main that did not come through a pull request is read too, so the header's
+  # assumption (main holds no such link) is checked, not only stated.
+  push:
+    branches: [main]
 
 # No paths-ignore: a link can sit in any path.
 
@@ -32,6 +41,6 @@ jobs:
       - name: Check the commits this PR adds
         # Via env, not interpolated into the command line.
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node scripts/symlink-guard.mjs check "$BASE_SHA" "$HEAD_SHA"

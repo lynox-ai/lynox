@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SCRIPT = fileURLToPath(new URL('../scripts/symlink-guard.mjs', import.meta.url));
 // Imported as well as run: the rule itself is tested on its own, and a script that does not load
 // fails this whole file rather than one case.
-const { linkProblem } = await import(pathToFileURL(SCRIPT).href) as { linkProblem: (target: string) => string | null };
+const { linkProblem, shownPath } = await import(pathToFileURL(SCRIPT).href) as { linkProblem: (target: string) => string | null; shownPath: (path: string) => string };
 
 /** Git exports `GIT_DIR` and friends inside hooks; left in place they point the fixture at this repository. */
 const CLEAN_ENV = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined } as NodeJS.ProcessEnv;
@@ -78,6 +78,16 @@ describe('linkProblem', () => {
   });
 });
 
+describe('shownPath', () => {
+  it('quotes a path and escapes control, bidi and C1 characters, so a name cannot reorder or hide the log line', () => {
+    expect(shownPath('node_modules')).toBe('"node_modules"');
+    expect(shownPath('a\u202Eb')).toBe('"a\\u{202e}b"');
+    expect(shownPath('a\u0085b\u007fc')).toBe('"a\\u{85}b\\u{7f}c"');
+    expect(shownPath('a\u{E0041}b')).toBe('"a\\u{e0041}b"');
+    expect(shownPath('a\nb')).toBe('"a\\nb"');
+  });
+});
+
 describe('symlink-guard', () => {
   it('turns red on a commit that adds a node_modules link with an absolute target, and does not print the target', () => {
     const base = commitAll('base');
@@ -126,7 +136,7 @@ describe('symlink-guard', () => {
     const base = commitAll('base');
     git('checkout', '-q', '-b', 'side');
     symlinkSync('/abs/node_modules', join(dir, 'node_modules'));
-    commitAll('side adds a link');
+    const sideCommit = commitAll('side adds a link');
     git('checkout', '-q', 'main');
     writeFileSync(join(dir, 'other.md'), 'y\n');
     commitAll('main moves');
@@ -135,7 +145,9 @@ describe('symlink-guard', () => {
     const r = guard(base, head);
     expect(r.status).toBe(1);
     // Read once, in the side's commit: the merge itself adds nothing against both parents.
-    expect(r.err.match(/adds the link/g)).toHaveLength(1);
+    expect(r.err.match(/adds or changes the link/g)).toHaveLength(1);
+    expect(r.err).toContain(sideCommit.slice(0, 12));
+    expect(r.err).not.toContain(head.slice(0, 12));
   });
 
   it('turns red on a link only the merge commit itself introduces', () => {
@@ -234,6 +246,67 @@ describe('symlink-guard', () => {
       expect(r.stderr).toContain('"node_modules"');
     } finally {
       rmSync(linked, { recursive: true, force: true });
+    }
+  });
+  it('reads a link whose path holds a space, a newline and non-ASCII letters, and shows it escaped', () => {
+    const base = commitAll('base');
+    mkdirSync(join(dir, 'a b'));
+    symlinkSync('/abs/node_modules', join(dir, 'a b', 'n\u00e9\nx\u202Ey'));
+    const head = commitAll('odd name');
+    const r = guard(base, head);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain('"a b/n\u00e9\\nx\\u{202e}y"');
+    // No raw bidi override reaches the log line.
+    expect(r.err).not.toContain('\u202E');
+  });
+
+  it('reads an orphan root commit in the range', () => {
+    const base = commitAll('base');
+    git('checkout', '-q', '--orphan', 'other');
+    git('rm', '-q', '-r', '--cached', '.');
+    symlinkSync('/abs/node_modules', join(dir, 'node_modules'));
+    const head = commitAll('orphan root adds a link');
+    const r = guard(base, head);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain(head.slice(0, 12));
+  });
+
+  it('reads the side of an octopus merge that brings a link, once, in that side\'s commit', () => {
+    const base = commitAll('base');
+    for (const side of ['s1', 's2']) {
+      git('checkout', '-q', '-b', side, 'main');
+      writeFileSync(join(dir, `${side}.md`), `${side}\n`);
+      commitAll(`${side} moves`);
+    }
+    git('checkout', '-q', '-b', 's3', 'main');
+    symlinkSync('/abs/node_modules', join(dir, 'node_modules'));
+    const linkCommit = commitAll('s3 adds a link');
+    git('checkout', '-q', 'main');
+    git('merge', '-q', '--no-ff', '-m', 'octopus', 's1', 's2', 's3');
+    const head = git('rev-parse', 'HEAD');
+    // The commit and its four parents: main and the three sides.
+    expect(git('rev-list', '--parents', '-n', '1', head).split(' ')).toHaveLength(5);
+    const r = guard(base, head);
+    expect(r.status).toBe(1);
+    expect(r.err.match(/adds or changes the link/g)).toHaveLength(1);
+    expect(r.err).toContain(linkCommit.slice(0, 12));
+    expect(r.err).not.toContain(head.slice(0, 12));
+  });
+
+  it('fails with exit 2, not 0, when run as a script it cannot confirm is itself', () => {
+    const base = commitAll('base');
+    symlinkSync('/abs/node_modules', join(dir, 'node_modules'));
+    const head = commitAll('add a link');
+    const other = mkdtempSync(join(tmpdir(), 'symlink-guard-other-'));
+    try {
+      // A file of the same name that loads the guard: argv[1] names the guard, but is not it.
+      writeFileSync(join(other, 'symlink-guard.mjs'), `import ${JSON.stringify(pathToFileURL(SCRIPT).href)};\n`);
+      const r = spawnSync('node', [join(other, 'symlink-guard.mjs'), 'check', base, head], { cwd: dir, env: CLEAN_ENV, encoding: 'utf8' });
+      expect(r.status).toBe(2);
+      expect(r.stdout).not.toContain('clean');
+      expect(r.stderr).toContain('nothing was read');
+    } finally {
+      rmSync(other, { recursive: true, force: true });
     }
   });
 });
