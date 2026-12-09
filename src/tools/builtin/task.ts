@@ -303,7 +303,7 @@ const BUDGET_WAIT_CAPS: readonly (readonly BudgetCapName[])[] = [['daily'], ['mo
 export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
   memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
-  budgetCutWaitWayOut: (notices) => BUDGET_WAIT_CAPS.flatMap((caps) => [true, false].map((canRaise) => notices.budgetCutWaitWayOut(caps, canRaise))),
+  budgetCutWaitWayOut: (notices) => BUDGET_WAIT_CAPS.flatMap((caps) => [true, false].flatMap((canRaise) => [false, true].map((own) => notices.budgetCutWaitWayOut(caps, canRaise, own)))),
 };
 export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',
@@ -317,7 +317,7 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'watchPolicyRefused',
   // A run that never started: the task's title, the budget's amounts, the times it names.
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
-  'notRunTitle', 'capReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
+  'notRunTitle', 'capReached', 'ownCapReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn',
   // A run held by a locked tier: it names the tier.
   'slotLocked',

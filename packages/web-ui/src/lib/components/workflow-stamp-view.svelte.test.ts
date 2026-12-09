@@ -993,6 +993,12 @@ describe('the stamp says who else may answer its questions when it runs on a sch
 		} finally { setLocale(was); }
 	});
 
+	it('one person a person erasure took the address of: names them "gelöschte Person", set apart', async () => {
+		const line = await asksLine({ count: 1, name: '' });
+		expect([...line!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual(['gelöschte Person']);
+		expect(line?.textContent).not.toMatch(/@|~/);
+	});
+
 	it('one person with an address past the display length: names it whole', async () => {
 		const long = 'k'.repeat(90) + '@kanzlei.example';
 		const line = await asksLine({ count: 1, name: long });

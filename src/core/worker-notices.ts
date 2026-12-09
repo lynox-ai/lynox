@@ -343,7 +343,7 @@ export interface WorkerNotices {
    * short (both when both are); `canRaise`: the owner can raise it under Settings → Limits (not on a plan
    * the control plane runs, and not where an environment variable set the cap).
    */
-  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean): string;
+  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean, /** Every cap named is the owner's own value, and the owner reads it. */ own?: boolean): string;
   /** The ids the agent needs to diagnose the run when the owner replies. */
   workflowRef(runId: string | undefined, workflowId: string | undefined): string;
   workflowReply(ref: string): string;
@@ -405,6 +405,10 @@ export interface WorkerNotices {
   notRunTitle(title: string): string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
+  ownCapReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** Where the owner changes an own budget: on every tier that offers it. */
+  readonly ownCapNext: string;
   /** When the budget's period starts anew ({@link resetAt}): a new day, or a new month. */
   periodStarts(cap: 'daily' | 'monthly', at: ResetAt): string;
   readonly capUnverifiable: string;
@@ -591,13 +595,13 @@ const EN: WorkerNotices = Object.freeze({
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `Stopped at the ${kind === 'cost' ? `cost ceiling of ${value}` : `turn limit of ${value}`} with work still pending.`,
   budgetCutWayOut: 'Running it again can stop at the same point. Ask lynox in the chat to split the task into smaller plans.',
-  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean) => {
+  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean, own = false) => {
     // One named budget: a raised cap holds for the next run, so the sentence says to start again now.
     const raiseNow = canRaise ? ', or raise it under Settings → Limits and start it again now.' : '.';
-    if (caps.length === 1 && caps[0] === 'daily') return `The daily AI budget was nearly used up. Start the run again tomorrow${raiseNow}`;
-    if (caps.length === 1 && caps[0] === 'monthly') return `The monthly AI budget was nearly used up. Start the run again next month${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'daily') return `${own ? 'Your own daily budget' : 'The daily AI budget'} was nearly used up. Start the run again tomorrow${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'monthly') return `${own ? 'Your own monthly budget' : 'The monthly AI budget'} was nearly used up. Start the run again next month${raiseNow}`;
     const raise = canRaise ? ', or once you raise it under Settings → Limits.' : '.';
-    return `The daily or monthly AI budget was nearly used up. Start the run again once the budget allows it: the daily budget the next day, the monthly budget the next month${raise}`;
+    return `${own ? 'Your own daily or monthly budget' : 'The daily or monthly AI budget'} was nearly used up. Start the run again once the budget allows it: the daily budget the next day, the monthly budget the next month${raise}`;
   },
   errorLabel: 'Error:',
   affectedStepsLabel: 'Affected steps:',
@@ -659,6 +663,10 @@ const EN: WorkerNotices = Object.freeze({
   capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
   holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
   capNextSelf: 'You can change the limit under Settings → Limits.',
+  ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Your own daily budget of ${limit} is reached; today ${spent}.`
+    : `Your own monthly budget of ${limit} is reached; this month ${spent}.`,
+  ownCapNext: 'You can change it under Settings → Limits.',
   capRestart: 'Restart lynox.',
   capSupportIfStays: 'If it stays, write to support@lynox.ai.',
   hookBlocked: (managed: boolean) => managed
@@ -795,12 +803,12 @@ const DE: WorkerNotices = Object.freeze({
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `${kind === 'cost' ? `Gestoppt an der Kostengrenze (${value})` : `Gestoppt am Rundenlimit (${value})`}, obwohl noch Arbeit offen war.`,
   budgetCutWayOut: 'Ein Neustart kann wieder an derselben Stelle stoppen. Bitte lynox im Chat, die Aufgabe in kleinere Pläne aufzuteilen.',
-  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean) => {
+  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean, own = false) => {
     const raiseNow = canRaise ? ', oder heb es unter Einstellungen → Limits an und starte ihn gleich neu.' : '.';
-    if (caps.length === 1 && caps[0] === 'daily') return `Das Tagesbudget für KI war fast aufgebraucht. Starte den Lauf morgen neu${raiseNow}`;
-    if (caps.length === 1 && caps[0] === 'monthly') return `Das Monatsbudget für KI war fast aufgebraucht. Starte den Lauf im nächsten Monat neu${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'daily') return `${own ? 'Dein eigenes Tagesbudget' : 'Das Tagesbudget für KI'} war fast aufgebraucht. Starte den Lauf morgen neu${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'monthly') return `${own ? 'Dein eigenes Monatsbudget' : 'Das Monatsbudget für KI'} war fast aufgebraucht. Starte den Lauf im nächsten Monat neu${raiseNow}`;
     const raise = canRaise ? ', oder wenn du es unter Einstellungen → Limits anhebst.' : '.';
-    return `Das Tages- oder Monatsbudget für KI war fast aufgebraucht. Starte den Lauf neu, sobald es wieder reicht: das Tagesbudget am nächsten Tag, das Monatsbudget im nächsten Monat${raise}`;
+    return `${own ? 'Dein eigenes Tages- oder Monatsbudget' : 'Das Tages- oder Monatsbudget für KI'} war fast aufgebraucht. Starte den Lauf neu, sobald es wieder reicht: das Tagesbudget am nächsten Tag, das Monatsbudget im nächsten Monat${raise}`;
   },
   errorLabel: 'Fehler:',
   affectedStepsLabel: 'Betroffene Schritte:',
@@ -863,6 +871,10 @@ const DE: WorkerNotices = Object.freeze({
   capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
   holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
   capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
+  ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Dein eigenes Tagesbudget von ${limit} ist erreicht, heute ${spent}.`
+    : `Dein eigenes Monatsbudget von ${limit} ist erreicht, diesen Monat ${spent}.`,
+  ownCapNext: 'Ändern lässt es sich unter Einstellungen → Limits.',
   capRestart: 'Starte lynox neu.',
   capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',
   hookBlocked: (managed: boolean) => managed
@@ -1039,7 +1051,7 @@ export interface NotRunContext {
  */
 export type NotRunCause =
   | { readonly kind: 'cap'; readonly ref: BudgetNoteRef }
-  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean }
+  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean; readonly own?: boolean }
   | { readonly kind: 'waiting'; readonly since: Date }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
@@ -1055,6 +1067,8 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
   const n = WORKER_NOTICES[lang];
   const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
+  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
+  const ownStep = ctx.managed ? '' : ` ${n.ownCapNext}`;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
@@ -1064,12 +1078,13 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
       const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
-      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${step}`;
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${cause.own === true ? ownStep : step}`;
     }
     case 'cap': {
       const ref = cause.ref;
       if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
       const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${ownStep}`;
       return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
     }
   }

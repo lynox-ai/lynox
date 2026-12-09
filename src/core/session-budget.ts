@@ -8,6 +8,7 @@
 
 import type { PersistentBudgetCheck, PersistentBudgetReservation, SessionCounters } from '../types/index.js';
 import type { BudgetNoteRef } from './render-projection.js';
+import type { NoticeLanguage } from './notice-language.js';
 
 const DEFAULT_SESSION_COST_USD = 50;
 
@@ -120,11 +121,14 @@ export interface PersistentCaps {
   sessionCapUSD?: number | undefined;
   dailyCapUSD?: number | undefined;
   monthlyCapUSD?: number | undefined;
-  /** The caps an environment variable set: the owner cannot change those in the settings. */
+  /** The caps with a ceiling an environment variable sets. */
   setByEnv?: readonly BudgetCapName[] | undefined;
+  /** The caps where the owner's own value, below any ceiling, is the one that holds. */
+  ownCaps?: readonly BudgetCapName[] | undefined;
 }
 
 let _capsSetByEnv: readonly BudgetCapName[] = [];
+let _ownCaps: readonly BudgetCapName[] = [];
 
 /**
  * Set the caps without touching the cost provider or the runs in flight. Boot sets them
@@ -136,11 +140,17 @@ export function setPersistentCaps(caps: PersistentCaps): void {
   _dailyCapUSD = caps.dailyCapUSD ?? DEFAULT_DAILY_CAP_USD;
   _monthlyCapUSD = caps.monthlyCapUSD ?? DEFAULT_MONTHLY_CAP_USD;
   _capsSetByEnv = caps.setByEnv ?? [];
+  _ownCaps = caps.ownCaps ?? [];
 }
 
-/** True when an environment variable set this cap, so changing it in the settings has no effect. */
+/** True when an environment variable sets a ceiling for this cap: no own value goes above it. */
 export function budgetCapSetByEnv(cap: BudgetCapName): boolean {
   return _capsSetByEnv.includes(cap);
+}
+
+/** True when the owner's own value is the cap that holds: the owner can change it in the settings. */
+export function budgetCapIsOwn(cap: BudgetCapName): boolean {
+  return _ownCaps.includes(cap);
 }
 
 /**
@@ -196,22 +206,89 @@ export function describeSetCaps(): string {
   ].filter((c): c is string => c !== null).join(', ');
 }
 
+/** An amount as the budget sentences show it: always two decimals. */
+function usd(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/** The budgets that are set, named in a sentence: "the daily budget of $15.00 and the monthly …". */
+function budgetsPhrase(language: NoticeLanguage): string {
+  const parts = language === 'de'
+    ? [_dailyCapUSD < Infinity ? `das Tagesbudget von ${usd(_dailyCapUSD)}` : null,
+      _monthlyCapUSD < Infinity ? `das Monatsbudget von ${usd(_monthlyCapUSD)}` : null]
+    : [_dailyCapUSD < Infinity ? `the daily budget of ${usd(_dailyCapUSD)}` : null,
+      _monthlyCapUSD < Infinity ? `the monthly budget of ${usd(_monthlyCapUSD)}` : null];
+  return parts.filter((c): c is string => c !== null).join(language === 'de' ? ' und ' : ' and ');
+}
+
 /**
- * The refusal while spend is unknown. Two readers: a self-hoster can read the startup log and
+ * The refusal while spend is unknown. Two readers: a self-hoster can read the server log and
  * repair the file; a managed tenant can do neither, and the operator is alerted instead (the
- * health probe reports the instance degraded). Managed is recognised by the same env as
- * everywhere else in the engine. Read per refusal, not cached at boot.
+ * health probe reports the instance degraded, and the control plane's health monitor alerts on
+ * it). Managed is recognised by the same env as everywhere else in the engine. Read per refusal,
+ * not cached at boot.
  */
-function unverifiableReason(): string {
-  const head = `Spending cap (${describeSetCaps()}) cannot be checked: `;
-  const tail = "so today's and this month's spend are unknown. The agent does not run, not even for a chat, until lynox opens the history database again at a restart. ";
-  if (process.env['LYNOX_MANAGED_INSTANCE_ID']) {
-    return `${head}the history database did not open when lynox started, ${tail}`
-      + 'The lynox team gets an automatic alert about it.';
+function unverifiableReason(language: NoticeLanguage): string {
+  const managed = Boolean(process.env['LYNOX_MANAGED_INSTANCE_ID']);
+  if (language === 'de') {
+    const head = `lynox kann ${budgetsPhrase('de')} nicht prüfen: Die Verlaufsdatenbank (history.db) hat sich beim Start nicht geöffnet, `
+      + 'darum sind die Ausgaben von heute und diesem Monat unbekannt. '
+      + 'Bis lynox sie bei einem Neustart wieder öffnet, läuft der Agent nicht, auch nicht für einen Chat. ';
+    return managed
+      ? `${head}Das lynox-Team bekommt dazu automatisch eine Meldung.`
+      : `${head}Den Grund nennt das lynox-Server-Log („RunHistory init failed“). Behebe ihn, zum Beispiel `
+        + 'eine volle Festplatte, fehlende Dateirechte oder eine beschädigte Datei, und starte lynox neu.';
   }
-  return `${head}the history database (history.db) did not open when lynox started, ${tail}`
-    + 'The log lynox writes at startup names the cause ("RunHistory init failed"); fix it, for example '
-    + 'a full disk, missing file permissions or a damaged file, and restart lynox.';
+  const head = `lynox cannot check ${budgetsPhrase('en')}: the history database (history.db) did not open at startup, `
+    + "so today's and this month's spend are unknown. "
+    + 'Until lynox opens it again at a restart, the agent does not run, not even for a chat. ';
+  return managed
+    ? `${head}The lynox team gets an automatic alert about it.`
+    : `${head}The lynox server log names the reason ("RunHistory init failed"). Fix it, for example `
+      + 'a full disk, missing file permissions or a damaged file, and restart lynox.';
+}
+
+/** A reached budget, as a person reads it. */
+function capReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number, language: NoticeLanguage): string {
+  if (budgetCapIsOwn(cap)) return ownCapReason(cap, limitUSD, spentUSD, language);
+  if (language === 'de') {
+    return cap === 'daily'
+      ? `Tagesbudget von ${usd(limitUSD)} erreicht, heute ${usd(spentUSD)}.`
+      : `Monatsbudget von ${usd(limitUSD)} erreicht, diesen Monat ${usd(spentUSD)}.`;
+  }
+  return cap === 'daily'
+    ? `Daily budget of ${usd(limitUSD)} reached, today ${usd(spentUSD)}.`
+    : `Monthly budget of ${usd(limitUSD)} reached, this month ${usd(spentUSD)}.`;
+}
+
+/**
+ * A reached budget the owner set below the ceiling, named as set on this instance, so it does not
+ * read as the end of the plan or of the credit. It also reaches a mandate, so it says neither
+ * "your own" nor where it changes: the chat note and the background notice, which know who reads
+ * them, say that.
+ */
+function ownCapReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number, language: NoticeLanguage): string {
+  if (language === 'de') {
+    return cap === 'daily'
+      ? `Das auf dieser Instanz gesetzte Tagesbudget von ${usd(limitUSD)} ist erreicht, heute ${usd(spentUSD)}.`
+      : `Das auf dieser Instanz gesetzte Monatsbudget von ${usd(limitUSD)} ist erreicht, diesen Monat ${usd(spentUSD)}.`;
+  }
+  return cap === 'daily'
+    ? `The daily budget set on this instance, ${usd(limitUSD)}, is reached; today ${usd(spentUSD)}.`
+    : `The monthly budget set on this instance, ${usd(limitUSD)}, is reached; this month ${usd(spentUSD)}.`;
+}
+
+/**
+ * A refused check's reason in `language`, for every result a person reads: a chat's run and a
+ * saved workflow's run. The check's own `reason` stays English, for the server log and the
+ * callers that answer an API client.
+ */
+export function budgetRefusal(check: PersistentBudgetCheck, language: NoticeLanguage): string {
+  const cap = reachedCap(check);
+  if (cap === 'daily' && check.dailyLimitUSD !== null) return capReason('daily', check.dailyLimitUSD, check.todayCostUSD, language);
+  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return capReason('monthly', check.monthlyLimitUSD, check.monthCostUSD, language);
+  if (check.cap === 'unknown') return unverifiableReason(language);
+  return check.reason ?? (language === 'de' ? 'Budget erreicht.' : 'Budget reached.');
 }
 
 /**
@@ -226,11 +303,15 @@ export function reachedCap(check: PersistentBudgetCheck): 'daily' | 'monthly' | 
   return 'unknown';
 }
 
+function ownMark(cap: BudgetCapName): { own?: true } {
+  return budgetCapIsOwn(cap) ? { own: true } : {};
+}
+
 /** What a chat names about a refused check: the cap reached, its limit and the spend against it. */
 export function budgetNoteRef(check: PersistentBudgetCheck): BudgetNoteRef {
   const cap = reachedCap(check);
-  if (cap === 'daily' && check.dailyLimitUSD !== null) return { cap, limitUSD: check.dailyLimitUSD, spentUSD: check.todayCostUSD };
-  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return { cap, limitUSD: check.monthlyLimitUSD, spentUSD: check.monthCostUSD };
+  if (cap === 'daily' && check.dailyLimitUSD !== null) return { cap, limitUSD: check.dailyLimitUSD, spentUSD: check.todayCostUSD, ...ownMark(cap) };
+  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return { cap, limitUSD: check.monthlyLimitUSD, spentUSD: check.monthCostUSD, ...ownMark(cap) };
   return { cap: 'unknown' };
 }
 
@@ -244,7 +325,7 @@ export function budgetNoteRef(check: PersistentBudgetCheck): BudgetNoteRef {
  */
 export type AdmissionShortfall =
   | { kind: 'reached'; check: PersistentBudgetCheck }
-  | { kind: 'too_small'; cap: 'daily' | 'monthly'; limitUSD: number; spentUSD: number }
+  | { kind: 'too_small'; cap: 'daily' | 'monthly'; limitUSD: number; spentUSD: number; own?: true }
   | { kind: 'in_flight' };
 
 export function admissionShortfall(estimateUSD: number): AdmissionShortfall {
@@ -253,10 +334,10 @@ export function admissionShortfall(estimateUSD: number): AdmissionShortfall {
   const spend = computeRecordedSpend();
   if (spend) {
     if (_dailyCapUSD < Infinity && spend.todayCost + estimateUSD > _dailyCapUSD) {
-      return { kind: 'too_small', cap: 'daily', limitUSD: _dailyCapUSD, spentUSD: spend.todayCost };
+      return { kind: 'too_small', cap: 'daily', limitUSD: _dailyCapUSD, spentUSD: spend.todayCost, ...ownMark('daily') };
     }
     if (_monthlyCapUSD < Infinity && spend.monthCost + estimateUSD > _monthlyCapUSD) {
-      return { kind: 'too_small', cap: 'monthly', limitUSD: _monthlyCapUSD, spentUSD: spend.monthCost };
+      return { kind: 'too_small', cap: 'monthly', limitUSD: _monthlyCapUSD, spentUSD: spend.monthCost, ...ownMark('monthly') };
     }
   }
   return { kind: 'in_flight' };
@@ -269,7 +350,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
       allowed: false, todayCostUSD: 0, monthCostUSD: 0,
       dailyLimitUSD: _dailyCapUSD < Infinity ? _dailyCapUSD : null,
       monthlyLimitUSD: _monthlyCapUSD < Infinity ? _monthlyCapUSD : null,
-      reason: unverifiableReason(), cap: 'unknown',
+      reason: unverifiableReason('en'), cap: 'unknown',
     };
   }
   const spend = computeRecordedSpend();
@@ -282,7 +363,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
     return {
       allowed: false, todayCostUSD: todayCost, monthCostUSD: monthCost,
       dailyLimitUSD: _dailyCapUSD, monthlyLimitUSD: _monthlyCapUSD < Infinity ? _monthlyCapUSD : null,
-      reason: `Daily spending cap ($${_dailyCapUSD}) reached. Today: $${todayCost.toFixed(2)}.`, cap: 'daily',
+      reason: capReason('daily', _dailyCapUSD, todayCost, 'en'), cap: 'daily',
     };
   }
 
@@ -290,7 +371,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
     return {
       allowed: false, todayCostUSD: todayCost, monthCostUSD: monthCost,
       dailyLimitUSD: _dailyCapUSD < Infinity ? _dailyCapUSD : null, monthlyLimitUSD: _monthlyCapUSD,
-      reason: `Monthly spending cap ($${_monthlyCapUSD}) reached. This month: $${monthCost.toFixed(2)}.`, cap: 'monthly',
+      reason: capReason('monthly', _monthlyCapUSD, monthCost, 'en'), cap: 'monthly',
     };
   }
 
@@ -340,7 +421,7 @@ export function releaseReservation(r: PersistentBudgetReservation): void {
  */
 export function reservePersistentBudget(estimatedCostUSD: number): PersistentBudgetReservation {
   // Before the zero-estimate shortcut: with spend unknown there is no headroom to admit into.
-  if (spendUnverifiable()) return { allowed: false, reservedUSD: 0, reason: unverifiableReason() };
+  if (spendUnverifiable()) return { allowed: false, reservedUSD: 0, reason: unverifiableReason('en') };
   const spend = computeRecordedSpend();
   if (!spend || estimatedCostUSD <= 0) {
     // No enforcement (no provider / caps disabled), or nothing to reserve.
@@ -453,6 +534,11 @@ export function getSessionCostCeiling(): number {
   return _maxSessionCostUSD;
 }
 
+/** The cap that holds where neither a ceiling nor an own value sets one. */
+export function defaultCapUSD(cap: 'session' | BudgetCapName): number {
+  return cap === 'session' ? DEFAULT_SESSION_COST_USD : cap === 'daily' ? DEFAULT_DAILY_CAP_USD : DEFAULT_MONTHLY_CAP_USD;
+}
+
 /** Reset persistent budget config (for testing). */
 export function resetPersistentBudget(): void {
   _costProvider = null;
@@ -462,4 +548,5 @@ export function resetPersistentBudget(): void {
   _dailyCapUSD = DEFAULT_DAILY_CAP_USD;
   _monthlyCapUSD = DEFAULT_MONTHLY_CAP_USD;
   _capsSetByEnv = [];
+  _ownCaps = [];
 }

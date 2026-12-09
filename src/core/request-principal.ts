@@ -137,6 +137,38 @@ export function isMandateTag(tag: string | null | undefined): boolean {
 }
 
 /**
+ * What a person erasure writes in place of the address of a person with access, in a plan's marks
+ * and in a pause's record: this mark and the grant id, never an address. An address always holds
+ * an `@` and the pseudonym never does, so neither can be read as the other.
+ */
+export const ERASED_MANDATE_MARK = '~';
+
+/**
+ * Whether a mandate's address, as a mark or a pause's record holds it, is a pseudonym a person
+ * erasure wrote. Every output to the owner gives no address for it: one test for every place an
+ * address leaves the engine.
+ */
+export function isErasedMandateEmail(email: string | null | undefined): boolean {
+  return typeof email === 'string' && email.startsWith(ERASED_MANDATE_MARK) && !email.includes('@');
+}
+
+/** The pseudonym for one access, by its grant: two accesses of one person stay two. A grant id
+ *  that is missing, or that could read as an address, gives the bare mark. */
+export function erasedMandateEmail(grantId: string | null | undefined): string {
+  return ERASED_MANDATE_MARK + (typeof grantId === 'string' && !grantId.includes('@') ? grantId : '');
+}
+
+/** A mandate's address as an output may name it: none for a pseudonym. */
+export function shownMandateEmail(email: string): string {
+  return isErasedMandateEmail(email) ? '' : email;
+}
+
+/** A tag as an output may name it: a pseudonym's tag keeps the prefix and loses the rest. */
+export function shownMandateTag(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX : tag;
+}
+
+/**
  * Whether a plan was set up or last changed by someone other than the owner: the last mandate
  * that changed it, else its creator. The owner's stamp and the owner's later edit leave
  * `mandate_editor` as it is, and so the text as written (PRD customer-granted-operator-access B6).

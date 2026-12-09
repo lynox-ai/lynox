@@ -179,7 +179,7 @@ describe('a bulk loop that lost its run lease to another process', () => {
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'writing', applied: 0, haltReason: null });
   });
 
-  it('a run left pending whose lease was taken before the booking: the trigger is neither booked nor re-armed', async () => {
+  it('a run left pending whose lease was taken before the booking: the trigger is neither booked nor re-armed, and the loop says so once', async () => {
     const { runId, tid, initial } = approvedRun(3);
     // Target 2 is held by a live loop elsewhere: the run ends pending.
     engineDb.getDb().prepare('UPDATE bulk_targets SET claimed_at = ? WHERE run_id = ? AND seq = 2').run(new Date(Date.now() + 60_000).toISOString(), runId);
@@ -198,6 +198,8 @@ describe('a bulk loop that lost its run lease to another process', () => {
     });
     await routeWriter(memory(initial).writer);
     const record = vi.spyOn(tm, 'recordTaskRun');
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    restores.push(() => { err.mockRestore(); });
     const { loop, notify } = makeLoop({ ledger: proxied });
     await loop.tick();
     await vi.waitFor(() => expect(record).toHaveBeenCalled(), { timeout: 10_000 });
@@ -205,18 +207,22 @@ describe('a bulk loop that lost its run lease to another process', () => {
     expect(record.mock.results[0]!.value).toBe(false);
     expect(trig(tid)).toEqual(before);
     expect(notify).not.toHaveBeenCalled();
+    expect(err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease')).length).toBe(1);
   });
 
-  it('control: a run left pending under its own lease is booked and re-armed for its retry', async () => {
+  it('control: a run left pending under its own lease is booked and re-armed for its retry, and logs no lost lease', async () => {
     const { runId, tid, initial } = approvedRun(3);
     engineDb.getDb().prepare('UPDATE bulk_targets SET claimed_at = ? WHERE run_id = ? AND seq = 2').run(new Date(Date.now() + 60_000).toISOString(), runId);
     await routeWriter(memory(initial).writer);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    restores.push(() => { err.mockRestore(); });
     const { loop } = makeLoop();
     const at = Date.now();
     await loop.tick();
     await vi.waitFor(() => expect(trig(tid).last_run_status).toBe('success'), { timeout: 10_000 });
     await vi.waitFor(() => expect(trig(tid).status).toBe('open'));
     expect(Date.parse(trig(tid).next_run_at!)).toBeGreaterThanOrEqual(at + 25_000);
+    expect(err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease')).length).toBe(0);
   });
 });
 

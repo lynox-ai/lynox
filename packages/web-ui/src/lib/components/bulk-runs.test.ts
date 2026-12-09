@@ -9,8 +9,9 @@ import {
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
-	bulkKeyParts, BULK_KEY_PARTS_MAX,
+	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -326,8 +327,8 @@ describe('the approved unchecked-change texts', () => {
 
 	it('holds the five check-case sentences word for word', () => {
 		expect(line('bulk.halt.unauthorized_before_check')).toBe(entry('bulk.halt.unauthorized_before_check',
-			'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für {provider} auf das Chat-Symbol, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.',
-			'Open Settings → API connections and tap the chat icon next to the connection for {provider} to reconnect the access. Then you can check again.'));
+			'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für {provider} auf „Im Chat verwalten“, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.',
+			'Open Settings → API connections and tap “Manage in chat” on the connection for {provider} to reconnect the access. Then you can check again.'));
 		expect(line('bulk.halt.blocked_before_check_managed')).toBe(entry('bulk.halt.blocked_before_check_managed',
 			'Soll lynox {host} erreichen, schreib an support@lynox.ai. Danach kannst du nachprüfen.',
 			'If lynox should reach {host}, write to support@lynox.ai. Then you can check again.'));
@@ -490,7 +491,7 @@ describe('going on from a run that halted', () => {
 	const ATOMIC = Object.keys(BULK_HALT_REASONS).filter((k) => k.startsWith('atomic'));
 
 	it('says in both languages why an atomic run rolled back, for every reason it can roll back with', () => {
-		expect(ATOMIC.length).toBe(6);
+		expect(ATOMIC.length).toBe(8);
 		for (const haltKey of ATOMIC) {
 			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
 				const said = bulkRollbackText({ phase: 'aborted', haltKey }, i);
@@ -511,7 +512,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicTimeRollbackIncomplete' }, EN)!.cause)
 			.toBe('The time for this run ran out. lynox could not take everything back. On the targets marked “not taken back”, lynox did not take the change back. Check them and correct them by hand if needed.');
 		// The sentence points at the mark „not taken back“ by its name, in every form: a target taken back carries a mark too.
-		for (const haltKey of ['atomicRollbackIncomplete', 'atomicStoppedRollbackIncomplete', 'atomicTimeRollbackIncomplete']) {
+		for (const haltKey of ['atomicRollbackIncomplete', 'atomicStoppedRollbackIncomplete', 'atomicTimeRollbackIncomplete', 'atomicOffRollbackIncomplete']) {
 			expect(bulkRollbackText({ phase: 'aborted', haltKey }, DE)!.cause, haltKey).toContain('Bei den Zielen mit der Marke „nicht zurückgenommen“ hat lynox die Änderung nicht zurückgenommen.');
 			expect(bulkRollbackText({ phase: 'aborted', haltKey }, EN)!.cause, haltKey).toContain('On the targets marked “not taken back”, lynox did not take the change back.');
 		}
@@ -613,7 +614,7 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
-	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed'];
+	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed', 'bulkRunsOff'];
 	const NONE = ['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff'];
 	const base = { phase: 'planned' as const, listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false };
 	const judged = { judge: { tier: 'fast', unjudged: 3 }, judgeServedBy: { provider: 'mistral', label: 'Mistral Medium' } } as unknown as Pick<BulkRunDetailData, 'judge' | 'judgeServedBy'>;
@@ -692,7 +693,7 @@ describe('going on from a run that halted', () => {
 	it('places every halt the engine names', () => {
 		const STARTS = ['awaitingStart', 'listed'];
 		const ENDS_THE_RUN = ['superseded', 'mandateEnded', 'discarded'];
-		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged'];
+		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged'];
 		const left = [...STARTS, ...ENDS_THE_RUN, ...WRITE_RUNS_ONLY];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkRestartKind({ ...base, haltKey });
@@ -794,7 +795,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('gives a refused access the step to reconnect it, and a missing model the start\'s own sentence', () => {
-		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang neu zu verbinden.';
+		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf „Im Chat verwalten“, um den Zugang neu zu verbinden.';
 		expect(bulkHaltText(at('credential'), true, DE, true)?.before).toBe(`${reconnect} Gibt es dort keine, bitte lynox im Chat, den Zugang einzurichten.`);
 		// A refused access has a stored one, so no "no profile" clause, and the run continues after (ux U-105).
 		expect(bulkHaltText(at('unauthorized'), true, DE, true)?.before).toBe(`${reconnect} Danach kannst du fortsetzen.`);
@@ -826,7 +827,7 @@ describe('going on from a run that halted', () => {
 		probeConfirmed: true, changes: { update: 1000, create: 0, delete: 0, unchanged: 0, invalid: 0 },
 		maxTargets: 1000, applied: 550, failed: 51, failedOnce: 70, failureLimit: 50, resumeOpen: 398, resumeTries: 398, resumeSends: 398, sentUnknown: 0, conflicts: 0, ...o,
 	});
-	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff'];
+	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'bulkRunsOff'];
 
 	// The failed and unclear targets of this pass are counted in a write's cause only: an undo keeps
 	// its own words, whatever the pass left unclear (U-335).
@@ -957,7 +958,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('maxTargets', unclear), true, DE, true)?.check).toBe(one);
 		expect(bulkResumeText(w('unavailable', { ...unclear, sentUnknown: 3 }), true, EN, true)?.check).toBe('Check again looks in shop.example.invalid whether the changes are there; nothing is sent.');
 		// A halt's own step still comes first.
-		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang neu zu verbinden. Gibt es dort keine, bitte lynox im Chat, den Zugang einzurichten.';
+		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf „Im Chat verwalten“, um den Zugang neu zu verbinden. Gibt es dort keine, bitte lynox im Chat, den Zugang einzurichten.';
 		expect(bulkResumeText(w('credential', unclear), true, DE, true)?.before).toBe(reconnect);
 		// Anything left to send: writing on, as before.
 		expect(bulkResumeKind(w('failureRate', { ...unclear, resumeSends: 1 }))).toBe('write');
@@ -981,7 +982,7 @@ describe('going on from a run that halted', () => {
 		expect([a?.before, a?.check, a?.after]).toEqual([null, check, 'Hält das Nachprüfen gleich wieder an, ist shop.example.invalid noch nicht erreichbar; versuch es später noch einmal.']);
 		// (b) No access: reconnecting comes first, as the check needs it too, and ends with checking.
 		const b = bulkResumeText(w('unauthorized', unclear), true, DE, true);
-		expect([b?.before, b?.check, b?.after]).toEqual(['Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.', check, null]);
+		expect([b?.before, b?.check, b?.after]).toEqual(['Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf „Im Chat verwalten“, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.', check, null]);
 		// (c) A blocked host: allowing it comes first, managed and self-hosted.
 		expect(bulkResumeText(w('blocked', unclear), true, DE, true)?.before).toBe('Soll lynox shop.example.invalid erreichen, schreib an support@lynox.ai. Danach kannst du nachprüfen.');
 		expect(bulkResumeText(w('blocked', unclear), false, DE, true)?.before).toBe('Trag shop.example.invalid in der Konfiguration deiner Instanz ein. Danach kannst du nachprüfen.');
@@ -1065,7 +1066,7 @@ describe('going on from a run that halted', () => {
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
-		const NO_WRITE_ON = ['superseded', 'mandateEnded', 'discarded', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete'];
+		const NO_WRITE_ON = ['superseded', 'mandateEnded', 'discarded', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete'];
 		const left = [...PLANNING_ONLY, ...NO_WRITE_ON];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkResumeKind(w(haltKey));
@@ -1148,8 +1149,8 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('unrecorded'), true, DE, true)?.cause).toBe('lynox konnte einen Zugriff auf shop.example.invalid nicht im Protokoll dieser Instanz festhalten. Deshalb hat lynox an dieser Stelle nicht weitergeschrieben.');
 		expect(bulkResumeText(w('maxTargets', { maxTargets: 40 }), true, EN, true)?.cause).toBe('The run reached the approved maximum: 40 targets.');
 		expect(bulkResumeText(w('maxTargets', { maxTargets: 1 }), true, DE, true)?.cause).toBe('Der Lauf hat die freigegebene Höchstzahl erreicht: ein Ziel.');
-		expect(bulkResumeText(w('unauthorized'), true, EN, true)?.before).toBe('Open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect the access. Then you can continue.');
-		expect(bulkResumeText(w('credential'), true, EN, true)?.before).toBe('Open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect the access. If there is no connection, ask lynox in the chat to set up the access.');
+		expect(bulkResumeText(w('unauthorized'), true, EN, true)?.before).toBe('Open Settings → API connections and tap “Manage in chat” on the connection for shop.example.invalid to reconnect the access. Then you can continue.');
+		expect(bulkResumeText(w('credential'), true, EN, true)?.before).toBe('Open Settings → API connections and tap “Manage in chat” on the connection for shop.example.invalid to reconnect the access. If there is no connection, ask lynox in the chat to set up the access.');
 		expect(bulkResumeText(w('unavailable'), true, EN, true)?.before).toBe('You can continue. If the run halts again right away, shop.example.invalid is not reachable yet; try again later.');
 		expect(bulkResumeText(w('blocked'), false, DE, true)?.before).toBe('Trag shop.example.invalid in der Konfiguration deiner Instanz ein. Danach kannst du fortsetzen.');
 		expect(bulkResumeText(w('blocked'), null, DE, true)?.before).toBe(bulkHaltText(at('blocked'), true, DE, true)?.before);
@@ -1368,6 +1369,189 @@ describe('going on from a run that halted', () => {
 				bulkHaltCause(any(haltKey, { phase, haltReason: engine, probe: haltKey === 'probeRequired' ? PROBE : null }), true, 'Ziele lesen', DE));
 			expect(said.some((x) => x !== engine && !/bulk\.|\{/.test(x)), haltKey).toBe(true);
 		}
+	});
+
+	// Bulk runs turned off by the lynox team, not the owner: the page opens only once they are on
+	// again, so each step says they work here again. No support link: the push named support.
+	describe('a run halted because the lynox team turned bulk runs off', () => {
+		const WROTE_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.';
+		const WROTE_EN = 'The lynox team turned off bulk runs for this instance, so the run is halted.';
+		// An undo that is not atomic says it is the undo that halted.
+		const UNDO_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist die Rücknahme angehalten.';
+		const UNDO_EN = 'The lynox team turned off bulk runs for this instance, so the undo is halted.';
+
+		it('a write run: its cause, the step to continue, writing on offered, no support link', () => {
+			const run = w('bulkRunsOff', { failed: 0, failedOnce: 0 });
+			expect(bulkResumeKind(run)).toBe('write');
+			const de = bulkResumeText(run, true, DE, false)!;
+			const en = bulkResumeText(run, true, EN, false)!;
+			expect([de.cause, de.before]).toEqual([`${WROTE_DE} Was er schon geschrieben hat, bleibt so.`, 'Massenläufe laufen hier wieder. Du kannst fortsetzen.']);
+			expect([en.cause, en.before]).toEqual([`${WROTE_EN} What it already wrote stays as it is.`, 'Bulk runs work here again. You can continue.']);
+			expect(bulkSupportMailto({ ...run, id: 'run-7', listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false }, true, DE)).toBeNull();
+			expect(bulkHaltHeadKey({ haltKey: 'bulkRunsOff', phase: 'writing' })).toBe('bulk.head.halted');
+			expect(bulkHaltSuffixKey({ haltKey: 'bulkRunsOff' })).toBe('bulk.halted_suffix');
+		});
+
+		it('a write run whose way on is to check, or that has nothing left to send, still says bulk runs work here again', () => {
+			const check = w('bulkRunsOff', { sentUnknown: 1, resumeSends: 0, failed: 0, failedOnce: 0 });
+			expect(bulkResumeKind(check)).toBe('check');
+			expect(bulkResumeText(check, true, DE, false)).toMatchObject({ cause: `${WROTE_DE} Was er schon geschrieben hat, bleibt so.`, before: 'Massenläufe laufen hier wieder.' });
+			expect(bulkResumeText(check, true, DE, false)!.check).toMatch(/^Nachprüfen liest bei /);
+			expect(bulkResumeText(check, true, EN, false)).toMatchObject({ cause: `${WROTE_EN} What it already wrote stays as it is.`, before: 'Bulk runs work here again.' });
+			const nothing = w('bulkRunsOff', { resumeOpen: 2, resumeTries: 2, resumeSends: 0, sentUnknown: 0, conflicts: 2, failed: 0, failedOnce: 0 });
+			expect(bulkResumeKind(nothing)).toBe('nothing');
+			expect(bulkResumeText(nothing, true, DE, false)).toMatchObject({ cause: `${WROTE_DE} Was er schon geschrieben hat, bleibt so.`, before: 'Massenläufe laufen hier wieder.' });
+			expect(bulkResumeText(nothing, true, EN, false)).toMatchObject({ cause: `${WROTE_EN} What it already wrote stays as it is.`, before: 'Bulk runs work here again.' });
+			// Neither promises continuing: there is nothing to continue with as it is.
+			for (const run of [check, nothing]) for (const i of [DE, EN]) expect(bulkResumeText(run, true, i, false)!.before).not.toMatch(/fortsetzen|continue/);
+		});
+
+		it('an undo: its own second line', () => {
+			const run = w('bulkRunsOff', { kind: 'undo', failed: 0, failedOnce: 0 });
+			expect(bulkResumeText(run, true, DE, false)!.cause).toBe(`${UNDO_DE} Was die Rücknahme schon zurückgenommen hat, bleibt so.`);
+			expect(bulkResumeText(run, true, EN, false)!.cause).toBe(`${UNDO_EN} What the undo already took back stays as it is.`);
+			expect(bulkResumeText(run, true, DE, false)!.before).toBe('Massenläufe laufen hier wieder. Du kannst fortsetzen.');
+		});
+
+		it('a read or judging run: it wrote nothing, and the step to continue goes with the restart', () => {
+			for (const o of [{}, judged]) {
+				const run = { ...base, ...o, haltKey: 'bulkRunsOff', targetSystem: 'http:shop.example.invalid', costUsd: 0, costCapUsd: null };
+				expect(bulkRestartKind(run), JSON.stringify(o)).not.toBeNull();
+				expect(bulkHaltText(run, true, DE, false), JSON.stringify(o)).toEqual({ cause: `${WROTE_DE} Geschrieben hat er nichts.`, before: 'Massenläufe laufen hier wieder. Du kannst fortsetzen.' });
+				expect(bulkHaltText(run, true, EN, false), JSON.stringify(o)).toEqual({ cause: `${WROTE_EN} It has not written anything.`, before: 'Bulk runs work here again. You can continue.' });
+				expect(bulkSupportMailto({ ...run, id: 'run-7', probe: null, haltReason: 'x', probeConfirmed: true, maxTargets: null, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, sentUnknown: 0, resumeSends: 0, resumeTries: 0, resumeOpen: 0, conflicts: 0 }, true, DE)).toBeNull();
+			}
+		});
+
+		it('an atomic run: its cause with the step after it, rolled back or not completely', () => {
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRolledBack' }, DE)).toEqual({
+				cause: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder. Bitte lynox im Chat, den Lauf neu zu planen.',
+				incomplete: false,
+			});
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRolledBack' }, EN)!.cause)
+				.toBe('The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again. Ask lynox in the chat to plan the run again.');
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRollbackIncomplete' }, DE)).toEqual({
+				cause: `Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. ${DE.t('bulk.halt.atomicRollbackIncomplete')} Massenläufe laufen hier wieder. Bitte lynox im Chat, den Lauf neu zu planen.`,
+				incomplete: true,
+			});
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRollbackIncomplete' }, EN)!.cause)
+				.toBe(`The lynox team turned off bulk runs for this instance. ${EN.t('bulk.halt.atomicRollbackIncomplete')} Bulk runs work here again. Ask lynox in the chat to plan the run again.`);
+			expect(bulkHaltHeadKey({ haltKey: 'atomicOffRolledBack', phase: 'aborted' })).toBe('bulk.head.aborted');
+		});
+
+		it('an atomic undo: its own cause and step, rolled back or not completely, and the mandate\'s step', () => {
+			const UNDO_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil diese Rücknahme nur ganz oder gar nicht gelten soll, hat lynox wiederhergestellt, was sie schon zurückgenommen hatte. Geändert ist nichts.';
+			const UNDO_EN = 'The lynox team turned off bulk runs for this instance. Because this undo is meant to apply completely or not at all, lynox restored what it had already taken back. Nothing is changed.';
+			const rolled = { phase: 'aborted' as const, haltKey: 'atomicOffRolledBack', kind: 'undo' as const };
+			expect(bulkRollbackText(rolled, DE)).toEqual({ cause: `${UNDO_DE} Massenläufe laufen hier wieder. Bitte lynox im Chat, die Rücknahme neu zu planen.`, incomplete: false });
+			expect(bulkRollbackText(rolled, EN)).toEqual({ cause: `${UNDO_EN} Bulk runs work here again. Ask lynox in the chat to plan the undo again.`, incomplete: false });
+			// Not completely: the cause's first sentence and the marks' sentence, then the undo's step.
+			const left = { phase: 'aborted' as const, haltKey: 'atomicOffRollbackIncomplete', kind: 'undo' as const };
+			expect(bulkRollbackText(left, DE)).toEqual({
+				cause: `Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. ${DE.t('bulk.halt.atomicRollbackIncomplete')} Massenläufe laufen hier wieder. Bitte lynox im Chat, die Rücknahme neu zu planen.`,
+				incomplete: true,
+			});
+			expect(bulkRollbackText(left, EN)!.cause)
+				.toBe(`The lynox team turned off bulk runs for this instance. ${EN.t('bulk.halt.atomicRollbackIncomplete')} Bulk runs work here again. Ask lynox in the chat to plan the undo again.`);
+			expect(bulkRollbackText(rolled, bulkMandateI18n(DE))!.cause).toBe(`${UNDO_DE} Massenläufe laufen hier wieder.`);
+			expect(bulkRollbackText(rolled, bulkMandateI18n(EN))!.cause).toBe(`${UNDO_EN} Bulk runs work here again.`);
+		});
+
+		// Said once: where the owner's block to write on says what stays, the cause leaves it out.
+		it('leaves out what stays where the block below says it (writing on, or a stale undo\'s refusal), and keeps it everywhere else', () => {
+			const KEPT = { de: 'Was er schon geschrieben hat, bleibt so.', en: 'What it already wrote stays as it is.' } as const;
+			const UNDO_KEPT = { de: 'Was die Rücknahme schon zurückgenommen hat, bleibt so.', en: 'What the undo already took back stays as it is.' } as const;
+			const wrote = { failed: 0, failedOnce: 0, applied: 3, heads: undefined };
+			const none = { failed: 0, failedOnce: 0, applied: 0, heads: undefined };
+			for (const [lang, i, first, undoFirst] of [['de', DE, WROTE_DE, UNDO_DE], ['en', EN, WROTE_EN, UNDO_EN]] as const) {
+				// A write run with something written: the block says „Was schon geschrieben ist, bleibt.“
+				const written = any('bulkRunsOff', wrote);
+				expect(bulkResumeText(written, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write'));
+				expect(bulkHaltCause(written, true, null, i), lang).toBe(first);
+				// Under its maximum, capped: the same.
+				const capped = any('bulkRunsOff', { ...wrote, resumeTries: 2, resumeOpen: 5 });
+				expect(bulkResumeText(capped, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write_capped'));
+				expect(bulkHaltCause(capped, true, null, i), lang).toBe(first);
+				// Nothing confirmed as written: the block says no target is, so the cause keeps its sentence.
+				const nothingYet = any('bulkRunsOff', none);
+				expect(bulkResumeText(nothingYet, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write_none'));
+				expect(bulkHaltCause(nothingYet, true, null, i), lang).toBe(`${first} ${KEPT[lang]}`);
+				// A mandate sees no block: the sentence stays, and the step after it.
+				expect(bulkHaltCause(written, true, null, bulkMandateI18n(i), true), lang).toBe(`${first} ${KEPT[lang]} ${i.t('bulk.halt.bulkRunsOff_before_mandate')}`);
+				// Checking first: no line of what stays below, so the sentence stays.
+				const check = any('bulkRunsOff', { ...wrote, sentUnknown: 1, resumeSends: 0 });
+				expect(bulkResumeKind(check), lang).toBe('check');
+				expect(bulkHaltCause(check, true, null, i), lang).toBe(`${first} ${KEPT[lang]}`);
+				// Nothing left to send: likewise.
+				const nothing = any('bulkRunsOff', { ...wrote, resumeOpen: 2, resumeTries: 2, resumeSends: 0, sentUnknown: 0, conflicts: 2 });
+				expect(bulkResumeKind(nothing), lang).toBe('nothing');
+				expect(bulkHaltCause(nothing, true, null, i), lang).toBe(`${first} ${KEPT[lang]}`);
+				// A page that refuses writing on for good shows no block either.
+				expect(bulkHaltCause(written, true, null, i, false, true), lang).toBe(`${first} ${KEPT[lang]}`);
+				// An undo with something taken back: its block says „Was schon zurückgenommen ist, bleibt so.“
+				const undo = any('bulkRunsOff', { ...wrote, kind: 'undo' });
+				expect(bulkResumeText(undo, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo'));
+				expect(bulkHaltCause(undo, true, null, i), lang).toBe(undoFirst);
+				// A mandate sees no block: the undo's sentence stays, and the step after it.
+				expect(bulkHaltCause(undo, true, null, bulkMandateI18n(i), true), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]} ${i.t('bulk.halt.bulkRunsOff_before_mandate')}`);
+				const undoNone = any('bulkRunsOff', { ...none, kind: 'undo' });
+				// Under its maximum, capped: the same for an undo.
+				const undoCapped = any('bulkRunsOff', { ...wrote, kind: 'undo', resumeTries: 2, resumeOpen: 5 });
+				expect(bulkResumeText(undoCapped, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_capped'));
+				expect(bulkHaltCause(undoCapped, true, null, i), lang).toBe(undoFirst);
+				// Refused as stale, the page says what the undo took back under the refusal: the cause leaves it out;
+				// refused otherwise, or with nothing taken back, the cause keeps it.
+				expect(bulkHaltCause(undo, true, null, i, false, true, true), lang).toBe(undoFirst);
+				expect(bulkHaltCause(undo, true, null, i, false, true, false), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]}`);
+				expect(bulkHaltCause(undoNone, true, null, i, false, true, true), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]}`);
+				// An undo with nothing taken back yet: the sentence stays.
+				expect(bulkResumeText(undoNone, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_none'));
+				expect(bulkHaltCause(undoNone, true, null, i), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]}`);
+			}
+		});
+
+		// A session whose owner is not known yet reads the plain sentences (no mandate's wording), and no
+		// one is asked to plan: only that bulk runs work again, as for a mandate.
+		it('asks no one whose owner is not known to plan an atomic run or undo again, only that bulk runs work here again', () => {
+			const RUN = {
+				de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts.',
+				en: 'The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed.',
+			} as const;
+			const UNDO = {
+				de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil diese Rücknahme nur ganz oder gar nicht gelten soll, hat lynox wiederhergestellt, was sie schon zurückgenommen hatte. Geändert ist nichts.',
+				en: 'The lynox team turned off bulk runs for this instance. Because this undo is meant to apply completely or not at all, lynox restored what it had already taken back. Nothing is changed.',
+			} as const;
+			const AGAIN = { de: 'Massenläufe laufen hier wieder.', en: 'Bulk runs work here again.' } as const;
+			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
+				const atomic = any('atomicOffRolledBack', { phase: 'aborted' });
+				expect(bulkHaltCause(atomic, true, null, i, true), lang).toBe(`${RUN[lang]} ${AGAIN[lang]}`);
+				const atomicUndo = any('atomicOffRolledBack', { phase: 'aborted', kind: 'undo' });
+				expect(bulkHaltCause(atomicUndo, true, null, i, true), lang).toBe(`${UNDO[lang]} ${AGAIN[lang]}`);
+				const left = any('atomicOffRollbackIncomplete', { phase: 'aborted' });
+				expect(bulkHaltCause(left, true, null, i, true), lang).toBe(`${RUN[lang].split('. ')[0]}. ${i.t('bulk.halt.atomicRollbackIncomplete')} ${AGAIN[lang]}`);
+				const leftUndo = any('atomicOffRollbackIncomplete', { phase: 'aborted', kind: 'undo' });
+				expect(bulkHaltCause(leftUndo, true, null, i, true), lang).toBe(`${RUN[lang].split('. ')[0]}. ${i.t('bulk.halt.atomicRollbackIncomplete')} ${AGAIN[lang]}`);
+				for (const run of [atomic, atomicUndo, left, leftUndo]) expect(bulkHaltCause(run, true, null, i, true), lang).not.toMatch(/neu zu planen|plan the (run|undo) again/);
+				// The owner, known, is asked to plan again.
+				expect(bulkHaltCause(atomic, true, null, i), lang).toMatch(/neu zu planen|plan the run again/);
+			}
+		});
+
+		it('a mandate reads only that bulk runs work here again, as the step', () => {
+			const write = any('bulkRunsOff', { failed: 0, failedOnce: 0 });
+			expect(bulkHaltCause(write, true, null, bulkMandateI18n(DE), true)).toBe(`${WROTE_DE} Was er schon geschrieben hat, bleibt so. Massenläufe laufen hier wieder.`);
+			expect(bulkHaltCause(write, true, null, bulkMandateI18n(EN), true)).toBe(`${WROTE_EN} What it already wrote stays as it is. Bulk runs work here again.`);
+			const planned = any('bulkRunsOff', { phase: 'planned' });
+			expect(bulkHaltCause(planned, true, null, bulkMandateI18n(DE), true)).toBe(`${WROTE_DE} Geschrieben hat er nichts. Massenläufe laufen hier wieder.`);
+			const atomic = any('atomicOffRolledBack', { phase: 'aborted' });
+			expect(bulkHaltCause(atomic, true, null, bulkMandateI18n(DE), true))
+				.toBe('Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder.');
+			expect(bulkHaltCause(atomic, true, null, bulkMandateI18n(EN), true))
+				.toBe('The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again.');
+			// The owner's page reads the cause alone there: the step stands with the button, and the line
+			// of what stays below it says what the cause's second sentence would.
+			expect(bulkHaltCause(write, true, null, DE)).toBe(WROTE_DE);
+		});
 	});
 
 	it('says a store\'s own cause with the page\'s sentence in every phase, and promises going on only where the page offers it (U-232)', () => {
@@ -2380,6 +2564,36 @@ describe('bulkFieldShapeText with a negative zero or a negative bound', () => {
 	});
 });
 
+describe('bulkVisibleName', () => {
+	it('shows a joiner, a soft hyphen and a direction mark between letters, which running text keeps', () => {
+		expect(bulkVisibleName('pri\u200cce')).toBe('pri⟨U+200C⟩ce');
+		expect(bulkVisibleName('pri\u00adce')).toBe('pri⟨U+00AD⟩ce');
+		expect(bulkVisibleName('a\u200f-1')).toBe('a⟨U+200F⟩-1');
+		expect(bulkVisibleName('price')).toBe('price');
+	});
+});
+
+describe('bulkFieldNameParts', () => {
+	it('cuts a field name after each dot and underscore, not after a hyphen, and keeps its text', () => {
+		const name = 'meta.regular-price_net';
+		expect(bulkFieldNameParts(name)).toEqual(['meta.', 'regular-price_', 'net']);
+		expect(bulkFieldNameParts(name).join('')).toBe(name);
+		expect(bulkFieldNameParts('a__b')).toEqual(['a_', '_', 'b']);
+		expect(bulkFieldNameParts('a.')).toEqual(['a.']);
+		expect(bulkFieldNameParts('price')).toEqual(['price']);
+		// An accent after a dot or an underscore stays with it as one character; it never opens a part alone.
+		expect(bulkFieldNameParts('a.\u0301b')).toEqual(['a.\u0301', 'b']);
+		expect(bulkFieldNameParts('a_\u0301_b')).toEqual(['a_\u0301', '_', 'b']);
+		expect(bulkFieldNameParts('')).toEqual(['']);
+	});
+
+	it('leaves a field name longer than the limit whole, and cuts one at the limit', () => {
+		const at = '_'.repeat(BULK_KEY_PARTS_MAX);
+		expect(bulkFieldNameParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
+		expect(bulkFieldNameParts(`${at}_`)).toEqual([`${at}_`]);
+	});
+});
+
 describe('bulkKeyParts', () => {
 	it('cuts a key after each hyphen, dot and underscore and keeps its text', () => {
 		const key = 'a-b.c_d';
@@ -2616,5 +2830,95 @@ describe('every bulk sentence names the judging step with one word', () => {
 		expect(sentences['bulk.working.judge_open']!.de).toBe('lynox beurteilt die Ziele …');
 		expect(sentences['bulk.rule_source.unreadable']!.de).toContain(' Beurteilt wurde nichts. ');
 		expect(sentences['bulk.start.no_judge_model']!.en).toMatch(/^No AI model is available right now to judge the targets of this run, so it cannot be started\. /);
+	});
+});
+
+// U-580: behind a line that counts some hosts, the list of all of them, each group the rarest first.
+describe('the list of every host behind a spread line', () => {
+	const source = readFileSync(fileURLToPath(new URL('../i18n.svelte.ts', import.meta.url)), 'utf8');
+	const ENTRY = /^\s*'([^']+)': \{ de: '((?:[^'\\]|\\.)*)', en: (?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)") \},$/;
+	const de: Record<string, string> = {};
+	const en: Record<string, string> = {};
+	for (const l of source.split('\n')) {
+		const m = ENTRY.exec(l);
+		if (m) { de[m[1]!] = m[2]!.replace(/\\'/g, "'"); en[m[1]!] = (m[3] ?? m[4]!).replace(/\\(['"])/g, '$1'); }
+	}
+	const from = (table: Record<string, string>): BulkI18n => ({
+		t: (k) => table[k] ?? k,
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+	});
+	const DE = from(de);
+	const EN = from(en);
+	const outliers = (spread: NonNullable<Parameters<typeof bulkOutlierSpreadAll>[0]>['spread']) => ({ decided: 100, measured: true, flagged: [], spread });
+
+	it('groups the hosts that mark a row before the others, each the rarest first, with how many verdicts add each', () => {
+		const hosts = [...Array.from({ length: 21 }, (_, i) => `m${String(i).padStart(2, '0')}.example`), 'oft.example', 'mittel.example', 'selten.example'];
+		const hostCounts = [...Array.from({ length: 20 }, () => 2), 1, 30, 9, 4];
+		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 100, hosts, marked: 21, hostCounts }]), DE, ['link']);
+		expect(all!.show).toBe('Alle 24 Hosts zeigen');
+		expect(all!.hide).toBe('Hosts ausblenden');
+		expect(all!.groups.map((g) => g.title)).toEqual(['Aus markierten Beurteilungen (21)', 'Weitere (3)']);
+		// The one host a single verdict adds stands first in its group, ahead of the twenty added twice.
+		expect(all!.groups[0]!.hosts[0]).toEqual({ host: 'm20.example', count: '· in 1 Beurteilung' });
+		expect(all!.groups[0]!.hosts[1]).toEqual({ host: 'm00.example', count: '· in 2 Beurteilungen' });
+		expect(all!.groups[1]!.hosts).toEqual([
+			{ host: 'selten.example', count: '· in 4 Beurteilungen' }, { host: 'mittel.example', count: '· in 9 Beurteilungen' }, { host: 'oft.example', count: '· in 30 Beurteilungen' },
+		]);
+	});
+
+	it('words an address line with domains, in English as well, and leaves out an empty group', () => {
+		const hosts = Array.from({ length: 7 }, (_, i) => `d${String(i)}.example`);
+		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'email', count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] }]), EN, ['email']);
+		expect(all!.show).toBe('Show all 7 domains');
+		expect(all!.hide).toBe('Hide domains');
+		expect(all!.groups.map((g) => g.title)).toEqual(['Others (7)']);
+		expect(all!.groups[0]!.hosts[0]).toEqual({ host: 'd6.example', count: '· in 1 verdict' });
+		expect(all!.groups[0]!.hosts[6]).toEqual({ host: 'd0.example', count: '· in 7 verdicts' });
+		expect(bulkOutlierSpreadAll(outliers([{ kind: 'email', count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] }]), DE)[0]!.show).toBe('Alle 7 Domains zeigen');
+	});
+
+	it('offers the rest of a group past its first 200 under a button that names how many, for links and for domains', () => {
+		expect(BULK_SPREAD_ALL_FIRST).toBe(200);
+		const hostsOf = (n: number): string[] => Array.from({ length: n }, (_, i) => `h${String(i).padStart(4, '0')}.example`);
+		const line = (kind: 'link' | 'email', marked: number, others: number) => ({ kind, count: 999, hosts: hostsOf(marked + others), marked, hostCounts: hostsOf(marked + others).map(() => 1) });
+		const [a] = bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), DE, ['link']);
+		expect(a!.groups.map((g) => g.more)).toEqual(['Weitere 3 Hosts zeigen', '1 weiteren Host zeigen']);
+		// The group carries all its hosts; the page shows the first ones until the button is clicked.
+		expect(a!.groups.map((g) => g.hosts.length)).toEqual([203, 201]);
+		expect(bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), EN, ['link'])[0]!.groups.map((g) => g.more)).toEqual(['Show 3 more hosts', 'Show 1 more host']);
+		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), DE, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Weitere 2 Domains zeigen', '1 weitere Domain zeigen']);
+		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), EN, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Show 2 more domains', 'Show 1 more domain']);
+		// Exactly 200 needs no button.
+		expect(bulkOutlierSpreadAll(outliers([line('link', 200, 6)]), DE, ['link'])[0]!.groups.map((g) => g.more)).toEqual([null, null]);
+	});
+
+	it('builds the groups only for a line that is open, and offers the button for a closed one', () => {
+		const hosts = Array.from({ length: 7 }, (_, i) => `d${String(i)}.example`);
+		const line = { kind: 'link' as const, count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] };
+		expect(bulkOutlierSpreadAll(outliers([line]), DE)).toEqual([{ show: 'Alle 7 Hosts zeigen', hide: 'Hosts ausblenden', groups: [] }]);
+		expect(bulkOutlierSpreadAll(outliers([line]), DE, ['email'])[0]!.groups).toEqual([]);
+		expect(bulkOutlierSpreadAll(outliers([line]), DE, ['link'])[0]!.groups).toHaveLength(1);
+	});
+
+	it('offers no list for a line that names every host, has none, or comes without the counts', () => {
+		const five = Array.from({ length: 5 }, (_, i) => `h${String(i)}.example`);
+		const twenty = Array.from({ length: 20 }, (_, i) => `x${String(i)}.example`);
+		expect(bulkOutlierSpreadAll(outliers([
+			{ kind: 'link', count: 9, hosts: five, marked: 0, hostCounts: [1, 1, 1, 1, 1] },
+			{ kind: 'link', count: 40, hosts: [...twenty, ...five], marked: 20, hostCounts: [...twenty, ...five].map(() => 1) },
+			{ kind: 'phone', count: 40, hosts: [] },
+			{ kind: 'link', count: 40, hosts: [], marked: 0, hostCounts: [] },
+			{ kind: 'link', count: 40, hosts: [...twenty, 'y.example'], marked: 21 },
+			{ kind: 'link', count: 40, hosts: [...twenty, 'y.example'], marked: 21, hostCounts: [1] },
+		]), DE)).toEqual([null, null, null, null, null, null]);
+		// One more of either kind than the line names, and the list is offered.
+		expect(bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts: [...five, 'z.example'], marked: 0, hostCounts: [1, 1, 1, 1, 1, 1] }]), DE)[0]).not.toBeNull();
+		expect(bulkOutlierSpreadAll(null, DE)).toEqual([]);
+	});
+
+	it('shows a hidden character in a host', () => {
+		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
+		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
+		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
 	});
 });

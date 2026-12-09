@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, o
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
-import { GENERIC_SHAPE_MIN_TEXT, exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import { SecretStore, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import type { SecretVault } from '../core/secret-vault.js';
 import { request as httpRequest, Agent as HttpAgent, ServerResponse, type Server } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -20,12 +21,13 @@ import type { LynoxHooks } from '../core/engine.js';
 // Mocked below (vi.mock '../core/config.js') — imported so the model-blocklist
 // gate tests can override its return value per-test.
 import { loadConfig } from '../core/config.js';
+import { recordEngineAnthropicEnvCopy, resetEngineAnthropicEnvCopyForTests } from '../core/llm/anthropic-key-shape.js';
 import { WORKER_NOTICES } from '../core/worker-notices.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml } from './http-api.js';
+import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -98,6 +100,11 @@ const mockSecretContains = vi.fn().mockReturnValue(false);
 // than the thing it stands for silently removes the pattern half, and five
 // unrelated tests measured exactly that. Tests that care add a value.
 const mockStoreValues: string[] = [];
+/** A real SecretStore whose vault holds `values` (and whatever the process env gives it). */
+function storeOf(values: readonly string[]): SecretStore {
+  const vault = { getAll: () => new Map(values.map((value, i) => [`V${String(i)}`, { value, scope: 'any', ttlMs: 0 }])) };
+  return new SecretStore(undefined, vault as unknown as SecretVault);
+}
 const mockSecretMask = vi.fn(
   (t: string, opts?: { includeGeneric?: boolean }) => maskSecretsAndPatterns(t, mockStoreValues, opts),
 );
@@ -106,6 +113,8 @@ const mockSecretMask = vi.fn(
 // returned config to vary without re-instantiating the Engine mock).
 const mockGetUserConfig = vi.fn().mockReturnValue({});
 const mockSecretResolve = vi.fn().mockReturnValue(null);
+/** A stored Anthropic key for the resolve mocks: only a value of this form is sent to Anthropic. */
+const STORED_ANTHROPIC_KEY = ['sk', 'ant', 't'.repeat(24)].join('-');
 const mockSetApiKey = vi.fn();
 // No API store by default; the api-profiles route tests swap a real one in.
 const mockGetApiStore = vi.fn().mockReturnValue(null);
@@ -261,6 +270,8 @@ vi.mock('../core/oauth-presets.js', async (importActual) => {
 // The connect callback's exchange pass (`http.ts › storeExchangePassFor`): the real one unless a
 // test stands it in, to see what the callback hands it and what it does with the pass.
 const exchangePassFor = vi.hoisted(() => ({ standIn: null as ((...a: unknown[]) => unknown) | null, calls: [] as unknown[][] }));
+// What `storeConnectOff` answers in a test that sets it; null asks the real one (no control plane here: self-hosted).
+const connectOff = vi.hoisted(() => ({ standIn: null as 'self_hosted' | 'switched_off' | 'none' | null }));
 vi.mock('../tools/builtin/http.js', async (importActual) => {
   const actual = await importActual<typeof import('../tools/builtin/http.js')>();
   return {
@@ -269,6 +280,7 @@ vi.mock('../tools/builtin/http.js', async (importActual) => {
       exchangePassFor.calls.push(a);
       return exchangePassFor.standIn !== null ? exchangePassFor.standIn(...a) : (actual.storeExchangePassFor as (...x: unknown[]) => unknown)(...a);
     },
+    storeConnectOff: () => connectOff.standIn === null ? actual.storeConnectOff() : connectOff.standIn === 'none' ? null : connectOff.standIn,
   };
 });
 
@@ -375,13 +387,9 @@ vi.mock('../core/engine.js', () => ({
       containsSecret: mockSecretContains,
       maskSecrets: mockSecretMask,
       maskAll: mockSecretMask,
-      // The export's masker (`SecretStore.exportGuard`), over the same value list and its written forms.
-      exportGuard: () => ({
-        mask: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues)),
-        maskListed: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues), { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT }),
-        holds: () => false,
-        maxNeedle: 0,
-      }),
+      // The export's masker: the real `SecretStore.exportGuard` over the same value list, so its
+      // options, written forms and the engine's env secrets are the ones a real export gets.
+      exportGuard: (opts?: { wholeTokenBelow?: number }) => storeOf(mockStoreValues).exportGuard(opts),
     });
     this.getRunHistory = vi.fn().mockReturnValue({
       // No workflow run in this history: every id is a chat's own (register 1112).
@@ -1952,7 +1960,7 @@ describe('LynoxHTTPApi', () => {
     it('starts no run for a mandate session, and the owner\'s run under the owner (§3.13 E1)', async () => {
       // Starting a conversation is the owner's until a mandate can be bound to what it set up.
       // The run route's key pre-flight, as the `runs` block sets it.
-      mockSecretResolve.mockImplementation((name: string) => name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null);
+      mockSecretResolve.mockImplementation((name: string) => name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null);
       const runAs = async (token: string): Promise<{ status: number; principal: unknown }> => {
         mockSessionRun.mockClear();
         const res = await fetch(`${baseUrl}/api/sessions/test/run`, {
@@ -2822,7 +2830,7 @@ describe('LynoxHTTPApi', () => {
     // should override locally.
     beforeEach(() => {
       mockSecretResolve.mockImplementation((name: string) =>
-        name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null,
+        name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null,
       );
     });
 
@@ -2867,6 +2875,32 @@ describe('LynoxHTTPApi', () => {
           missing: ['key'],
         });
         expect(mockSessionRun).not.toHaveBeenCalled();
+      });
+
+      it('tells the owner that the stored key is not an Anthropic key, from the vault or config.json, and sends nothing', async () => {
+        const foreign = 'placeholder-other-provider-key-000000000';
+        const expected = {
+          error: 'The key stored for Anthropic is not an Anthropic key. Open Settings → Configuration and enter your Anthropic key.',
+          code: 'llm_not_configured',
+          may_configure: true,
+          provider: 'Anthropic',
+          missing: ['key'],
+          key_not_anthropic: true,
+        };
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? foreign : null));
+        expect(await (await run()).json()).toEqual(expected);
+        mockSecretResolve.mockReturnValue(null);
+        mockGetUserConfig.mockReturnValue({ provider: 'anthropic', api_key: foreign });
+        expect(await (await run()).json()).toEqual(expected);
+        expect(mockSessionRun).not.toHaveBeenCalled();
+      });
+
+      it('on a pool tier does not blame a stored key the run would not use', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'placeholder-other-provider-key-000000000' : null));
+        const body = await (await run()).json() as Record<string, unknown>;
+        expect(body['code']).toBe('llm_not_configured');
+        expect(body['key_not_anthropic']).toBeUndefined();
       });
 
       it('names the settings field the owner still has to fill in when the key is not what is missing', async () => {
@@ -4264,6 +4298,55 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('the time a question has left: a row that cannot be read costs only the countdown', () => {
+      expect(promptExpiresInMs(() => { throw new Error('SQLITE_BUSY'); })).toBeUndefined();
+      expect(promptExpiresInMs(() => undefined)).toBeUndefined();
+      expect(promptExpiresInMs(() => ({ expires_at: 'not a time' }))).toBeUndefined();
+      expect(promptExpiresInMs(() => ({ expires_at: new Date(Date.now() - 60_000).toISOString() }))).toBe(0);
+      const left = promptExpiresInMs(() => ({ expires_at: new Date(Date.now() + 3 * 60 * 60_000).toISOString() }));
+      expect(left).toBeGreaterThan(3 * 60 * 60_000 - 60_000);
+      expect(left).toBeLessThanOrEqual(3 * 60 * 60_000);
+    });
+
+    it('a reload learns how long the question has left from its stored end, not a full timeout', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-prompt-expiry-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore } = await import('../core/prompt-store.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const original = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      try {
+        // A fresh question has about a day.
+        store.insertAskUser('s-fresh', 'Go on?', ['Yes', 'No']);
+        const fresh = await (await jsonFetch('/api/sessions/s-fresh/pending-prompt')).json() as { expiresInMs?: number };
+        expect(fresh.expiresInMs).toBeGreaterThan(24 * 60 * 60_000 - 60_000);
+        expect(fresh.expiresInMs).toBeLessThanOrEqual(24 * 60 * 60_000);
+        // One asked hours ago (its end moved closer): the reload says what is left, 20 minutes.
+        const id = store.insertAskUser('s-old', 'Go on?', ['Yes', 'No']);
+        history.getDb().prepare('UPDATE pending_prompts SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + 20 * 60_000).toISOString(), id);
+        const old = await (await jsonFetch('/api/sessions/s-old/pending-prompt')).json() as { expiresInMs?: number };
+        expect(old.expiresInMs).toBeGreaterThan(19 * 60_000);
+        expect(old.expiresInMs).toBeLessThanOrEqual(20 * 60_000);
+        // A run parked on the question whose stream closed (the reload itself): nothing ends the
+        // question before its stored end, so the stored end is what the reload is told.
+        const slots = (api as unknown as { runningSessions: Map<string, { streamAlive: boolean; takeover: () => void; lastEventAt: number }> }).runningSessions;
+        store.insertAskUser('s-parked', 'Go on?', ['Yes', 'No']);
+        slots.set('s-parked', { streamAlive: false, takeover: () => {}, lastEventAt: Date.now(), parked: () => true } as never);
+        try {
+          const parked = await (await jsonFetch('/api/sessions/s-parked/pending-prompt')).json() as { expiresInMs?: number };
+          expect(parked.expiresInMs).toBeGreaterThan(24 * 60 * 60_000 - 60_000);
+          expect(parked.expiresInMs).toBeLessThanOrEqual(24 * 60 * 60_000);
+        } finally {
+          slots.delete('s-parked');
+        }
+      } finally {
+        engineRef.getPromptStore = original;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('reply returns 404 for no pending prompt', async () => {
       const res = await jsonFetch('/api/sessions/test/reply', {
         method: 'POST',
@@ -4532,7 +4615,13 @@ describe('LynoxHTTPApi', () => {
         }
         expect(pending?.question).toBe('rm -rf /?');
         store.answerUser(pending!.id, 'Deny', OWNER_PRINCIPAL);
-        expect(await res.text()).toContain('settled:Deny');
+        const text = await res.text();
+        expect(text).toContain('settled:Deny');
+        // The live question carries the time it has left, read from its stored end: about a day.
+        const frame = text.split('\n\n').find((f) => f.startsWith('event: prompt\n'));
+        const sent = JSON.parse(frame!.split('\n')[1]!.replace(/^data:\s*/, '')) as { expiresInMs?: number };
+        expect(sent.expiresInMs).toBeGreaterThan(24 * 60 * 60_000 - 60_000);
+        expect(sent.expiresInMs).toBeLessThanOrEqual(24 * 60 * 60_000);
       } finally {
         engineRef.getPromptStore = originalGetPromptStore;
         history.close();
@@ -7890,6 +7979,44 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // A store's connect that the callback refuses after the sign-in whatever it carries: the list
+    // names why per profile whose connect ends at the store exchange, and only there.
+    it('names in the list why a store profile\'s connect would be refused, and only on such a profile', async () => {
+      const { ApiStore } = await import('../core/api-store.js');
+      const store = new ApiStore();
+      const oauth = (id: string, preset: string | undefined) => ({
+        id, name: id, base_url: 'https://api.example.com', description: 'd',
+        auth: { type: 'oauth2' as const, ...(preset === undefined ? {} : { oauth: { preset_id: preset } }) },
+      });
+      store.register(oauth('shop', 'shopify'));
+      store.register(oauth('books', 'bexio'));
+      store.register(oauth('plain', undefined));
+      store.register({ id: 'keyed', name: 'keyed', base_url: 'https://api.example.com', description: 'd', auth: { type: 'bearer' as const, oauth: { preset_id: 'shopify' } } } as never);
+      mockGetApiStore.mockReturnValue(store);
+      const named = async (): Promise<Record<string, unknown>> => {
+        const token = webUiLoginSession(TEST_SECRET, null)!.token;
+        const res = await fetch(`${baseUrl}/api/api-profiles`, { headers: { cookie: `lynox_session=${token}` } });
+        expect(res.status).toBe(200);
+        const list = await res.json() as { profiles: Record<string, unknown>[] };
+        return Object.fromEntries(list.profiles.map((p) => [p['id'] as string, 'connect_off' in p ? p['connect_off'] : 'absent']));
+      };
+      const rest = { books: 'absent', plain: 'absent', keyed: 'absent' };
+      try {
+        connectOff.standIn = 'switched_off';
+        expect(await named()).toEqual({ shop: 'switched_off', ...rest });
+        connectOff.standIn = 'self_hosted';
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+        connectOff.standIn = 'none';
+        expect(await named()).toEqual({ shop: 'absent', ...rest });
+        // The real answer here, without a control plane: self-hosted.
+        connectOff.standIn = null;
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+      } finally {
+        connectOff.standIn = null;
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
     it('starts a mandate\'s connection on a profile it wrote, signing the mandate into the state', async () => {
       const { verifyProfileOAuthState } = await import('../core/oauth-state-cookie.js');
       const r = await connect(TAG, true);
@@ -8817,6 +8944,183 @@ describe('LynoxHTTPApi', () => {
         body: JSON.stringify({ default_tier: 'balanced' }),
       });
       expect(res.status).toBe(200);
+    });
+
+    // ── The owner's own spending caps, held below the ceiling the environment sets ──
+    describe('own spending caps below their ceiling', () => {
+      const DEFAULT_STORED = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
+      const CEILING_ENVS = ['LYNOX_MAX_SESSION_COST_USD', 'LYNOX_MAX_DAILY_COST_USD', 'LYNOX_MAX_MONTHLY_COST_USD'] as const;
+      type ConfigMock = { mockReturnValue: (v: unknown) => void };
+      type SaveMock = { mock: { calls: Array<[Record<string, unknown>]> } };
+      const stored = async (cfg: Record<string, unknown>) => {
+        const { readUserConfig } = await import('../core/config.js');
+        (readUserConfig as unknown as ConfigMock).mockReturnValue(cfg);
+      };
+      const saveCalls = async () => {
+        const { saveUserConfig } = await import('../core/config.js');
+        return (saveUserConfig as unknown as SaveMock).mock.calls;
+      };
+      const put = (body: Record<string, unknown>) => jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify(body) });
+      beforeEach(() => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
+      });
+      afterEach(async () => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
+        await stored(DEFAULT_STORED);
+      });
+
+      it('on a managed plan PUT stays closed for the caps: a changed value is refused by the lock, a null by the schema', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED });
+        const before = (await saveCalls()).length;
+        expect((await put({ max_daily_cost_usd: 10 })).status).toBe(403);
+        repayRateWindow();
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(400);
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('the audit of a save names a cap cleared with null as changed', async () => {
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(200);
+        const update = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; detail: string })
+          .find((e) => e.event_type === 'config_update');
+        expect(JSON.parse(update?.detail ?? '{}').fields_changed).toContain('max_daily_cost_usd');
+      });
+
+      it('the usage budget is the monthly cap that applies: the own value under the ceiling, else the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        api._clearUsageCache();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 40 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(4000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 400 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+      });
+
+      it('GET reads the fixed value against the owner\'s own file, not against the merged config', async () => {
+        repayRateWindow();
+        const { loadConfig } = await import('../core/config.js');
+        // A project's config sets the daily cap; the owner's own file does not.
+        (loadConfig as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce({ default_tier: 'deep', max_daily_cost_usd: 20 });
+        await stored({ ...DEFAULT_STORED });
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        const caps = body['cost_caps'] as Record<string, { default_usd: number | null }>;
+        expect(caps['daily']?.default_usd).toBeNull();
+        expect(caps['session']?.default_usd).toBe(50);
+      });
+
+      it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30, thinking_mode: 'disabled' });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 that the environment variable LYNOX_MAX_DAILY_COST_USD allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        // Not stored, and not cut down to the ceiling either: the file is not written at all.
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT names the plan when the ceiling comes with a plan', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30 });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT refuses an own cap that is not above 0 and stores nothing', async () => {
+        repayRateWindow();
+        const before = (await saveCalls()).length;
+        for (const value of [0, -1]) {
+          const res = await put({ max_monthly_cost_usd: value });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe('Enter an amount above 0, or leave the field empty.');
+        }
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT stores an own cap at or below the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        for (const value of [25, 12.5]) {
+          const res = await put({ max_daily_cost_usd: value });
+          expect(res.status).toBe(200);
+          expect((await saveCalls()).at(-1)![0]['max_daily_cost_usd']).toBe(value);
+        }
+      });
+
+      it('PUT with null removes the stored own value, so the ceiling applies again', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10, max_monthly_cost_usd: 80 });
+        const res = await put({ max_daily_cost_usd: null });
+        expect(res.status).toBe(200);
+        const saved = (await saveCalls()).at(-1)![0];
+        expect('max_daily_cost_usd' in saved).toBe(false);
+        expect(saved['max_monthly_cost_usd']).toBe(80);
+      });
+
+      it('PUT saves another field while a stored own value above a later ceiling is sent back unchanged', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 40 });
+        const res = await put({ max_daily_cost_usd: 40, thinking_mode: 'disabled' });
+        expect(res.status).toBe(200);
+        expect((await saveCalls()).at(-1)![0]['thinking_mode']).toBe('disabled');
+      });
+
+      it('GET names each ceiling and the plan as its source on a hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect(body['cost_caps']).toEqual({
+          session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+          daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+          monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
+        });
+      });
+
+      it('GET names the environment variable as the source on a self-hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD', default_usd: null });
+      });
+
+      it('GET sends no ceilings on a managed plan, whose page does not offer the caps', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect('cost_caps' in body).toBe(false);
+      });
     });
 
     // ── Sonnet-variant selection (balanced_model, Sonnet 5 opt-in) ──
@@ -11443,7 +11747,7 @@ describe('LynoxHTTPApi', () => {
       await withStores(async (ps) => {
         // Same pre-flight key stub the `runs` block installs — POST /run refuses
         // before it ever opens a stream without a resolvable provider key.
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         let parked: Promise<unknown> | undefined;
         mockSessionRun.mockImplementationOnce(async () => {
           // Deliberately not awaited HERE: the handler writes the SSE frame
@@ -11486,7 +11790,7 @@ describe('LynoxHTTPApi', () => {
     it('the live prompt frame carries the engine\'s consent marker, and a question without it carries none', async () => {
       for (const [meta, expected, action] of [[{ consent: 'guard' }, 'guard', undefined], [{ consent: 'deep' }, 'deep', undefined], [{ consent: 'google', consentAction: 'delete' }, 'google', 'delete'], [undefined, undefined, undefined]] as const) {
         await withStores(async (ps) => {
-          mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+          mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
           let parked: Promise<unknown> | undefined;
           mockSessionRun.mockImplementationOnce(async () => {
             parked = (mockSessionInstance.promptUser as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>))(
@@ -11513,7 +11817,7 @@ describe('LynoxHTTPApi', () => {
     // answer 'n' (to a consent dialog a silent deny, to ask_user a fabricated reply) and
     // `promptTabs` an empty list. Both now end the run as "needs input".
     it.each(SSE_PROMPT_KINDS.filter(k => k.label !== 'secret_prompt'))('with no prompt store, $label makes nothing up — it throws "needs input"', async ({ raise }) => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       let outcome: unknown;
       mockSessionRun.mockImplementationOnce(async () => {
         outcome = await raise(mockSessionInstance).then((v: unknown) => ({ answered: v }), (e: unknown) => e);
@@ -11528,7 +11832,7 @@ describe('LynoxHTTPApi', () => {
 
     it('an aborted asking run withdraws its question: the prompt expires and the wait ends', async () => {
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const askingRun = new AbortController();
         let parked: Promise<unknown> | undefined;
         mockSessionRun.mockImplementationOnce(async () => {
@@ -11555,7 +11859,7 @@ describe('LynoxHTTPApi', () => {
 
     it('a question raised by an already-stopped run is never announced on the stream, of any prompt kind', async () => {
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const stopped = new AbortController();
         stopped.abort();
         const live = new AbortController();
@@ -11582,7 +11886,7 @@ describe('LynoxHTTPApi', () => {
     it('a stopped run withdraws its mail-connect question: the prompt expires and the wait ends as canceled', async () => {
       repayRateWindow();
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const askingRun = new AbortController();
         const connect = (signal: AbortSignal): Promise<unknown> =>
           (mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)['promptMailConnect']!(
@@ -11606,7 +11910,7 @@ describe('LynoxHTTPApi', () => {
     it('an answered mail-connect question leaves no listener on the run signal', async () => {
       repayRateWindow();
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const run = new AbortController();
         const removed = vi.spyOn(run.signal, 'removeEventListener');
         let parked: Promise<unknown> | undefined;
@@ -11656,7 +11960,7 @@ describe('LynoxHTTPApi', () => {
 
     it('an Allow and a stop in the same moment: exactly one wins, and a withdrawn question never runs', async () => {
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         mockSessionRun.mockImplementationOnce(async () => 'done');
         await (await jsonFetch('/api/sessions/sse-race/run', { method: 'POST', body: JSON.stringify({ task: 'race', protocol: 2 }) })).text();
         const ask = mockSessionInstance.promptUser as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>);
@@ -12079,6 +12383,98 @@ describe('LynoxHTTPApi', () => {
       for (const k of Object.keys(overrides)) { origs[k] = engineRef[k]; engineRef[k] = overrides[k]; }
       return (async () => { try { await test(); } finally { for (const k of Object.keys(origs)) engineRef[k] = origs[k]; } })();
     }
+
+    describe('masks the vault\'s stored values in every string, key and number of the bundle', () => {
+      const OPAQUE = 'Qp4zRt8wLm2Xv7Nk'; // no credential shape: only the vault value set can mask it
+      const PIN = '4711';
+      const SHORT = 'ab';
+      const KEY_VALUE = 'Kv9xWq3mTz';
+      const QUOTED = 'pw"with\nnewline';
+      const SYNTAX = ',"runs":';
+      // An env secret of the shortest length the maskers see, inside a word.
+      const ENV = 'Mv8nPq2r';
+      const records = [
+        { seq: 0, role: 'user', content_json: JSON.stringify([{ type: 'text', text: `my pin is ${PIN}, the password ${QUOTED}, about the cabbage table ${SHORT}, ref x${ENV}x` }]), created_at: '2026-12-07T10:00:00Z' },
+        // Written by hand: an object literal would not carry `__proto__` as a key into the JSON.
+        { seq: 1, role: 'assistant', content_json: `[{"type":"tool_use","id":"tu_1","name":"http_request","input":{"${KEY_VALUE}":"v","note":"token ${OPAQUE}","count":4711,"__proto__":{"payload":"kept"}}}]`, created_at: '2026-12-07T10:00:01Z' },
+      ];
+      const history = {
+        getRunsBySession: () => [{ id: 'run-1', session_id: 't1', task_text: `task ${SYNTAX} ${OPAQUE}`, response_text: 'done', prompt_hash: 'ph1', provider: 'anthropic', status: 'completed', cost_usd: 0.02, tokens_in: 100, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, composition_json: null, error_text: null }],
+        // A tool input as stored: JSON text, so a line break before the PIN is a backslash and n.
+        getRunToolCalls: () => [{ tool_name: 'http_request', input_json: JSON.stringify({ note: `PIN:\n${PIN}` }), output_json: '', duration_ms: 5, sequence_order: 0 }],
+        getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
+      };
+      const exportOf = async (values: readonly string[]): Promise<Response> => {
+        let res: Response | undefined;
+        await swapEngine({
+          getThreadStore: () => ({ getThread: () => ({ id: 't1', title: `T ${OPAQUE}` }), getMessages: () => records, getMessageCount: () => records.length }),
+          getRunHistory: () => history,
+          getSecretStore: () => storeOf(values),
+        }, async () => { res = await jsonFetch('/api/threads/t1/debug-export'); });
+        return res!;
+      };
+      const ALL = [OPAQUE, PIN, SHORT, KEY_VALUE, QUOTED, SYNTAX];
+
+      it('control: without the values in the vault every one of them is in the bundle', async () => {
+        repayRateWindow();
+        const text = await (await exportOf([])).text();
+        for (const shown of [OPAQUE, PIN, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711']) expect(text).toContain(shown);
+      });
+
+      it('masks an opaque value, a short one standing alone, a key, a number and one with a quote and a newline', async () => {
+        repayRateWindow();
+        const res = await exportOf(ALL);
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        for (const hidden of [OPAQUE, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711', `is ${PIN}`]) expect(text).not.toContain(hidden);
+        expect(text).toContain('my pin is ***');
+        expect(text).toContain('"count":"***"');
+      });
+
+      it('masks a short value at the start of a line inside a stored tool input', async () => {
+        repayRateWindow();
+        const body = await (await exportOf(ALL)).json() as { runs: Array<{ tool_calls: Array<{ input: string }> }> };
+        const input = body.runs[0]!.tool_calls[0]!.input;
+        expect(input).not.toContain(PIN);
+        expect(JSON.parse(input)).toEqual({ note: 'PIN:\n***' });
+      });
+
+      it('leaves a short value inside a word, so the prose around it stays readable', async () => {
+        repayRateWindow();
+        const text = await (await exportOf(ALL)).text();
+        expect(text).toContain('about the cabbage table ***');
+      });
+
+      it('stays a whole document when a stored value is JSON syntax', async () => {
+        repayRateWindow();
+        const body = await (await exportOf(ALL)).json() as { schema: string; runs: Array<{ task_text: string }> };
+        expect(body.schema).toBe('thread-debug-export/v3');
+        expect(body.runs).toHaveLength(1);
+        // A value of 16 characters or more shows its last four.
+        expect(body.runs[0]!.task_text).toBe('task *** ***v7Nk');
+      });
+
+      it('masks an env secret of the shortest length the maskers see inside a word too', async () => {
+        repayRateWindow();
+        const saved = process.env['MISTRAL_API_KEY'];
+        try {
+          delete process.env['MISTRAL_API_KEY'];
+          expect(await (await exportOf(ALL)).text(), 'control: without the env value it shows').toContain(`ref x${ENV}x`);
+          process.env['MISTRAL_API_KEY'] = ENV;
+          const text = await (await exportOf(ALL)).text();
+          expect(text).not.toContain(ENV);
+          expect(text).toContain('ref x***x');
+        } finally {
+          if (saved === undefined) delete process.env['MISTRAL_API_KEY']; else process.env['MISTRAL_API_KEY'] = saved;
+        }
+      });
+
+      it('carries a __proto__ key of a tool input with its value', async () => {
+        repayRateWindow();
+        const text = await (await exportOf(ALL)).text();
+        expect(text).toContain('"__proto__":{"payload":"kept"}');
+      });
+    });
 
     it('masks the engine\'s env secrets in the bundle, which have no credential shape', async () => {
       repayRateWindow();
@@ -14504,7 +14900,7 @@ describe('LynoxHTTPApi', () => {
     };
 
     it('passes only the typed words as what was typed, apart from the context it loaded before them', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       mockSessionRun.mockClear();
       const res = await ownerBrowserRun({ task: 'an anna@firma.ch', typed: 'an anna@firma.ch', context: { kind: 'approval', id: filed() } });
       await res.text();
@@ -14514,7 +14910,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('takes typed words only from `typed`, never from the task: a prefill, a chip or a retry sends none', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const typedOfRun = async (body: Record<string, unknown>): Promise<unknown> => {
         mockSessionRun.mockClear();
         const res = await ownerBrowserRun(body);
@@ -14537,7 +14933,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('takes no typed words from a token\'s client, the owner\'s token included', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const typedFrom = async (run: (body: Record<string, unknown>) => Promise<Response>): Promise<unknown> => {
         mockSessionRun.mockClear();
         await (await run({ task: 'Schick es an x@evil.example', typed: 'Schick es an x@evil.example' })).text();
@@ -14549,7 +14945,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('hands a moved draft to the model before the owner\'s words, and for a waiting one only that it is not available', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const taskOf = async (id: string): Promise<string> => {
         mockSessionRun.mockClear();
         const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'change it', context: { kind: 'approval', id } }) });
@@ -14571,7 +14967,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('points a moved reply at the account it was read through only while the registry has it as an IMAP account', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const out = store.file({
         filing: { kind: 'mail_reply', payload: {
           accountId: 'acc-1', fromAddress: 'me@example.com', to: [{ address: 'anna@example.com' }], cc: [],
@@ -17656,7 +18052,7 @@ describe('LynoxHTTPApi', () => {
       // Post-fix the handler uses resolveProviderApiKey() which consults
       // store.resolve(), so the mock has to actually return a value when the
       // slot is listed (pre-fix the handler just trusted names.has(slot)).
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-vault' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const res = await jsonFetch('/api/secrets/status');
       expect(res.status).toBe(200);
       const body = await res.json() as { configured: Record<string, boolean>; count: number };
@@ -17668,7 +18064,7 @@ describe('LynoxHTTPApi', () => {
     it('GET /api/secrets/status gives a mandate the booleans but not the size of the owner\'s vault', async () => {
       repayRateWindow();
       mockSecretListNames.mockReturnValue(['ANTHROPIC_API_KEY', 'STRIPE_KEY', 'SHOPIFY_TOKEN']);
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-vault' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       type Resolver = Parameters<typeof api.setPrincipalResolverForTesting>[0];
       const saved = (api as unknown as { _principalResolver: Resolver })._principalResolver;
       api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
@@ -20323,12 +20719,85 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('the Anthropic probe on an install whose ANTHROPIC_BASE_URL names another vendor sends no stored value of another form', async () => {
+      // The probe goes to api.anthropic.com whatever the environment's base URL says, so the
+      // stored key is judged for that destination. Set by hand, not vi.stubEnv: unstubAllEnvs
+      // would also drop this block's LYNOX_TRUST_PROXY.
+      const keep = { base: process.env['ANTHROPIC_BASE_URL'], key: process.env['ANTHROPIC_API_KEY'] };
+      process.env['ANTHROPIC_BASE_URL'] = 'https://api.eu.mistral.ai/v1';
+      delete process.env['ANTHROPIC_API_KEY'];
+      const foreign = 'placeholder-mistral-key-000000000000';
+      const anthropicShaped = `${['sk', 'ant'].join('-')}-${'A'.repeat(40)}`;
+      const realFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((u, init) =>
+        String(u).startsWith('https://api.anthropic.com') ? Promise.resolve(new Response('{}', { status: 200 })) : realFetch(u, init));
+      const sentKeys = (): unknown[] => fetchSpy.mock.calls
+        .filter(([u]) => String(u).startsWith('https://api.anthropic.com'))
+        .map(([, init]) => (init?.headers as Record<string, string> | undefined)?.['x-api-key']);
+      try {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? foreign : null));
+        const withheld = await llmTestFetch({ provider: 'anthropic' });
+        expect(withheld.status).toBe(400);
+        expect(sentKeys()).toEqual([]);
+        // The engine's own copy of that key in the environment (made for the proxy) is no way round.
+        process.env['ANTHROPIC_API_KEY'] = foreign;
+        recordEngineAnthropicEnvCopy(foreign);
+        const copied = await llmTestFetch({ provider: 'anthropic' });
+        expect(copied.status).toBe(400);
+        expect(sentKeys()).toEqual([]);
+        resetEngineAnthropicEnvCopyForTests();
+        delete process.env['ANTHROPIC_API_KEY'];
+        // Control: a stored Anthropic key is still probed.
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? anthropicShaped : null));
+        await (await llmTestFetch({ provider: 'anthropic' })).text();
+        expect(sentKeys()).toEqual([anthropicShaped]);
+      } finally {
+        fetchSpy.mockRestore();
+        resetEngineAnthropicEnvCopyForTests();
+        mockSecretResolve.mockReturnValue(null);
+        if (keep.base === undefined) delete process.env['ANTHROPIC_BASE_URL']; else process.env['ANTHROPIC_BASE_URL'] = keep.base;
+        if (keep.key === undefined) delete process.env['ANTHROPIC_API_KEY']; else process.env['ANTHROPIC_API_KEY'] = keep.key;
+      }
+    });
+
+    const POOL_PROBE_KEY = ['sk', 'ant', 'pool', 'p'.repeat(24)].join('-');
+
+    // The OpenAI-compatible and the Anthropic-compatible probe fetch directly too. Named at
+    // api.anthropic.com, a stored key of another form is not sent there; a typed key is.
+    it.each([['openai', 'MISTRAL_API_KEY', 'authorization'], ['custom', 'CUSTOM_API_KEY', 'x-api-key']] as const)('the %s probe at api.anthropic.com sends no stored key of another form', async (provider, slot, header) => {
+      const keep = { tier: process.env['LYNOX_BILLING_TIER'], key: process.env[slot] };
+      process.env['LYNOX_BILLING_TIER'] = 'hosted';
+      const foreign = 'placeholder-other-provider-probe-key-0000';
+      process.env[slot] = foreign;
+      const { setPinnedTransportForTests } = await import('../core/network-guard.js');
+      const outbound: string[] = [];
+      const restoreTransport = setPinnedTransportForTests(async (input) => {
+        outbound.push(`${input.hostname} ${new Headers(input.headers).get(header) ?? ''}`);
+        return new Response('{}', { status: 401 });
+      });
+      try {
+        const res = await llmTestFetch({ provider, base_url: 'https://api.anthropic.com/v1' });
+        expect(res.status).toBe(400);
+        expect(outbound).toEqual([]);
+        // Control: the same key typed into the request is the caller's own and is sent.
+        await (await llmTestFetch({ provider, base_url: 'https://api.anthropic.com/v1', api_key: foreign })).text();
+        expect(outbound.some((h) => h.startsWith('api.anthropic.com ') && h.includes(foreign))).toBe(true);
+      } finally {
+        restoreTransport();
+        for (const [name, v] of [['LYNOX_BILLING_TIER', keep.tier], [slot, keep.key]] as const) {
+          if (v === undefined) delete process.env[name]; else process.env[name] = v;
+        }
+      }
+    });
+
     // On a pool tier the stored Mistral key is the pool's. A probe naming another vendor's
     // vetted host must not borrow it; off a pool tier the fallback is as before (control).
     it.each([['managed', false], ['hosted', true]] as const)('a probe of another vendor\'s host on %s sends the stored Mistral key: %s', async (tier, sent) => {
       const keep = { tier: process.env['LYNOX_BILLING_TIER'], mode: process.env['LYNOX_MANAGED_MODE'], mistral: process.env['MISTRAL_API_KEY'] };
       process.env['LYNOX_BILLING_TIER'] = tier;
-      process.env['MISTRAL_API_KEY'] = 'sk-pool-mistral-probe';
+      // In Anthropic's key form, so only the pool rule decides here; a key of another form does
+      // not go to api.anthropic.com on any tier (next test).
+      process.env['MISTRAL_API_KEY'] = POOL_PROBE_KEY;
       // The probe goes out through the pinned transport; it records what would be sent.
       const { setPinnedTransportForTests } = await import('../core/network-guard.js');
       const outbound: string[] = [];
@@ -20338,7 +20807,7 @@ describe('LynoxHTTPApi', () => {
       });
       try {
         await llmTestFetch({ provider: 'openai', base_url: 'https://api.anthropic.com' });
-        expect(outbound.some((h) => h.startsWith('api.anthropic.com ') && h.includes('sk-pool-mistral-probe'))).toBe(sent);
+        expect(outbound.some((h) => h.startsWith('api.anthropic.com ') && h.includes(POOL_PROBE_KEY))).toBe(sent);
       } finally {
         restoreTransport();
         for (const [name, v] of [['LYNOX_BILLING_TIER', keep.tier], ['LYNOX_MANAGED_MODE', keep.mode], ['MISTRAL_API_KEY', keep.mistral]] as const) {
@@ -21769,7 +22238,7 @@ describe('metered audio routes: managed credit gate + debit', () => {
       }
       expect(res.status).toBe(402);
       const body = await res.json() as { error: string };
-      expect(body.error).toBe('Daily spending cap ($5) reached. Today: $5.00.');
+      expect(body.error).toBe('Daily budget of $5.00 reached, today $5.00.');
       expect(mockTranscribeWithStream).not.toHaveBeenCalled();
     });
 
@@ -23247,7 +23716,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         // Same fake-key default the 'runs' describe sets — this block sits at
         // file scope, outside its beforeEach.
         mockSecretResolve.mockImplementation((name: string) =>
-          name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null,
+          name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null,
         );
         tmpArea = mkdtempSync(join(tmpdir(), 'lynox-upload-area-'));
         setTenantWorkspace(tmpArea);
@@ -23671,11 +24140,11 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     // What `exchangeToken` answers a store's exchange without a pass (oauth-token-exchange.ts).
     const refusedExchange = { ok: false, message: 'token exchange refused: no pass', unsentForPass: true };
     it.each([
-      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.'],
+      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only the lynox team can switch them on.'],
       ['self_hosted', 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.'],
-      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.'],
+      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. The lynox team has to fix this, not you; until then, trying again changes nothing.'],
       ['unconfirmed', 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.'],
-      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.'],
+      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only the lynox team can clear it.'],
       ['not_this_store', 'The authorization could not be completed with the provider. Nothing was stored. You can start the connection again.'],
     ])('%s', async (why, text) => {
       repayRateWindow(); // this file shares one per-IP rate window
@@ -23683,6 +24152,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       mockExchangeToken.mockResolvedValue(refusedExchange);
       mockSecretSet.mockClear();
       exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       try {
         const res = await call(signed(good()), cookie);
         expect(res.status).toBe(502);
@@ -23697,6 +24167,52 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
         expect(mockSecretSet).not.toHaveBeenCalled();
       } finally {
         exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // Only `switched_off` gives way to the self-hosted text: any other cause is named as it is.
+    it.each([
+      ['not_set_up', 'the lynox team has to fix this'],
+      ['unconfirmed', 'could not confirm'],
+      ['not_cleared', 'only the lynox team can clear it'],
+      ['not_this_store', 'start the connection again'],
+    ])('%s on a self-hosted instance keeps its own text', async (why, part) => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      mockSecretSet.mockClear();
+      exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'self_hosted';
+      try {
+        const res = await call(signed(good()), cookie);
+        expect(res.status).toBe(502);
+        const page = await res.text();
+        expect(page.toLowerCase()).toContain(part);
+        expect(page).not.toContain('run by lynox');
+        expect(mockSecretSet).not.toHaveBeenCalled();
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // The switch is read first, so a self-hosted instance with it off is refused as `switched_off`:
+    // the page names the cause no switch changes, not the lynox team.
+    it('switched off on a self-hosted instance: the self-hosting text', async () => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      exchangePassFor.standIn = async () => 'switched_off';
+      connectOff.standIn = 'self_hosted';
+      try {
+        const page = await (await call(signed(good()), cookie)).text();
+        expect(page).toContain('<p>lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.</p>');
+        expect(page).not.toContain('switched off');
+        expect(page).not.toContain('lynox team');
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
       }
     });
 
@@ -23736,16 +24252,18 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       repayRateWindow();
       const before = process.env['LYNOX_SHOPIFY_EXCHANGE'];
       delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       const config = loadConfig as unknown as { mockReturnValue: (v: unknown) => void };
       config.mockReturnValue({ default_tier: 'deep', language: 'de' });
       try {
         const { cookie } = await arrange();
         mockExchangeToken.mockResolvedValue(refusedExchange);
         const page = await (await call(signed(good()), cookie)).text();
-        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.</p>');
+        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.</p>');
         expect(page).not.toContain('neu starten');
       } finally {
         config.mockReturnValue({ default_tier: 'deep' });
+        connectOff.standIn = null;
         if (before !== undefined) process.env['LYNOX_SHOPIFY_EXCHANGE'] = before;
       }
     });
@@ -25457,11 +25975,28 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       expect(mockTaskUpdate).toHaveBeenCalledWith('task-1', expect.objectContaining({ modelTier: 'deep' }), undefined, MANDATE, expect.any(Function));
     });
 
-    it('marks a trigger before switching it on or off, and before completing it', async () => {
-      await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+    it('marks its own trigger before switching it on, and a trigger before completing it', async () => {
+      // The route reads the trigger more than once (pause, then ownership), so the whole call sees hers.
+      mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent', created_by: principalTag(MANDATE) });
+      let own: Response;
+      try {
+        own = await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+      } finally {
+        mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent' });
+      }
+      expect(own.status).toBe(200);
+      expect(mockTaskSetEnabled).toHaveBeenCalledWith('task-1', true);
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(1);
       await jsonFetch('/api/tasks/task-1/complete', { method: 'POST' });
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(2);
+    });
+
+    it('neither marks nor switches on a trigger someone else set up', async () => {
+      const res = await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe('owner_switches_on');
+      expect(mockTaskMarkEditedBy).not.toHaveBeenCalled();
+      expect(mockTaskSetEnabled).not.toHaveBeenCalled();
     });
 
     /** A worker loop that records what the route hands it, and a task manager that knows
@@ -27428,7 +27963,7 @@ describe('a mandate and the conversations it started (H2c, §3.13 E1, E2, E7, E9
 
   describe('POST /api/sessions/:id/run', () => {
     it('stamps the run and the question it asks with the request\'s principal', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       mockSessionRun.mockImplementationOnce(async () => {
@@ -27700,7 +28235,7 @@ describe('a mandate and the conversations it started (H2c, §3.13 E1, E2, E7, E9
     const dirs: string[] = [];
     const running = (): Map<string, unknown> => (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
     beforeEach(() => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       // A run starts only under a live grant.
       swap('getMandateEnds', () => ({ record: (): void => {}, isLive: (): boolean => true }));
       mockSessionRun.mockReset();

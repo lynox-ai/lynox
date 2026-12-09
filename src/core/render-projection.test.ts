@@ -771,6 +771,12 @@ describe('max_tokens continuation prompt', () => {
 });
 
 describe('a blocked run\'s budget on its note', () => {
+  it('keeps the mark of an own cap through a reload, and only a true one', () => {
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: 'true' })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5 });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: false })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5 });
+  });
+
   it('keeps a cap with its amounts as the engine wrote it', () => {
     expect(parseBudgetRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
     expect(parseBudgetRef({ cap: 'monthly', limitUSD: 150, spentUSD: 150 })).toEqual({ cap: 'monthly', limitUSD: 150, spentUSD: 150 });

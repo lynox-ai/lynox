@@ -3,8 +3,9 @@ import { LinearJwtRegExp, JWT_SHAPE, JWT_EGRESS_WIDE, withFlags } from './jwt-sc
 import type { SecretScope, SecretStoreLike, LynoxUserConfig } from '../types/index.js';
 import { channels } from './observability.js';
 import type { SecretVault } from './secret-vault.js';
-import { PROVIDER_KEY_SLOTS } from './llm/provider-keys.js';
+import { PROVIDER_KEY_SLOTS, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
 import { LLM_CATALOG } from './llm/catalog.js';
+import { ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY } from './llm/anthropic-key-shape.js';
 import { isPresetClientSecretName } from './oauth-presets.js';
 import { ENV_REGISTRY } from '../contract/env-registry.js';
 
@@ -183,7 +184,7 @@ export function credentialShape(prefix: string, body: string, flags?: string, en
 
 export const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   // Anthropic
-  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(String.raw`sk-ant-`, String.raw`[A-Za-z0-9_-]{20,}`) },
+  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY) },
   // OpenAI. Two rules on purpose: the plain `sk-` form is alnum-only, but the
   // prefixed forms (`sk-proj-`, `sk-svcacct-`) carry `-` and `_` INSIDE the
   // token, so the alnum rule stops at the first dash and matches four
@@ -586,22 +587,22 @@ function mandateCredentialIn(text: string): string | null {
 }
 
 /**
- * Whether a document a mandate's helper uploads holds a credential, read by its form alone: a vendor's
+ * Whether a document a mandate's helper uploads holds a credential, read by its form: a vendor's
  * key, a JWT or a private key block (`maskCredentialInput`), a key of the forms only a helper is
- * likely to paste (`MANDATE_EXTRA_SHAPES`), a bearer header or user:pass in a URL. Not the cue words
- * and not the one-word rule of `mandateCredentialInput`: a document says "Schlüssel" or "Key" and
- * carries long reference numbers as a matter of course, and a key with no prefix in one is not
- * covered. Returns a fixed label, never any part of the text.
+ * likely to paste (`MANDATE_EXTRA_SHAPES`), a bearer header or user:pass in a URL. When the first
+ * reading finds none and the document holds one of the characters in `UNTRUSTED_SEPARATOR`, a second
+ * reading takes those as spaces and looks for a private key's BEGIN line and the context forms
+ * (`joinedBySpaceIn`). Returns a fixed label, never any part of the text.
  */
 export function mandateDocumentCredential(text: string): string | null {
   return documentCredentialIn(text) ?? (HAS_UNTRUSTED_SEPARATOR.test(text) ? joinedBySpaceIn(separatorsAsSpaces(text)) : null);
 }
 
 /**
- * What only the second reading of a document can find: the forms with a space inside them (a bearer
- * header, a private key's BEGIN line), which a control character in place of the space hid from the
- * first. A vendor's key, a JWT or a helper's key form has no space in it, so a space the second
- * reading puts in can split one, never join one.
+ * The second reading of a document: a private key's BEGIN line and the context forms (`CONTEXT_SHAPES`:
+ * a bearer header, user:pass in a URL). Apart from the private key block, whose BEGIN line this reading
+ * covers, the shapes in `maskCredentialInput` and `MANDATE_EXTRA_SHAPES` contain no whitespace; a shape
+ * added there that does belongs in this reading as well.
  */
 function joinedBySpaceIn(text: string): string | null {
   if (KEY_BLOCK_HEAD.test(text)) return 'private key';
@@ -645,8 +646,9 @@ export const EXPORT_SCAN_MIN = 8;
  * down whole: an OAuth or app-password secret is a JSON blob whose refresh token can appear on its
  * own, and any value can appear JSON-escaped (once or twice: a tool result inside a JSON column),
  * base64-encoded or URL-encoded. Each stored value contributes itself, the string leaves of its
- * JSON (at least `EXPORT_MASK_LEAF_MIN` characters), and those forms of each. Named remainder:
- * base64 is matched only at the alignment it starts on, and other encodings are not derived.
+ * JSON (at least `EXPORT_MASK_LEAF_MIN` characters), and those forms of each: JSON-escaped once
+ * and twice, base64 and base64url at the value's own alignment and, from `EXPORT_SHIFT_MIN`
+ * characters on, at the three offsets inside a longer text ({@link shiftedBase64}), and URL-encoded.
  */
 /** Shortest value whose base64 is also derived at a shifted offset: below it the run is too short to tell. */
 const EXPORT_SHIFT_MIN = 12;
@@ -701,10 +703,208 @@ export function exportMaskValues(values: readonly string[]): string[] {
   return [...out];
 }
 
+/** Characters the URL parser percent-encodes in a path, beyond controls and non-ASCII. */
+const PATH_ENCODED = new Set([' ', '"', '#', '<', '>', '?', '^', '`', '{', '}']);
+/** The same as a parser writes it that leaves `^` in a path as it is (older URL parsers do). */
+const PATH_ENCODED_KEEPING_CARET = new Set([...PATH_ENCODED].filter((c) => c !== '^'));
+/** Characters the URL parser percent-encodes in the query of an http(s) URL, beyond controls and non-ASCII. */
+const QUERY_ENCODED = new Set([' ', '"', '#', '<', '>', '\'']);
+/** What the URL parser drops from its input before it reads it. */
+const PARSER_DROPPED = new Set(['\t', '\n', '\r']);
+
+/** `value` as the URL parser writes it into an http(s) path or query: tabs and line breaks
+ *  dropped, in a path a backslash read as `/`, the set's characters, other controls and non-ASCII
+ *  as UTF-8 percent-escapes in upper case. `undefined` for a lone surrogate. */
+function parserEncoded(value: string, set: ReadonlySet<string>, inPath: boolean): string | undefined {
+  let out = '';
+  for (const ch of value) {
+    if (PARSER_DROPPED.has(ch)) continue;
+    if (inPath && ch === '\\') { out += '/'; continue; }
+    const code = ch.codePointAt(0) ?? 0;
+    // An ASCII character is escaped here: `encodeURIComponent` leaves some of the set as they are (`'`).
+    if (code <= 0x7f && (code < 0x20 || code === 0x7f || set.has(ch))) out += `%${code.toString(16).toUpperCase().padStart(2, '0')}`;
+    else if (code > 0x7f) {
+      try { out += encodeURIComponent(ch); } catch { return undefined; }
+    } else out += ch;
+  }
+  return out;
+}
+
+/**
+ * Properties of a stored JSON value that are descriptive, never secret: what kind of credential
+ * it is, where it is used, whom it belongs to, when it expires. A closed list, matched exactly
+ * on the property name in lower case, wherever the property stands: every other property of a
+ * stored JSON value is part of the secret, a name not on this list included.
+ */
+const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
+  // A Google service-account key file: its kind, endpoints and identity.
+  'type',
+  'token_uri',
+  'auth_uri',
+  'auth_provider_x509_cert_url',
+  'client_x509_cert_url',
+  'universe_domain',
+  'project_id',
+  'client_id',
+  'client_email',
+  'private_key_id',
+  // A mail account (`StoredCredentials`): the account address and when it was stored. `user`
+  // beside a password ({@link isDescriptive}).
+  'user',
+  'storedat',
+  // A Google or Microsoft sign-in (`TokenData`): the account, its tenant, what it may do, when it expires.
+  'email',
+  'tid',
+  'scopes',
+  'scope',
+  'expires_at',
+  'expires_in',
+  // A Google sign-in: the grant in the engine's ledger the token belongs to.
+  'grant_id',
+  // An OAuth token answer: the kind of token.
+  'token_type',
+  // Identifiers of an account or a key, not the key.
+  'account_id',
+  'key_id',
+]);
+
+/** An integer from this value up is taken as a part of a stored JSON value (a PIN, an account
+ *  number). */
+const BLOB_NUMBER_MIN = 100_000;
+
+/** Whether property `key` of `object` is descriptive ({@link BLOB_DESCRIPTIVE_KEYS}). */
+function isDescriptive(key: string, object: Record<string, unknown>): boolean {
+  const name = key.toLowerCase();
+  if (!BLOB_DESCRIPTIVE_KEYS.has(name)) return false;
+  if (name !== 'user') return true;
+  return Object.entries(object).some(([k, x]) => ['pass', 'password'].includes(k.toLowerCase()) && typeof x === 'string' && x !== '');
+}
+
+/** A number of a stored JSON value: the value `JSON.parse` makes of it, and the digits as they stand
+ *  in the stored text. The two differ for an integer beyond the exactly representable range (its
+ *  last digits are lost) and for one written with an exponent. */
+class StoredNumber {
+  constructor(readonly parsed: number, readonly source: string) {}
+}
+
+/** A stored JSON value parsed with each number kept as a {@link StoredNumber}. A reviver runs out of
+ *  stack on a value nested a few thousand levels deep, where a plain parse does not; such a value
+ *  is parsed plainly, its numbers as `JSON.parse` writes them. */
+function parseKeepingNumbers(value: string): unknown {
+  try {
+    return JSON.parse(value, (_key: string, v: unknown, ...context: unknown[]) => {
+      if (typeof v !== 'number') return v;
+      const source = (context[0] as { source?: unknown } | undefined)?.source;
+      return new StoredNumber(v, typeof source === 'string' ? source : String(v));
+    });
+  } catch (err) {
+    if (err instanceof RangeError) return JSON.parse(value);
+    throw err;
+  }
+}
+
+/** The parts of a stored JSON value, at any depth: its strings, and its integers from
+ *  {@link BLOB_NUMBER_MIN} up, as they stand in the stored text and as `JSON.parse` writes them.
+ *  A string or an array of strings directly under a descriptive property ({@link isDescriptive}) is
+ *  descriptive; an object under one is read like any other. A stored JSON value is secret as a
+ *  whole, so a part of it is masked on its own. */
+function blobLeaves(value: string): string[] {
+  let parsed: unknown;
+  try { parsed = parseKeepingNumbers(value); } catch { return []; }
+  if (parsed === null || typeof parsed !== 'object' || parsed instanceof StoredNumber) return [];
+  const out: string[] = [];
+  const walk = (v: unknown, descriptive: boolean): void => {
+    if (typeof v === 'string') { if (!descriptive && v.length >= 2) out.push(v); return; }
+    if (v instanceof StoredNumber) {
+      if (!descriptive && Number.isInteger(v.parsed) && Math.abs(v.parsed) >= BLOB_NUMBER_MIN) out.push(v.source, String(v.parsed));
+      return;
+    }
+    if (typeof v === 'number') { if (!descriptive && Number.isInteger(v) && Math.abs(v) >= BLOB_NUMBER_MIN) out.push(String(v)); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, descriptive); return; }
+    if (v !== null && typeof v === 'object') {
+      const object = v as Record<string, unknown>;
+      for (const [k, x] of Object.entries(object)) walk(x, isDescriptive(k, object));
+    }
+  };
+  walk(parsed, false);
+  return out;
+}
+
+/**
+ * The forms a stored value takes in a text the engine itself builds from it, the value itself
+ * included: each value and each part of a stored JSON value ({@link blobLeaves}), and of each of these JSON-escaped once and twice, base64 and
+ * base64url (also the runs a value decides inside a longer encoded text, {@link shiftedBase64}),
+ * URL-component-encoded, and as the URL parser writes it into a path or a query. A value that
+ * can be a host name also as the parser writes a host: in lower case and in its ASCII form, but
+ * not as an IPv4 address the parser reads a number as. The derived forms are the ones the engine
+ * writes. `credentialsInside: false` for values whose
+ * credentials inside are already listed on their own (the engine's env values, whose top-level
+ * names an operator chose).
+ */
+export function storedValueForms(values: readonly string[], opts?: { credentialsInside?: boolean }): string[] {
+  const inside = opts?.credentialsInside ?? true;
+  const out = new Set<string>();
+  for (const value of values) {
+    if (value.length < 2) continue;
+    for (const c of inside ? [value, ...blobLeaves(value)] : [value]) {
+      out.add(c);
+      const once = JSON.stringify(c).slice(1, -1);
+      out.add(once);
+      out.add(JSON.stringify(once).slice(1, -1));
+      const bytes = Buffer.from(c, 'utf8');
+      out.add(bytes.toString('base64'));
+      out.add(bytes.toString('base64url'));
+      try { out.add(encodeURIComponent(c)); } catch { /* a lone surrogate: no such form */ }
+      if (c.length >= EXPORT_SHIFT_MIN) for (const shifted of shiftedBase64(bytes)) {
+        out.add(shifted);
+        out.add(shifted.replace(/\+/g, '-').replace(/\//g, '_'));
+      }
+      for (const [set, inPath] of [[PATH_ENCODED, true], [PATH_ENCODED_KEEPING_CARET, true], [QUERY_ENCODED, false]] as const) {
+        const encoded = parserEncoded(c, set, inPath);
+        if (encoded !== undefined && encoded.length >= 2) out.add(encoded);
+      }
+      if (HOST_NAME_CHARS.test(c)) {
+        out.add(c.toLowerCase());
+        const ascii = domainToASCII(c);
+        if (ascii.length >= 2 && !IPV4.test(ascii)) out.add(ascii);
+      } else if (HOST_WITH_PORT.test(c)) out.add(c.toLowerCase());
+    }
+  }
+  return [...out];
+}
+
+/** A derived form below this length is matched as a whole token (`wholeTokenBelow`). */
+const DERIVED_WHOLE_TOKEN_BELOW = 8;
+
+/** The derived forms of the last value lists asked for, so a mask on every result does not
+ *  derive them again for the same values. */
+let formsCache: { key: string; derived: string[] } | undefined;
+
+function derivedForms(stored: readonly string[], env: readonly string[]): string[] {
+  const key = JSON.stringify([stored, env]);
+  if (formsCache?.key !== key) {
+    const own = new Set([...stored, ...env]);
+    const forms = [...storedValueForms(stored), ...storedValueForms(env, { credentialsInside: false })];
+    formsCache = { key, derived: [...new Set(forms)].filter((f) => !own.has(f)) };
+  }
+  return formsCache.derived;
+}
+
+/**
+ * The mask on a text that goes to the model: every stored value wherever it occurs, as before,
+ * and every form {@link storedValueForms} derives from it; a derived form below
+ * {@link DERIVED_WHOLE_TOKEN_BELOW} is matched as a whole token.
+ */
+function maskStoredForms(text: string, stored: readonly string[], env: readonly string[]): string {
+  const spans = valueSpans(text, [...stored, ...env]);
+  for (const span of valueSpans(text, derivedForms(stored, env), { wholeTokenBelow: DERIVED_WHOLE_TOKEN_BELOW })) spans.push(span);
+  return maskSpans(text, spans);
+}
+
 export function maskSecretsAndPatterns(
   text: string,
   values: readonly string[],
-  opts?: { includeGeneric?: boolean },
+  opts?: { includeGeneric?: boolean; wholeTokenBelow?: number | undefined },
 ): string {
   // `suffix`: whether this span alone could show its last four. A merged span shows them only
   // if every span in it could, since the union's last four may belong to a short one.
@@ -718,24 +918,55 @@ export function maskSecretsAndPatterns(
   }
 
   // A loop, not a spread: a long text can hold more matches than a call takes arguments.
-  for (const span of valueSpans(text, values)) spans.push(span);
+  for (const span of valueSpans(text, values, opts)) spans.push(span);
   return maskSpans(text, spans);
 }
 
 /** A stretch of a text to mask, and whether its mask may show its last four characters. */
 interface MaskSpan { start: number; end: number; suffix: boolean }
 
+/** Options of the value masks. */
+export interface ValueMaskOptions {
+  /**
+   * A value below this many characters is matched as a whole token: no letter or digit
+   * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge,
+   * and so does a JSON escape right before it (a backslash and one of b, f, n, r, t, or a
+   * backslash, u and four hex digits), so a value at the start of a line inside JSON text is
+   * matched. A longer value is matched wherever it occurs. Absent: every value wherever it occurs.
+   */
+  wholeTokenBelow?: number | undefined;
+}
+
+const TOKEN_CHAR = /[\p{L}\p{N}]/u;
+/** A JSON escape that ends right where the text is cut: a backslash and b, f, n, r, t, or u and four hex digits. */
+const JSON_ESCAPE_AT_END = /\\(?:[bfnrt]|u[0-9a-fA-F]{4})$/;
+
+/**
+ * Whether the occurrence `text[at, at + length)` has no letter or digit on either side. A JSON
+ * escape right before it counts as an edge: its last character is a letter or digit of the escape.
+ */
+function standsAlone(text: string, at: number, length: number): boolean {
+  // The character before: two code units back when it is the low half of a surrogate pair.
+  const back = at >= 2 && /[\uDC00-\uDFFF]/.test(text[at - 1] ?? '') ? at - 2 : at - 1;
+  const before = at > 0 ? String.fromCodePoint(text.codePointAt(back) ?? 0) : '';
+  const after = at + length < text.length ? String.fromCodePoint(text.codePointAt(at + length) ?? 0) : '';
+  const edgeBefore = !TOKEN_CHAR.test(before) || JSON_ESCAPE_AT_END.test(text.slice(Math.max(0, at - 6), at));
+  return edgeBefore && !TOKEN_CHAR.test(after);
+}
+
 /** Every occurrence of every value in `text`, as spans over the text as given. */
-function valueSpans(text: string, values: readonly string[]): MaskSpan[] {
+function valueSpans(text: string, values: readonly string[], opts?: ValueMaskOptions): MaskSpan[] {
   const spans: MaskSpan[] = [];
+  const below = opts?.wholeTokenBelow ?? 0;
   for (const value of values) {
     // Single characters would match everywhere; the store applies the same floor.
     if (value.length < 2) continue;
+    const whole = value.length < below;
     let from = 0;
     for (;;) {
       const at = text.indexOf(value, from);
       if (at === -1) break;
-      spans.push({ start: at, end: at + value.length, suffix: value.length >= MASK_SUFFIX_MIN_LENGTH });
+      if (!whole || standsAlone(text, at, value.length)) spans.push({ start: at, end: at + value.length, suffix: value.length >= MASK_SUFFIX_MIN_LENGTH });
       // One step on, not past the match: a value that overlaps itself (`XYZXYZ` in `XYZXYZXYZ`)
       // is found again, and the merge joins the spans.
       from = at + 1;
@@ -794,7 +1025,12 @@ const ENV_SECRETS_NOT_MASKED: ReadonlySet<string> = new Set([
   'GOOGLE_CLIENT_ID',
 ]);
 
-const MIN_ENV_SECRET_LENGTH = 8;
+/**
+ * The shortest env secret the maskers see. A text mask that matches values below some length only
+ * as whole words keeps every env secret matched wherever it occurs while that length is at most
+ * this one (the thread debug export takes it as its own).
+ */
+export const MIN_ENV_SECRET_LENGTH = 8;
 
 /**
  * The values of the engine's own env secrets (the registry rows marked `secret`), read
@@ -921,6 +1157,8 @@ export function holdsValueAsHost(host: string, values: readonly string[]): boole
 }
 /** Characters a value may hold to be read as a host name: no delimiter, space or escape. */
 const HOST_NAME_CHARS = /^[^\s/\\?#@:%[\]]+$/u;
+/** A host name with a port: the parser writes its host part in lower case too. */
+const HOST_WITH_PORT = /^[^\s/\\?#@:%[\]]+:\d{1,5}$/u;
 const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
 
 /**
@@ -928,7 +1166,7 @@ const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
  * headless workflow step): the values belong to the process, not to a store.
  */
 export function maskEngineEnvSecrets(text: string): string {
-  return maskValuesIn(text, engineEnvSecretValues());
+  return maskStoredForms(text, [], engineEnvSecretValues());
 }
 
 /** {@link holdsValueAsHost} over the engine's own env secrets, for a caller that holds no store. */
@@ -964,8 +1202,8 @@ function maskMatch(match: string): string {
  * over the text as given and the spans merge ({@link maskSpans}): a value inside or overlapping
  * another is masked together with it, and no rest of either stays in clear.
  */
-function maskValuesIn(text: string, values: readonly string[]): string {
-  return maskSpans(text, valueSpans(text, values));
+function maskValuesIn(text: string, values: readonly string[], opts?: ValueMaskOptions): string {
+  return maskSpans(text, valueSpans(text, values, opts));
 }
 
 export class SecretStore implements SecretStoreLike {
@@ -973,6 +1211,9 @@ export class SecretStore implements SecretStoreLike {
   private readonly consented = new Set<string>();
   /** Names whose value `_loadFromEnv` took from the process environment. */
   private readonly envNames = new Set<string>();
+  /** Values without a name: masked and detected like a secret, never listed or handed out.
+   *  Read by `_maskedValues` alone. */
+  private readonly maskOnlyValues: string[] = [];
   private readonly vault: SecretVault | null;
 
   isEnvironmentSecret(name: string): boolean {
@@ -1052,14 +1293,25 @@ export class SecretStore implements SecretStoreLike {
   }
 
   private _loadFromConfig(config: LynoxUserConfig): void {
+    // `api_key` is listed under the Anthropic name only where it is the Anthropic key. On
+    // another base it is that provider's key: under the Anthropic name it would be shown as
+    // one and, once consented to, handed out as one. There it is kept for the maskers only.
+    const anthropic = configApiKeyIsAnthropicKey(config.provider);
+    if (!anthropic) this.maskAlso(config.api_key);
     const wellKnown: Array<[string, string | undefined]> = [
-      ['ANTHROPIC_API_KEY', config.api_key],
+      ['ANTHROPIC_API_KEY', anthropic ? config.api_key : undefined],
     ];
 
     for (const [name, value] of wellKnown) {
       if (!value) continue;
-      // Don't overwrite if already loaded
-      if (this.secrets.has(name)) continue;
+      // Don't overwrite if already loaded. A different value under the same name (the vault or
+      // the environment holds another key, so the move into the vault skipped this one) stays in
+      // config.json; the maskers still hide it.
+      const loaded = this.secrets.get(name);
+      if (loaded) {
+        if (loaded.value !== value) this.maskAlso(value);
+        continue;
+      }
       this.secrets.set(name, {
         name,
         value,
@@ -1068,6 +1320,18 @@ export class SecretStore implements SecretStoreLike {
         ttlMs: 0,
       });
     }
+  }
+
+  /**
+   * Masks and detects `value` like a secret without listing it or handing it out. For a key
+   * that sits in a file the store was not built from as it is on disk: the engine's boot hands
+   * the store a config whose `api_key` the environment or the vault has already replaced, so
+   * the value config.json still holds would otherwise go unmasked.
+   */
+  maskAlso(value: string | undefined): void {
+    // A short value (a proxy's placeholder such as `none`) is not a key, and masking it would
+    // hide every text and refuse every host that contains it.
+    if (value && value.length >= MIN_ENV_SECRET_LENGTH && !this.maskOnlyValues.includes(value)) this.maskOnlyValues.push(value);
   }
 
   getMasked(name: string): string | null {
@@ -1203,10 +1467,12 @@ export class SecretStore implements SecretStoreLike {
     return [...exact, ...vendor];
   }
 
-  /** Every value the maskers hide: the stored secrets and the engine's own env secrets. */
+  /** Every value the maskers hide: the stored secrets, the nameless mask-only values and the
+   *  engine's own env secrets. */
   private _maskedValues(): string[] {
     const values: string[] = [];
     for (const secret of this.secrets.values()) values.push(secret.value);
+    values.push(...this.maskOnlyValues);
     values.push(...engineEnvSecretValues());
     return values;
   }
@@ -1232,8 +1498,13 @@ export class SecretStore implements SecretStoreLike {
     return maskSecretsAndPatterns(text, this._maskedValues(), opts);
   }
 
+  /** The mask on what goes to the model and into its records: every stored value, and the
+   *  forms the engine itself writes it in ({@link maskStoredForms}). */
   maskSecrets(text: string): string {
-    return maskValuesIn(text, this._maskedValues());
+    const stored: string[] = [];
+    for (const secret of this.secrets.values()) stored.push(secret.value);
+    stored.push(...this.maskOnlyValues);
+    return maskStoredForms(text, stored, engineEnvSecretValues());
   }
 
   /**
@@ -1247,21 +1518,23 @@ export class SecretStore implements SecretStoreLike {
   /**
    * The data export's guard for file bytes: masks text with {@link maskForExport}, and says
    * whether raw bytes hold any of the export's forms of a stored value. Built once per export;
-   * the values stay inside the closure, never in what it returns.
+   * the values stay inside the closure, never in what it returns. `wholeTokenBelow` goes to both
+   * text masks as {@link ValueMaskOptions} has it; the byte scan is the same either way.
    */
-  exportGuard(): {
+  exportGuard(opts?: ValueMaskOptions): {
     mask: (text: string) => string; maskListed: (text: string) => string; holds: (bytes: Buffer) => boolean; readonly maxNeedle: number;
   } {
     const values = exportMaskValues(this._maskedValues());
-    // Shorter forms would occur by chance in almost any binary file and withhold it: the scan
-    // looks for forms of at least EXPORT_SCAN_MIN characters (a named remainder below that).
+    const wholeTokenBelow = opts?.wholeTokenBelow;
+    // The byte scan looks for forms of at least EXPORT_SCAN_MIN characters: shorter ones occur by
+    // chance in almost any binary file and would withhold it.
     const needles = values.filter(v => v.length >= EXPORT_SCAN_MIN).map(v => Buffer.from(v, 'utf8'));
     return {
-      mask: (text) => maskSecretsAndPatterns(text, values),
+      mask: (text) => maskSecretsAndPatterns(text, values, { wholeTokenBelow }),
       // What the stored lists of facts get: the same, and the long-token shape on a text long enough
       // for the facts' own write check to read it, so a list carries nothing that check would have
       // refused. One pass over the text as stored: a value inside a long token masks the whole span.
-      maskListed: (text) => maskSecretsAndPatterns(text, values, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT }),
+      maskListed: (text) => maskSecretsAndPatterns(text, values, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT, wholeTokenBelow }),
       holds: (bytes) => needles.some(n => bytes.includes(n)),
       maxNeedle: needles.reduce((m, n) => Math.max(m, n.length), 0),
     };

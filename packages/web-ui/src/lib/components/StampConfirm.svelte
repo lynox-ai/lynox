@@ -14,7 +14,7 @@
 	import { isCustomSchedule } from '../utils/cron-human.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import WholeValue from './WholeValue.svelte';
-	import { setApart, shownWhole } from '../utils/plan-takeover.js';
+	import { personName, setApart, shownWhole } from '../utils/plan-takeover.js';
 	import { backupDoesKey, confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
 	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 	import { planTextHeading } from '../utils/text-heading.js';
@@ -198,9 +198,9 @@
 			<!-- No model runs for a reminder or a backup, so a tier there would describe nothing. -->
 			<p data-stamp-model><span class="font-medium">{t('stamp.model')}:</span> {tierName(s.model_tier) ?? markHidden(s.model_tier)}</p>
 		{/if}
-		{#if preview.asks}
+		{#if preview.asks !== null && preview.asks !== undefined}
 			<!-- Whom the plan's questions reach besides the owner once stamped, as the run reads it. -->
-			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: shownWhole(preview.asks) })} /></p>
+			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: shownWhole(personName(preview.asks)) })} /></p>
 		{/if}
 		{#if sentence}
 			<!-- One connection per line: in a run of boxes, where one ends and the next begins is lost. -->

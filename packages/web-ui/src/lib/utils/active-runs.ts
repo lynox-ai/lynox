@@ -14,6 +14,7 @@
 
 import { stripNowMarker, stripLoadedContext } from './now-marker.js';
 import { collapseKeyedRetries, rowKey } from './chat-turn-key.js';
+import { isChatRunClientKey } from '../contract/http.js';
 
 /** The run states the UI surfaces. `awaiting_input` is derived server-side from
  * a pending prompt; `interrupted` is a run the engine restart killed. */
@@ -70,6 +71,8 @@ export interface ReattachTarget {
 	lastPersistedSeq: number;
 	/** Whether the run is working or waits for the user's answer. */
 	status: 'running' | 'awaiting_input';
+	/** The key of the message the run was started for, when the server names one in the key's form. */
+	clientKey?: string;
 }
 
 /**
@@ -184,8 +187,8 @@ export function selectReattachTarget(body: unknown, threadId: string): ReattachT
 	if (!Array.isArray(runs)) return null;
 	for (const r of runs) {
 		if (typeof r !== 'object' || r === null) continue;
-		const { runId, threadId: tid, status, lastPersistedSeq, attachable } = r as {
-			runId?: unknown; threadId?: unknown; status?: unknown; lastPersistedSeq?: unknown; attachable?: unknown;
+		const { runId, threadId: tid, status, lastPersistedSeq, attachable, clientKey } = r as {
+			runId?: unknown; threadId?: unknown; status?: unknown; lastPersistedSeq?: unknown; attachable?: unknown; clientKey?: unknown;
 		};
 		if (tid === threadId && typeof runId === 'string' && runId.length > 0 && attachable !== false
 			&& (status === 'running' || status === 'awaiting_input')) {
@@ -194,10 +197,27 @@ export function selectReattachTarget(body: unknown, threadId: string): ReattachT
 				lastPersistedSeq: typeof lastPersistedSeq === 'number' && Number.isFinite(lastPersistedSeq)
 					? lastPersistedSeq : 0,
 				status,
+				...(isChatRunClientKey(clientKey) ? { clientKey } : {}),
 			};
 		}
 	}
 	return null;
+}
+
+/**
+ * Whether the live run `target` was started for another message than the one with `turnKey`: it
+ * names a key, and not that one. A run that names no key, or a message without one, says nothing,
+ * and reads as before.
+ */
+export function runIsAnotherMessages(target: ReattachTarget | null, turnKey: string | undefined): boolean {
+	return target?.clientKey !== undefined && turnKey !== undefined && target.clientKey !== turnKey;
+}
+
+/** Whether the transcript `body` holds a user row with `key`: the server got that message. Never throws. */
+export function transcriptHoldsKey(body: unknown, key: string | undefined): boolean {
+	if (key === undefined || typeof body !== 'object' || body === null) return false;
+	const rows = (body as { messages?: unknown }).messages;
+	return Array.isArray(rows) && rows.some((r: unknown) => rowKey(r) === key);
 }
 
 /**

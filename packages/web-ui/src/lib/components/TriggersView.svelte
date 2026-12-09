@@ -10,6 +10,7 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
 	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
@@ -107,6 +108,9 @@
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
 		recipients_unconfirmed?: boolean;
+		// Someone else's plan, read by a person with access: they may pause it, and only the owner
+		// resumes it (`GET /api/triggers`, sent only where it holds).
+		owner_switches_on?: boolean;
 		// Its workflow ran from a chat this person may not read: no title, no name, no instruction
 		// (`GET /api/triggers`); the list says so in place of the title.
 		chat_unreadable?: boolean;
@@ -841,7 +845,7 @@
 							{#if trigger.blocked_reason}
 								{@const parts = blockedReasonParts(trigger.blocked_reason, t)}
 								{#if parts.before !== '' || parts.host !== null}
-								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]">{label}</span><wbr />{/each}</bdi>{/if}{parts.after}</p>
+								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
 							{/if}
 							<!-- A confirmed watch names its page too: its escalation leaves the address out when
@@ -950,7 +954,11 @@
 							     read as a second pause, and a helper's is refused. After the takeover it comes
 							     back, and an own pause set before stays. Nor at a completed plan, paused or not: it never
 							     runs again, whatever the switch says, and a switch without effect contradicts its mark (U-275 N2, N6). -->
-							{#if trigger.paused !== true && trigger.status !== 'completed'}
+							<!-- A person with access pauses any plan, and resumes only one of their own: at
+							     someone else's paused plan the resume would be refused, so the line says who resumes it. -->
+							{#if trigger.paused !== true && trigger.status !== 'completed' && trigger.enabled === 0 && trigger.owner_switches_on === true}
+								<span data-trigger-resume-owner-only class="text-[10px] text-text-muted">{t('triggers.resume_owner_only_notice')}</span>
+							{:else if trigger.paused !== true && trigger.status !== 'completed'}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
 							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->
