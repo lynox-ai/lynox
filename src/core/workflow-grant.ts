@@ -1,4 +1,4 @@
-import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
+import type { CapabilityContract, ContractTargets, ReviewedGrantStamp } from '../types/capability-contract.js';
 import { randomUUID } from 'node:crypto';
 import { withAfterUntrusted, withGrantId } from '../types/capability-contract.js';
 import type { WorkflowGrantRow } from './workflow-store.js';
@@ -21,6 +21,17 @@ import { buildReviewedContract, validateContractAgainstSteps } from '../orchestr
 export function workflowGrantEnabled(): boolean {
   // The literal, not a constant: the env-ABI drift test reads this call site.
   return isFeatureEnabled('workflow-reviewed-grant');
+}
+
+/**
+ * The feature that lets a person name fixed files and calendars in the grant dialog
+ * (`CapabilityContract.targets`). Its own switch: a contract may carry targets with no request
+ * grant at all. Read at run time as well as in the dialog (`contractNamesTarget` in the agent),
+ * so turning it off stops every stored target at once.
+ */
+export function workflowTargetsEnabled(): boolean {
+  // The literal, not a constant: the env-ABI drift test reads this call site.
+  return isFeatureEnabled('workflow-reviewed-targets');
 }
 
 /** What the checksum is computed with: the engine database's keyed hash. */
@@ -250,11 +261,20 @@ export function decideRunGrant(
     || recorded.grant.checksum !== stamp.checksum) {
     return withheld('the record of its acceptance is missing or does not match it. Schedule the workflow again from the library to grant it.');
   }
+  // Each switch is read again at run time: a request grant lifts nothing while its switch is
+  // off, and the targets stop counting while theirs is (`contractNamesTarget` reads that one
+  // per call). The checksum above was computed over the stored contract, before this.
+  const handed = workflowGrantEnabled() ? contract : withoutRequestGrant(contract);
   return {
-    contract: withGrantId(withAfterUntrusted(contract, stamp.afterUntrusted), stamp.grantId),
+    contract: withGrantId(withAfterUntrusted(handed, stamp.afterUntrusted), stamp.grantId),
     note: null,
     boundParams,
   };
+}
+
+/** A contract that grants no request, with its parameter bindings and fixed targets kept. */
+function withoutRequestGrant(contract: CapabilityContract): CapabilityContract {
+  return { ...contract, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [] };
 }
 
 /** The grant dialog's request, as it arrives — both at the preview and at the acceptance. */
@@ -262,6 +282,8 @@ export interface WorkflowGrantRequest {
   method: unknown;
   host: unknown;
   paths: unknown;
+  /** Fixed files and calendars: `{ documents?: string[], calendars?: string[] }`, or absent. */
+  targets?: unknown;
   params: unknown;
   cron: string;
   afterUntrusted: unknown;
@@ -281,6 +303,36 @@ export type PreparedGrant =
   | { ok: false; error: string };
 
 /**
+ * Why this instance does not take the grant the dialog sent, or `null`: each part is refused while
+ * its own switch is off, whatever the dialog showed. The request part is there when any of its
+ * fields is; the targets part when `targets` is present at all. Checked by the preview and the
+ * acceptance before anything else is read.
+ */
+export function grantPartsRefusal(req: { readonly method?: unknown; readonly host?: unknown; readonly paths?: unknown; readonly targets?: unknown }): string | null {
+  const asksRequest = req.method !== undefined || req.host !== undefined || req.paths !== undefined;
+  if (asksRequest && !workflowGrantEnabled()) return 'Granting a workflow unattended requests is not enabled on this instance.';
+  if (req.targets !== undefined && req.targets !== null && !workflowTargetsEnabled()) return 'Naming fixed files and calendars for a workflow is not enabled on this instance.';
+  return null;
+}
+
+/**
+ * The fixed targets as the dialog sent them: `undefined` when none are named (absent, or two
+ * empty lists). Each entry is taken as written, never trimmed or lower-cased here: the contract
+ * check (`targetsShapeError`) refuses an ID that is not already in its one literal form, so what
+ * the person typed is what the run compares.
+ */
+function readTargets(raw: unknown): { value: ContractTargets | undefined } | { error: string } {
+  if (raw === undefined || raw === null) return { value: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Invalid "targets": expected an object with "documents" and "calendars".' };
+  const o = raw as Record<string, unknown>;
+  const list = (v: unknown): string[] | null => v === undefined ? [] : Array.isArray(v) && v.every((x): x is string => typeof x === 'string') ? [...v] : null;
+  const documents = list(o['documents']);
+  const calendars = list(o['calendars']);
+  if (documents === null || calendars === null) return { error: 'Invalid "targets": "documents" and "calendars" are lists of IDs.' };
+  return { value: documents.length + calendars.length === 0 ? undefined : { documents, calendars } };
+}
+
+/**
  * Build what a person is about to accept, the same way for the preview and for the
  * acceptance: bind the values, build the one contract shape from what was typed, and
  * compute the checksum over everything that will be bound. The acceptance compares its
@@ -289,15 +341,27 @@ export type PreparedGrant =
  * them, and the old one is being replaced.
  */
 export function prepareWorkflowGrant(planned: PlannedPipeline, req: WorkflowGrantRequest, hasher: GrantHasher): PreparedGrant {
-  if (typeof req.method !== 'string' || typeof req.host !== 'string') {
-    return { ok: false, error: 'A grant needs a write method and a host.' };
+  // The request part is there when any of its fields is; then all three are needed.
+  const asksRequest = req.method !== undefined || req.host !== undefined || req.paths !== undefined;
+  let request: { method: string; host: string; paths: string[] } | undefined;
+  if (asksRequest) {
+    if (typeof req.method !== 'string' || typeof req.host !== 'string') {
+      return { ok: false, error: 'A grant needs a write method and a host.' };
+    }
+    if (!Array.isArray(req.paths) || req.paths.length === 0 || !req.paths.every((p): p is string => typeof p === 'string')) {
+      return { ok: false, error: 'A grant needs at least one path.' };
+    }
+    request = { method: req.method, host: req.host, paths: req.paths };
   }
-  if (!Array.isArray(req.paths) || req.paths.length === 0 || !req.paths.every((p): p is string => typeof p === 'string')) {
-    return { ok: false, error: 'A grant needs at least one path.' };
-  }
+  const targets = readTargets(req.targets);
+  if ('error' in targets) return { ok: false, error: targets.error };
+  const namesTargets = targets.value !== undefined;
+  if (request === undefined && !namesTargets) return { ok: false, error: 'A grant needs a request to grant or a file or calendar to name.' };
   if (req.afterUntrusted !== undefined && typeof req.afterUntrusted !== 'boolean') {
     return { ok: false, error: 'afterUntrusted must be true or false.' };
   }
+  // It widens the request grant only; fixed targets hold after outside content by themselves.
+  if (req.afterUntrusted === true && request === undefined) return { ok: false, error: 'afterUntrusted widens a request grant, and this grant has none.' };
   if (req.params !== undefined && (typeof req.params !== 'object' || req.params === null || Array.isArray(req.params))) {
     return { ok: false, error: 'Invalid "params" — expected an object of name to value.' };
   }
@@ -311,7 +375,7 @@ export function prepareWorkflowGrant(planned: PlannedPipeline, req: WorkflowGran
   if (!bound.ok) return { ok: false, error: bound.error };
   const hidden = hiddenInBoundValues(bound.params);
   if (hidden !== null) return { ok: false, error: hidden };
-  const built = buildReviewedContract({ method: req.method, host: req.host, paths: req.paths }, planned.steps, bound.params);
+  const built = buildReviewedContract({ ...(request ?? {}), targets: targets.value }, planned.steps, bound.params);
   if ('error' in built) return { ok: false, error: built.error };
   const invalid = validateContractAgainstSteps({ capabilityContract: built.contract, steps: planned.steps });
   if (invalid !== null) return { ok: false, error: invalid };
@@ -325,8 +389,8 @@ export function prepareWorkflowGrant(planned: PlannedPipeline, req: WorkflowGran
     cron: req.cron,
     afterUntrusted,
   });
-  const host = built.contract.hostPatterns[0]!;
-  const tuples = built.contract.pathPatterns.flatMap((p) => built.contract.httpMethods.map((m) => `${m} https://${host}${p}`));
+  const host = built.contract.hostPatterns[0];
+  const tuples = host === undefined ? [] : built.contract.pathPatterns.flatMap((p) => built.contract.httpMethods.map((m) => `${m} https://${host}${p}`));
   return { ok: true, contract: built.contract, boundParams: bound.params, afterUntrusted, checksum, binding, tuples };
 }
 

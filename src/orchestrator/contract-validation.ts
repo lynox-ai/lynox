@@ -1,4 +1,5 @@
-import type { CapabilityContract, ParamConstraint, HttpMethod } from '../types/capability-contract.js';
+import type { CapabilityContract, ContractTargets, ParamConstraint, HttpMethod } from '../types/capability-contract.js';
+import { calendarTargets, documentTargets, UnknownSendTargetError } from '../core/send-target.js';
 import type { InlinePipelineStep } from '../types/pipeline.js';
 import { isOverbroadHostPattern } from '../core/glob.js';
 import { isMailProviderTarget } from '../core/bulk-mail-targets.js';
@@ -80,6 +81,9 @@ export function validateContractAgainstSteps(planned: {
   if (contract.origin === 'reviewed') {
     const shapeError = reviewedContractShapeError(contract, planned.steps);
     if (shapeError !== null) return `Capability-contract is invalid: ${shapeError}`;
+  } else if (contract.targets !== undefined) {
+    // Only the grant dialog names targets, and it writes a reviewed contract.
+    return 'Capability-contract is invalid: only a reviewed grant names fixed targets.';
   }
 
   // Reject a match-(nearly)-anything host grant (`hostPatterns: ['*']`/`['**']`):
@@ -294,9 +298,46 @@ export function mintContractFromSteps(steps: InlinePipelineStep[] | undefined): 
 /** What a person types into the grant dialog of a saved workflow: one write verb, one
  *  host, the paths it may write to. Everything else in the contract follows from it. */
 export interface ReviewedGrantEntry {
-  method: string;
-  host: string;
-  paths: readonly string[];
+  /** The request grant (method, host, paths): all three, or none for a grant that names only fixed targets. */
+  method?: string | undefined;
+  host?: string | undefined;
+  paths?: readonly string[] | undefined;
+  /** Fixed files and calendars, as typed; absent or empty for a request-only grant. */
+  targets?: ContractTargets | undefined;
+}
+
+/** Files, and calendars, one grant may name. A list longer than a person reads is not a review. */
+export const MAX_REVIEWED_TARGETS = 10;
+
+/**
+ * Why a contract's fixed targets are not what the grant dialog writes, or `null`. Each ID is a
+ * literal in the one shape such an ID has, in its normal form, at most once: a placeholder, a
+ * list, a search or a link names no file, and the run compares IDs as tokens. A calendar is
+ * never `primary`: a write to the account's own calendar has no target to name.
+ */
+export function targetsShapeError(targets: ContractTargets): string | null {
+  if (!Array.isArray(targets.documents) || !Array.isArray(targets.calendars)) return 'the fixed targets are not two lists.';
+  const total = targets.documents.length + targets.calendars.length;
+  if (total === 0) return 'a grant with fixed targets names at least one.';
+  if (targets.documents.length > MAX_REVIEWED_TARGETS || targets.calendars.length > MAX_REVIEWED_TARGETS) {
+    return `a grant names at most ${String(MAX_REVIEWED_TARGETS)} files and ${String(MAX_REVIEWED_TARGETS)} calendars.`;
+  }
+  // Named by place, never quoted: the IDs are stored text, and this refusal reaches the model.
+  for (const [at, id] of targets.documents.entries()) {
+    const place = `file #${String(at + 1)}`;
+    let value: string | undefined;
+    try { value = documentTargets(id)[0]?.value; } catch (err: unknown) { if (!(err instanceof UnknownSendTargetError)) throw err; }
+    if (value !== id) return `${place} is not a literal file ID.`;
+    if (targets.documents.indexOf(id) !== at) return `${place} is named twice.`;
+  }
+  for (const [at, id] of targets.calendars.entries()) {
+    const place = `calendar #${String(at + 1)}`;
+    let value: string | undefined;
+    try { value = calendarTargets(id)[0]?.value; } catch (err: unknown) { if (!(err instanceof UnknownSendTargetError)) throw err; }
+    if (value === undefined || value !== id) return `${place} is not a literal calendar ID in its normal form.`;
+    if (targets.calendars.indexOf(id) !== at) return `${place} is named twice.`;
+  }
+  return null;
 }
 
 /** Paths one grant may name. A list longer than a person reads is not a review. */
@@ -352,6 +393,17 @@ function isLiteralReviewedPath(path: string): boolean {
  * contract is also `reviewed` but is stored on the run and never passes through here.
  */
 export function reviewedContractShapeError(contract: CapabilityContract, steps: InlinePipelineStep[] | undefined): string | null {
+  if (contract.targets !== undefined) {
+    const targetsError = targetsShapeError(contract.targets);
+    if (targetsError !== null) return targetsError;
+  }
+  // A grant that names only fixed targets grants no request at all.
+  const requestless = contract.grantedTools.length === 0 && contract.httpMethods.length === 0
+    && contract.hostPatterns.length === 0 && contract.pathPatterns.length === 0;
+  if (requestless) {
+    if (contract.targets === undefined) return 'a reviewed grant grants a request, names fixed targets, or both.';
+    return paramsShapeError(contract, steps);
+  }
   if (contract.grantedTools.length !== 1 || contract.grantedTools[0] !== 'http_request') {
     return 'a reviewed grant covers http_request and nothing else.';
   }
@@ -379,6 +431,11 @@ export function reviewedContractShapeError(contract: CapabilityContract, steps: 
       return `the address of ${place} is a GraphQL endpoint, where a read and every mutation are the same ${writes[0]!}, and a grant does not cover it. Run it from the chat, where lynox asks before each mutation.`;
     }
   }
+  return paramsShapeError(contract, steps);
+}
+
+/** Why the parameter bindings of a reviewed contract are not one value per parameter that reaches a call, or `null`. */
+function paramsShapeError(contract: CapabilityContract, steps: InlinePipelineStep[] | undefined): string | null {
   const referenced = new Set<string>();
   for (const step of steps ?? []) {
     for (const p of paramsReferencedInTemplate(step.input_template)) referenced.add(p);
@@ -428,11 +485,21 @@ export function buildReviewedContract(
   steps: InlinePipelineStep[] | undefined,
   boundParams: Readonly<Record<string, unknown>>,
 ): { contract: CapabilityContract } | { error: string } {
-  const method = entry.method.trim().toUpperCase();
-  if (!MINTABLE_WRITE_METHODS.has(method)) return { error: 'The write method must be POST, PUT or PATCH.' };
-  const host = normaliseReviewedHost(entry.host);
-  if (host === null) return { error: `"${entry.host}" is not a host name. Enter the host alone, without scheme, port, path or credentials.` };
-  const paths = [...new Set(entry.paths.map((p) => p.trim()).filter((p) => p !== ''))];
+  const request = entry.method === undefined && entry.host === undefined && entry.paths === undefined
+    ? undefined
+    : { method: entry.method ?? '', host: entry.host ?? '', paths: entry.paths ?? [] };
+  const targets = entry.targets !== undefined && entry.targets.documents.length + entry.targets.calendars.length > 0 ? entry.targets : undefined;
+  if (request === undefined && targets === undefined) return { error: 'A grant needs a request to grant or a file or calendar to name.' };
+  let method: string | undefined;
+  let host: string | null = null;
+  let paths: string[] = [];
+  if (request !== undefined) {
+    method = request.method.trim().toUpperCase();
+    if (!MINTABLE_WRITE_METHODS.has(method)) return { error: 'The write method must be POST, PUT or PATCH.' };
+    host = normaliseReviewedHost(request.host);
+    if (host === null) return { error: `"${request.host}" is not a host name. Enter the host alone, without scheme, port, path or credentials.` };
+    paths = [...new Set(request.paths.map((p) => p.trim()).filter((p) => p !== ''))];
+  }
   const paramConstraints: Record<string, ParamConstraint> = {};
   for (const step of steps ?? []) {
     for (const name of paramsReferencedInTemplate(step.input_template)) {
@@ -446,18 +513,20 @@ export function buildReviewedContract(
   const contract: CapabilityContract = {
     version: 1,
     origin: 'reviewed',
-    grantedTools: ['http_request'],
-    httpMethods: ['GET', method as HttpMethod],
-    hostPatterns: [host],
+    grantedTools: request === undefined ? [] : ['http_request'],
+    httpMethods: request === undefined ? [] : ['GET', method as HttpMethod],
+    hostPatterns: host === null ? [] : [host],
     pathPatterns: paths,
     paramConstraints,
+    ...(targets === undefined ? {} : { targets: { documents: [...targets.documents], calendars: [...targets.calendars] } }),
   };
   const shapeError = reviewedContractShapeError(contract, steps);
   if (shapeError !== null) return { error: shapeError.charAt(0).toUpperCase() + shapeError.slice(1) };
   // Checked here, where a person is about to accept, and not in the shape a save checks: an
   // edit drops the grant anyway (`update_workflow`), and refusing it for headers the dropped
   // grant would have refused helps nobody. Without this, every run of an accepted grant fails.
-  for (const [at, step] of (steps ?? []).entries()) {
+  // Only a request grant lifts a request, and only then are its headers refused at dispatch.
+  for (const [at, step] of (request === undefined ? [] : steps ?? []).entries()) {
     const headerError = reviewedHeaderError(step, at);
     if (headerError !== null) return { error: headerError };
   }

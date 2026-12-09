@@ -15,7 +15,8 @@ import { GOOGLE_DIALOG, SHEETS_NOTE_DIALOG, type DialogLanguage, type SheetsNote
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
-import { documentTargets } from '../../core/send-target.js';
+import { documentTargets, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
+import { currentCallLiftedTarget } from '../../core/call-connection.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
 
 // === Types ===
@@ -371,8 +372,34 @@ const SHEETS_WRITE_ACTIONS = new Set<SheetsInput['action']>(['write', 'append', 
 // makes a new spreadsheet in the account. Read by the actor trail, not the guard.
 const SHEETS_OUTWARD_ACTIONS = new Set<string>([...SHEETS_WRITE_ACTIONS, 'create']);
 
+/** The fields a call to a fixed contract target may carry: what a write or an append of values needs. */
+const LIFTABLE_SHEETS_KEYS = new Set(['action', 'spreadsheet_id', 'range', 'values']);
+
+/**
+ * The spreadsheet a call writes to, when the call has the one form a fixed target of a reviewed
+ * contract lifts: a `write` or an `append` of values to a range, with no other field. Anything
+ * else (`format`, any extra field, an ID in another shape, no range) is `null` and stays asked.
+ * Read by the agent before the guard (`contractTargetOf`) and by the handler again, from the
+ * same input; the handler refuses when the two differ.
+ */
+export function liftableSheetsTarget(input: unknown): SendTarget | null {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null;
+  const o = input as Record<string, unknown>;
+  if (o['action'] !== 'write' && o['action'] !== 'append') return null;
+  if (!Object.keys(o).every((k) => LIFTABLE_SHEETS_KEYS.has(k) && o[k] !== undefined)) return null;
+  if (typeof o['range'] !== 'string' || o['range'] === '' || !Array.isArray(o['values'])) return null;
+  try {
+    const [target] = documentTargets(o['spreadsheet_id']);
+    return target ?? null;
+  } catch (err: unknown) {
+    if (err instanceof UnknownSendTargetError) return null;
+    throw err;
+  }
+}
+
 export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<SheetsInput> {
   return {
+    contractTargetOf: (input) => liftableSheetsTarget(input),
     outwardWrite: (input) => (SHEETS_OUTWARD_ACTIONS.has(input.action) ? input.action : null),
     // The spreadsheet a write, an append or a format call writes to: checked once foreign content
     // is in the conversation, before the handler's own question (an ID the owner did not name, or
@@ -465,11 +492,25 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           if (problem !== undefined) return `Error: ${problem}`;
         }
 
+        // A write the agent lifted for a fixed target of the reviewed contract of this run: the
+        // call must still have exactly that form and target, and the contract must still name it
+        // (its switch is read again here). It is then written without a question, as plain text
+        // (`RAW`): no cell is read as a formula. Any difference refuses; nothing is asked.
+        const lifted = currentCallLiftedTarget();
+        let asPlainText = false;
+        if (lifted !== undefined) {
+          const own = liftableSheetsTarget(input);
+          if (own === null || own.kind !== lifted.kind || own.value !== lifted.value || agent.contractNamesTarget?.(own) !== true) {
+            return 'Error: this write does not match the file named in the workflow\'s grant, and nothing was written.';
+          }
+          asPlainText = true;
+        }
+
         // Confirmation for destructive actions — fail-safe: block if no prompt available
-        if (CONFIRM_ACTIONS.has(input.action) && !agent.promptUser) {
+        if (CONFIRM_ACTIONS.has(input.action) && !asPlainText && !agent.promptUser) {
           return `Error: "${input.action}" requires user confirmation but no interactive prompt is available (autonomous/background mode). Use assistant mode for this action.`;
         }
-        if (CONFIRM_ACTIONS.has(input.action) && agent.promptUser) {
+        if (CONFIRM_ACTIONS.has(input.action) && !asPlainText && agent.promptUser) {
           // The dialog table builds the question with `pv`, which splits frame from value, so the renderer can put the id and
           // the range in text nodes — see core/prompt-value.ts. They are no
           // longer collapsed on the way in, which means the prompt now shows
@@ -517,8 +558,8 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
 
         switch (call.action) {
           case 'read': return await handleRead(auth, call);
-          case 'write': return await handleWrite(auth, call);
-          case 'append': return await handleAppend(auth, call);
+          case 'write': return await handleWrite(auth, call, asPlainText ? 'RAW' : 'USER_ENTERED');
+          case 'append': return await handleAppend(auth, call, asPlainText ? 'RAW' : 'USER_ENTERED');
           case 'create': return await handleCreate(auth, call, agent);
           case 'list': return await handleList(auth);
           case 'format': return await handleFormat(auth, call);
@@ -559,12 +600,15 @@ async function handleRead(auth: GoogleAuth, input: SheetsInput): Promise<string>
   return wrapUntrustedData(result, 'google_sheets:read');
 }
 
-async function handleWrite(auth: GoogleAuth, input: SheetsInput): Promise<string> {
+/** How Google reads the values: `USER_ENTERED` as if typed (a leading `=` is a formula), `RAW` as text. */
+type ValueInput = 'USER_ENTERED' | 'RAW';
+
+async function handleWrite(auth: GoogleAuth, input: SheetsInput, valueInput: ValueInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "write".';
   if (!input.range) return 'Error: "range" is required for action "write".';
   if (!input.values || input.values.length === 0) return 'Error: "values" is required for action "write".';
 
-  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}?valueInputOption=USER_ENTERED`;
+  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}?valueInputOption=${valueInput}`;
   const response = await sheetsFetch(auth, url, {
     method: 'PUT',
     body: JSON.stringify({
@@ -583,12 +627,12 @@ async function handleWrite(auth: GoogleAuth, input: SheetsInput): Promise<string
   return `Data written successfully.\nRange: ${result.updatedRange}\nRows: ${result.updatedRows}, Columns: ${result.updatedColumns}, Cells: ${result.updatedCells}`;
 }
 
-async function handleAppend(auth: GoogleAuth, input: SheetsInput): Promise<string> {
+async function handleAppend(auth: GoogleAuth, input: SheetsInput, valueInput: ValueInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "append".';
   if (!input.range) return 'Error: "range" is required for action "append".';
   if (!input.values || input.values.length === 0) return 'Error: "values" is required for action "append".';
 
-  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}:append?valueInputOption=${valueInput}&insertDataOption=INSERT_ROWS`;
   const response = await sheetsFetch(auth, url, {
     method: 'POST',
     body: JSON.stringify({

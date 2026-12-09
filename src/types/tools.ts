@@ -237,6 +237,16 @@ export interface ToolEntry<TInput = unknown> {
    */
   writeTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * The one file or calendar this call writes to, when the call has the narrow form a fixed target
+   * of a reviewed contract may lift (`CapabilityContract.targets`), else `null`. Only that form: a
+   * call with any other action, field or recipient returns `null` and stays asked or refused. The
+   * agent skips this tool's own `destructive` rule for the call only when the run's contract names
+   * the target (`Agent.contractNamesTarget`), and tells the handler which target it lifted
+   * (`currentCallLiftedTarget`); the handler checks the same form again and refuses on any
+   * difference. Absent: the tool is never lifted. A declaration that throws lifts nothing.
+   */
+  contractTargetOf?: ((input: TInput) => SendTarget | null) | undefined;
+  /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
    * call whose address a search in this conversation listed as a result

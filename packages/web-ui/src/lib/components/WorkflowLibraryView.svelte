@@ -13,7 +13,7 @@
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
 	import { personName, shownValue, shownWhole } from '../utils/plan-takeover.js';
-	import { contractLines } from '../utils/stamp-contract.js';
+	import { contractLines, contractTargets } from '../utils/stamp-contract.js';
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -72,6 +72,9 @@
 	// Whether this instance lets a person grant a workflow unattended writes (engine feature
 	// switch, reported by GET /workflows/library). Off: the dialog offers no grant fields.
 	let grantEnabled = $state(false);
+	// Whether a person may name fixed spreadsheets and calendars in the same dialog (its own switch,
+	// `workflow-reviewed-targets`). Either switch alone opens the grant section with its own part.
+	let targetsEnabled = $state(false);
 	// Whose session reads the library (`owner` | `mandate`), as the engine names it. Only the owner
 	// stamps; absent from an older engine, which also sends no `awaitsStamp`.
 	let viewer = $state<string | undefined>(undefined);
@@ -120,9 +123,10 @@
 		try {
 			const res = await fetch(`${getApiBase()}/workflows/library?limit=100`);
 			ensureOk(res);
-			const data = (await res.json()) as { workflows: SavedWorkflow[]; grantEnabled?: boolean; viewer?: string };
+			const data = (await res.json()) as { workflows: SavedWorkflow[]; grantEnabled?: boolean; targetsEnabled?: boolean; viewer?: string };
 			workflows = data.workflows;
 			grantEnabled = data.grantEnabled === true;
+			targetsEnabled = data.targetsEnabled === true;
 			viewer = typeof data.viewer === 'string' ? data.viewer : undefined;
 			loading = false;
 			return true;
@@ -183,6 +187,8 @@
 	let scheduleModalWf = $state<SavedWorkflow | null>(null);
 	// The writes the plan dialog lists for the workflow's stored contract (`contractLines`).
 	const contractShown = $derived(scheduleModalWf === null ? null : contractLines(scheduleModalWf.capabilityContract));
+	// The fixed spreadsheets and calendars the stored contract names, by ID (`contractTargets`).
+	const targetsShown = $derived(scheduleModalWf === null ? null : contractTargets(scheduleModalWf.capabilityContract));
 	/** The schedule dialog's own error: shown in the dialog, so a page error (a run, a delete) never lands
 	 *  there, and a refusal of the schedule is not covered by the dialog. */
 	let scheduleError = $state('');
@@ -198,7 +204,11 @@
 	let grantPaths = $state('');
 	let grantName = $state('');
 	let grantAfterUntrusted = $state(false);
-	interface GrantPreview { tuples: string[]; boundParams: Record<string, unknown>; binding: 'keyed' | 'unkeyed'; checksum: string }
+	let grantDocs = $state('');
+	let grantCals = $state('');
+	/** A fixed target as the engine read it from Google for the preview; `owner` is empty for a calendar (the account's own). */
+	interface GrantTargetRow { kind: 'document' | 'calendar'; id: string; name: string; owner: string }
+	interface GrantPreview { tuples: string[]; targets?: GrantTargetRow[]; boundParams: Record<string, unknown>; binding: 'keyed' | 'unkeyed'; checksum: string }
 	let grantPreview = $state<GrantPreview | null>(null);
 	let previewing = $state(false);
 
@@ -208,6 +218,27 @@
 
 	function dropGrantPreview(): void {
 		grantPreview = null;
+	}
+
+	function idList(text: string): string[] {
+		return text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+	}
+
+	/**
+	 * What the dialog asks the engine to grant, the same for the preview and the acceptance: the
+	 * request part while its switch is on (with the targets switch on too, only once an address is
+	 * typed), the targets while theirs is on and an ID is typed. The engine answers an empty or
+	 * incomplete grant itself, and refuses each part whose switch is off whatever is sent.
+	 */
+	function grantParts(): Record<string, unknown> {
+		const paths = grantPathList();
+		const asksRequest = grantEnabled && (!targetsEnabled || grantHost.trim() !== '' || paths.length > 0);
+		const documents = targetsEnabled ? idList(grantDocs) : [];
+		const calendars = targetsEnabled ? idList(grantCals) : [];
+		return {
+			...(asksRequest ? { method: grantMethod, host: grantHost, paths, afterUntrusted: grantAfterUntrusted } : {}),
+			...(documents.length + calendars.length > 0 ? { targets: { documents, calendars } } : {}),
+		};
 	}
 
 	// A workflow that asks its owner while it runs: it runs only on its schedule, so the library
@@ -314,6 +345,8 @@
 		grantPaths = '';
 		grantName = '';
 		grantAfterUntrusted = false;
+		grantDocs = '';
+		grantCals = '';
 		grantPreview = null;
 		scheduleModalWf = wf;
 	}
@@ -321,6 +354,7 @@
 	async function previewGrant(): Promise<void> {
 		const wf = scheduleModalWf;
 		if (!wf || previewing) return;
+		const parts = grantParts();
 		previewing = true;
 		scheduleError = '';
 		try {
@@ -328,11 +362,8 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					method: grantMethod,
-					host: grantHost,
-					paths: grantPathList(),
+					...parts,
 					scheduleCron: scheduleCron.trim(),
-					afterUntrusted: grantAfterUntrusted,
 					...(wf.parameters && wf.parameters.length > 0 ? { params: { ...paramValues } } : {}),
 				}),
 			});
@@ -384,10 +415,7 @@
 					...(grantOpen && grantPreview
 						? {
 							grant: {
-								method: grantMethod,
-								host: grantHost,
-								paths: grantPathList(),
-								afterUntrusted: grantAfterUntrusted,
+								...grantParts(),
 								checksum: grantPreview.checksum,
 								...(grantName.trim() ? { name: grantName.trim() } : {}),
 							},
@@ -1066,7 +1094,7 @@
 			<!-- What the stored contract lets a run write without asking, as the engine grants it
 			     (`contractLines`): only `http_request`, only the methods, hosts and paths it names. A
 			     contract that grants nothing says so (U-451); no other tool is listed, none is granted. -->
-			{#if contractShown !== null && contractShown.length === 0}
+			{#if contractShown !== null && contractShown.length === 0 && targetsShown === null}
 				<p data-testid="schedule-contract-none" class="mb-4 text-xs text-text-subtle">{t('workflow_library.contract_none')}</p>
 			{:else if contractShown !== null}
 				<div class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 mb-4 text-xs">
@@ -1075,6 +1103,12 @@
 						<!-- Keyed by position: a cross product can list the same tuple twice. -->
 						{#each contractShown as line, i (i)}
 							<li class="break-all">{visible(line)}</li>
+						{/each}
+						{#each targetsShown?.documents ?? [] as id, i (i)}
+							<li data-contract-target="document" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+						{/each}
+						{#each targetsShown?.calendars ?? [] as id, i (i)}
+							<li data-contract-target="calendar" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
 						{/each}
 					</ul>
 				</div>
@@ -1132,13 +1166,14 @@
 				</div>
 			{/if}
 
-			{#if grantEnabled}
+			{#if grantEnabled || targetsEnabled}
 				<div class="mt-4 rounded-[var(--radius-sm)] border border-border p-3 text-xs">
 					<label class="flex items-center gap-2 font-medium">
 						<input type="checkbox" bind:checked={grantOpen} onchange={dropGrantPreview} />
 						{t('workflow_library.grant_toggle')}
 					</label>
 					{#if grantOpen}
+						{#if grantEnabled}
 						<p class="mt-2 text-[10px] text-text-subtle">{t('workflow_library.grant_hint')}</p>
 						<div class="mt-3 grid grid-cols-[auto_1fr] items-center gap-2">
 							<span>{t('workflow_library.grant_method')}</span>
@@ -1158,6 +1193,21 @@
 							<input type="checkbox" bind:checked={grantAfterUntrusted} onchange={dropGrantPreview} class="mt-0.5" />
 							<span>{t('workflow_library.grant_after_untrusted')}<span class="block text-[10px] text-text-subtle">{t('workflow_library.grant_after_untrusted_hint')}</span></span>
 						</label>
+						{/if}
+						{#if targetsEnabled}
+							<div data-grant-targets class={grantEnabled ? 'mt-4 border-t border-border pt-3' : 'mt-2'}>
+								<p class="font-medium">{t('workflow_library.grant_targets_title')}</p>
+								<p class="mt-1 text-[10px] text-text-subtle">{t('workflow_library.grant_targets_hint')}</p>
+								<label class="mt-2 block">
+									<span class="block mb-1">{t('workflow_library.grant_documents')}</span>
+									<textarea bind:value={grantDocs} oninput={dropGrantPreview} rows="2" autocomplete="off" class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 font-mono text-[16px] md:text-sm focus:border-accent focus:outline-none"></textarea>
+								</label>
+								<label class="mt-2 block">
+									<span class="block mb-1">{t('workflow_library.grant_calendars')}</span>
+									<textarea bind:value={grantCals} oninput={dropGrantPreview} rows="2" autocomplete="off" class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 font-mono text-[16px] md:text-sm focus:border-accent focus:outline-none"></textarea>
+								</label>
+							</div>
+						{/if}
 						<label class="mt-2 block">
 							<span class="block mb-1">{t('workflow_library.grant_name')}</span>
 							<input bind:value={grantName} autocomplete="name" class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none" />
@@ -1169,12 +1219,27 @@
 						>{t('workflow_library.grant_preview')}</button>
 						{#if grantPreview}
 							<div class="mt-3 rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-2">
-								<p class="font-medium mb-1">{t('workflow_library.grant_preview_title')}</p>
-								<ul class="space-y-0.5 font-mono text-text-subtle">
-									{#each grantPreview.tuples as line (line)}
-										<li>{line}</li>
-									{/each}
-								</ul>
+								{#if grantPreview.tuples.length > 0}
+									<p class="font-medium mb-1">{t('workflow_library.grant_preview_title')}</p>
+									<ul class="space-y-0.5 font-mono text-text-subtle">
+										{#each grantPreview.tuples as line (line)}
+											<li>{line}</li>
+										{/each}
+									</ul>
+								{/if}
+								{#if (grantPreview.targets ?? []).length > 0}
+									<p class={grantPreview.tuples.length > 0 ? 'mt-2 font-medium mb-1' : 'font-medium mb-1'}>{t('workflow_library.grant_targets_preview_title')}</p>
+									<!-- Name and owner as Google gave them now; the ID beneath, so what is named is what is written to. -->
+									<ul class="space-y-1 text-text-subtle">
+										{#each grantPreview.targets ?? [] as row, i (i)}
+											<li data-grant-target-row={row.kind}>
+												<span class="font-medium text-text">{row.kind === 'document' ? t('workflow_library.grant_target_document') : t('workflow_library.grant_target_calendar')}: <bdi>{row.name}</bdi></span>
+												· <bdi>{row.owner !== '' ? row.owner : t('workflow_library.grant_target_own')}</bdi>
+												<span class="block font-mono break-all">{row.id}</span>
+											</li>
+										{/each}
+									</ul>
+								{/if}
 								{#if Object.keys(grantPreview.boundParams).length > 0}
 									<p class="mt-2 font-medium">{t('workflow_library.grant_values')}</p>
 									<ul class="space-y-1 font-mono text-text-subtle">
@@ -1190,7 +1255,7 @@
 										{/each}
 									</ul>
 								{/if}
-								{#if grantAfterUntrusted}
+								{#if grantAfterUntrusted && grantPreview.tuples.length > 0}
 									<p class="mt-2">{t('workflow_library.grant_after_untrusted_on')}</p>
 								{/if}
 								{#if grantPreview.binding === 'unkeyed'}

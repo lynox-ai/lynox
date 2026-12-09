@@ -89,6 +89,7 @@ import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
+import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
   writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
@@ -5375,6 +5376,24 @@ export class Agent implements IAgent {
     );
   }
 
+  /**
+   * Whether a person named exactly this file or calendar as a fixed target of the reviewed
+   * contract this run holds. Read from the run's own contract, not from {@link governingContract}:
+   * a target names one file and holds after outside content, where the request grant is withheld.
+   * Only in the reviewed workflow's own run (the grant ID is set only by the run that verified the
+   * stamp, never by a bulk run), and only while its switch is on now, read per call. A host or a
+   * mail address is never a contract target.
+   */
+  contractNamesTarget(target: SendTarget): boolean {
+    const contract = this.capabilityContract;
+    if (contract?.origin !== 'reviewed' || contract.targets === undefined) return false;
+    if (grantIdOf(contract) === undefined) return false;
+    if (!workflowTargetsEnabled()) return false;
+    if (target.kind === 'document') return contract.targets.documents.includes(target.value);
+    if (target.kind === 'calendar') return contract.targets.calendars.includes(target.value);
+    return false;
+  }
+
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
   private _ownerKnownVerdict(target: SendTarget, asRead = false): OwnerKnownVerdict {
@@ -5387,6 +5406,9 @@ export class Agent implements IAgent {
     // A document a create call in this conversation made: no outside text chose its ID
     // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
     if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
+    // A file or calendar the person named in the reviewed contract of this run, also after outside
+    // content (`contractNamesTarget`).
+    if (this.contractNamesTarget(target)) return 'known';
     if (target.kind === 'host') {
       // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
@@ -5729,12 +5751,26 @@ export class Agent implements IAgent {
     // model). Named fields only, never the key or the endpoint: every destructive tool's check gets
     // this, and a field added to the snapshot later must not reach them by default.
     const inherits = this.getProviderConfig();
-    const signal = reviewedLater
+    const guardProvider = {
+      provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
+      openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
+    };
+    let signal = reviewedLater
       ? null
-      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, {
-        provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
-        openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
-      }, this.dialogLanguage, writeTarget);
+      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget);
+    // A write to a fixed file or calendar a person named in the reviewed contract of this run: the
+    // guard is asked once more with this tool's own `destructive` rule left out, and its answer
+    // stands. Any other rule the call trips is asked or refused as before; a hard block is never
+    // lifted. The handler is told the target and checks the call's form itself (`liftedTarget`).
+    let liftedTarget: SendTarget | undefined;
+    if (signal !== null && signal.hardBlock !== true && tool?.contractTargetOf !== undefined) {
+      let named: SendTarget | null = null;
+      try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
+      if (named !== null && this.contractNamesTarget(named)) {
+        const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, { destructiveOf: tc.name });
+        if (rest === null) { signal = null; liftedTarget = named; }
+      }
+    }
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -6054,6 +6090,7 @@ export class Agent implements IAgent {
     // same sources as the outward trail above (`instance-trail.ts`).
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
+      ...(liftedTarget !== undefined ? { liftedTarget } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),

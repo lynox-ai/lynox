@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { buildReviewedContract, reviewedContractShapeError, validateContractAgainstSteps } from '../orchestrator/contract-validation.js';
 import { contractGrants, isDangerous } from '../tools/permission-guard.js';
@@ -11,6 +11,11 @@ import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
 import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
 import type { PlannedPipeline, InlinePipelineStep } from '../types/pipeline.js';
+
+// A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
+beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
 
 function hasher(keyed: boolean): GrantHasher {
   return {

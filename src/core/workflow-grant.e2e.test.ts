@@ -46,6 +46,11 @@ import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
 import type { IAgent, PlannedPipeline, ToolEntry, TriggerRecord } from '../types/index.js';
 import type { Engine } from './engine.js';
 
+// A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
+beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+
 const endTurn = (text: string) => ({
   content: [{ type: 'text' as const, text }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 },
 });

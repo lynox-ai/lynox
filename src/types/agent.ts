@@ -495,6 +495,12 @@ export interface IAgent {
   /** The language this agent asks its confirmation questions in (`'de' | 'en'`). */
   readonly dialogLanguage?: 'de' | 'en' | undefined;
   /**
+   * Whether a person named exactly this file or calendar as a fixed target of the reviewed
+   * contract this run holds (`CapabilityContract.targets`). Optional: an agent without it names
+   * none, and a handler reads `=== true`.
+   */
+  contractNamesTarget?(target: import('../core/send-target.js').SendTarget): boolean;
+  /**
    * The capability contract that governs a tool call dispatched now, or why none does.
    * The one question both readers ask — the danger check in the agent loop and the
    * `http_request` tool's first-use-consent gate — so the two cannot disagree about the

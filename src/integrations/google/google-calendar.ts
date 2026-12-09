@@ -1,5 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
-import { currentCallSignal, currentCallTargetOrigin } from '../../core/call-connection.js';
+import { currentCallLiftedTarget, currentCallSignal, currentCallTargetOrigin } from '../../core/call-connection.js';
 import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originUnreadable, type OriginTargets, type SendOrigin } from '../../core/origin-notices.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
@@ -16,7 +16,7 @@ import { GOOGLE_DIALOG, type DialogLanguage } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { ADDRESS_PLACEHOLDER, namedTarget, withoutAddresses } from '../../core/audit-log.js';
-import { calendarTargets, mailTargets, normalizeMailTarget, type SendTarget } from '../../core/send-target.js';
+import { calendarTargets, mailTargets, normalizeMailTarget, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
 
 // === Types ===
 
@@ -151,8 +151,34 @@ function formatAttendees(attendees: CalendarEvent['attendees']): string {
 
 const CALENDAR_WRITE_ACTIONS = new Set<CalendarInput['action']>(['create_event', 'update_event', 'delete_event']);
 
+/** The fields a new event in a fixed contract calendar may carry: none of them invites anyone. */
+const LIFTABLE_EVENT_KEYS = new Set(['action', 'calendar_id', 'summary', 'description', 'location', 'start', 'end', 'all_day', 'timezone', 'recurrence']);
+
+/**
+ * The calendar a call writes to, when the call has the one form a fixed target of a reviewed
+ * contract lifts: a `create_event` in a calendar named by its ID in normal form, with no guests and
+ * no field outside the list above. An update, a delete, guests, or the account's own `primary`
+ * are `null` and stay asked. Read by the agent before the guard (`contractTargetOf`) and by the
+ * handler again; the handler refuses when the two differ and sends no update mail (`sendUpdates=none`).
+ */
+export function liftableCalendarTarget(input: unknown): SendTarget | null {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null;
+  const o = input as Record<string, unknown>;
+  if (o['action'] !== 'create_event') return null;
+  if (!Object.keys(o).every((k) => LIFTABLE_EVENT_KEYS.has(k) && o[k] !== undefined)) return null;
+  try {
+    const [target] = calendarTargets(o['calendar_id']);
+    // As written: the handler puts the ID into the request, so the ID lifted is the ID written to.
+    return target !== undefined && target.value === o['calendar_id'] ? target : null;
+  } catch (err: unknown) {
+    if (err instanceof UnknownSendTargetError) return null;
+    throw err;
+  }
+}
+
 export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<CalendarInput> {
   return {
+    contractTargetOf: (input) => liftableCalendarTarget(input),
     outwardWrite: (input) => (CALENDAR_WRITE_ACTIONS.has(input.action) ? input.action : null),
     // The guests the event invites, read from the very body the request sends, so a guest given
     // in `updates.attendees` counts as one given in `attendees`. A body that cannot be built is
@@ -306,8 +332,21 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
         if (!created.ok) return created.error;
         const newEvent = created.event;
 
+        // An event the agent lifted for a fixed calendar of the reviewed contract of this run: the
+        // call must still have exactly that form and calendar, the contract must still name it, and
+        // the event invites no one. It is then created without a question and without update mail.
+        const lifted = currentCallLiftedTarget();
+        let unasked = false;
+        if (lifted !== undefined) {
+          const own = liftableCalendarTarget(input);
+          if (own === null || own.kind !== lifted.kind || own.value !== lifted.value || agent.contractNamesTarget?.(own) !== true || 'attendees' in newEvent) {
+            return 'Error: this event does not match the calendar named in the workflow\'s grant, and nothing was created.';
+          }
+          unasked = true;
+        }
+
         // Confirmation — fail-safe: block if no prompt available
-        if (CONFIRM_ACTIONS.has(input.action) && !agent.promptUser) {
+        if (CONFIRM_ACTIONS.has(input.action) && !unasked && !agent.promptUser) {
           return `Error: "${input.action}" requires user confirmation but no interactive prompt is available (autonomous/background mode). Use assistant mode for this action.`;
         }
         // The guests already on an event the update changes, before anything is asked.
@@ -315,7 +354,7 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
           ? await checkExistingGuests(auth, input, agent)
           : { kind: 'pass' };
         if (guestCheck.kind === 'refused') return guestCheck.text;
-        if (CONFIRM_ACTIONS.has(input.action) && agent.promptUser) {
+        if (CONFIRM_ACTIONS.has(input.action) && !unasked && agent.promptUser) {
           // `pv` splits frame from value — this prompt has a real FIELD
           // STRUCTURE (`Time:` on its own line), which is exactly what a
           // newline in a value used to be able to imitate. The renderer puts
@@ -352,7 +391,7 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
 
         switch (input.action) {
           case 'list_events': return await handleListEvents(auth, input);
-          case 'create_event': return await handleCreateEvent(auth, input, newEvent);
+          case 'create_event': return await handleCreateEvent(auth, input, newEvent, unasked);
           case 'update_event': return await handleUpdateEvent(auth, input, eventUpdates);
           case 'delete_event': return await handleDeleteEvent(auth, input);
           case 'free_busy': return await handleFreeBusy(auth, input);
@@ -465,10 +504,12 @@ export function describeEventCreate(calendarId: string | undefined, event: Recor
   return joinPrompts(lines, '\n');
 }
 
-async function handleCreateEvent(auth: GoogleAuth, input: CalendarInput, event: Record<string, unknown>): Promise<string> {
+async function handleCreateEvent(auth: GoogleAuth, input: CalendarInput, event: Record<string, unknown>, noUpdates = false): Promise<string> {
   const calendarId = input.calendar_id ?? 'primary';
 
-  const response = await calendarFetch(auth, `${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId)}/events`, {
+  // A lifted event sends Google's update mail to no one (`sendUpdates=none`).
+  const query = noUpdates ? '?sendUpdates=none' : '';
+  const response = await calendarFetch(auth, `${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId)}/events${query}`, {
     method: 'POST',
     body: JSON.stringify(event),
   });

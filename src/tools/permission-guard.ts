@@ -662,18 +662,18 @@ function extractDangerPayload(toolName: string, input: unknown, autonomy: Autono
  * this directly to also receive `payload`, so the GO can offer a cheaper tier
  * when `payload.downgradeTo` is set.
  */
-export function isDangerousDetailed(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, runId?: string, contract?: CapabilityContract, parentProvider?: ProviderConfigSnapshot | null, language: DialogLanguage = 'en', writeTarget?: string | null): DangerSignal | null {
-  const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget);
+export function isDangerousDetailed(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, runId?: string, contract?: CapabilityContract, parentProvider?: ProviderConfigSnapshot | null, language: DialogLanguage = 'en', writeTarget?: string | null, lift?: DangerLift): DangerSignal | null {
+  const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget, lift);
   // Observed against the FINAL decision: a call a contract lets
   // through runs without a question, and is recorded as one that does.
   observeBashProof(toolName, input, autonomy, signal?.warning ?? null, runId);
   return signal;
 }
 
-function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, entry: ToolEntry | undefined, runId: string | undefined, contract: CapabilityContract | undefined, parentProvider: ProviderConfigSnapshot | null | undefined, language: DialogLanguage, writeTarget: string | null | undefined): DangerSignal | null {
+function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, entry: ToolEntry | undefined, runId: string | undefined, contract: CapabilityContract | undefined, parentProvider: ProviderConfigSnapshot | null | undefined, language: DialogLanguage, writeTarget: string | null | undefined, lift: DangerLift | undefined): DangerSignal | null {
   // The rules run in English, whose text is the warning the audit and the `[BLOCKED` checks
   // read, and which decides; the person is asked in `language`, by the same rule.
-  const danger = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, 'en', writeTarget);
+  const danger = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, 'en', writeTarget, lift);
   if (!danger) return null;
   const { warning } = danger;
 
@@ -709,7 +709,7 @@ function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel
   let prompt = danger.prompt;
   if (language !== 'en') {
     try {
-      prompt = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, language, writeTarget)?.prompt ?? danger.prompt;
+      prompt = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, language, writeTarget, lift)?.prompt ?? danger.prompt;
     } catch {
       prompt = danger.prompt;
     }
@@ -2056,7 +2056,18 @@ export function pathFieldsRead(toolName: string, input: unknown, autonomy?: Auto
   return [...fields];
 }
 
-function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, parentProvider?: ProviderConfigSnapshot | null, asPath: AsPath = asIs, language: DialogLanguage = 'en', writeTarget?: string | null): Danger | null {
+/**
+ * A lift the agent asks for on one call, read by the guard and nothing else. `destructiveOf`: the
+ * `entry.destructive` rule of exactly this tool is not applied, because the call writes to a fixed
+ * target a person named in the reviewed contract of this run (`ToolEntry.contractTargetOf`,
+ * `Agent.contractNamesTarget`). Every other rule still runs, so a call that trips any other one is
+ * asked or refused as before.
+ */
+export interface DangerLift {
+  readonly destructiveOf: string;
+}
+
+function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, parentProvider?: ProviderConfigSnapshot | null, asPath: AsPath = asIs, language: DialogLanguage = 'en', writeTarget?: string | null, lift?: DangerLift): Danger | null {
   // The dialog's words in `language`: the tool's word, the fixed sentence parts, a rule's label.
   const tool = (name: string): ToolText => ({ toolName: name, language });
   const T = GUARD_TEXT[language];
@@ -2201,7 +2212,8 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
   // rm -rf are blocked via CRITICAL_BASH; without this gate a sub-agent
   // could destroy the same data through the structured tool) and Google
   // Workspace write actions.
-  if (entry?.destructive) {
+  // Skipped only for the tool the lift names, and only a built-in one: a plugin's rule is never lifted.
+  if (entry?.destructive && !(lift?.destructiveOf === toolName && BUILTIN_TOOL_NAMES.has(toolName))) {
     const { mode, check } = entry.destructive;
     // Only a built-in tool's check is told the language, to word its own payload. A tool from
     // outside the engine is shown as one value whatever it returns, and is asked in both runs

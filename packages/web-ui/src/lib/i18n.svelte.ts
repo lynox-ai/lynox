@@ -3440,6 +3440,14 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.grant_unkeyed': { de: 'Diese Instanz hat keinen Vault-Schlüssel. Die Prüfsumme der Freigabe schützt dann nicht gegen jemanden, der die Datenbank direkt ändern kann.', en: 'This instance has no vault key. The grant\'s checksum then does not protect against someone who can change the database directly.' },
 	'workflow_library.grant_preview_required': { de: 'Bitte zuerst die Vorschau der Freigabe ansehen.', en: 'Please look at the preview of the grant first.' },
 	'workflow_library.grant_preview_failed': { de: 'Vorschau fehlgeschlagen.', en: 'Preview failed.' },
+	'workflow_library.grant_targets_title': { de: 'Feste Tabellen und Kalender', en: 'Fixed spreadsheets and calendars' },
+	'workflow_library.grant_targets_hint': { de: 'Der geplante Lauf darf Werte in genau diese Tabellen schreiben und Termine ohne Gäste in genau diese Kalender eintragen, auch nachdem er fremde Inhalte gelesen hat. Werte kommen als Text in die Zellen, nie als Formel. Nur Tabellen und Kalender, die dem verbundenen Google-Konto gehören.', en: 'The scheduled run may write values into exactly these spreadsheets and add events without guests to exactly these calendars, also after it has read external content. Values go into the cells as text, never as formulas. Only spreadsheets and calendars the connected Google account owns.' },
+	'workflow_library.grant_documents': { de: 'Tabellen-IDs, eine pro Zeile', en: 'Spreadsheet IDs, one per line' },
+	'workflow_library.grant_calendars': { de: 'Kalender-IDs, eine pro Zeile', en: 'Calendar IDs, one per line' },
+	'workflow_library.grant_targets_preview_title': { de: 'Diese Ziele werden erlaubt:', en: 'These targets will be allowed:' },
+	'workflow_library.grant_target_document': { de: 'Tabelle', en: 'Spreadsheet' },
+	'workflow_library.grant_target_calendar': { de: 'Kalender', en: 'Calendar' },
+	'workflow_library.grant_target_own': { de: 'dein Konto', en: 'your account' },
 
 	// Integrations
 	'integrations.title': { de: 'Integrationen', en: 'Integrations' },

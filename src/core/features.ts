@@ -17,6 +17,7 @@ export type FeatureFlag =
   | 'proactive-deep'
   | 'proactive-deep-anthropic'
   | 'workflow-reviewed-grant'
+  | 'workflow-reviewed-targets'
   | 'inbound-webhooks'
   | 'approval-queue'
   | 'inbox-read'
@@ -34,6 +35,7 @@ const CORE_FEATURE_ENV_MAP: Record<FeatureFlag, string> = {
   'proactive-deep': 'LYNOX_FEATURE_PROACTIVE_DEEP',
   'proactive-deep-anthropic': 'LYNOX_FEATURE_PROACTIVE_DEEP_ANTHROPIC',
   'workflow-reviewed-grant': 'LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT',
+  'workflow-reviewed-targets': 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS',
   'inbound-webhooks': 'LYNOX_FEATURE_INBOUND_WEBHOOKS',
   'approval-queue': 'LYNOX_FEATURE_APPROVAL_QUEUE',
   'inbox-read': 'LYNOX_FEATURE_INBOX_READ',
@@ -84,6 +86,14 @@ const CORE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean> = {
   // `registerFeature` one: it must exist from module load, whoever registers what, and
   // `clearDynamicFeatures` must not be able to drop it.
   'workflow-reviewed-grant': false,
+  // A person may name fixed files and calendars of the connected account in the scheduling
+  // dialog of a saved workflow (`CapabilityContract.targets`). In that workflow's own run, a write
+  // to exactly one of them counts as going to a target the owner named, also after the run has
+  // read outside content. A file is written as plain text (never a formula), an event gets no
+  // guests, and nothing is formatted, shared or moved. Read at run time, so turning it off stops
+  // every stored target at once. Its own switch, independent of `workflow-reviewed-grant`: a
+  // targets-only contract lifts no request. Default OFF.
+  'workflow-reviewed-targets': false,
   // The inbound webhook route, `POST /api/webhooks/<token>` (`server/webhook-receiver.ts`). With
   // it on, a verified delivery to a webhook trigger is recorded in `inbound_events`; nothing runs
   // the recorded events yet. Default OFF, and no control plane emits it.

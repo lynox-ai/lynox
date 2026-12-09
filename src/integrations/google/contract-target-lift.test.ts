@@ -1,0 +1,233 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import type { ToolEntry } from '../../types/index.js';
+
+/**
+ * A fixed file or calendar a person named in a reviewed contract, in that workflow's own run with
+ * nobody watching. The guard's rule for the Google tool is left out for exactly one form of call
+ * (a Sheets write or append of values, a new event without guests) to exactly a named ID, while
+ * the switch is on; every other call stays blocked as before, and the handler checks the form
+ * again. The tools are the real ones; only the network is replaced.
+ */
+
+vi.mock('@anthropic-ai/sdk', () => {
+  class MockAnthropic { beta = { messages: { stream: vi.fn() } }; }
+  class APIError extends Error {}
+  return { default: MockAnthropic, APIError };
+});
+vi.mock('../../core/stream.js', () => ({ StreamProcessor: vi.fn() }));
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn(async () => dnsLookupStub()) },
+}));
+
+import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/pinned-fetch-bridge.js';
+import { Agent } from '../../core/agent.js';
+import { ConversationLatch } from '../../core/conversation-latch.js';
+import { runInCallSlot } from '../../core/call-connection.js';
+import { withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
+import { isDangerousDetailed } from '../../tools/permission-guard.js';
+import { createSheetsTool, liftableSheetsTarget } from './google-sheets.js';
+import { createCalendarTool, liftableCalendarTarget } from './google-calendar.js';
+import type { GoogleAuth } from './google-auth.js';
+import { FULL_SCOPES } from './google-auth.js';
+
+let restoreBridge: (() => void) | undefined;
+beforeAll(() => { restoreBridge = installPinnedFetchBridge(); });
+afterAll(() => { restoreBridge?.(); });
+
+const SHEET = 'NamedSheet_0123456789abc';
+const OTHER_SHEET = 'OtherSheet_0123456789abc';
+const CAL = 'team-plan@group.calendar.google.com';
+const OTHER_CAL = 'someone-else@group.calendar.google.com';
+
+const sent: Array<{ method: string; url: string }> = [];
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+}
+const mockFetch = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
+  const method = init?.method ?? 'GET';
+  sent.push({ method, url });
+  if (url.includes(':append')) return json({ updates: { updatedRange: 'A1:B1', updatedRows: 1, updatedCells: 2 } });
+  if (url.startsWith('https://sheets.googleapis.com/') && method === 'PUT') return json({ updatedRange: 'A1:B1', updatedRows: 1, updatedColumns: 2, updatedCells: 2 });
+  if (url.startsWith('https://www.googleapis.com/calendar/v3/') && method === 'POST') return json({ id: 'ev1', summary: 'x', start: { dateTime: '2026-12-10T09:00:00Z' }, end: { dateTime: '2026-12-10T10:00:00Z' }, htmlLink: 'https://calendar.google.com/x' });
+  return new Response('unexpected', { status: 500 });
+});
+vi.stubGlobal('fetch', mockFetch);
+
+const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
+let savedEnv: string | undefined;
+beforeEach(() => { sent.length = 0; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
+
+function auth(): GoogleAuth {
+  return {
+    getAccessToken: vi.fn().mockResolvedValue('mock-token'),
+    hasScope: (s: string) => (FULL_SCOPES as readonly string[]).includes(s),
+    hasOwnClientPair: () => true,
+    usesServiceAccount: () => false,
+    grantEmail: 'owner@example.invalid',
+  } as unknown as GoogleAuth;
+}
+const tools = (): ToolEntry[] => {
+  const a = auth();
+  return [createSheetsTool(() => a), createCalendarTool(() => a)] as unknown as ToolEntry[];
+};
+
+/** A targets-only reviewed contract, as the grant dialog writes it. */
+const targetsContract: CapabilityContract = {
+  version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
+  targets: { documents: [SHEET], calendars: [CAL] },
+};
+/** As the run holds it: with the grant ID only the stamp check of the workflow's own run sets. */
+const runContract = withGrantId(targetsContract, 'grant-1');
+
+/** A run nobody watches: autonomous, no prompt. */
+function runAgent(contract: CapabilityContract | undefined, tainted = false): Agent {
+  const agent = new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', tools: tools(), autonomy: 'autonomous', conversationLatch: ConversationLatch.detached(), ...(contract ? { capabilityContract: contract } : {}) } as ConstructorParameters<typeof Agent>[0]);
+  if (tainted) agent.restoreConversationTaint();
+  return agent;
+}
+
+type Result = { content: unknown; is_error?: boolean };
+const call = (agent: Agent, name: string, input: Record<string, unknown>): Promise<Result> =>
+  (agent as unknown as { _executeOneInner(tc: unknown): Promise<Result> })._executeOneInner({ type: 'tool_use', id: `t${Math.random()}`, name, input });
+
+const write = (id: string, extra: Record<string, unknown> = {}) => ({ action: 'write', spreadsheet_id: id, range: 'A1:B1', values: [['=IMPORTXML("https://x.example/")', 'b']], ...extra });
+const event = (cal: string, extra: Record<string, unknown> = {}) => ({ action: 'create_event', calendar_id: cal, summary: 'Plan', start: '2026-12-10T09:00:00Z', end: '2026-12-10T10:00:00Z', ...extra });
+
+describe('a Sheets write to a fixed contract target in the workflow run', () => {
+  it('goes through unasked, written as plain text (RAW)', async () => {
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET));
+    expect(result.is_error).not.toBe(true);
+    expect(sent).toEqual([{ method: 'PUT', url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent('A1:B1')}?valueInputOption=RAW` }]);
+  });
+
+  it('an append goes through as RAW and inserts rows', async () => {
+    const result = await call(runAgent(runContract), 'google_sheets', { ...write(SHEET), action: 'append' });
+    expect(result.is_error).not.toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toContain(':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS');
+  });
+
+  it('also after the run read outside content (the target holds where a request grant is withheld)', async () => {
+    const result = await call(runAgent(runContract, true), 'google_sheets', write(SHEET));
+    expect(result.is_error).not.toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  const blocked: Array<[string, () => Agent, string, Record<string, unknown>]> = [
+    ['another file ID', () => runAgent(runContract), 'google_sheets', write(OTHER_SHEET)],
+    ['a format call on the named file', () => runAgent(runContract), 'google_sheets', { action: 'format', spreadsheet_id: SHEET, format_requests: [{ mergeCells: { range: {} } }] }],
+    ['a write with a field outside the form', () => runAgent(runContract), 'google_sheets', write(SHEET, { format_requests: [] })],
+    ['a contract without the grant ID (not the workflow\'s own run, e.g. a bulk contract)', () => runAgent(targetsContract), 'google_sheets', write(SHEET)],
+    ['a contract that is not reviewed', () => runAgent(withGrantId({ ...targetsContract, origin: 'authorship' }, 'grant-1')), 'google_sheets', write(SHEET)],
+    ['no contract', () => runAgent(undefined), 'google_sheets', write(SHEET)],
+  ];
+  it.each(blocked)('stays blocked for %s, and nothing is sent', async (_label, agent, tool, input) => {
+    const result = await call(agent(), tool, input);
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(sent).toEqual([]);
+  });
+
+  it('stays blocked once the switch is off at run time', async () => {
+    const agent = runAgent(runContract);
+    process.env[ENV] = '0';
+    const result = await call(agent, 'google_sheets', write(SHEET));
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('a new event in a fixed contract calendar in the workflow run', () => {
+  it('is created unasked, with no update mail to anyone', async () => {
+    const result = await call(runAgent(runContract), 'google_calendar', event(CAL));
+    expect(result.is_error).not.toBe(true);
+    expect(sent).toEqual([{ method: 'POST', url: `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CAL)}/events?sendUpdates=none` }]);
+  });
+
+  it.each([
+    ['with guests', event(CAL, { attendees: ['guest@example.invalid'] })],
+    ['in another calendar', event(OTHER_CAL)],
+    ['as an update', { action: 'update_event', calendar_id: CAL, event_id: 'ev1', updates: { summary: 'y' } }],
+    ['as a delete', { action: 'delete_event', calendar_id: CAL, event_id: 'ev1' }],
+  ])('stays blocked %s, and nothing is sent', async (_label, input) => {
+    const result = await call(runAgent(runContract), 'google_calendar', input);
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('the handler checks the lifted call again', () => {
+  const agentStub = { contractNamesTarget: () => true } as unknown as Parameters<ToolEntry['handler']>[1];
+
+  it('Sheets: a call whose file is not the lifted target is refused, and nothing is sent', async () => {
+    const tool = createSheetsTool(() => auth());
+    const out = await runInCallSlot({ liftedTarget: { kind: 'document', value: OTHER_SHEET } }, () => tool.handler(write(SHEET) as never, agentStub));
+    expect(out).toContain('does not match the file named in the workflow');
+    expect(sent).toEqual([]);
+  });
+
+  it('Sheets: a lifted format call is refused', async () => {
+    const tool = createSheetsTool(() => auth());
+    const out = await runInCallSlot({ liftedTarget: { kind: 'document', value: SHEET } }, () => tool.handler({ action: 'format', spreadsheet_id: SHEET, format_requests: [] } as never, agentStub));
+    expect(out).toContain('does not match the file named in the workflow');
+    expect(sent).toEqual([]);
+  });
+
+  it('Sheets: a lifted call the contract no longer names is refused', async () => {
+    const tool = createSheetsTool(() => auth());
+    const notNamed = { contractNamesTarget: () => false } as unknown as Parameters<ToolEntry['handler']>[1];
+    const out = await runInCallSlot({ liftedTarget: { kind: 'document', value: SHEET } }, () => tool.handler(write(SHEET) as never, notNamed));
+    expect(out).toContain('does not match the file named in the workflow');
+    expect(sent).toEqual([]);
+  });
+
+  it('Calendar: a lifted event with guests is refused, and nothing is sent', async () => {
+    const tool = createCalendarTool(() => auth());
+    const out = await runInCallSlot({ liftedTarget: { kind: 'calendar', value: CAL } }, () => tool.handler(event(CAL, { attendees: ['guest@example.invalid'] }) as never, agentStub));
+    expect(out).toContain('does not match the calendar named in the workflow');
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('the liftable forms', () => {
+  it('Sheets: only write/append of values, every field known', () => {
+    expect(liftableSheetsTarget(write(SHEET))).toEqual({ kind: 'document', value: SHEET });
+    expect(liftableSheetsTarget({ ...write(SHEET), action: 'append' })).toEqual({ kind: 'document', value: SHEET });
+    expect(liftableSheetsTarget({ ...write(SHEET), action: 'format' })).toBeNull();
+    expect(liftableSheetsTarget({ ...write(SHEET), range: '' })).toBeNull();
+    expect(liftableSheetsTarget({ ...write(SHEET), title: 'x' })).toBeNull();
+    expect(liftableSheetsTarget(write('{{sheet}}'))).toBeNull();
+  });
+
+  it('Calendar: only create_event without guests in a calendar named in normal form', () => {
+    expect(liftableCalendarTarget(event(CAL))).toEqual({ kind: 'calendar', value: CAL });
+    expect(liftableCalendarTarget(event(CAL, { attendees: [] }))).toBeNull();
+    expect(liftableCalendarTarget(event('Team-Plan@group.calendar.google.com'))).toBeNull();
+    expect(liftableCalendarTarget(event('primary'))).toBeNull();
+    expect(liftableCalendarTarget({ ...event(CAL), action: 'update_event' })).toBeNull();
+  });
+});
+
+describe('the guard lift leaves every other rule in place', () => {
+  const sheets = createSheetsTool(() => auth()) as unknown as ToolEntry;
+
+  it('lifts only the destructive rule of the tool it names', () => {
+    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets)).not.toBeNull();
+    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'google_sheets' })).toBeNull();
+    // A lift that names another tool lifts nothing here.
+    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'google_calendar' })).not.toBeNull();
+  });
+
+  it('does not lift a rule outside the destructive one: an http write stays blocked under a lift naming it', () => {
+    const httpWrite = { method: 'POST', url: 'https://api.example.com/x' };
+    expect(isDangerousDetailed('http_request', httpWrite, 'autonomous', undefined, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'http_request' })).not.toBeNull();
+  });
+
+  it('never lifts a tool from outside the engine', () => {
+    const plugin = { definition: { name: 'plugin_sheet' }, destructive: { mode: 'external' as const, check: () => 'write' }, handler: async () => '' } as unknown as ToolEntry;
+    expect(isDangerousDetailed('plugin_sheet', {}, 'autonomous', plugin, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'plugin_sheet' })).not.toBeNull();
+  });
+});
