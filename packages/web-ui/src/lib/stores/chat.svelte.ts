@@ -3842,6 +3842,17 @@ function secretOutcomeWire(result: SecretSubmitResult): 'saved' | 'managed_block
 	return result === 'preset_client' || result === 'retired_preset_client' ? 'preset_client_secret' : result;
 }
 
+/** The toast the secret card shows for a submit result: the i18n key, its kind and how long it stays. */
+export function secretSubmitToast(result: SecretSubmitResult): { key: string; type: 'success' | 'error'; ms: number } {
+	switch (result) {
+		case 'saved': return { key: 'chat.secret_saved', type: 'success', ms: 3000 };
+		case 'managed_blocked': return { key: 'chat.secret_managed_blocked', type: 'error', ms: 7000 };
+		case 'preset_client': return { key: 'secrets.preset_client_use_form', type: 'error', ms: 7000 };
+		case 'retired_preset_client': return { key: 'secrets.retired_preset_client', type: 'error', ms: 7000 };
+		case 'vault_error': return { key: 'chat.secret_vault_error', type: 'error', ms: 5000 };
+	}
+}
+
 /** Vault PUT timeout — if the server doesn't respond within this window we
  *  surface a vault_error to the engine so the user can retry. Without it a
  *  hung connection silently parks the prompt + pendingSecretPrompt=null
@@ -3874,10 +3885,14 @@ export async function submitSecret(name: string, value: string): Promise<SecretS
 		// secret (only the profile's connection form writes it), or a name the platform manages.
 		// They get different advice: for the first, asking again under another name would store
 		// the secret outside that form, so it must not come back as managed_blocked.
+		const refused: SecretSubmitResult | undefined = vaultRes.status === 403
+			? await secretWriteRefusal(vaultRes).then((why) => (why === 'preset_client' || why === 'retired_preset_client' ? why : 'managed_blocked'))
+			: undefined;
+		// A 403 whose body did not arrive before the timeout is unread, not a managed name.
 		const status: SecretSubmitResult = vaultRes.ok
 			? 'saved'
-			: vaultRes.status === 403
-				? await secretWriteRefusal(vaultRes).then((why) => (why === 'preset_client' || why === 'retired_preset_client' ? why : 'managed_blocked'))
+			: refused !== undefined && !ac.signal.aborted
+				? refused
 				: 'vault_error';
 		clearTimeout(timer);
 		// The run may have asked a new question while the vault write was under way; its card

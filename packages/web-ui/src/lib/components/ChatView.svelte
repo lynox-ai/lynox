@@ -31,6 +31,7 @@
 		getPendingSecretPrompt,
 		getSecretPromptGeneration,
 		submitSecret,
+		secretSubmitToast,
 		cancelSecret,
 		getPendingMailConnect,
 		getPendingTestQuestion,
@@ -838,18 +839,8 @@
 
 	async function handleSecretSave() {
 		if (!pendingSecret || !secretValue.trim()) return;
-		const result = await submitSecret(pendingSecret.name, secretValue.trim());
-		if (result === 'saved') {
-			addToast(t('chat.secret_saved'), 'success', 3000);
-		} else if (result === 'managed_blocked') {
-			addToast(t('chat.secret_managed_blocked'), 'error', 7000);
-		} else if (result === 'preset_client') {
-			addToast(t('secrets.preset_client_use_form'), 'error', 7000);
-		} else if (result === 'retired_preset_client') {
-			addToast(t('secrets.retired_preset_client'), 'error', 7000);
-		} else {
-			addToast(t('chat.secret_vault_error'), 'error', 5000);
-		}
+		const toast = secretSubmitToast(await submitSecret(pendingSecret.name, secretValue.trim()));
+		addToast(t(toast.key), toast.type, toast.ms);
 		secretValue = '';
 		secretConsented = false;
 	}

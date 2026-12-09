@@ -1,6 +1,6 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { collapseToSingleLine } from '../../core/sanitize.js';
-import { builtInPresetOf, connectCallText, isPresetClientSecretName, presetClientSecretGuidance } from '../../core/oauth-presets.js';
+import { builtInPresetOf, connectCallText, isPresetClientSecretName, isRetiredPresetClientSecretName, presetClientSecretGuidance } from '../../core/oauth-presets.js';
 import { tokenSlotNames, type ApiProfile } from '../../core/api-store.js';
 import { apiSetupTool } from './api-setup.js';
 import { toolLockFor } from '../../core/mandate-tool-lock.js';
@@ -437,8 +437,12 @@ export const askSecretTool: ToolEntry<AskSecretInput> = {
 
       case 'preset_client_secret':
         // Not the managed_blocked text: its advice to ask again under a corrected name would put
-        // this secret under a free name, outside the connection form that is its one way in.
-        return `Not collected: the vault refuses "${input.name}" here. ${presetClientSecretGuidance(input.name)} Do not ask for this secret again through ask_secret, under this name or any other, and do not offer a plaintext fallback.`;
+        // this secret under a free name, outside the connection form that is its one way in. A
+        // retired provider has no form; its guidance already says a profile of the user's own
+        // takes another name, so the ban on other names is not added there.
+        return isRetiredPresetClientSecretName(input.name)
+          ? `Not collected: the vault refuses "${input.name}" here. ${presetClientSecretGuidance(input.name)} Do not offer a plaintext fallback.`
+          : `Not collected: the vault refuses "${input.name}" here. ${presetClientSecretGuidance(input.name)} Do not ask for this secret again through ask_secret, under this name or any other, and do not offer a plaintext fallback.`;
 
       case 'managed_blocked':
         // Post-2026-05-18 inversion: this outcome now ONLY fires for the

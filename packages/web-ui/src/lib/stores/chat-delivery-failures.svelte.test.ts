@@ -395,14 +395,14 @@ describe('a new question that arrives while an answer is being saved', () => {
 
 describe('a secret the vault refuses with 403', () => {
 	/** Submits a secret whose vault write answers `put`; returns the result and the status reported to the engine. */
-	async function refusedWith(put: Response): Promise<{ result: string; reported: unknown }> {
+	async function refusedWith(put: Response | ((init?: RequestInit) => Response), opts: { timeout?: boolean } = {}): Promise<{ result: string; reported: unknown }> {
 		const stream = sseStream();
 		const reported: unknown[] = [];
 		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 			if (url.endsWith('/run')) return new Response(stream.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
-			if (url.includes('/secrets/')) return put;
+			if (url.includes('/secrets/')) return typeof put === 'function' ? put(init) : put;
 			if (url.endsWith('/secret-saved')) reported.push((JSON.parse(String(init?.body)) as { status: unknown }).status);
 			return json({});
 		}));
@@ -410,10 +410,40 @@ describe('a secret the vault refuses with 403', () => {
 		await settle();
 		stream.send('secret_prompt', { name: 'SOME_SECRET', prompt: 'secret?', promptId: 'p1' });
 		await settle();
-		const result = await store.submitSecret('SOME_SECRET', 'value');
+		let result: string;
+		if (opts.timeout) {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				const saving = store.submitSecret('SOME_SECRET', 'value');
+				await vi.advanceTimersByTimeAsync(30_000);
+				result = await saving;
+			} finally { vi.useRealTimers(); }
+		} else {
+			result = await store.submitSecret('SOME_SECRET', 'value');
+		}
 		expect(reported, 'positive control: the outcome was reported once').toHaveLength(1);
 		return { result, reported: reported[0] };
 	}
+
+	it('a 403 whose body does not arrive before the timeout is a vault error, not managed_blocked', async () => {
+		// The body stalls until the write's own signal aborts it, as a hung connection does.
+		const stalled = (init?: RequestInit): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) { init?.signal?.addEventListener('abort', () => c.error(new DOMException('aborted', 'AbortError'))); },
+		}), { status: 403, headers: { 'Content-Type': 'application/json' } });
+		const { result, reported } = await refusedWith(stalled, { timeout: true });
+		expect(result).toBe('vault_error');
+		expect(reported).toBe('vault_error');
+	});
+
+	it('shows the settings view\'s advice as the toast for a refused built-in client secret', async () => {
+		expect(store.secretSubmitToast('preset_client')).toEqual({ key: 'secrets.preset_client_use_form', type: 'error', ms: 7000 });
+		expect(store.secretSubmitToast('retired_preset_client')).toEqual({ key: 'secrets.retired_preset_client', type: 'error', ms: 7000 });
+		expect(store.secretSubmitToast('managed_blocked')).toEqual({ key: 'chat.secret_managed_blocked', type: 'error', ms: 7000 });
+		expect(store.secretSubmitToast('saved')).toEqual({ key: 'chat.secret_saved', type: 'success', ms: 3000 });
+		expect(store.secretSubmitToast('vault_error')).toEqual({ key: 'chat.secret_vault_error', type: 'error', ms: 5000 });
+		const { t } = await import('../i18n.svelte.js');
+		for (const key of ['secrets.preset_client_use_form', 'secrets.retired_preset_client']) expect(t(key), `${key} has a text`).not.toBe(key);
+	});
 
 	it('as a built-in client secret, reports preset_client_secret, never managed_blocked', async () => {
 		const { result, reported } = await refusedWith(json({ error: 'x', code: 'preset_client_secret' }, 403));

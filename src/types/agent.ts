@@ -184,10 +184,10 @@ export type ToolCallRecorder = (call: {
  *  - 'canceled'             : user clicked cancel
  *  - 'managed_blocked'      : managed-tier write-allowlist rejected the name (403)
  *  - 'preset_client_secret' : the name is a built-in provider's client secret, which only the
- *                             profile's connection form writes (403 on every tier). Its own
- *                             outcome: the advice for 'managed_blocked' is to ask again under
- *                             another name, and for this name that would store the secret
- *                             outside the one place meant for it.
+ *                             profile's connection form writes (403 on every tier; a retired
+ *                             provider's is not written at all). Its own outcome: the advice for
+ *                             'managed_blocked' is to ask again under another name, and for this
+ *                             name that would store the secret outside the connection form.
  *  - 'vault_error'          : server-side vault write failed (NOT a user cancel)
  *
  * Distinguishing these lets the agent stop conflating server-side rejection
