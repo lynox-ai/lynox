@@ -15,7 +15,8 @@ export type WatchFetchCause =
 /**
  * Why a trigger's run never started, as the engine stored it with the run (`StoredNotRunCause`):
  * amounts in dollars and moments in milliseconds, so the sentence is the notice's and the moment
- * a cap's period starts anew is said in the reader's zone, or left out once it has passed.
+ * a cap's period starts anew is said in the reader's zone; once it has passed, the cause is said
+ * in the past.
  */
 export type NotRunCause =
   | { readonly kind: 'cap'; readonly cap: 'unknown' }

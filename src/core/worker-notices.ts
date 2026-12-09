@@ -1023,7 +1023,7 @@ export function resetAt(at: Date, now: Date, lang: NoticeLanguage, timeZone?: st
   return { day: 'on', date, time };
 }
 
-/** {@link resetAt} after a preposition: "Next try tomorrow at …", "seit heute um …". */
+/** {@link resetAt} after a preposition that looks ahead: "Next try tomorrow at …". After "since": {@link sinceWhen}. */
 export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
   const n = WORKER_NOTICES[lang];
   const r = resetAt(at, now, lang, timeZone);

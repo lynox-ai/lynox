@@ -85,6 +85,18 @@ describe('the moment a cap\'s period starts anew', () => {
       .toBe('Your own monthly budget of $20.00 was reached ($21.50). A new month has started since.');
   });
 
+  it('says each remaining past form: the monthly cap, the own daily cap, too little left of the day', () => {
+    const later = { now: new Date('2026-07-02T09:00:00Z'), timeZone: ZONE, lang: 'de' as const };
+    setLocale('de');
+    const past = Date.parse('2026-06-16T00:00:00Z');
+    expect(notRunReason({ cause: { kind: 'cap', cap: 'monthly', limitUSD: 50, spentUSD: 51.3, own: false, resetAtMs: past }, managed: true, selfHosted: false }, tr, later))
+      .toBe('Das Monatsbudget von $50.00 war erreicht ($51.30). Seither hat ein neuer Monat begonnen.');
+    expect(notRunReason({ cause: { kind: 'cap', cap: 'daily', limitUSD: 2, spentUSD: 2.4, own: true, resetAtMs: past }, managed: false, selfHosted: true }, tr, later))
+      .toBe('Dein eigenes Tagesbudget von $2.00 war erreicht ($2.40). Seither hat ein neuer Tag begonnen.');
+    expect(notRunReason({ cause: { kind: 'too_small', cap: 'daily', limitUSD: 5, spentUSD: 4.9, needUSD: 0.5, atLeast: false, own: false, resetAtMs: past }, managed: false, selfHosted: false }, tr, later))
+      .toBe('Vom Tagesbudget von $5.00 war nur noch $0.10 übrig, zu wenig für einen Lauf dieser Art (bis zu $0.50). Seither hat ein neuer Tag begonnen.');
+  });
+
   it('at the very moment it starts, is past', () => {
     setLocale('en');
     const at = { now: new Date(Date.parse('2026-06-16T00:00:00Z')), lang: 'en' as const, timeZone: ZONE };
