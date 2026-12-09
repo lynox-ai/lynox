@@ -3674,10 +3674,12 @@ export function generateThreadTitle(taskText: string): string {
   // there is no preamble.
   let title = stripLoadedContext(taskText).replace(/^\[ONBOARDING \d+\/\d+\][\s\S]*?\n\n/i, '');
 
-  // Strip markdown, trim, and take first meaningful line
+  // Strip markdown, trim, and take first meaningful line. Only the start is read: the title is
+  // one line of at most 80 characters.
   title = title
+    .slice(0, 2000)
     .replace(/^#+\s*/gm, '')
-    .replace(/\[.*?\]\(.*?\)/g, '')
+    .replace(/\[[^\]\n]*\]\([^)\n]*\)/g, '')
     .replace(/[*_`~]/g, '')
     .trim();
 
