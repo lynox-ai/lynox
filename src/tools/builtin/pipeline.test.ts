@@ -63,6 +63,7 @@ import {
 import { targetPairs } from '../../core/audit-trail-view.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
+import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -1627,6 +1628,38 @@ describe('runSavedWorkflow', () => {
     expect(result.originRefusals).toEqual([refusal]);
   });
 
+  it('a run with no chat records what its steps read under its own run id, the one it runs under', async () => {
+    const id = seedSavedWorkflow();
+    const written: Array<[string, string, string]> = [];
+    const threadStore = { addAllowedTarget: (key: string, source: string, address: string) => { written.push([key, source, address]); } };
+    let ranAs: string | undefined;
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runId?: string; runTaint?: { allowedTargets?: { noteRead(u: string): void; runId?: string } } }) => {
+      ranAs = opts.runId;
+      expect(opts.runTaint?.allowedTargets?.runId).toBe(opts.runId);
+      // A step's 2xx read, as `http_request` notes it on the agent's holder.
+      opts.runTaint?.allowedTargets?.noteRead('https://www.gold.de/kurse/goldpreis/');
+      return makeRunState({ runId: opts.runId ?? 'none' });
+    });
+    const result = await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, toolContext: { threadStore } as never });
+    expect(ranAs).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(result.runId).toBe(ranAs);
+    expect(written).toEqual([[`run:${ranAs}`, 'read', 'https://www.gold.de/kurse/goldpreis/']]);
+  });
+
+  it('a run whose caller holds its id records under that id', async () => {
+    const id = seedSavedWorkflow();
+    const written: string[] = [];
+    const threadStore = { addAllowedTarget: (key: string) => { written.push(key); } };
+    const held = '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11';
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runId?: string; runTaint?: { allowedTargets?: { noteListed(u: string[]): void } } }) => {
+      expect(opts.runId).toBe(held);
+      opts.runTaint?.allowedTargets?.noteListed(['https://www.lbma.org.uk/']);
+      return makeRunState({ runId: held });
+    });
+    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, runId: held, toolContext: { threadStore } as never });
+    expect(written).toEqual([`run:${held}`]);
+  });
+
   it('a send its steps refused before the run threw still comes back with the failure', async () => {
     const id = seedSavedWorkflow();
     const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
@@ -1763,15 +1796,19 @@ describe('runSavedWorkflow', () => {
       expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['hooks']).toBe(hooks);
     });
 
-    it('emits BOTH keys as undefined for a caller that holds no claim', async () => {
+    it('emits no hooks and a fresh run id of its own for a caller that holds no claim', async () => {
       // The other direction, so "always forward a fixed object" cannot satisfy the two
-      // above: the cron executor passes neither, and must keep minting its own id.
+      // above: the cron executor passes neither. The run's id is chosen here, before it
+      // starts, so its set of link targets has its key (`runTargetSink`): a new one per run.
       const id = seedSavedWorkflow();
       mockRunManifest.mockResolvedValue(makeRunState());
       await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
-      const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-      expect(ctx['runId']).toBeUndefined();
-      expect(ctx['hooks']).toBeUndefined();
+      await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
+      const [first, second] = mockRunManifest.mock.calls.map((c) => (c[2] as Record<string, unknown>)['runId']);
+      expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(second).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(second).not.toBe(first);
+      expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['hooks']).toBeUndefined();
     });
   });
 
@@ -2652,8 +2689,12 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-    // Its own record of the files its create calls make, empty: nothing from outside is in it.
-    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments) });
+    // Its own record of the files its create calls make, and its own set of link targets,
+    // both empty: nothing from outside is in them.
+    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
+    const targets = (opts['runTaint'] as { allowedTargets: AllowedTargets }).allowedTargets;
+    expect(targets.entries()).toEqual([]);
+    expect(targets.runId).toBe(opts['runId']);
   });
 
   it('seeds the headless run from what the scheduling session had taken in', async () => {

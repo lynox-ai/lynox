@@ -141,6 +141,30 @@ describe('a question of a scheduled workflow run', () => {
     await expect(answer).resolves.toBe('A');
   });
 
+  // The person the run is for reads the plan by the name it has for them (the worker hands it in as
+  // `title`): their push, their thread's title and the line above the question. The owner's push
+  // keeps the plan's title (`ownerTitle`).
+  it('names the plan for the person the run is for, and by its title on the owner\'s push', async () => {
+    const h = makeHarness({
+      title: 'Plan from an unshared chat',
+      ownerTitle: 'Weekly offer',
+      titleLine: 'From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:',
+      principal: { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' },
+    });
+    const answer = h.q.ask('Which list, A or B?', ['A', 'B'], { stepId: 'pick', stepTask: 'pick a list', workflowName: 'Weekly offer' });
+    const id = await openQuestion(h);
+    await vi.waitFor(() => { expect(h.notified).toHaveLength(2); });
+    expect(h.notified.map((m) => [m.audience, m.mandateId, m.title])).toEqual([
+      ['owner', undefined, '\u2753 Weekly offer'],
+      ['mandates', 'TEST-GRANT-EVA', '\u2753 Plan from an unshared chat'],
+    ]);
+    expect(h.threads.getThread(RUN_ID)!.title).toBe('Plan from an unshared chat');
+    const msgs = h.threads.getMessages(RUN_ID, { apiOnly: true });
+    expect(msgs.map((m) => m.content_json).join('')).not.toContain('Weekly offer');
+    h.prompts.answerUser(id, 'A', OWNER_PRINCIPAL);
+    await expect(answer).resolves.toBe('A');
+  });
+
   it('keeps a tool confirmation\'s kind and action on the stored row, for the card it is answered on', async () => {
     const h = makeHarness();
     const answer = h.q.ask('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete' });
@@ -297,6 +321,59 @@ describe('how the wait ends (§4.5)', () => {
     h.history.close();
     expect(await stillPending(answer.catch((err: unknown) => `REJECTED ${String(err)}`))).toBe(true);
     expect(h.q.unanswered).toBe(false);
+    expect(h.scopeMember.abort).not.toHaveBeenCalled();
+  });
+
+  it('a wait whose read on the timer fails closes the question and ends the run as not asked, and the slot is free again', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Read me?');
+    const id = await openQuestion(h);
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const read = vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+      await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+      read.mockRestore();
+      // The step gets no failure to carry on from: the run halts, as at a question it could not ask.
+      await expect(answer).resolves.toBe('__dismissed__');
+      expect(h.q.unansweredBecause, 'the run ends as not asked').toBe('not_asked');
+      expect(h.scopeMember.abort).toHaveBeenCalledTimes(1);
+      expect(String(write.mock.calls.map((c) => c[0]).join('')), 'the cause is logged').toContain('database is locked');
+      expect(h.prompts.getById(id)!.status, 'the question is closed').toBe('expired');
+      expect(h.prompts.getById(id)!.closed_reason).toBe('run_stopped');
+      expect(() => h.prompts.insertAskUser(RUN_ID, 'Next?'), 'the slot is free again').not.toThrow();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('a wait whose read fails during a teardown keeps the question for the next process', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Across a deploy?');
+    const id = await openQuestion(h);
+    h.tearingDown.value = true; // marked on the run, the database still open
+    const read = vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(read, 'positive control: the failing read was made').toHaveBeenCalledTimes(1);
+    read.mockRestore();
+    expect(await stillPending(answer), 'no answer, no failure').toBe(true);
+    expect(h.q.unanswered, 'nothing marked').toBe(false);
+    expect(h.prompts.getById(id)!.status, 'the question is kept').toBe('pending');
+  });
+
+  it('a wait whose read fails because the database closed keeps the question and answers nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Across a fast shutdown?');
+    await openQuestion(h);
+    const read = vi.spyOn(h.prompts, 'getById');
+    h.history.close(); // nothing marked on the run; the next read throws
+    await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(read, 'positive control: the timer read was made').toHaveBeenCalledTimes(1);
+    expect(read.mock.results[0]?.type, 'positive control: and it failed').toBe('throw');
+    expect(await stillPending(answer.catch((err: unknown) => `REJECTED ${String(err)}`)), 'no answer, no failure').toBe(true);
+    expect(h.q.unanswered, 'nothing marked').toBe(false);
     expect(h.scopeMember.abort).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, marksPair, pieceParts, quotedValue, valueBoxRuns } from './value-box.js';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
+import { hyphenGlued } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -356,14 +357,28 @@ const unseenMark = (mark: string): string => `<span class="${VALUE_MARK_CLASS}">
  * A value's text for its box: escaped, in pieces. White space stays between the pieces as it is
  * (it collapses, as in any text, so a value's line break cannot start a line of its own); each run
  * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between. A
- * quoted value shows as written, its escapes kept as hidden text (`pieceParts`).
+ * quoted value shows as written, its escapes kept as hidden text (`pieceParts`). Inside a piece a
+ * hyphen stays with the character after it (`gluedHtml`).
  */
 function boxedPieces(value: string, quoted: boolean): string {
 	return valueBoxRuns(value)
 		.map((run) => (run.kind === 'space' ? escapeHtml(run.text) : run.pieces
-			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : escapeHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
+			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : gluedHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
 			.join('<wbr>')))
 		.join('');
+}
+
+/** `text` escaped, each hyphen with the character after it in one element that does not wrap, as
+ *  `HyphenGlue` draws it: no line of a value ends right after a hyphen. */
+function gluedHtml(text: string): string {
+	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escapeHtml(part.text)}</span>` : escapeHtml(part.text))).join('');
+}
+
+/** A value's box with the closing punctuation the frame puts right after it (`part`, markup): the
+ *  two in one row (`VALUE_TAIL_CLASS`), as `boxedTails` does in the field. */
+function withTail(box: string, part: string, valueFollows: boolean): string {
+	const tail = tailOf(part, valueFollows);
+	return tail === undefined ? box + part : `<span data-value-tail class="${VALUE_TAIL_CLASS}">${box}${tail}</span>${part.slice(tail.length)}`;
 }
 
 /** Whether `html` ends inside a quote: more blockquotes opened than closed. */
@@ -427,8 +442,9 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		// box, seen by no one, read by a screen reader and in a copy (`FRAME_MARK_BEFORE`).
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE + part;
-		return acc.slice(0, acc.length - open.length) + VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE + part.slice(close.length);
+		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 

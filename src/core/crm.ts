@@ -456,6 +456,16 @@ export class CRM {
     });
   }
 
+  /**
+   * Whether a contact of exactly this name is known: a contact, a deal or an interaction under it.
+   * Existence only, nothing of it read, and the schema is not created for the question.
+   */
+  hasName(name: string): boolean {
+    return this.ds.holdsValue('contacts', 'name', name)
+      || this.ds.holdsValue('deals', 'contact_name', name)
+      || this.ds.holdsValue('interactions', 'contact_name', name);
+  }
+
   /** Get recent interactions for a contact. */
   getInteractions(contactName: string, limit = 20): Array<Record<string, unknown>> {
     this.ensureSchema();

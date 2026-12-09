@@ -2245,6 +2245,17 @@ export class RunHistory {
   }
 
   /**
+   * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
+   * ends its row when it completes, fails or is aborted. A row stays `running` past its run when
+   * a crash cut the run off, or when recording its end failed; {@link sweepStuckRuns} ends such a
+   * row at the next boot. A run whose row could not be written at all is not seen here.
+   */
+  hasActiveRunInSession(sessionId: string): boolean {
+    if (sessionId === '') return false;
+    return this.db.prepare("SELECT 1 FROM runs WHERE session_id = ? AND status = 'running' LIMIT 1").get(sessionId) !== undefined;
+  }
+
+  /**
    * Every run belonging to one session (thread), chronological — for the
    * comprehensive thread debug-export. Includes ALL statuses (completed/failed/
    * running) on purpose: a debugger needs to see the failed + in-flight turns,
@@ -3485,6 +3496,16 @@ export class RunHistory {
   /** {@link getPipelineRunOrigin} for several runs at once: only the runs a chat started. */
   getPipelineRunOrigins(ids: readonly string[]): Map<string, string> {
     return persistence.getPipelineRunOrigins(this.db, ids);
+  }
+
+  /**
+   * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
+   * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
+   * started on a schedule names none. Throws what the read throws.
+   */
+  getWorkflowOriginChats(workflowId: string): string[] {
+    return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
   }
 
   /**

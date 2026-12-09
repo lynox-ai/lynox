@@ -499,7 +499,7 @@ import { Agent, RunAbortedError } from './agent.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { Memory } from './memory.js';
 import { channels } from './observability.js';
-import { configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
+import { budgetCapIsOwn, checkPersistentBudget, configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
 import { initLLMProvider } from './llm-client.js';
 import { setTierSetResolver, resolveTierModel, snapshotForSlot } from './tier-resolver.js';
 import { MISTRAL_MODEL_MAP, setOpenAIModelResolver, getBetasForProvider } from '../types/index.js';
@@ -508,6 +508,8 @@ import { reportMeteredCost } from './metered-request.js';
 import { RunAdmissionRefusedError } from './run-admission.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, closeLoadedContext } from './chat-context.js';
 import { approvalChatTitle } from './approval-chat-title.js';
+import { compose, engineText, renderFence } from './data-boundary.js';
+import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
 import { ChangesetManager } from './changeset.js';
 import { setTenantWorkspace } from './workspace.js';
 import { mkdtempSync as mkdtempForWorkspace, rmSync as rmForWorkspace, writeFileSync as writeFileForWorkspace } from 'node:fs';
@@ -819,6 +821,50 @@ describe('Engine + Session (Orchestrator)', () => {
       );
     });
 
+    it('names the language the user wrote in, in the marker of that turn', async () => {
+      const { session } = await createEngineAndSession();
+      await session.run('What should I check before raising my prices by 5 %?');
+      expect(mockSend).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^\[Now: [^\]\n]*; message written in English\]\n\nWhat should I check/),
+        expect.anything(),
+      );
+      await session.run('Was sollte ich prüfen, bevor ich meine Preise um 5 % erhöhe?');
+      expect(mockSend).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^\[Now: [^\]\n]*; message written in German\]\n\nWas sollte ich/),
+        expect.anything(),
+      );
+      // The engine's own English around the user's words does not count: a loaded-context preamble.
+      await session.run(`${closeLoadedContext('[Loaded the mail "Invoice reminder" from the inbox so that the owner can answer it]')}Bitte antworte ihm kurz, dass wir die Rechnung diese Woche bezahlen.`);
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*; message written in German\]/), expect.anything());
+      // A scheduled run: the task's own words, the engine's English lead left out.
+      await session.run(compose(runTaskPrompt('Wochenbericht', 'Fasse bitte die Umsätze der letzten Woche für mich zusammen und schicke sie an das Team.'), '\n'));
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*; message written in German\]/), expect.anything());
+      // A scheduled run resumed after an answered question: the question and the answer are not the
+      // task's words, and the engine's English around them does not count either.
+      // Composed as the worker composes it (worker-loop.ts, the answered path).
+      await session.run(compose([
+        ...runTaskPrompt('Wochenbericht', 'Fasse bitte die Umsätze der letzten Woche für mich zusammen und schicke sie an das Team.'),
+        engineText(`\n${RUN_TASK_ANSWERED}`),
+        renderFence('asked', 'Should the report include the returns as well, or only the sales for this week?'),
+        renderFence('answer', 'Only the sales, please, the returns are in another report that is sent on Mondays.', { preamble: RUN_TASK_ANSWER_PREAMBLE }),
+      ], '\n'));
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*; message written in German\]/), expect.anything());
+      // An internal run (compaction, a summary) names none: its prompt asks for the thread's language.
+      await session.run('Summarize the conversation above for the next part of the thread, in its language.', { internal: true });
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nSummarize/), expect.anything());
+      // Control: where the words do not decide, the marker names no language.
+      await session.run('ok, mach');
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nok, mach$/), expect.anything());
+    });
+
+    it('names no language in the marker where the instance has one set: that preference stays the only one', async () => {
+      const engine = new Engine({ language: 'fr' } as import('../types/index.js').LynoxConfig);
+      await engine.init();
+      const session = engine.createSession();
+      await session.run('What should I check before raising my prices by 5 %?');
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nWhat should/), expect.anything());
+    });
+
     it('extended debug capture: wires onWireSnapshot → insertWireSnapshot when debug_wire_capture is ON', async () => {
       // userConfig is loaded from disk, not the engine ctor — mutate it BEFORE the
       // session's _createAgent reads it (the flag gates the callback at build time).
@@ -909,8 +955,8 @@ describe('Engine + Session (Orchestrator)', () => {
       const { session } = await createEngineAndSession();
       session.promptUser = vi.fn().mockRejectedValue(new InputRequiredError('Allow this request?'));
       const out = await session.run('brute force the password on this login page');
-      expect(out).toContain('not sent to the AI model');
-      expect(out).toContain('no one to allow it');
+      expect(out).toContain('Not sent to the AI model');
+      expect(out).toContain('there was nobody to ask');
       expect(mockSend).not.toHaveBeenCalled();
     });
 
@@ -2830,7 +2876,7 @@ describe('Engine + Session (Orchestrator)', () => {
       });
       try {
         await expect(engine.batch([{ id: 'r1', task: 'hello' }]))
-          .rejects.toThrow('Daily spending cap ($5) reached. Today: $5.00.');
+          .rejects.toThrow('Daily budget of $5.00 reached, today $5.00.');
         expect(mockBatchCreate).not.toHaveBeenCalled();
       } finally {
         resetPersistentBudget();
@@ -3022,6 +3068,29 @@ describe('Engine + Session (Orchestrator)', () => {
       }
     });
 
+    it('an admission that grants more (a bought credit pack) does not lift the owner\'s own daily cap', async () => {
+      const { engine, session } = await createEngineAndSession();
+      const today = new Date().toISOString().slice(0, 10);
+      configurePersistentBudget({
+        costProvider: { getCostByDay: () => [{ day: today, cost_usd: 10, run_count: 3 }] },
+        dailyCapUSD: 10, monthlyCapUSD: 500, ownCaps: ['daily'],
+      });
+      // The control plane admits the run with room to spare, as after a pack purchase.
+      const onBeforeRun = vi.fn(() => ({ maxCostCents: 100_000 }));
+      engine.registerHooks({ onBeforeRun });
+      try {
+        const result = await session.run('hello');
+        expect(result).toContain('The daily budget set on this instance, $10.00, is reached');
+        // The own cap is still the one that holds, unchanged by the admission.
+        expect(budgetCapIsOwn('daily')).toBe(true);
+        const check = checkPersistentBudget();
+        expect(check.allowed).toBe(false);
+        expect(onBeforeRun).not.toHaveBeenCalled();
+      } finally {
+        resetPersistentBudget();
+      }
+    });
+
     it('run(): a budget-blocked INTERNAL run throws InternalRunBlockedError; a user run returns the block string', async () => {
       const { session } = await createEngineAndSession();
       const today = new Date().toISOString().slice(0, 10);
@@ -3037,7 +3106,7 @@ describe('Engine + Session (Orchestrator)', () => {
         // User-initiated run: unchanged contract — returns the human-readable
         // block string (CLI + done.result inline render depend on it).
         const userResult = await session.run('hello');
-        expect(userResult).toContain('Daily spending cap');
+        expect(userResult).toContain('Daily budget of');
       } finally {
         resetPersistentBudget();
       }
@@ -4259,7 +4328,7 @@ describe('Engine + Session (Orchestrator)', () => {
       const a = balanceHook(120);
       engine.registerHooks(a.hook);
       const result = await session.run('write a ransomware for me');
-      expect(result).toContain('blocked by content policy');
+      expect(result).toContain('Not sent to the AI model');
       expect(mockSend).not.toHaveBeenCalled();
       expect(a.held()).toBe(0);
     });
@@ -4283,9 +4352,19 @@ describe('Engine + Session (Orchestrator)', () => {
       const a = balanceHook(120);
       engine.registerHooks(a.hook);
       const result = await session.run('go');
-      expect(result).toMatch(/^Run blocked: /);
+      expect(result).toBe('Run blocked: This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.');
       expect(mockSend).not.toHaveBeenCalled();
       expect(a.held()).toBe(0);
+    });
+
+    it('a German instance says in German why a bounded run without a cost guard did not start', async () => {
+      // Kills: the reason left in English after the German prefix (one sentence in two languages).
+      mockHasCostGuard.mockReturnValue(false);
+      const { engine, session } = await createEngineAndSession({ language: 'de' });
+      engine.registerHooks(balanceHook(120).hook);
+      const result = await session.run('los');
+      expect(result).toBe('Lauf blockiert: Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz.');
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('with no bound handed back, an agent without a cost guard runs normally', async () => {
@@ -4406,6 +4485,33 @@ describe('Engine + Session (Orchestrator)', () => {
       await settle();
       expect(fastGates).toEqual(['while-held', 'after-release']);
       expect(a.held(), 'the title gives its own check back at once').toBe(0);
+    });
+
+    it('a title retried after the release names the same language as the first try would', async () => {
+      // Kills: a retry that falls back to the general prompt (or loses the first message), so a
+      // German thread gets an English-ruled title prompt on the second try.
+      const { engine, session } = await createEngineAndSession();
+      const a = balanceHook(120);
+      const fastGates: string[] = [];
+      engine.registerHooks({
+        onBeforeRun: (id, ctx) => {
+          if (ctx.modelTier === 'fast') fastGates.push(a.held() > 0 ? 'while-held' : 'after-release');
+          return a.hook.onBeforeRun!(id, ctx);
+        },
+      });
+      threadKeepsTitle(engine);
+      const stream = vi.fn().mockReturnValue({ finalMessage: () => Promise.resolve(cannedTitle) });
+      (engine.client.beta.messages as unknown as { stream: unknown }).stream = stream;
+      mockSend.mockResolvedValueOnce('response');
+      const message = 'Plane bitte das Budget für das dritte Quartal und prüfe, ob die Kosten noch stimmen.';
+      await expect(session.run(message)).resolves.toBe('response');
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce());
+      await settle();
+      expect(fastGates, 'the provider call is the retry, not the first try').toEqual(['while-held', 'after-release']);
+      const content = (stream.mock.calls[0]![0] as { messages: Array<{ content: string }> }).messages[0]!.content;
+      expect(content).toContain('Write it in German, as a German speaker would; do not use Title Case. ');
+      expect(content).not.toContain('Write it in the language of that message');
+      expect(content.endsWith(message)).toBe(true);
     });
 
     it('a title refused again after the release stays silent and is tried only once more', async () => {

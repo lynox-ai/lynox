@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { assertNoLockedSlot } from './config.js';
 import { consentMeta, consentOptions, decideConsent } from './consent-ask.js';
-import { runTaskTitle } from './run-task-turn.js';
-import { CONTENT_FLAG_DIALOG, contentFlagFound, contentFlagRefusal } from '../tools/dialog-text.js';
+import { runTaskTitle, runTaskWords } from './run-task-turn.js';
+import { CONTENT_FLAG_DIALOG, contentBlockRefusal, contentFlagFound, contentFlagRefusal } from '../tools/dialog-text.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { getErrorMessage } from './utils.js';
 import { extractErrorDetail } from './error-detail.js';
@@ -53,7 +53,7 @@ import {
   evictImagesFrom,
 } from './tool-result-blob-store.js';
 import { isWorkspaceActive } from './workspace.js';
-import { budgetNoteRef, checkPersistentBudget } from './session-budget.js';
+import { budgetNoteRef, budgetRefusal, checkPersistentBudget } from './session-budget.js';
 import {
   SYSTEM_PROMPT,
   GOOGLE_PROMPT_SUFFIX,
@@ -76,11 +76,12 @@ import type { TierModelInfo } from './prompts.js';
 import { isFeatureEnabled } from './features.js';
 import { opensLoadedApprovalDraft, stripLoadedContext } from './chat-context.js';
 import { approvalChatTitle } from './approval-chat-title.js';
-import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
+import { messageLanguage, type MessageLanguage } from './message-language.js';
+import { noticeLanguage, RUN_BLOCKED_PREFIX, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError, allowedTargetsKey } from './thread-store.js';
-import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
+import { appendDelta, persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
 import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
 import { buildCompactionSummaryPrompt } from './compaction-prompt.js';
@@ -163,7 +164,10 @@ const RUN_CEILING_NOTHING_FREE = 'Nothing is left of the AI budget for this run 
 /** The `reason` a `run_blocked` warning carries when the run was refused within the balance. */
 export const RUN_BLOCKED_HOLD_EXHAUSTED = 'hold_exhausted';
 /** A run refused because its spending bound cannot be enforced: the agent has no cost guard. */
-const RUN_CEILING_WITHOUT_GUARD = 'This run has a spending bound, but nothing in this session can hold it to it.';
+const RUN_CEILING_WITHOUT_GUARD: Readonly<Record<NoticeLanguage, string>> = {
+  en: 'This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.',
+  de: 'Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz.',
+};
 
 /** Thrown by `run()` when an `internal: true` run (only compaction, today) is
  *  stopped by a pre-run GUARD (persistent budget, a tenant/budget `onBeforeRun`
@@ -1203,7 +1207,8 @@ export class Session {
     // Check persistent daily/monthly budget before running
     const budgetCheck = checkPersistentBudget();
     if (!budgetCheck.allowed) {
-      const reason = budgetCheck.reason ?? 'Budget exceeded.';
+      // Read by the person in the chat, so in the instance's language.
+      const reason = budgetRefusal(budgetCheck, noticeLanguage(this.engine.config.language));
       // An internal (compaction) run must NOT return the block string — it would
       // be injected as the thread's authoritative summary. Throw instead.
       if (runOptions?.internal === true) throw new InternalRunBlockedError(reason);
@@ -1240,7 +1245,7 @@ export class Session {
       const ceilingCents = admission.current.maxCostCents;
       if (ceilingCents !== undefined) {
         if (!(ceilingCents > 0)) throw new RunAdmissionRefusedError(RUN_CEILING_NOTHING_FREE);
-        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD);
+        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD[noticeLanguage(this.engine.config.language)]);
         runCostCeilingUSD = ceilingCents / 100;
         if (runOptions?.internal !== true) this._lastRunHookCeilingUSD = runCostCeilingUSD;
       }
@@ -1274,7 +1279,9 @@ export class Session {
       }
       this._lastRunNotice = 'run_blocked';
       this._lastRunHoldExhausted = holdExhausted;
-      return `Run blocked: ${reason}`;
+      // Nothing free within the balance: the sentence is English (the chat shows its own note for
+      // the code), so the prefix stays English with it rather than mixing two languages.
+      return `${RUN_BLOCKED_PREFIX[holdExhausted ? 'en' : noticeLanguage(this.engine.config.language)]}${reason}`;
     }
 
     // Content policy: check user input for malware/exploit/phishing intent BEFORE sending to LLM
@@ -1283,7 +1290,8 @@ export class Session {
       const { checkInput } = await import('./input-guard.js');
       const inputCheck = checkInput(task, this.agentOverrides.autonomy);
       if (inputCheck.action === 'block') {
-        const msg = `⚠ Request blocked by content policy: ${inputCheck.reason ?? 'prohibited content'}. This request was not sent to the AI model.`;
+        // Read by the person, in the instance's language, as the flagged refusals are.
+        const msg = contentBlockRefusal(noticeLanguage(this.engine.config.language), inputCheck.reason);
         if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
         persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
         this._lastRunNotice = CONTENT_REFUSED_NOTE;
@@ -1304,7 +1312,7 @@ export class Session {
           // before the run starts, which is why it is answered here and not left to the run's
           // failure handling.
           if (!isInputRequired(err)) throw err;
-          const msg = `⚠ Request flagged by content policy: ${inputCheck.reason ?? 'suspicious content'}. There is no one to allow it, so it was not sent to the AI model.`;
+          const msg = contentFlagRefusal(language, 'nobody', inputCheck.reason);
           if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
           persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
           this._lastRunNotice = CONTENT_REFUSED_NOTE;
@@ -1613,7 +1621,7 @@ export class Session {
     // cache. Computed once so the durable persist below and the agent buffer
     // carry byte-identical user content (keeps the count-based eager-persist
     // delta aligned — no duplicate row).
-    const userContent = withCurrentTimePrefix(task, this._userTimezone ?? undefined);
+    const userContent = withCurrentTimePrefix(task, this._userTimezone ?? undefined, this._writtenIn(task, runOptions));
 
     // Seq floor for this run's footprint — captured BEFORE the durable persist
     // so the failed-turn catch flips exactly the rows this run created.
@@ -1704,6 +1712,7 @@ export class Session {
           // Tell the agent its first pushed user message is already on disk, so
           // the identity-based eager-persist delta won't write it a second time.
           userMessagePrePersisted: userTurnPrePersisted,
+          ...(runClientKey !== undefined ? { clientKey: runClientKey } : {}),
           ...(runCostCeilingUSD !== undefined ? { runCostCeilingUSD } : {}),
         },
       );
@@ -1826,15 +1835,27 @@ export class Session {
         } catch (fullErr: unknown) {
           // The full record failed (the answer text's encryption, the write): record the end and
           // the spend on their own, so the run is finished and its cost is kept.
-          // An error's text goes to the log only through the egress rule: reduced for a contained thread.
-          const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
-          const fullMsg = errorText(fullErr, reduce);
+          let endErr: unknown;
+          let kept = false;
           try {
             runHistory.updateRun(this.currentRunId, ended);
-            console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
-          } catch (err: unknown) {
-            const msg = errorText(err, reduce);
-            console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            kept = true;
+          } catch (e: unknown) {
+            endErr = e;
+          }
+          // The log line must not misstate the run's end, nor leave this block: a throw here would
+          // run the failure path for a run that finished.
+          try {
+            // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+            const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+            const fullMsg = errorText(fullErr, reduce);
+            if (kept) {
+              console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
+            } else {
+              console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${errorText(endErr, reduce)}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            }
+          } catch {
+            // Nothing to add: the run is finished and its answer still reaches the caller.
           }
         }
       }
@@ -1874,11 +1895,11 @@ export class Session {
           if (newMessages.length > 0) {
             // Combined append + rollup in one transaction (P1). Seqs start at
             // MAX(seq)+1 (deletion-safe), message_count tracks total rows.
-            threadStore.appendMessages(this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
+            appendDelta(threadStore, this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
               message_count: totalCount + newMessages.length,
               total_tokens: rollupTokens,
               total_cost_usd: rollupCost,
-            });
+            }, agent.currentUserTurn?.()?.clientKey, agent.currentUserTurn?.()?.message);
             // Advance the identity mark so a back-to-back eager checkpoint (or
             // the next run) sees these rows as already durable.
             agent.markPersisted(newMessages.length);
@@ -2058,6 +2079,40 @@ export class Session {
       });
 
       if (runHistory && this.currentRunId) {
+        // The run's end and its spend, without the error text. A run left `running` with no spend
+        // undercounts the day's and the thread's cost, and a sweep at the next boot ends it as
+        // failed without the spend.
+        const failedEnd = {
+          tokensIn: failedTokensIn,
+          tokensOut: failedTokensOut,
+          tokensCacheRead: failedCacheRead,
+          tokensCacheWrite: failedCacheWrite,
+          // Display, like the success path: the helper already debited itself, so this
+          // number must include it while `onAfterRun` below must not.
+          costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
+          // The tool calls this run made before it failed. The success path has
+          // always stamped this; the failure path did not, so a failed run
+          // reported 0 tools no matter how much work it had done. That reads as
+          // "this run did nothing and still cost money" in exactly the place the
+          // number matters most — a cost review looks at the priciest runs
+          // first, and those are disproportionately the ones that failed. A real
+          // case: a 28-minute run that made 60 http_request calls and died on
+          // the per-run cost ceiling was recorded as 0 tool calls, and the first
+          // reading of the day blamed a runaway loop rather than a ceiling that
+          // cut off genuine work (a customer instance, 2026-08-10).
+          //
+          // This is now this run's OWN tool calls and nothing else. The
+          // caveat that stood here — that the count came off a process-global
+          // channel and so could include another session's or a child's calls
+          // — was resolved by moving persistence to the injected sink: it
+          // advances this counter only for calls carrying this run's id.
+          toolCallCount: this.runToolCallSeq,
+          durationMs: Date.now() - startTime,
+          userWaitMs: this._userWaitMs,
+          status: isAbort ? 'aborted' as const : 'failed' as const,
+          // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
+          ...(guardStop !== null ? { stopReason: guardStop } : {}),
+        };
         try {
           // Debug-export Tier 2: raw structured error detail (status/type/body/
           // cause) for failure-class triage. Masked for the user's KNOWN stored
@@ -2070,39 +2125,33 @@ export class Session {
           const errorDetail = extractErrorDetail(err);
           runHistory.updateRun(this.currentRunId, {
             responseText: getErrorMessage(err),
-            tokensIn: failedTokensIn,
-            tokensOut: failedTokensOut,
-            tokensCacheRead: failedCacheRead,
-            tokensCacheWrite: failedCacheWrite,
-            // Display, like the success path: the helper already debited itself, so this
-            // number must include it while `onAfterRun` below must not.
-            costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
-            // The tool calls this run made before it failed. The success path has
-            // always stamped this; the failure path did not, so a failed run
-            // reported 0 tools no matter how much work it had done. That reads as
-            // "this run did nothing and still cost money" in exactly the place the
-            // number matters most — a cost review looks at the priciest runs
-            // first, and those are disproportionately the ones that failed. A real
-            // case: a 28-minute run that made 60 http_request calls and died on
-            // the per-run cost ceiling was recorded as 0 tool calls, and the first
-            // reading of the day blamed a runaway loop rather than a ceiling that
-            // cut off genuine work (a customer instance, 2026-08-10).
-            //
-            // This is now this run's OWN tool calls and nothing else. The
-            // caveat that stood here — that the count came off a process-global
-            // channel and so could include another session's or a child's calls
-            // — was resolved by moving persistence to the injected sink: it
-            // advances this counter only for calls carrying this run's id.
-            toolCallCount: this.runToolCallSeq,
-            durationMs: Date.now() - startTime,
-            userWaitMs: this._userWaitMs,
-            status: isAbort ? 'aborted' : 'failed',
-            // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
-            ...(guardStop !== null ? { stopReason: guardStop } : {}),
+            ...failedEnd,
             errorText: secretStore ? secretStore.maskSecrets(errorDetail) : maskEngineEnvSecrets(errorDetail),
           });
-        } catch {
-          // Fire-and-forget
+        } catch (fullErr: unknown) {
+          // The full record failed (the error text's encryption, the write): record the end and
+          // the spend on their own, as the success path does.
+          let endErr: unknown;
+          let kept = false;
+          try {
+            runHistory.updateRun(this.currentRunId, failedEnd);
+            kept = true;
+          } catch (e: unknown) {
+            endErr = e;
+          }
+          // The log line must not take the place of the run's own error, which is thrown below.
+          try {
+            // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+            const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+            const fullMsg = errorText(fullErr, reduce);
+            if (kept) {
+              console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the error text`);
+            } else {
+              console.warn(`[lynox] run ${this.currentRunId} ended ${failedEnd.status} but its end could not be recorded (${fullMsg}; ${errorText(endErr, reduce)}); it stays running`);
+            }
+          } catch {
+            // Nothing to add: the run's own error still reaches the caller.
+          }
         }
       }
 
@@ -2178,7 +2227,7 @@ export class Session {
       // the disk keeps the same rows. A stop before the send hands the question to
       // the agent first, so both cases leave the same history.
       if (!sentToAgent && failure.noteCode === 'run_interrupted' && runOptions?.internal !== true) {
-        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted);
+        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted, runClientKey);
       }
       const keep = runOptions?.internal === true ? null : runAgent?.takeInterruptKeep?.() ?? null;
       persistFailedTurnDisplay({
@@ -2187,6 +2236,8 @@ export class Session {
           before: keep.before,
           unpersisted: runAgent.getUnpersistedTail(),
           onPersisted: (n) => runAgent.markPersisted(n),
+          keyOn: runAgent.currentUserTurn?.()?.message ?? null,
+          clientKey: runAgent.currentUserTurn?.()?.clientKey,
         },
         // runStartSeq is the seq of this run's first row (the durably-persisted
         // user message). Flipping from here marks exactly this run's footprint
@@ -2709,6 +2760,8 @@ export class Session {
       sessionId: this.sessionId,
       delta: agent.getUnpersistedTail(),
       onPersisted: (count) => agent.markPersisted(count),
+      clientKey: agent.currentUserTurn?.()?.clientKey,
+      keyOn: agent.currentUserTurn?.()?.message,
     });
     // Stamp the durable boundary (run buffer high-water seq) into the run
     // registry so a reconnecting client replays from exactly here (Tier 2).
@@ -2917,6 +2970,25 @@ export class Session {
   // ── Agent creation (internal) ──
 
   /**
+   * The language the marker names for this turn ({@link withCurrentTimePrefix}), or `null` for none.
+   * Read from the user's own words: without a loaded-context preamble, and for a scheduled run the
+   * task's title and description alone ({@link runTaskWords}). None for an internal run (a compaction
+   * or a summary writes in the thread's language, which its own prompt asks for; its English lead
+   * would read as English) and none where the instance has a language set (`config.language`): that
+   * explicit preference is in the system prompt and must not be contradicted turn by turn.
+   */
+  private _writtenIn(task: string | unknown[], runOptions: RunOptions | undefined): MessageLanguage | null {
+    if (runOptions?.internal === true) return null;
+    if (languageOverrideSuffix(this.engine.config.language) !== '') return null;
+    const words = Array.isArray(task)
+      ? task.flatMap(b => (typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text'
+        && typeof (b as { text?: unknown }).text === 'string' ? [(b as { text: string }).text] : [])).join('\n')
+      : task;
+    const own = runTaskTitle(words) !== null ? runTaskWords(words) ?? '' : stripLoadedContext(words);
+    return messageLanguage(own);
+  }
+
+  /**
    * Best-effort upgrade of the auto-generated thread title to an LLM-written one
    * on the `fast` tier — a cheap inline-background consumer like memory
    * extraction. Fire-and-forget: never throws, never blocks the run, and only
@@ -2955,7 +3027,7 @@ export class Session {
         }
         return;
       }
-      const prompt = LLM_TITLE_PROMPT;
+      const prompt = llmTitlePrompt(firstMessage);
       const stream = titleClient.beta.messages.stream({
         model: fastSnap.modelId,
         max_tokens: 64,
@@ -3598,10 +3670,12 @@ export function generateThreadTitle(taskText: string): string {
   // there is no preamble.
   let title = stripLoadedContext(taskText).replace(/^\[ONBOARDING \d+\/\d+\][\s\S]*?\n\n/i, '');
 
-  // Strip markdown, trim, and take first meaningful line
+  // Strip markdown, trim, and take first meaningful line. Only the start is read: the title is
+  // one line of at most 80 characters.
   title = title
+    .slice(0, 2000)
     .replace(/^#+\s*/gm, '')
-    .replace(/\[.*?\]\(.*?\)/g, '')
+    .replace(/\[[^\]\n]*\]\([^)\n]*\)/g, '')
     .replace(/[*_`~]/g, '')
     .trim();
 
@@ -3631,11 +3705,29 @@ export function llmTitleSource(taskText: string): string {
  * message: a German conversation listed under an English title reads as someone else's. Title
  * Case is an English rule, so it is asked only for an English title. Exported for the test that
  * pins it.
+ *
+ * The fast models do not follow "the language of that message" on their own (one titled English
+ * messages in Portuguese, German or Russian in more than half its runs), so where the words decide
+ * it ({@link messageLanguage}) the prompt names the language. Elsewhere it keeps the general
+ * sentence.
  */
 export const LLM_TITLE_PROMPT =
   'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
   'Write it in the language of that message; use Title Case only for an English title. ' +
   'No quotes, no trailing punctuation. Reply with ONLY the title.\n\n';
+
+const LLM_TITLE_IN: Record<MessageLanguage, string> = {
+  de: 'Write it in German, as a German speaker would; do not use Title Case. ',
+  en: 'Write it in English, in Title Case. ',
+};
+
+export function llmTitlePrompt(firstMessage: string): string {
+  const language = messageLanguage(firstMessage);
+  if (language === null) return LLM_TITLE_PROMPT;
+  return 'Write a concise 3-6 word title for a conversation that begins with the message below. ' +
+    LLM_TITLE_IN[language] +
+    'No quotes, no trailing punctuation. Reply with ONLY the title.\n\n';
+}
 
 /**
  * Clean a raw LLM title response into a usable thread title: take the first

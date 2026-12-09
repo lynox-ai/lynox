@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, DISPLAY_NAME_SQL, MANDATE_PERSON_ANY_SQL, MANDATE_REVOKED_ACTION, recordMandateRevoked, OutwardReadUnrecorded, delegatedRedirects, httpTarget, namedTarget, outwardReadRecorder, requestOutcomePhase, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
+import { maskSecretPatterns } from './secret-store.js';
 import { createMailReadTool } from '../integrations/mail/tools/mail-read.js';
 import { createMailSearchTool } from '../integrations/mail/tools/mail-search.js';
 import { createMailTriageTool } from '../integrations/mail/tools/mail-triage.js';
@@ -309,6 +310,54 @@ describe('requestPathTarget: no secret shape survives into a read row', () => {
   it('keeps an id readable', () => {
     expect(requestPathTarget(new URL('http://h/api/files/M%C3%A4rz%20Bericht.pdf').pathname)).toBe('/api/files/März Bericht.pdf');
     expect(requestPathTarget('/api/files/read', [['path', 'notes/März Bericht.pdf']])).toBe('/api/files/read?path=notes/März Bericht.pdf');
+  });
+
+  it('writes a segment its handler reads as sent as it was sent, so an escaped id names what was looked up', () => {
+    const t = (p: string, asSent?: number): string => requestPathTarget(asParsed(p), [], asSent);
+    // An escaped letter: undone without `asSent`, kept as sent with it (its escape sign escaped).
+    expect(t('/api/artifacts/%61bc')).toBe('/api/artifacts/abc');
+    expect(t('/api/artifacts/%61bc', 3)).toBe('/api/artifacts/%2561bc');
+    expect(t('/api/subjects/%73ub-1/footprint', 3)).toBe('/api/subjects/%2573ub-1/footprint');
+    expect(t('/api/inbox/items/%69-1/full', 4)).toBe('/api/inbox/items/%2569-1/full');
+    // Only that segment: another one is written as before.
+    expect(t('/api/%61rtifacts/%61bc', 3)).toBe('/api/artifacts/%2561bc');
+    // A plain id is the same row either way, an encoded slash and a double escape stay apart.
+    expect(t('/api/artifacts/abc', 3)).toBe('/api/artifacts/abc');
+    expect(t('/api/artifacts/a%2Fb', 3)).toBe('/api/artifacts/a%252Fb');
+    expect(t('/api/artifacts/a%252Fb', 3)).toBe('/api/artifacts/a%25252Fb');
+    // Still read undone for an address and a secret: neither survives as sent.
+    expect(t('/api/artifacts/max%40firma.example', 3)).toBe('/api/artifacts/<address>');
+    const key = `sk-ant-${'Q7x9Kp2L'.repeat(3)}`;
+    const escapedKey = [...key].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
+    expect(t(`/api/artifacts/${escapedKey}`, 3)).toBe('/api/artifacts/***Kp2L');
+    expect(t(`/api/artifacts/${escapedKey}`, 3)).not.toContain('Q7x9');
+  });
+
+  it('masks a shape that stands whole only as sent, and keeps a masked segment one segment', () => {
+    const t = (p: string, asSent?: number): string => requestPathTarget(asParsed(p), [], asSent);
+    // Built at runtime: the public repo's scan looks for the literal.
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    // Undone, an escaped letter right behind the key breaks its word boundary; as sent it does not.
+    const behind = t(`/api/artifacts/${aws}%41`, 3);
+    expect(behind).not.toContain(aws);
+    expect(maskSecretPatterns(behind, { includeGeneric: true })).toBe(behind);
+    // A key behind an encoded slash in the id: the masked row keeps the id and its rest one segment.
+    expect(t(`/api/threads/th-1%2F${aws}/messages`, 3)).toBe('/api/threads/th-1%2F***MPLE/messages');
+    expect(t(`/api/threads/th-1%2F${aws}/messages`, 3).split('/')[3]).not.toBe('th-1');
+    expect(t(`/api/inbox/items/i-1%2Fx%2F${aws}/full`, 4)).toBe('/api/inbox/items/i-1%2Fx%2F***MPLE/full');
+    // Without `asSent` the masked row is written as before.
+    expect(t(`/api/threads/th-1%2F${aws}/messages`)).toBe('/api/threads/th-1/***MPLE/messages');
+  });
+
+  it('keeps a masked contact name one segment, written undone: a name and a key behind an encoded slash is not a read of the name', () => {
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    const row = requestPathTarget(asParsed(`/api/crm/contacts/Anna%2F${aws}/deals`), [], undefined, 4);
+    expect(row).toBe('/api/crm/contacts/Anna%2F***MPLE/deals');
+    expect(row.split('/')[4]).not.toBe('Anna');
+    // Unmasked, the name is written undone as before, an encoded slash kept.
+    expect(requestPathTarget(asParsed('/api/crm/contacts/%41nna%2FB/deals'), [], undefined, 4)).toBe('/api/crm/contacts/Anna%2FB/deals');
+    // An address in that segment is replaced whole, and the masked row joins nothing to it.
+    expect(requestPathTarget(asParsed(`/api/crm/contacts/max%40firma.example/x%2F${aws}`), [], undefined, 4)).toBe('/api/crm/contacts/<address>/x/***MPLE');
   });
 });
 

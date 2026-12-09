@@ -16,6 +16,9 @@ import {
 import { createLLMClient } from './llm-client.js';
 import { MODEL_CAPABILITIES } from '../types/models.js';
 
+/** An Anthropic-form placeholder: a client refuses a key of another form for api.anthropic.com. */
+const ANTHROPIC_TEST_KEY = ['sk', 'ant', 'test', 't'.repeat(24)].join('-');
+
 const TOOL = { type: 'tool', name: 'extract' } as const;
 
 describe('shapeRequestForModel', () => {
@@ -224,7 +227,7 @@ describe('batches', () => {
   it('reaches the batches surface of a real SDK client from createLLMClient', () => {
     // The fake above has the shape the wrapper looks for; this shows the SDK's own
     // client has it too. The refusal throws before any network call.
-    const c = createLLMClient({ provider: 'anthropic', apiKey: 'test-key' }) as unknown as { messages: { batches: { create: (p: unknown) => unknown } } };
+    const c = createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_TEST_KEY }) as unknown as { messages: { batches: { create: (p: unknown) => unknown } } };
     const batch = { requests: [req('forced', { model: 'claude-opus-5-5', max_tokens: 1, messages: [], tool_choice: TOOL })] };
     expect(() => c.messages.batches.create(batch)).toThrow(ForcedToolInBatchError);
   });
@@ -232,7 +235,7 @@ describe('batches', () => {
 
 describe('every Claude-wire client is built shaped', () => {
   it('createLLMClient returns a shaped client on each Anthropic branch', () => {
-    expect(isWireShaped(createLLMClient({ provider: 'anthropic', apiKey: 'test-key' }))).toBe(true);
+    expect(isWireShaped(createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_TEST_KEY }))).toBe(true);
     expect(isWireShaped(createLLMClient({ provider: 'anthropic', apiBaseURL: 'http://localhost:1' }))).toBe(true);
     expect(isWireShaped(createLLMClient({ provider: 'custom', apiBaseURL: 'http://localhost:1', apiKey: 'k' }))).toBe(true);
   });

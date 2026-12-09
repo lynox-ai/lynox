@@ -214,8 +214,9 @@ describe('a profile of a provider this engine no longer has', () => {
 
   it.each([
     ['update', 'switches to a bearer token', { type: 'bearer', vault_keys: ['SHOP_CLIENT_ID'] }],
+    // An update removes a sign-in field with null; one it leaves out keeps its stored value.
     ['update', 'drops preset_id for its own OAuth app', { type: 'oauth2', vault_keys: ['SHOP_CLIENT_ID'], oauth: {
-      client_id_key: 'SHOP_CLIENT_ID', client_secret_key: 'SHOP_CLIENT_SECRET', token_url: 'https://api.openai.com/oauth/token',
+      client_id_key: 'SHOP_CLIENT_ID', client_secret_key: 'SHOP_CLIENT_SECRET', token_url: 'https://api.openai.com/oauth/token', preset_id: null,
     } }],
     ['update', 'names a provider still in the register', { type: 'oauth2', oauth: {
       client_id_key: 'EXAMPLE_SHOP_CLIENT_ID', client_secret_key: 'EXAMPLE_SHOP_CLIENT_SECRET', preset_id: 'example-shop',

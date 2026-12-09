@@ -1039,12 +1039,28 @@ export class PromptStore {
         if (row.status === 'expired') return settle({ status: 'expired' });
         if (new Date(row.expires_at).getTime() <= Date.now()) {
           this._getExpireOldStmt().run();
+          // This wait ends before it tells the others, so it does not hear its own notice: a read
+          // on that notice could only fail and refuse the wait that closed the row.
+          settle({ status: 'expired' });
           this._emitSettled(promptId);
-          return settle({ status: 'expired' });
+          return;
         }
       };
 
-      const onSettled = (): void => evaluate();
+      // A read that fails ends THIS wait as refused, and like any end it leaves nothing behind.
+      // Every read goes through here, the first, the timer's and the one on another wait's notice:
+      // a wait that expires the row notifies the others synchronously, and a failure in one of
+      // their reads would otherwise land in the notifier's catch, refuse the notifier and leave
+      // the failing wait reading on.
+      const read = (): void => {
+        try {
+          evaluate();
+        } catch (err) {
+          if (stop()) reject(err);
+        }
+      };
+
+      const onSettled = (): void => read();
       const onAbort = (): void => settle({ status: 'aborted' });
 
       // Subscribe BEFORE the initial check so we never miss an answer that
@@ -1054,16 +1070,11 @@ export class PromptStore {
         if (signal.aborted) return settle({ status: 'aborted' });
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      timer = setInterval(evaluate, EXPIRY_CHECK_MS);
+      // run-group-starter: the timer reads and expires prompt rows, never spends, and stops with the wait
+      timer = setInterval(read, EXPIRY_CHECK_MS);
 
-      // Fast path: prompt already settled. A first read that fails ends the wait as refused,
-      // and like any end it leaves nothing behind: otherwise the timer would keep reading, in a
-      // callback whose failure nobody catches.
-      try {
-        evaluate();
-      } catch (err) {
-        if (stop()) reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      // Fast path: prompt already settled.
+      read();
     });
   }
 
