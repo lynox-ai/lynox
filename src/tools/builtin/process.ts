@@ -251,7 +251,7 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   const sourceId = existing.id;
   return withInstanceWrite(agent, { site: 'save_workflow#copy', kind: 'create', store: 'workflows', target: () => [['workflow', reusableId], ['from', sourceId]], main: ['pipeline'] }, (w) => {
     // The chat it is saved from wrote its words (`content-chats.ts`); the source's chats stay the source's.
-    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent)), ifReturned);
+    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent, existing)), ifReturned);
     w.created('pipeline', reusableId);
     storePipeline(reusableId, reusable);
 

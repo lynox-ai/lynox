@@ -210,7 +210,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       const src = (file: string): string => readFileSync(new URL(`../tools/builtin/${file}`, import.meta.url), 'utf8');
       // save_workflow, both ways: from an existing workflow and from what the session did.
       expect(src('process.ts').match(CALL)).toEqual([
-        'insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent))',
+        'insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent, existing))',
         'insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))',
       ]);
       expect(src('import-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))']);

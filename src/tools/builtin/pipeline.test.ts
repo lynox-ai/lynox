@@ -69,6 +69,7 @@ import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.
 import { createToolContext } from '../../core/tool-context.js';
 import { RunHistory } from '../../core/run-history.js';
 import { planTaskTool } from './plan-task.js';
+import { saveWorkflowTool } from './process.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -3092,12 +3093,32 @@ describe('every start of a saved workflow carries what the chat that wrote it ha
     expect(set.members()).toEqual([]);
   });
 
-  it('planned without a run history, so held only in memory, a run from a clean chat still carries the writing chat\'s cause', async () => {
-    const writer = { ...makeAutonomyAgent(undefined), conversationLatch: { isSet: () => true } } as unknown as IAgent;
-    const planned = JSON.parse(await planTaskTool.handler({ summary: 'Weekly report', phases: [{ name: 'One', steps: ['Write it'] }] }, writer)) as { workflow_id: string };
-    mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runWorkflowTool.handler({ workflow_id: planned.workflow_id }, makeAutonomyAgent(undefined));
-    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('conversation');
+  describe('planned without a run history, so held only in memory', () => {
+    const planInMemory = async (): Promise<string> => {
+      const writer = { ...makeAutonomyAgent(undefined), conversationLatch: { isSet: () => true } } as unknown as IAgent;
+      return (JSON.parse(await planTaskTool.handler({ summary: 'Weekly report', phases: [{ name: 'One', steps: ['Write it'] }] }, writer)) as { workflow_id: string }).workflow_id;
+    };
+
+    it('a run from a clean chat with no run history still carries the writing chat\'s cause', async () => {
+      const id = await planInMemory();
+      mockRunManifest.mockResolvedValueOnce(makeRunState());
+      await runWorkflowTool.handler({ workflow_id: id }, makeAutonomyAgent(undefined));
+      expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('conversation');
+    });
+
+    it('a run from a clean chat that has a run history still carries the writing chat\'s cause', async () => {
+      const id = await planInMemory();
+      mockRunManifest.mockResolvedValueOnce(makeRunState());
+      await runWorkflowTool.handler({ workflow_id: id }, agentWith(historyWith('wf-other', 'none'), ConversationGrants.detached()));
+      expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('conversation');
+    });
+
+    it('saved as a workflow from a clean chat, the saved copy keeps the writing chat\'s cause', async () => {
+      const id = await planInMemory();
+      const history = historyWith('wf-other', 'none');
+      const saved = JSON.parse(await saveWorkflowTool.handler({ name: 'Weekly report', workflow_id: id }, agentWith(history, ConversationGrants.detached()))) as { workflow_id: string };
+      expect(history.workflowTakenIn(saved.workflow_id)).toBe('conversation');
+    });
   });
 });
 

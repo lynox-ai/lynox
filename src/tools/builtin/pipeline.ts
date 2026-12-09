@@ -21,6 +21,7 @@ import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGran
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
+import { heldTakenIn } from './taken-in.js';
 import { normalizeTier } from '../../types/index.js';
 import { modelCapability } from '../../types/models.js';
 import type { ToolContext } from '../../core/tool-context.js';
@@ -138,15 +139,6 @@ export function getPipeline(id: string, runHistory?: RunHistory | null): Planned
     }
   }
   return undefined;
-}
-
-// What the chat that wrote a workflow had read, for a workflow only this process holds (no run
-// history to store it in). Keyed by the object, so it goes when the store drops the workflow.
-const volatileTakenIn = new WeakMap<PlannedPipeline, UntrustedCause>();
-
-/** Keep what the writing chat had read on a workflow that lives only in memory. */
-export function rememberVolatileTakenIn(pipeline: PlannedPipeline, takenIn: UntrustedCause): void {
-  if (takenIn !== 'none') volatileTakenIn.set(pipeline, takenIn);
 }
 
 /** Store a pipeline */
@@ -1604,7 +1596,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
 
     const hooks = buildProgressHooks(deps.streamHandler, manifest);
     const runTaint = newRunTaint(deps.parentAgent);
-    seedFromAuthor(runTaint, deps.runHistory?.workflowTakenIn(planned.id) ?? volatileTakenIn.get(planned) ?? 'none');
+    seedFromAuthor(runTaint, heldTakenIn(planned) ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
     const state = await asPlanOfAuthor(trail, () => runManifest(manifest, deps.config, buildRunCtx({
       // The chat's run ending (its stop, its time limit): without it a stop between steps, or under `on_failure:
       // continue`, lets the next step start (the scope below only ends the agents already in it).
