@@ -20,6 +20,7 @@
 import type { ApiProfile } from '../core/api-store.js';
 import { derivePresetEndpoints, presetIds, presetScopeParam, presetScopeRequest, OAUTH_PRESETS, type ConsentNotice, type PresetRegister } from '../core/oauth-presets.js';
 import { checkRedirectTarget } from '../core/oauth-redirect-guard.js';
+import { shownProfileName } from './oauth-pages.js';
 
 /** Every way the start route refuses before anything is minted. */
 export type ConnectRefusalKind =
@@ -215,11 +216,18 @@ export function decideConnect(
   const preset = register.get(profile.auth.oauth?.preset_id ?? '');
   const scope = preset ? presetScopeRequest(preset, profile.auth.oauth?.scope) : { refused: [] };
   if ('refused' in scope) {
+    // The refused scopes are the profile's own, which a person with access chose: each is shown as
+    // a profile's name is (one line, nothing hidden or reordering, bounded), at most ten of them,
+    // and those not shown are counted.
+    const listed = scope.refused.map(shownProfileName).filter((id) => id !== '').slice(0, 10);
+    const rest = scope.refused.length - listed.length;
+    const en = listed.length === 0 ? '' : `: ${listed.join(', ')}${rest > 0 ? `, and ${String(rest)} more` : ''}`;
+    const de = listed.length === 0 ? '' : `: ${listed.join(', ')}${rest > 0 ? ` und ${String(rest)} weitere` : ''}`;
     return {
       kind: 'scope-not-allowed',
       status: 400,
-      message: `This profile asks for access the provider preset does not allow: ${scope.refused.join(', ')}. Remove it from the profile, then ask for a new link.`,
-      de: `Dieses Profil verlangt Rechte, die sein Anbieter hier nicht erlaubt: ${scope.refused.join(', ')}. Entferne sie aus dem Profil und fordere dann einen neuen Link an.`,
+      message: `This profile asks for access the provider preset does not allow${en}. Remove it from the profile, then ask for a new link.`,
+      de: `Dieses Profil verlangt Rechte, die sein Anbieter hier nicht erlaubt${de}. Entferne sie aus dem Profil und fordere dann einen neuen Link an.`,
     };
   }
 

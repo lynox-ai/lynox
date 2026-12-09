@@ -407,6 +407,10 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedWithMoreText([`${scope}\n`]).en).toContain(`asks for: ${scope}. The token`);
   });
 
+  it('keeps a lone surrogate half as it is, without failing', () => {
+    expect(connectedText(`Books ${String.fromCharCode(0xd800)} PAT`).en).toBe(`Books ${String.fromCharCode(0xd800)} PAT is connected to lynox.`);
+  });
+
   it('lets a paragraph of the page break inside a long unbroken word (the style rule)', () => {
     expect(OAUTH_PAGE_CSS).toContain('p{margin:0 0 12px;overflow-wrap:anywhere}');
   });

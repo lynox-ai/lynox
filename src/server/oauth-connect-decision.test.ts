@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 import type { ApiProfile } from '../core/api-store.js';
 import { buildAuthorizeUrl, decideConnect, isRefusal, type ConnectFacts, type ConnectRefusalKind } from './oauth-connect-decision.js';
@@ -370,6 +371,50 @@ describe('the start route decides everything before it mints anything', () => {
     // without the secret is the user's cross-site open, not a 500.
     const decision = decide({ ...good, fetchSite: 'cross-site', httpSecretSet: false });
     expect(isRefusal(decision) && decision.kind).toBe('cross-site');
+  });
+});
+
+// The refused scopes are the profile's own words, which a person with access chose; the page shows
+// them through the same filter as a profile's name.
+describe('the page for a scope the provider preset does not allow', () => {
+  const cp = (...points: number[]): string => String.fromCodePoint(...points);
+  const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  const refusing = (scope: string): { message: string; de: string } => {
+    const p = profile();
+    const decision = decide({ ...good, profile: { ...p, auth: { ...p.auth!, oauth: { ...p.auth!.oauth!, scope } } } });
+    if (!isRefusal(decision) || decision.kind !== 'scope-not-allowed') throw new Error(`not refused: ${JSON.stringify(decision)}`);
+    return { message: decision.message, de: decision.de ?? '' };
+  };
+
+  it('leaves no bidi control or hidden character of a refused scope in its text', () => {
+    const page = refusing(`write_${cp(0x202e)}sredro${cp(0x2067)}x${cp(0x200b)}y`);
+    for (const t of [page.message, page.de]) expect(HIDDEN.test(t), t).toBe(false);
+    expect(page.message).toContain('does not allow: write_sredroxy. Remove it');
+  });
+
+  it('cuts a long refused scope, and lists at most ten with how many more', () => {
+    const long = refusing(`write_${'a'.repeat(300)}`);
+    expect(long.message).toContain(`does not allow: write_${'a'.repeat(53)}…. Remove it`);
+    const many = refusing(Array.from({ length: 12 }, (_, i) => `write_x${String(i)}`).join(' '));
+    expect(many.message).toContain('write_x9, and 2 more. Remove it');
+    expect(many.de).toContain('write_x9 und 2 weitere. Entferne');
+  });
+
+  // Every value this module puts into a page's text, sorted by where it comes from. A new one is
+  // red here until it is sorted: from the preset or lynox itself, or through the page filter.
+  it('puts into its texts only values from the preset or lynox, or ones shown through the page filter', () => {
+    const src = readFileSync(new URL('./oauth-connect-decision.ts', import.meta.url), 'utf8');
+    const FROM_PRESET_OR_LYNOX = ["known.join(', ')", 'endpoints.param.describe', 'endpoints.host', 'String(rest)'];
+    const FILTERED = ["listed.join(', ')", 'en', 'de'];
+    expect([...new Set(Array.from(src.matchAll(/\$\{([^{}]*)\}/g), (m) => m[1]))].sort())
+      .toEqual([...FROM_PRESET_OR_LYNOX, ...FILTERED].sort());
+    expect(src).toContain('scope.refused.map(shownProfileName)');
+  });
+
+  it('names no scope when none of the refused ones has anything visible left', () => {
+    const page = refusing(`${cp(0x202e)}${cp(0x200b)}`);
+    expect(page.message).toBe('This profile asks for access the provider preset does not allow. Remove it from the profile, then ask for a new link.');
+    expect(page.de).toBe('Dieses Profil verlangt Rechte, die sein Anbieter hier nicht erlaubt. Entferne sie aus dem Profil und fordere dann einen neuen Link an.');
   });
 });
 
