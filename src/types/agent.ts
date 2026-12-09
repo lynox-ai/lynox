@@ -179,18 +179,23 @@ export type ToolCallRecorder = (call: {
   toolUseId: string | undefined;
 }) => void;
 
-/** Four distinct outcomes for an ask_secret prompt:
- *  - 'saved'           : user submitted, vault accepted
- *  - 'canceled'        : user clicked cancel
- *  - 'managed_blocked' : managed-tier write-allowlist rejected the name (403)
- *  - 'vault_error'     : server-side vault write failed (NOT a user cancel)
+/** Five distinct outcomes for an ask_secret prompt:
+ *  - 'saved'                : user submitted, vault accepted
+ *  - 'canceled'             : user clicked cancel
+ *  - 'managed_blocked'      : managed-tier write-allowlist rejected the name (403)
+ *  - 'preset_client_secret' : the name is a built-in provider's client secret, which only the
+ *                             profile's connection form writes (403 on every tier). Its own
+ *                             outcome: the advice for 'managed_blocked' is to ask again under
+ *                             another name, and for this name that would store the secret
+ *                             outside the one place meant for it.
+ *  - 'vault_error'          : server-side vault write failed (NOT a user cancel)
  *
  * Distinguishing these lets the agent stop conflating server-side rejection
  * with user intent — previously 'managed_blocked' surfaced as 'canceled',
  * which trained the model to offer plaintext fallbacks. See PRD/feedback
  * 2026-05-18.
  */
-export type SecretOutcome = 'saved' | 'canceled' | 'managed_blocked' | 'vault_error';
+export type SecretOutcome = 'saved' | 'canceled' | 'managed_blocked' | 'preset_client_secret' | 'vault_error';
 export type PromptSecretFn = (name: string, prompt: string, keyType?: string, meta?: PromptMeta) => Promise<SecretOutcome>;
 
 /** One IMAP or SMTP endpoint, as shown in the connect-mail consent UI. */

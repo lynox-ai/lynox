@@ -11883,6 +11883,67 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    // The vault refuses a built-in provider's client secret on every tier (only the profile's
+    // connection form writes it), so the secret question never opens a dialog for one, whoever
+    // calls promptSecret: the owner would type it in for nothing. The answer is its own outcome.
+    it('a secret question for a built-in provider\'s client secret answers preset_client_secret without opening a dialog', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        const { presetClientKeys, presetIds, RETIRED_PRESET_IDS } = await import('../core/oauth-presets.js');
+        const names = [...presetIds(), ...RETIRED_PRESET_IDS].map((id) => presetClientKeys(id).secret);
+        expect(names.length, 'positive control: there are built-in client secret names').toBeGreaterThan(0);
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        const live = new AbortController();
+        const outcomes: unknown[] = [];
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          for (const name of names) outcomes.push(await s['promptSecret']!(name, `Preset secret ${name}?`, 'api_key', { signal: live.signal }));
+          // Positive control on the same stream: a secret question for another name IS announced.
+          void s['promptSecret']!('SHOP_TOKEN', 'Live secret?', 'api_key', { signal: live.signal });
+          await new Promise((r) => setImmediate(r));
+          live.abort();
+          return 'done';
+        });
+        const body = await (await jsonFetch('/api/sessions/sse-preset/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) })).text();
+        expect(body).toContain('Live secret?');
+        expect(body).not.toContain('Preset secret');
+        expect(outcomes).toEqual(names.map(() => 'preset_client_secret'));
+        const blocked = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; source?: string; detail: string })
+          .filter((e) => e.event_type === 'secret_blocked' && e.source === 'preset_client_secret');
+        expect(blocked.map((e) => (JSON.parse(e.detail) as { slot: string }).slot)).toEqual(names);
+        expect(ps.getPending('sse-preset')).toBeUndefined();
+      });
+    });
+
+    // The card reports the vault's refusal of a built-in client secret as its own status; the
+    // question ends with that outcome, not as managed_blocked (whose advice is another name).
+    it('a secret card the vault refused as a built-in client secret ends its question as preset_client_secret', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        let outcome: unknown;
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          outcome = await s['promptSecret']!('SHOP_TOKEN', 'Paste the shop token', 'api_key');
+          return 'done';
+        });
+        const run = jsonFetch('/api/sessions/sse-preset-card/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) }).then((r) => r.text());
+        for (let i = 0; i < 400 && ps.getPending('sse-preset-card') === undefined; i++) await new Promise<void>((r) => setTimeout(r, 5));
+        const promptId = ps.getPending('sse-preset-card')?.id;
+        expect(promptId, 'positive control: the card was asked').toBeDefined();
+        const res = await jsonFetch('/api/sessions/sse-preset-card/secret-saved', { method: 'POST', body: JSON.stringify({ status: 'preset_client_secret', promptId }) });
+        expect(res.status).toBe(200);
+        await run;
+        expect(ps.getById(promptId!)?.answer_error).toBe('preset_client_secret');
+        expect(outcome).toBe('preset_client_secret');
+      });
+    });
+
     it('a stopped run withdraws its mail-connect question: the prompt expires and the wait ends as canceled', async () => {
       repayRateWindow();
       await withStores(async (ps) => {

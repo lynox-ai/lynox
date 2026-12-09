@@ -435,6 +435,11 @@ export const askSecretTool: ToolEntry<AskSecretInput> = {
         // now spells out the contract for the next decision.
         return `User canceled the secret prompt for "${input.name}". Acknowledge briefly and stop. DO NOT offer a plaintext fallback (no "tell me as text", "paste in chat", "send via DM"). The vault flow is the only way to submit credentials. If the task can't continue without this secret, ask the user once whether they want to retry; otherwise move on.`;
 
+      case 'preset_client_secret':
+        // Not the managed_blocked text: its advice to ask again under a corrected name would put
+        // this secret under a free name, outside the connection form that is its one way in.
+        return `Not collected: the vault refuses "${input.name}" here. ${presetClientSecretGuidance(input.name)} Do not ask for this secret again through ask_secret, under this name or any other, and do not offer a plaintext fallback.`;
+
       case 'managed_blocked':
         // Post-2026-05-18 inversion: this outcome now ONLY fires for the
         // narrow set of admin-only infrastructure secrets (LYNOX_*, MAIL_

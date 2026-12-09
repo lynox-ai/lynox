@@ -393,6 +393,47 @@ describe('a new question that arrives while an answer is being saved', () => {
 	});
 });
 
+describe('a secret the vault refuses with 403', () => {
+	/** Submits a secret whose vault write answers `put`; returns the result and the status reported to the engine. */
+	async function refusedWith(put: Response): Promise<{ result: string; reported: unknown }> {
+		const stream = sseStream();
+		const reported: unknown[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
+			if (url.endsWith('/run')) return new Response(stream.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+			if (url.includes('/secrets/')) return put;
+			if (url.endsWith('/secret-saved')) reported.push((JSON.parse(String(init?.body)) as { status: unknown }).status);
+			return json({});
+		}));
+		void store.sendMessage('go');
+		await settle();
+		stream.send('secret_prompt', { name: 'SOME_SECRET', prompt: 'secret?', promptId: 'p1' });
+		await settle();
+		const result = await store.submitSecret('SOME_SECRET', 'value');
+		expect(reported, 'positive control: the outcome was reported once').toHaveLength(1);
+		return { result, reported: reported[0] };
+	}
+
+	it('as a built-in client secret, reports preset_client_secret, never managed_blocked', async () => {
+		const { result, reported } = await refusedWith(json({ error: 'x', code: 'preset_client_secret' }, 403));
+		expect(result).toBe('preset_client');
+		expect(reported).toBe('preset_client_secret');
+	});
+
+	it('as a retired built-in client secret, reports preset_client_secret too', async () => {
+		const { result, reported } = await refusedWith(json({ error: 'x', code: 'retired_preset_client_secret' }, 403));
+		expect(result).toBe('retired_preset_client');
+		expect(reported).toBe('preset_client_secret');
+	});
+
+	it('control: any other 403 stays managed_blocked', async () => {
+		const { result, reported } = await refusedWith(json({ error: 'x' }, 403));
+		expect(result).toBe('managed_blocked');
+		expect(reported).toBe('managed_blocked');
+	});
+});
+
 describe('why a question was closed, and the lost answer as a draft (UX-064, UX-068)', () => {
 	const say = async (key: string): Promise<string> => (await import('../i18n.svelte.js')).t(key);
 	/** Answers 'my answer' (or `answer`) to a question the server reports closed with `code`, as `viewer`. */

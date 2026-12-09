@@ -229,6 +229,23 @@ describe('askSecretTool', () => {
     expect(result).toMatch(/(integration|corrected name|propose)/i);
   });
 
+  it('a vault refusal of a built-in client secret points at the connection form and never at another name', async () => {
+    const promptSecret = vi.fn().mockResolvedValue('preset_client_secret');
+    const agent = makeAgent({ promptSecret });
+
+    const result = await askSecretTool.handler(
+      { name: 'SHOP_APP_SECRET', prompt: 'Enter the app secret' },
+      agent,
+    );
+    expect(promptSecret, 'positive control: the card path was taken').toHaveBeenCalledTimes(1);
+    expect(result).toContain('connection form of the profile under Settings → API Profiles');
+    expect(result).toContain('Do not ask for this secret again through ask_secret, under this name or any other');
+    expect(result).toMatch(/plaintext fallback/i);
+    // None of the managed_blocked advice: no corrected name, no retry, no infrastructure reading.
+    expect(result).not.toMatch(/corrected name|propose|retry|infrastructure/i);
+    expect(result).not.toMatch(/user canceled/i);
+  });
+
   it('returns a distinct message for vault_error (NOT a cancel)', async () => {
     const promptSecret = vi.fn().mockResolvedValue('vault_error');
     const agent = makeAgent({ promptSecret });

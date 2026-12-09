@@ -6522,6 +6522,23 @@ export class LynoxHTTPApi {
       session.promptSecret = async (name: string, prompt: string, keyType?: string, meta?: PromptMeta): Promise<SecretOutcome> => {
         if (!promptStore) return 'vault_error';
 
+        // A built-in provider's client secret is refused by the vault PUT on every tier: only the
+        // profile's connection form writes it. Answer before a dialog opens, here and not only in
+        // the tool, so no caller of promptSecret puts the owner in front of a dialog for it.
+        if (isPresetClientSecretName(name)) {
+          try {
+            engine.getSecurityAudit()?.record({
+              event_type: 'secret_blocked',
+              decision: 'blocked',
+              source: 'preset_client_secret',
+              detail: JSON.stringify({ slot: name, tool: 'ask_secret' }),
+            });
+          } catch {
+            // Audit failure must not block the agent's tool result.
+          }
+          return 'preset_client_secret';
+        }
+
         // Predict managed-tier rejection BEFORE opening the UI prompt.
         // On managed mode, names matching INFRA_ADMIN_ONLY_PATTERNS will be
         // 403'd by the vault PUT (engine-internal + channel-managed creds
@@ -6587,6 +6604,7 @@ export class LynoxHTTPApi {
         // answer_error wins over answer_saved when set — see SecretOutcome contract
         // (server-side rejection must not be mistranslated as a user cancel).
         if (row?.answer_error === 'managed_blocked') return 'managed_blocked';
+        if (row?.answer_error === 'preset_client_secret') return 'preset_client_secret';
         if (row?.answer_error === 'vault_error') return 'vault_error';
         if (row?.answer_saved === 1) return 'saved';
         // No row means the prompt expired or the session aborted before the
@@ -7294,7 +7312,7 @@ export class LynoxHTTPApi {
       const rawStatus = b && typeof b['status'] === 'string' ? b['status'] : undefined;
       const legacySaved = b && typeof b['saved'] === 'boolean' ? b['saved'] : undefined;
       let outcome: SecretOutcome;
-      if (rawStatus === 'saved' || rawStatus === 'canceled' || rawStatus === 'managed_blocked' || rawStatus === 'vault_error') {
+      if (rawStatus === 'saved' || rawStatus === 'canceled' || rawStatus === 'managed_blocked' || rawStatus === 'preset_client_secret' || rawStatus === 'vault_error') {
         outcome = rawStatus;
       } else if (legacySaved === true) {
         outcome = 'saved';

@@ -42,6 +42,7 @@ import { newTurnKey, collapseKeyedRetries, answeredKeys, type LiveRun } from '..
 import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
 import { targetKey, type LinkPolicy } from '../utils/allowed-targets.js';
 import { targetSet } from './link-policy.js';
+import { secretWriteRefusal } from '../utils/secret-write-refusal.js';
 
 // Re-export the canonical UsageInfo + helpers from the pure module so existing
 // `import { UsageInfo } from './chat.svelte.js'` callers keep working.
@@ -3829,11 +3830,17 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 	return 'lost';
 }
 
-/** Result of a vault write attempt — distinguishes the three failure modes
+/** Result of a vault write attempt — distinguishes the failure modes
  *  so the agent can react correctly. Mirrors `SecretOutcome` on the engine
- *  side (core/src/types/agent.ts). See PRD/feedback 2026-05-18 for why a
- *  plain boolean wasn't enough. */
-export type SecretSubmitResult = 'saved' | 'managed_blocked' | 'vault_error';
+ *  side (core/src/types/agent.ts), except that a built-in provider's client secret is told
+ *  apart from a retired one here, for the toast; both report `preset_client_secret` to the engine.
+ *  See PRD/feedback 2026-05-18 for why a plain boolean wasn't enough. */
+export type SecretSubmitResult = 'saved' | 'managed_blocked' | 'preset_client' | 'retired_preset_client' | 'vault_error';
+
+/** The outcome the engine is told for a submit result (`SecretOutcome`). */
+function secretOutcomeWire(result: SecretSubmitResult): 'saved' | 'managed_blocked' | 'preset_client_secret' | 'vault_error' {
+	return result === 'preset_client' || result === 'retired_preset_client' ? 'preset_client_secret' : result;
+}
 
 /** Vault PUT timeout — if the server doesn't respond within this window we
  *  surface a vault_error to the engine so the user can retry. Without it a
@@ -3863,23 +3870,23 @@ export async function submitSecret(name: string, value: string): Promise<SecretS
 			body: JSON.stringify({ value }),
 			signal: ac.signal,
 		});
-		// 403 = managed-tier write-allowlist rejected the name (only the LLM
-		// provider keys are user-writable on managed). The agent must NOT
-		// retry — surface this as a distinct status so the tool result tells
-		// it to escalate to admin provisioning instead of looping.
-		clearTimeout(timer);
-		// The run may have asked a new question while the vault write was under way; its card
-		// replaced this one and stays. A resume may have shown this same question again.
+		// 403 has two readings, told apart by the response's `code`: a built-in provider's client
+		// secret (only the profile's connection form writes it), or a name the platform manages.
+		// They get different advice: for the first, asking again under another name would store
+		// the secret outside that form, so it must not come back as managed_blocked.
 		const status: SecretSubmitResult = vaultRes.ok
 			? 'saved'
 			: vaultRes.status === 403
-				? 'managed_blocked'
+				? await secretWriteRefusal(vaultRes).then((why) => (why === 'preset_client' || why === 'retired_preset_client' ? why : 'managed_blocked'))
 				: 'vault_error';
+		clearTimeout(timer);
+		// The run may have asked a new question while the vault write was under way; its card
+		// replaced this one and stays. A resume may have shown this same question again.
 		if (isSameCard(pendingSecretPrompt, card)) pendingSecretPrompt = null;
 		await fetch(`${getApiBase()}/sessions/${sid}/secret-saved`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ status, promptId }),
+			body: JSON.stringify({ status: secretOutcomeWire(status), promptId }),
 		});
 		return status;
 	} catch {
