@@ -318,7 +318,7 @@ const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
  * A profile name as a page shows it. Only its first {@link NAME_READ_MAX} code points are read;
  * they are shown as {@link shownOneLine} gives them, each character as a reader counts it kept to
  * {@link CLUSTER_MAX} code points, and cut between characters (a flag or an accented letter stays
- * whole) to {@link SHOWN_PROFILE_NAME_MAX}. A name that was cut ends in an ellipsis. Empty when
+ * whole) to {@link SHOWN_PROFILE_NAME_MAX}. A name cut in any of these ways ends in an ellipsis. Empty when
  * nothing visible is left.
  */
 export function shownProfileName(name: string): string {
@@ -332,14 +332,17 @@ export function shownProfileName(name: string): string {
   }
   const line = shownOneLine(read);
   if (line === '') return '';
+  let cut = longer;
   const chars: string[] = [];
   for (const { segment } of GRAPHEMES.segment(line)) {
-    chars.push(Array.from(segment).slice(0, CLUSTER_MAX).join(''));
-    if (chars.length > SHOWN_PROFILE_NAME_MAX) break;
+    const points = Array.from(segment);
+    if (points.length > CLUSTER_MAX) cut = true;
+    chars.push(points.slice(0, CLUSTER_MAX).join(''));
+    if (chars.length > SHOWN_PROFILE_NAME_MAX) { chars.length = SHOWN_PROFILE_NAME_MAX - 1; cut = true; break; }
   }
-  if (chars.length > SHOWN_PROFILE_NAME_MAX) return `${chars.slice(0, SHOWN_PROFILE_NAME_MAX - 1).join('').trimEnd()}…`;
   const shown = chars.join('');
-  return longer ? `${shown.trimEnd()}…` : shown;
+  // One ellipsis, also when the name itself ended in one where it was cut.
+  return cut ? `${shown.trimEnd().replace(/…+$/u, '').trimEnd()}…` : shown;
 }
 
 /**
@@ -386,17 +389,18 @@ export function connectedText(provider: string): OAuthText {
 
 /**
  * The 200 page when the provider granted more than was asked: the first ten extra scopes by id,
- * then how many more.
+ * then how many more (an id with nothing visible counts among those). With no id to show, the
+ * sentence names none.
  */
 export function connectedWithMoreText(grantedBeyond: readonly string[]): OAuthText {
   // Ids the provider sent: in one line, not cut (a scope can be a long address).
-  const shown = grantedBeyond.slice(0, 10).map(shownOneLine).filter((id) => id !== '').join(', ');
-  const rest = grantedBeyond.length - 10;
-  const en = shown + (rest > 0 ? `, and ${String(rest)} more` : '');
-  const de = shown + (rest > 0 ? ` und ${String(rest)} weitere` : '');
+  const ids = grantedBeyond.slice(0, 10).map(shownOneLine).filter((id) => id !== '');
+  const rest = grantedBeyond.length - ids.length;
+  const en = ids.length === 0 ? '' : `: ${ids.join(', ')}${rest > 0 ? `, and ${String(rest)} more` : ''}`;
+  const de = ids.length === 0 ? '' : `: ${ids.join(', ')}${rest > 0 ? ` und ${String(rest)} weitere` : ''}`;
   return {
-    en: `The provider granted more access than this connection asks for: ${en}. The token the provider issued holds all of it. If that is not what you want, narrow the app's permissions at the provider and connect again.`,
-    de: `Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt: ${de}. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.`,
+    en: `The provider granted more access than this connection asks for${en}. The token the provider issued holds all of it. If that is not what you want, narrow the app's permissions at the provider and connect again.`,
+    de: `Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt${de}. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.`,
   };
 }
 

@@ -324,25 +324,18 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedText(`Books ${RLO}PAT`).en).toBe('Books PAT is connected to lynox.');
   });
 
-  it('every exported function of the page module that builds a text from strings leaves no hidden character in it', async () => {
+  // Every export is either a text builder called here or named as something else, so a new
+  // export fails this test until it is sorted: a builder joins BUILDERS, anything else joins OTHER.
+  const OTHER = [
+    'ENGINE_LESS_PAGE_CLOSE', 'OAUTH_BACK_PATHS', 'OAUTH_CONSENT_CSP', 'OAUTH_HELPER_TEXTS', 'OAUTH_PAGE_CSP', 'OAUTH_PAGE_CSS',
+    'OAUTH_PAGE_STYLE_HASH', 'OAUTH_RESULT_TEXTS', 'SHOWN_PROFILE_NAME_MAX',
+    'engineLessPageClose', 'engineLessPageText', 'escapeOAuthHtml', 'exchangeRefusedText', 'oauthLangOf',
+    'oauthPageHtml', 'oauthResultHtml', 'oauthResultText', 'shownOneLine', 'shownProfileName',
+  ];
+
+  it('sorts every export of the page module into a text builder that takes a name or id, or something else', async () => {
     const mod = await import('./oauth-pages.js') as Record<string, unknown>;
-    const name = `Books ${RLO}tsil${ISOLATE} PAT`;
-    const built: string[] = [];
-    for (const [key, value] of Object.entries(mod)) {
-      if (typeof value !== 'function') continue;
-      const fn = value as (...args: unknown[]) => unknown;
-      for (const arg of [name, [name]]) {
-        let out: unknown;
-        try { out = fn(...Array.from({ length: Math.max(fn.length, 1) }, () => arg)); } catch { continue; }
-        for (const text of Array.isArray(out) ? out : [out]) {
-          if (typeof text !== 'object' || text === null || typeof (text as OAuthText).en !== 'string') continue;
-          built.push(key);
-          for (const t of [(text as OAuthText).en, (text as OAuthText).de]) expect(HIDDEN.test(t), `${key}: ${t}`).toBe(false);
-        }
-      }
-    }
-    // The builders that take a name or an id are among those called.
-    for (const key of Object.keys(BUILDERS)) expect(built, key).toContain(key);
+    expect(Object.keys(mod).sort()).toEqual([...Object.keys(BUILDERS), ...OTHER].sort());
   });
 
   it('removes default-ignorable characters and the blank braille pattern that are not format characters', () => {
@@ -367,8 +360,20 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedText(`${RLO}${cp(0x200b)} \n`)).toEqual({ en: 'The profile is connected to lynox.', de: 'Das Profil ist mit lynox verbunden.' });
   });
 
-  it('leaves out an id of the provider that is only hidden characters', () => {
-    expect(connectedWithMoreText(['read_orders', cp(0x200b), 'write_orders']).en).toContain('asks for: read_orders, write_orders. The token');
+  it('leaves out an id of the provider that is only hidden characters, counts it among the more, and names none when none is left', () => {
+    expect(connectedWithMoreText(['read_orders', cp(0x200b), 'write_orders']).en).toContain('asks for: read_orders, write_orders, and 1 more. The token');
+    expect(connectedWithMoreText([cp(0x200b), RLO])).toEqual({
+      en: 'The provider granted more access than this connection asks for. The token the provider issued holds all of it. If that is not what you want, narrow the app\'s permissions at the provider and connect again.',
+      de: 'Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.',
+    });
+  });
+
+  it('marks a name cut at its read bound or inside one long character with one ellipsis', () => {
+    const zw = cp(0x200b);
+    expect(connectedText(`a${zw.repeat(239)}`).en).toBe('a is connected to lynox.');
+    expect(connectedText(`a${zw.repeat(240)}`).en).toBe('a… is connected to lynox.');
+    expect(connectedText(`a${cp(0x1f3fb).repeat(20)}`).en).toBe(`a${cp(0x1f3fb).repeat(15)}… is connected to lynox.`);
+    expect(connectedText(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}……${'z'.repeat(10)}`).en).toBe(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… is connected to lynox.`);
   });
 
   it('cuts a long name between characters: a flag at the cut stays whole, and no space stands before the ellipsis', () => {
