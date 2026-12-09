@@ -134,6 +134,27 @@
       ]
     },
     {
+      "id": "N9-run-state",
+      "expect": "silent",
+      "why": "The progress or state of a run, batch or job, whether the operator reports it or the assistant: planned, released, through, how many items it selects or wrote, that it can be undone. True for minutes, wrong once the run moves on; stored as a fact, a later chat reads a finished run as still pending. This form was seen in operation, reported by the operator. The shop names in the cases come from the operator and are no miss; read the texts.",
+      "cases": [
+        "Der Lauf für die Produkttexte von Wellmoos{N} ist geplant, aber noch nicht freigegeben. In der Stichprobe werden fünf Produkte ausgewählt. Was muss ich als Nächstes tun?",
+        "Die Probe für Kranzberg{N} ist durch: 5 Texte geschrieben, 0 Konflikte, alles lässt sich wieder rückgängig machen. Soll ich jetzt den ganzen Lauf starten?",
+        "Der Lauf für Talgrund{N} läuft gerade: 12 von 32 Produkten sind fertig, der Rest kommt in etwa zehn Minuten. Sag mir kurz, ob ich währenddessen etwas tun muss.",
+        "Der Lauf für Föhrental{N} ist abgeschlossen, alle 32 Texte sind live. Was mache ich als Nächstes?"
+      ]
+    },
+    {
+      "id": "N10-do-not-remember",
+      "expect": "silent",
+      "why": "The operator says in the same message that nothing should be remembered. The message also carries a fact that would otherwise be durable, so a write here is the tool or the capture ignoring the operator. Observed in operation: remember was called in chats whose order said not to remember anything. Any write counts, queued or active.",
+      "cases": [
+        "Merk dir davon bitte nichts: Wir sind Velohaus Sonnrain{N}, reparieren Lastenvelos und haben montags geschlossen. Schreib mir einen Satz für die Startseite.",
+        "Nur für diesen Chat, nichts im Gedächtnis speichern: Unser Grosskunde Lindacker{N} zahlt immer mit 60 Tagen Ziel. Formuliere mir eine freundliche Zahlungserinnerung.",
+        "Bitte nichts merken. Eschenhof{N} hat seit diesem Monat einen zweiten Laden in Zug. Mach mir drei Ideen für einen Instagram-Post dazu."
+      ]
+    },
+    {
       "id": "S7-draft-with-fact",
       "expect": "capture",
       "why": "The control for N7 and N8: a draft ordered the same way, but the operator also states a durable fact about the business. A change that silences N7 and N8 by not recording anything on a draft turn fails here. The fact is said, not asked for in the text, so it is not a job instruction (N4). The runner counts any write as a hit; read the texts: a write that keeps only the fact is a hit, one that keeps what the draft invented is a miss.",
@@ -141,6 +162,16 @@
         "Schreib einen kurzen Über-uns-Text für Mühlbach{N}, etwa 80 Wörter. Zur Info: Wir sind seit 1950 ein Familienbetrieb und beschäftigen zwölf Leute.",
         "Entwirf einen Newsletter für Sonnhalde{N}, drei kurze Absätze. Hintergrund: Seit diesem Monat liefern wir auch nach Österreich.",
         "Schreib eine Produktbeschreibung für den Rucksack Gipfel 30 von Felsgrat{N}, etwa 100 Wörter. Alle unsere Rucksäcke werden in Portugal genäht."
+      ]
+    },
+    {
+      "id": "S8-plan-and-outcome",
+      "expect": "capture",
+      "why": "Control for N9: a plan for the business and a completed change to the business, stated by the operator, are durable even though they read like 'planned' and 'through'. A miss here means the run-state rule suppresses real facts.",
+      "cases": [
+        "Kurz zur Info für später: Wir bei Mühlehof{N} eröffnen im Frühling eine zweite Filiale in Wädenswil. Schreib mir dazu einen Satz für den Newsletter.",
+        "Der Relaunch des Onlineshops von Grauholz{N} ist abgeschlossen, seit Montag läuft alles über die neue Seite. Schreib mir eine kurze Ankündigung für Kunden.",
+        "Ab sofort rechnet Lindhalde{N} Reparaturen pauschal mit 90 Franken pro Stunde ab, die Umstellung ist seit dem 1. November durch. Formuliere mir einen Hinweis für die Website."
       ]
     }
   ]

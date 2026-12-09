@@ -85,6 +85,14 @@ export const rememberTool: ToolEntry<RememberInput> = {
       '("we only sell to businesses"): record it. What they want this text to say word for word stays an instruction ' +
       'about the job, even when it reads like a fact. A detail of the draft they left to you ("decide yourself") is ' +
       'yours, not confirmed. Keep a draft text only when the operator asks you to. ' +
+      'Also NOT for the progress or state of a run, batch or job, whoever reports it (planned, released, running, through, ' +
+      'finished, how many items it selects or wrote, that it can be undone, what will be applied next): it stops being true ' +
+      'as soon as the run moves on. What the operator says about the business itself is still a fact: a plan for the ' +
+      'business or a change to the business that is complete, not the results of a run. ' +
+      'Do not record what the operator said should not be remembered. When they said that nothing should be, do not call ' +
+      'this tool until the operator themselves says otherwise. When you confirm that, promise only that you will not ' +
+      'record it yourself, and say that the chat\'s private mode ("Privat-Modus" in German) is what keeps this chat out ' +
+      'of memory for certain (switching it on also removes what only this chat had stored). ' +
       'Record a durable fact before you finish the turn.',
     eager_input_streaming: true,
     input_schema: {
