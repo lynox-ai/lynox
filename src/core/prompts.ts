@@ -171,17 +171,18 @@ function networkSettingsOwner(provisioned: boolean): string {
  * Appended when \`web_research\` is registered but this instance's network settings refuse its
  * provider, so each call ends with "Blocked: …". The way out is the network settings, so it names
  * neither SearXNG nor docker. \`restartHelps\`: the settings allow a provider a restart would register
- * (the SearXNG it would use, or the fallback); the line then says lynox can use it after a restart,
+ * (the SearXNG it would use, or the fallback); the line then says this instance can use it after a restart,
  * not that search works again: whether that provider answers is not known here.
  */
 export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelps = false): string {
   const cause = restartHelps
-    ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox can use only after a restart'
+    ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart'
     : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
-  const restart = !restartHelps ? ''
+  // Hosted: the restart comes first, then one support sentence for it and the settings.
+  const who = !restartHelps ? networkSettingsOwner(provisioned)
     : provisioned
-      ? ' The settings allow another search provider, which lynox can use after a restart. Only lynox can restart this hosted instance.'
-      : ' The settings allow another search provider, which lynox can use after a restart.';
+      ? ' lynox sets them for this hosted instance. They allow another search provider, which this instance can use after a restart. Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai.'
+      : `${networkSettingsOwner(provisioned)} They allow another search provider, which this instance can use after a restart.`;
   return `
 
 ## Web search is blocked by the network settings of this instance
@@ -191,21 +192,21 @@ export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelp
 **HARD RULES:**
 - **Never fabricate web search results.** Do not invent paper ids, headlines, prices, citations, URLs or any external fact you did not retrieve.
 - **Name the cause.** Whenever you cannot look something up on the web, say so with this reason, in the user's language:
-  > "Web search is blocked by the network settings of this instance.${networkSettingsOwner(provisioned)}${restart}"
+  > "Web search is blocked by the network settings of this instance.${who}"
   Then offer to answer from what you already know, and say that this may be out of date.
 - Fetch a URL the user names with \`http_request\` only when the network settings allow its host. A result that starts with "Blocked:" means they do not; do not retry it.
 - Do not suggest SearXNG, \`docker compose\` or \`SEARXNG_URL\`: they do not change this setting.`;
 }
 
-/** The rule that refuses the SearXNG URL, by its code, in the model's words. */
+/** The rule that refused the SearXNG URL, by its code, in the model's words. */
 const SEARXNG_REFUSED_RULE: Readonly<Record<string, string>> = {
   'policy-https': 'they allow only https, and the SearXNG address uses http',
   'policy-allowlist': 'the SearXNG host is not on the network allow-list',
 };
 
 /**
- * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a SearXNG URL an egress rule refuses
- * (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
+ * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused the SearXNG URL by an egress
+ * rule that still holds (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
  * improvement points at that rule, not at setting SearXNG up; on a hosted instance at lynox support,
  * which sets those settings.
  */

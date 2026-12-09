@@ -38,7 +38,7 @@ describe('which web-search suffix a session gets', () => {
     ['fallback refused by deny-all, with no SearXNG', 'fallback', null, denyAll, blocked(false)],
     ['fallback refused by deny-all, SearXNG refused too', 'fallback', boot('policy-deny'), denyAll, blocked(false)],
     ['fallback not on the allow-list', 'fallback', boot('policy-allowlist'), listWithout, blocked(false)],
-    ['fallback not on the allow-list, SearXNG is now: a restart brings search back', 'fallback', boot('policy-allowlist'), listSearxngOnly, blocked(true)],
+    ['fallback not on the allow-list, SearXNG is now: a restart could use it', 'fallback', boot('policy-allowlist'), listSearxngOnly, blocked(true)],
     ['SearXNG not on the allow-list, fallback is', 'fallback', boot('policy-allowlist'), listWith, { kind: 'fallback-searxng-refused', rule: 'policy-allowlist' }],
     ['SearXNG over http under enforce_https, fallback is https', 'fallback', { url: 'http://searxng.example.com', code: 'policy-https' }, https, { kind: 'fallback-searxng-refused', rule: 'policy-https' }],
     ['SearXNG refused for its URL, not by policy', 'fallback', boot('private-ip'), allowAll, { kind: 'fallback' }],
@@ -62,7 +62,7 @@ describe('which web-search suffix a session gets', () => {
     expect(webSearchPromptCase('configured', null, c, searxng, SEARXNG)).toEqual(blocked(false));
     applyNetworkPolicy(c, 'allow-list', ['searxng.example.com']);
     expect(webSearchPromptCase('configured', null, c, searxng, SEARXNG)).toBeNull();
-    // The fallback is allowed: a restart registers it and search works again.
+    // The fallback is allowed: a restart would register it.
     applyNetworkPolicy(c, 'allow-list', ['html.duckduckgo.com']);
     expect(webSearchPromptCase('configured', null, c, searxng, SEARXNG)).toEqual(blocked(true));
     // A provider that is not SearXNG is not read as one.
@@ -90,11 +90,11 @@ describe('which web-search suffix a session gets', () => {
     expect(webSearchPromptCase('fallback', boot('policy-allowlist'), ctx(() => {}), null, 'not a url')).toEqual({ kind: 'fallback' });
   });
 
-  it('names a rule that refuses the SearXNG a restart would use, without a boot refusal too', () => {
-    // SearXNG was not reached at boot; the owner saved B, which the allow-list leaves out.
-    expect(webSearchPromptCase('fallback', null, listWith, null, 'https://b.example.com')).toEqual({ kind: 'fallback-searxng-refused', rule: 'policy-allowlist' });
-    // Allowed and never refused by policy: whether it answers is not known, so no claim about it.
-    expect(webSearchPromptCase('fallback', null, allowAll, null, 'https://b.example.com')).toEqual({ kind: 'fallback' });
+  it('names SearXNG in the fallback text only where the boot refused it by policy', () => {
+    // SearXNG was not reached at boot, or refused for its URL: the settings page reports no policy
+    // refusal either, so the text makes no claim about SearXNG.
+    expect(webSearchPromptCase('fallback', null, listWith, null, 'https://b.example.com')).toEqual({ kind: 'fallback' });
+    expect(webSearchPromptCase('fallback', boot('private-ip'), listWith, null, 'https://b.example.com')).toEqual({ kind: 'fallback' });
   });
 
   it('judges the SearXNG URL a restart would use, and names the rule that refuses it now', () => {
@@ -186,13 +186,13 @@ describe('the suffix when the network settings block every search', () => {
   });
 });
 
-describe('the blocked suffix when a restart brings search back', () => {
+describe('the blocked suffix when the settings allow a provider a restart would register', () => {
   it.each([
-    [false, ' Only the owner of this instance can change them. The settings allow another search provider, which lynox can use after a restart.'],
-    [true, ' lynox sets them for this hosted instance. The owner of this instance can ask lynox support about them at support@lynox.ai. The settings allow another search provider, which lynox can use after a restart. Only lynox can restart this hosted instance.'],
+    [false, ' Only the owner of this instance can change them. They allow another search provider, which this instance can use after a restart.'],
+    [true, ' lynox sets them for this hosted instance. They allow another search provider, which this instance can use after a restart. Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai.'],
   ] as const)('names the provider it started with and the restart (hosted: %s)', (provisioned, who) => {
     const text = policyBlocksSearchPromptSuffix(provisioned, true);
-    expect(text).toContain('do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox can use only after a restart.');
+    expect(text).toContain('do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart.');
     expect(text).not.toContain('allow no search provider');
     expect(text).toContain(`> "Web search is blocked by the network settings of this instance.${who}"`);
     expect(text.split('docker compose').length - 1).toBe(1);
