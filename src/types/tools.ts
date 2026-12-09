@@ -23,7 +23,7 @@ export type ToolHandler<TInput = unknown> =
  * this call (a direct call), and the handler resolves the path itself. `readTarget` is the same
  * for the file a tool with `ToolEntry.readTarget` reads: the handler reads exactly the file the
  * guard judged, so a link set in between cannot hand it a file the sensitive-path question never saw
- * (on Linux; elsewhere a folder swapped on the way outside the workspace is still followed).
+ * (on Linux; what other platforms still follow is said at `openResolvedRead` in the file tools).
  */
 export interface ToolCallContext {
   readonly writeTarget?: string | null | undefined;

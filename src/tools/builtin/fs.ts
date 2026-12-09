@@ -388,22 +388,41 @@ function judgedTarget(rawPath: string, call: ToolCallContext | undefined, tool: 
 }
 
 /**
+ * The nearest of `path` and the folders above it that exists as an entry and is a link that cannot
+ * be followed to anything read_file can reach (its target missing, a link loop, a folder on the way
+ * that may not be searched), or null. The first entry that exists decides.
+ */
+function unfollowableLinkOnWay(path: string): string | null {
+  for (let at = path; ; at = dirname(at)) {
+    let isLink: boolean;
+    try {
+      isLink = lstatSync(at).isSymbolicLink();
+    } catch {
+      if (at === dirname(at)) return null;
+      continue;
+    }
+    return isLink && !existsSync(at) ? at : null;
+  }
+}
+
+/**
  * The file read_file reads without isolation: the path from the process cwd, a link at the file
- * refused when it leads out of the file's folder, and every link on the way resolved, so the file
- * read is reached by a path without links. The permission guard reads the same resolution
- * through `readTarget`.
+ * refused when it leads out of the file's folder, a link on the way that cannot be followed refused
+ * as such, and every link on the way resolved, so the file read is reached by a path without links.
+ * The permission guard reads the same resolution through `readTarget`.
  */
 function cliReadTarget(rawPath: string): string {
   const resolved = resolve(rawPath);
+  // A link that cannot be followed: said as such, not as a link set while the file was read.
+  const unfollowable = unfollowableLinkOnWay(resolved);
+  if (unfollowable !== null) {
+    throw new Error(`${unfollowable} is a link that cannot be followed to anything read_file can reach; nothing was read.`);
+  }
   let isLink = false;
   try {
     isLink = lstatSync(resolved).isSymbolicLink();
   } catch {
-    // Nothing at the path: the read says so (ENOENT).
-  }
-  // A link to nothing: said as such, not as a link set while the file was read.
-  if (isLink && !existsSync(resolved)) {
-    throw new Error(`${resolved} is a link that leads to nothing that exists; nothing was read.`);
+    // The path cannot be looked at (missing, or a folder on the way is not one): the read says why.
   }
   // Reject symlinks that escape their parent directory (path traversal via symlink)
   if (isLink) {
