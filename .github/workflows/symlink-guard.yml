@@ -63,11 +63,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = "pull_request" ]; then
-            git fetch --quiet --no-tags origin refs/heads/main
+            if ! git fetch --quiet --no-tags origin refs/heads/main; then
+              echo "symlink-guard: main could not be fetched; nothing was read" >&2
+              exit 2
+            fi
             source="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
             # Every commit the head adds to main, whatever branch the pull request targets.
             if ! from="$(git merge-base "$source" "$HEAD_SHA")"; then
-              echo "symlink-guard: the head shares no history with main; nothing was read" >&2
+              echo "symlink-guard: no common commit of the head and main was found; nothing was read" >&2
               exit 2
             fi
           else
