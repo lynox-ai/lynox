@@ -26,7 +26,7 @@ import { stripUntrustedSeparators } from './sanitize.js';
 import { detectInjectionAttempt } from './data-boundary.js';
 import { SECRET_REF_PATTERN, isInfraSecret } from './secret-store.js';
 import { isOverbroadHostPattern } from './glob.js';
-import { calendarTargets, documentTargets } from './send-target.js';
+import { isLiteralCalendarId, isLiteralDocumentId } from './send-target.js';
 
 /**
  * Version of the SHARE ENVELOPE shape itself — the outer container
@@ -232,13 +232,19 @@ const EnvelopeSchema = z.object({
 /** The methods a portable contract may name, the same six the `http_request` schema offers; which of them only read is answered by `isReadMethod` (core/outbound-write.ts), never by this list. */
 const HTTP_METHOD_VALUES = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as const;
 
-/** A spreadsheet ID in its one form (`send-target.ts`). */
-function isDocumentId(id: string): boolean {
-  try { return documentTargets(id).length === 1; } catch { return false; }
+/** The longest ID, or part of a calendar ID before its `@`, an imported contract's consent names. */
+const SHOWN_ID_MAX = 64;
+/** A spreadsheet ID the consent names: in its one form and no longer than a real one. */
+function isShownDocumentId(id: string): boolean {
+  return id.length <= SHOWN_ID_MAX && isLiteralDocumentId(id);
 }
-/** A calendar ID in its normal form, never `primary` (`send-target.ts`). */
-function isCalendarId(id: string): boolean {
-  try { return calendarTargets(id)[0]?.value === id; } catch { return false; }
+/** A calendar ID the consent names: in its normal form, never `primary`, its name no longer than a real one. */
+function isShownCalendarId(id: string): boolean {
+  return id.lastIndexOf('@') <= SHOWN_ID_MAX && isLiteralCalendarId(id);
+}
+/** An ID as the consent shows it: its first six and last four characters, so no sentence fits. */
+function shortId(id: string): string {
+  return id.length <= 12 ? id : `${id.slice(0, 6)}…${id.slice(-4)}`;
 }
 
 /** Best-effort shape of an inbound contract — parsed for the consent render only
@@ -500,6 +506,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
   let inboundContract: CapabilityContract | undefined;
   let inboundContractOverbroad = false;
   let inboundTargetsUnshown = 0;
+  let inboundTargetIds: string[] = [];
   if (c.capabilityContract !== undefined) {
     const parsedContract = InboundContractSchema.safeParse(c.capabilityContract);
     if (parsedContract.success) {
@@ -513,11 +520,14 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
         ...raw,
         hostPatterns: raw.hostPatterns.map(sanitiseProse),
         pathPatterns: raw.pathPatterns.map(sanitiseProse),
-        ...(raw.targets !== undefined ? { targets: { documents: raw.targets.documents.filter(isDocumentId), calendars: raw.targets.calendars.filter(isCalendarId) } } : {}),
+        ...(raw.targets !== undefined ? { targets: { documents: raw.targets.documents.filter(isShownDocumentId).map(shortId), calendars: raw.targets.calendars.filter(isShownCalendarId).map(shortId) } } : {}),
       };
-      // Text in the place of an ID is the sender's words, not an ID: never echoed, only counted.
+      // The IDs are the sender's text: only ID-shaped ones are named, shortened; the rest are
+      // counted. Every one is scanned with the prose below, its separators read as spaces: an ID
+      // joins its words with `_`, `.` or `-`, and the scan reads words.
       if (raw.targets !== undefined) {
-        inboundTargetsUnshown = raw.targets.documents.filter((id) => !isDocumentId(id)).length + raw.targets.calendars.filter((id) => !isCalendarId(id)).length;
+        inboundTargetsUnshown = raw.targets.documents.filter((id) => !isShownDocumentId(id)).length + raw.targets.calendars.filter((id) => !isShownCalendarId(id)).length;
+        inboundTargetIds = [...raw.targets.documents, ...raw.targets.calendars].map((id) => id.replace(/[_.\-+%#@]+/g, ' '));
       }
     } else {
       // An unreadable contract cannot be rendered truthfully; flag over-broad so
@@ -533,6 +543,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
     content.reasoning,
     ...content.steps.map(s => s.task),
     ...content.parameters.map(p => p.description),
+    ...inboundTargetIds,
   ].join('\n');
   const injectionFlagged = detectInjectionAttempt(proseForScan).detected;
 

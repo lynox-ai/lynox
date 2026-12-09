@@ -2862,7 +2862,9 @@ describe('LynoxHTTPApi', () => {
               // the refusal is the owner check's.
               api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
               try {
-                expect((await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body })).status).toBe(403);
+                const mandate = await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body });
+                expect(mandate.status).toBe(403);
+                expect(((await mandate.json()) as { error?: string }).error).toBe('Only the owner of this instance can name fixed files and calendars for a workflow.');
               } finally {
                 api.setPrincipalResolverForTesting(resolver);
               }

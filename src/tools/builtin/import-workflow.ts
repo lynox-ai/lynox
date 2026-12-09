@@ -63,7 +63,7 @@ function renderConsent(
         `Those grants were NOT imported — it runs with no unattended write access until you ` +
         `explicitly re-grant them.`,
     );
-    // Only IDs in ID form are named; anything else in their place is counted, never echoed.
+    // Only ID-shaped IDs are named, shortened; anything else in their place is counted.
     const named = meta.inboundContract.targets;
     const ids = named === undefined ? [] : [...named.documents.map((id) => `spreadsheet ${id}`), ...named.calendars.map((id) => `calendar ${id}`)];
     if (ids.length + meta.inboundTargetsUnshown > 0) {

@@ -1,5 +1,5 @@
 import type { CapabilityContract, ContractTargets, ParamConstraint, HttpMethod } from '../types/capability-contract.js';
-import { calendarTargets, documentTargets, UnknownSendTargetError } from '../core/send-target.js';
+import { isLiteralCalendarId, isLiteralDocumentId } from '../core/send-target.js';
 import type { InlinePipelineStep } from '../types/pipeline.js';
 import { isOverbroadHostPattern } from '../core/glob.js';
 import { isMailProviderTarget } from '../core/bulk-mail-targets.js';
@@ -325,16 +325,12 @@ export function targetsShapeError(targets: ContractTargets): string | null {
   // Named by place, never quoted: the IDs are stored text, and this refusal reaches the model.
   for (const [at, id] of targets.documents.entries()) {
     const place = `file #${String(at + 1)}`;
-    let value: string | undefined;
-    try { value = documentTargets(id)[0]?.value; } catch (err: unknown) { if (!(err instanceof UnknownSendTargetError)) throw err; }
-    if (value !== id) return `${place} is not a literal file ID.`;
+    if (!isLiteralDocumentId(id)) return `${place} is not a literal file ID.`;
     if (targets.documents.indexOf(id) !== at) return `${place} is named twice.`;
   }
   for (const [at, id] of targets.calendars.entries()) {
     const place = `calendar #${String(at + 1)}`;
-    let value: string | undefined;
-    try { value = calendarTargets(id)[0]?.value; } catch (err: unknown) { if (!(err instanceof UnknownSendTargetError)) throw err; }
-    if (value === undefined || value !== id) return `${place} is not a literal calendar ID in its normal form.`;
+    if (!isLiteralCalendarId(id)) return `${place} is not a literal calendar ID in its normal form.`;
     if (targets.calendars.indexOf(id) !== at) return `${place} is named twice.`;
   }
   return null;
