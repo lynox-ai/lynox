@@ -492,6 +492,27 @@ describe('applying a metafield run, and taking it back', () => {
     expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
   });
 
+  it('removes nothing after a rate-limit wait on its removal, when the field was saved again during the wait', async () => {
+    const id = await written();
+    let limited = false;
+    s.answer = (query, variables) => {
+      if (!query.includes('metafieldsDelete') || variables['o'] !== product(20) || limited) return null;
+      limited = true;
+      // Someone else saves the field while lynox waits.
+      s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-31', digest: digest('f') });
+      return new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } });
+    };
+    s.requests.length = 0;
+    const started = Date.now();
+    const undo = await undone(id);
+    // The store asked for one second; the writer waited it out before it tried the removal again.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(stored(20)['delivery_date']).toBe('2026-12-31');
+    const removals = s.requests.filter((r) => r.query.includes('metafieldsDelete') && r.variables['o'] === product(20));
+    expect(removals).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
+  });
+
   it('records a removal that found every field already gone as found, not as written', async () => {
     const id = await written();
     s.beforeWrite = (query, variables) => {
