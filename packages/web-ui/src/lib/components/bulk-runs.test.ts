@@ -1608,7 +1608,7 @@ describe('going on from a run that halted', () => {
 		const k = 'metafieldDefinitionRefused';
 		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
 			const said = t[`bulk.halt.${k}`]!.replace('{namespace}', 'custom');
-			for (const phase of ['planned', 'approved', 'writing', 'aborted'] as const) {
+			for (const phase of ['planned', 'previewed', 'approved', 'writing', 'aborted', 'done'] as const) {
 				expect([lang, phase, bulkHaltCause(any(k, { phase, haltReason: BULK_HALT_REASONS[k] }), true, null, i)]).toEqual([lang, phase, said]);
 			}
 		}

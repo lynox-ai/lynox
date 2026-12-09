@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 import { bulkTargetName, bulkTargetLabel } from './bulk-runs.js';
+import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 // A Shopify target is named „Produkt <Zahl>“, linked to the product in the store's admin. Before,
 // the page showed the raw key `gid://shopify/Product/…`. No title: the engine keeps only the fields
@@ -41,6 +42,7 @@ let component: Record<string, unknown> | undefined;
 let run: BulkRunDetailData;
 let targets: BulkTarget[];
 let opened: string[];
+let viewer: 'owner' | 'mandate';
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -48,10 +50,11 @@ beforeEach(() => {
 	run = makeRun();
 	targets = [written(1, true), written(2, true)];
 	opened = [];
+	viewer = 'owner';
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+		if (u.endsWith('/config')) return reply({ managed: true, viewer });
 		// `changed=1`: as the engine serves it, the changed targets, the written ones first.
 		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
 		if (page) return reply({ targets: (page[3] ? targets.filter((x) => x.change !== 'unchanged').sort((a, b) => Number(b.written === true) - Number(a.written === true) || a.seq - b.seq) : targets).slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
@@ -479,5 +482,29 @@ describe('a Shopify run halted on a metafield\'s definition', () => {
 		expect(link?.textContent).toBe(t('bulk.resume.none_undo_link'));
 		link?.click();
 		expect(opened).toEqual(['r0']);
+	});
+
+	it('says an undo\'s mandate sentence in a mandate session, with the namespace boxed and the link to the run it undoes', async () => {
+		viewer = 'mandate';
+		onTestFinished(resetSettingsViewer);
+		run = makeRun({ kind: 'undo', sourceRunId: 'r0', phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 2, applied: 1,
+			haltKey: 'metafieldDefinitionRefused', haltReason: 'engine reason' });
+		targets = [written(1, false), written(2, false)];
+		await render();
+		const cause = target.querySelector('[data-testid="bulk-halt-cause"]');
+		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused_undo_mandate', { namespace: 'custom', link: t('bulk.resume.none_undo_link') }));
+		expect([...(cause?.querySelectorAll('[data-testid="bulk-halt-namespace"]') ?? [])].map((b) => b.textContent)).toEqual(['custom']);
+		expect(cause?.querySelector('[data-testid="bulk-halt-source-link"]')?.textContent).toBe(t('bulk.resume.none_undo_link'));
+	});
+
+	it('names the run an undo undoes without a link when the undo has no source run', async () => {
+		run = makeRun({ kind: 'undo', sourceRunId: null, phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 2, applied: 1,
+			haltKey: 'metafieldDefinitionRefused', haltReason: 'engine reason' });
+		targets = [written(1, false), written(2, false)];
+		await render();
+		const cause = target.querySelector('[data-testid="bulk-halt-cause"]');
+		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused_undo', { namespace: 'custom', link: t('bulk.resume.none_undo_link') }));
+		expect(cause?.querySelector('[data-testid="bulk-halt-source-link"]')).toBeNull();
+		expect(opened).toEqual([]);
 	});
 });
