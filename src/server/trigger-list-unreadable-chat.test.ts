@@ -495,7 +495,9 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       // The turn's context the agent puts beside the message, taken at the moment it sends.
       // `keepAgent`: the run keeps the agent the session was built with. Here a run rebuilds it for
       // its review of file changes; with that review off it does not.
-      // `thenAs`: a second turn follows, run as this person, and its context is the one returned.
+      // `thenAs`: a second turn follows, run as this person, and its context is the one returned; the
+      // first turn's is kept in `firstOfTwo`.
+      let firstOfTwo: string | undefined;
       const firstTurnContext = async (threadId: string, createdBy: string, runAs: RequestPrincipal, builtFor?: RequestPrincipal, keepAgent = false, thenAs?: RequestPrincipal): Promise<string> => {
         const engine = (api as unknown as Inner).engine;
         engine.getThreadStore()!.createThread(threadId, { title: 't', created_by: createdBy });
@@ -521,6 +523,7 @@ describe('the trigger list and a plan written in, or whose workflow was written 
           await session.run('hello', { principal: runAs });
           if (keepAgent) expect(session.getAgent()).toBe(built);   // witness: no rebuild in this run
           if (thenAs !== undefined) {
+            firstOfTwo = seen;
             seen = undefined;
             await session.run('and again', { principal: thenAs });
           }
@@ -552,6 +555,9 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       it('gives a later turn no briefing at all, whoever runs it, once the first turn had it', async () => {
         for (const [threadId, then] of [['c-session-later-ida', IDA_PRINCIPAL], ['c-session-later-owner', OWNER_PRINCIPAL]] as const) {
           const text = await firstTurnContext(threadId, IDA, OWNER_PRINCIPAL, undefined, true, then);
+          // Witness: the first turn had the briefing, the overview included.
+          expect(firstOfTwo).toContain(BASE);
+          expect(firstOfTwo).toContain('"Briefed b-closed"');
           expect(text).not.toContain(BASE);
           for (const title of ALL_TITLES) expect(text).not.toContain(title);
         }
