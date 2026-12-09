@@ -142,8 +142,15 @@
 	// The run whose confirmation is on its way: another run's box stays free meanwhile. The box is drawn
 	// anew for each run (`{#key run.id}`), so a tick on one run does not stay on the next.
 	let seenConfirming = $state<string | null>(null);
-	// Runs confirmed on this page: a load that left before the confirmation does not clear its box.
-	const seenConfirmedRuns = new Set<string>();
+	// Runs confirmed on this page, each with the count of confirmations when it was confirmed: a load
+	// asked before that does not clear its box; one asked after it that finds no confirmation (an undo
+	// took the run back, and its confirmation with it) does.
+	let seenConfirmCount = 0;
+	const seenConfirmedRuns = new Map<string, number>();
+	const forgetCleared = (body: BulkRunDetailData, askedAt: number): void => {
+		const at = seenConfirmedRuns.get(body.id);
+		if (at !== undefined && askedAt >= at && body.judgeSeen?.confirmed !== true) seenConfirmedRuns.delete(body.id);
+	};
 	// A sentence under the box after a confirmation did not go through: `failed` where the request
 	// did not reach the engine (try again), `moot` where the engine says the run cannot count.
 	let seenConfirmNote = $state<{ id: string; key: 'failed' | 'moot' } | null>(null);
@@ -161,7 +168,7 @@
 		if (seenConfirming === id) seenConfirming = null;
 		if (run?.id !== id || !run.judgeSeen) return;
 		if (r !== null && r.ok && r.body.confirmed === true) {
-			seenConfirmedRuns.add(id);
+			seenConfirmedRuns.set(id, ++seenConfirmCount);
 			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
 			const lifted = run.judgeSeen.capped && !capped;
 			run = { ...run, judgeSeen: { ...run.judgeSeen, confirmed: true, capped } };
@@ -341,8 +348,10 @@
 			hopeless = null;
 		}
 		try {
+			const askedAt = seenConfirmCount;
 			const r = await json<BulkRunDetailData>(`/bulk/runs/${encodeURIComponent(id)}`);
 			if (left()) return false;
+			if (r.ok) forgetCleared(r.body, askedAt);
 			if (!r.ok) { if (!quiet) error = t(bulkLoadErrorKey([r.status])); loading = false; return false; }
 			// The run is shown only with its targets: a page that could not load them all shows
 			// the error, never a run whose approval covers more than it lists.
@@ -513,7 +522,9 @@
 	 *  checksum is that run plus this toggle, whoever else writes the database. */
 	async function afterToggle(id: string, seq: number, deselected: boolean, checksum: string | undefined): Promise<boolean> {
 		const before = run;
+		const askedAt = seenConfirmCount;
 		const r = await json<BulkRunDetailData>(`/bulk/runs/${encodeURIComponent(id)}`);
+		if (r.ok) forgetCleared(r.body, askedAt);
 		// A refused or failed ask carries no run, so no phase `previewed`.
 		if (id !== runId || run !== before || before === null || r.body.phase !== 'previewed' || r.body.total !== before.total) return false;
 		if (checksum === undefined || r.body.checksum !== checksum) return false;
@@ -987,7 +998,7 @@
      through them; until an earlier judged run on this host and form was confirmed, the run goes to at
      most the first run's size. -->
 {#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
-{#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}{#key run.id}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{/key}{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t(seenConfirmNote.key === 'failed' ? 'bulk.approve.seen_confirm_failed' : 'bulk.approve.seen_confirm_moot')}</p>{/if}{/if}{/snippet}
+{#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}{#key run.id}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{/key}{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'failed'}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_failed')}</p>{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
@@ -1060,6 +1071,11 @@
 					<li class="rounded-full px-2 py-0.5 {s === step ? 'bg-accent text-accent-fg' : 'bg-bg-muted text-text-muted'}" aria-current={s === step ? 'step' : undefined}>{t(bulkStepLabelKey(run, s))}</li>
 				{/each}
 			</ol>
+			<!-- Under the head, not under the box: a run that cannot count shows no box, often because it
+			     moved on (ended) since the page was loaded. -->
+			{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'moot'}
+				<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_moot')}</p>
+			{/if}
 			{#if undoneText}
 				<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-undone">
 					{undoneText}

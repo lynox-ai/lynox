@@ -3193,6 +3193,39 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
 	});
 
+	it('says so under the head where the run ended since the page was loaded, and offers no box then', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
+		await render();
+		// What the next load answers: the run wrote through meanwhile.
+		run = { ...run, phase: 'done', judgeSeen: { ...run.judgeSeen!, confirmable: false } };
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()).toBeNull();
+		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+		expect(target.querySelectorAll('[data-testid="bulk-seen-confirm-note"]').length).toBe(1);
+	});
+
+	it('forgets a confirmation made on this page once a later load finds it cleared, and offers the box again', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(true);
+		// An undo took the run back and an undo of that put it back: the engine holds no confirmation.
+		runsById['r2'] = judged({ id: 'r2', judgeRuleHash: 'h2' });
+		props.runId = 'r2';
+		await settle();
+		run = { ...run, judgeSeen: { ...run.judgeSeen!, confirmed: false } };
+		props.runId = 'r1';
+		await settle();
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+	});
+
 	it('asks to tick the box again where the confirmation never left the page', async () => {
 		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 		seenConfirmRefuse = { status: 0, code: '' };

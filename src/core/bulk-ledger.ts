@@ -3175,6 +3175,8 @@ export class BulkLedger {
       // checked first and writes last with SQLITE_BUSY_SNAPSHOT instead of a refusal.)
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
+      // A run moved on meanwhile is refused for that (`wrong_phase`), before the first judged run.
+      if (this.runRow(runId)?.phase !== 'previewed') return false;
       lateFirstRun = this.firstJudgedRunMissing(run, maxTargets);
       if (lateFirstRun.length > 0) return false;
       const res = db.prepare(
@@ -3241,6 +3243,9 @@ export class BulkLedger {
     const moved = db.transaction((): UndoRefusal | boolean => {
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
+      // As in the approval: a run moved on meanwhile is refused for that first.
+      const phaseNow = this.runRow(runId)?.phase;
+      if (phaseNow !== 'approved' && phaseNow !== 'writing') return false;
       lateFirstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
       if (lateFirstRun.length > 0) return false;
       const res = db.prepare(

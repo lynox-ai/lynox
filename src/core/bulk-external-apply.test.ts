@@ -4547,6 +4547,45 @@ describe('the first judged run on a host and form', () => {
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
 
+  it('clears the confirmation of an earlier run that an undo further down its chain takes back', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(first);
+    // An undo of the first run (left unfinished here), and an undo of that undo that ends: the walk up
+    // the chain (`settleChainAbove`) finds nothing of the first run standing and takes it back.
+    const between = await judgedRun(3, s);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET kind = 'undo', source_run_id = ? WHERE id = ?`).run(first, between);
+    expect(ledger.finish({ id: 'an-undo-of-the-undo', kind: 'undo', sourceRunId: between })).toBe(true);
+    expect(engineDb.getDb().prepare('SELECT phase, seen_confirmed_at FROM bulk_runs WHERE id = ?').get(first)).toEqual({ phase: 'undone', seen_confirmed_at: null });
+  });
+
+  it('refuses a run that moved on since the first check for that, though the first judged run went missing too', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      calls++;
+      const res = real(...a);
+      // After the first check, both: the earlier run undone, and this one ended.
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?`).run(second);
+      return res;
+    });
+    try {
+      expect(approve(second)).toEqual({ ok: false, reason: 'wrong_phase' });
+      expect(calls).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('does not count an earlier run that is undone, where its confirmation was left (as a row from before this step)', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
