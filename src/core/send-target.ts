@@ -130,11 +130,14 @@ export function calendarTargets(id: unknown): SendTarget[] {
 
 /** Whether `id` is a document ID as written: the one shape {@link documentTargets} reads. */
 export function isLiteralDocumentId(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
   try { return documentTargets(id)[0]?.value === id; } catch (err: unknown) { if (err instanceof UnknownSendTargetError) return false; throw err; }
 }
 
 /** Whether `id` is a calendar ID in its normal form, as {@link calendarTargets} reads it; never `primary`. */
 export function isLiteralCalendarId(id: unknown): boolean {
+  // Not a string is no ID: `calendarTargets` reads no ID as the account's own calendar.
+  if (typeof id !== 'string') return false;
   try { return calendarTargets(id)[0]?.value === id; } catch (err: unknown) { if (err instanceof UnknownSendTargetError) return false; throw err; }
 }
 

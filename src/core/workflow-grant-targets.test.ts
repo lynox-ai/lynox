@@ -50,6 +50,8 @@ describe('the fixed targets a grant may name', () => {
     ['a link for a file', { documents: ['https://docs.google.com/spreadsheets/d/x'], calendars: [] }, 'file #1 is not a literal file ID.'],
     ['a calendar not in its normal form', { documents: [], calendars: ['Team-Plan@group.calendar.google.com'] }, 'calendar #1 is not a literal calendar ID in its normal form.'],
     ['the account\'s own calendar', { documents: [], calendars: ['primary'] }, 'calendar #1 is not a literal calendar ID in its normal form.'],
+    ['no calendar ID at all', { documents: [], calendars: [undefined as unknown as string] }, 'calendar #1 is not a literal calendar ID in its normal form.'],
+    ['no file ID at all', { documents: [undefined as unknown as string], calendars: [] }, 'file #1 is not a literal file ID.'],
     ['a file named twice', { documents: [SHEET, SHEET], calendars: [] }, 'file #2 is named twice.'],
     ['nothing', { documents: [], calendars: [] }, 'a grant with fixed targets names at least one.'],
     ['too many files', { documents: Array.from({ length: MAX_REVIEWED_TARGETS + 1 }, (_, i) => `File_${String(i).padStart(12, '0')}`), calendars: [] }, `a grant names at most ${String(MAX_REVIEWED_TARGETS)} files and ${String(MAX_REVIEWED_TARGETS)} calendars.`],

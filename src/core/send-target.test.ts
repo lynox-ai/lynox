@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   documentTargets,
   hostTargets,
+  isLiteralCalendarId,
+  isLiteralDocumentId,
   mailTargets,
   normalizeHostName,
   normalizeHostTarget,
@@ -168,5 +170,18 @@ describe('the document a write goes to', () => {
     for (const action of ['create', 'read', 'list'] as const) expect(tool.writeTargetsWhenLatched?.({ action, spreadsheet_id: ID }), action).toBeNull();
     expect(tool.sendTargets).toBeUndefined();
     expect(tool.sendTargetsWhenLatched).toBeUndefined();
+  });
+});
+
+describe('literal target IDs', () => {
+  it('takes an ID in its one form, and nothing that is not a string', () => {
+    expect(isLiteralDocumentId('Sheet_0123456789abcdefghij')).toBe(true);
+    expect(isLiteralCalendarId('team@group.calendar.google.com')).toBe(true);
+    for (const none of [undefined, null, 7, {}]) {
+      expect(isLiteralDocumentId(none)).toBe(false);
+      expect(isLiteralCalendarId(none)).toBe(false);
+    }
+    expect(isLiteralCalendarId('primary')).toBe(false);
+    expect(isLiteralCalendarId('Team@group.calendar.google.com')).toBe(false);
   });
 });

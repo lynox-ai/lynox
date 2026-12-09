@@ -262,6 +262,19 @@ describe('import_workflow', () => {
     expect(out).toContain('Its text contains phrases that resemble instructions');
   });
 
+  it('shows a short ID whole, a 64-character one shortened, and counts a longer calendar name', async () => {
+    const planted = makePlanned({
+      parameters: [],
+      steps: [{ id: 's1', task: 'do a thing' }],
+      capabilityContract: {
+        version: 1, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
+        targets: { documents: ['Short_ID_12', `A${'b'.repeat(62)}Z`], calendars: [`${'c'.repeat(65)}@group.calendar.google.com`, `${'d'.repeat(64)}@group.calendar.google.com`] },
+      },
+    });
+    const out = await importWorkflowTool.handler({ block: asBlock(planted) }, makeAgent(history));
+    expect(out).toContain('It also named fixed targets to write to without asking: spreadsheet Short_ID_12, spreadsheet Abbbbb…bbbZ, calendar dddddd….com, and 1 more not in the form of an ID. Those were NOT imported either.');
+  });
+
   it('CONTROL: real IDs raise no instruction caution', async () => {
     const planted = makePlanned({
       parameters: [],
