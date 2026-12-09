@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -432,6 +432,8 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 				if (/bulkFieldNamesText\(host, \[?$/.test(before)) continue;
 				// A reason is a lookup key; one without a sentence is shown through bulkVisibleText (tested).
 				if (/bulkInvalidText\($/.test(before)) continue;
+				// The target's address names the program the sentence names (bulkEffectApp); nothing of it is shown.
+				if (/^bulkInvalidText\([^]*, target: $/.test(before)) continue;
 				// A key of an object literal names a placeholder; it shows nothing.
 				if (/^\s*:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue;
 				// A test of the value, not a display of it: a length or a comparison.
@@ -1699,17 +1701,26 @@ describe('what the preview says about a target lynox leaves out', () => {
 			expect(i18nSource, reason).toMatch(new RegExp(`'bulk\\.invalid\\.${reason}': \\{ de: .+, en: .+ \\}`));
 		}
 	});
-	it('names the program an effect field belongs to, and says "the app" where the host is not known', () => {
+	it('names the program an effect field belongs to by host and path, and says "the app" where neither names one', () => {
 		const table: Record<string, string> = {
 			'bulk.invalid.effect_field': 'more {in_app}; do it {in_app}', 'bulk.invalid.in_app_bexio': 'in bexio',
 			'bulk.invalid.in_app_woocommerce': 'in WooCommerce', 'bulk.invalid.in_app_unknown': 'in the app',
 		};
 		const own: BulkI18n = { t: (k) => table[k] ?? k, tf: (k, v) => Object.entries(v).reduce((x, [n, w]) => x.replaceAll(`{${n}}`, w), table[k] ?? k) };
-		const at = (host: string | null): string => bulkInvalidText('effect_field', false, true, own, { field: undefined, host, dataStore: false });
-		expect(at('api.bexio.com')).toBe('more in bexio; do it in bexio');
+		const at = (host: string | null, target?: string): string => bulkInvalidText('effect_field', false, true, own, { field: undefined, host, dataStore: false, target });
+		expect(at('api.bexio.com', 'https://api.bexio.com/2.0/kb_invoice/1')).toBe('more in bexio; do it in bexio');
 		expect(at('API.bexio.com')).toBe('more in bexio; do it in bexio');
-		expect(at('shop.example.com')).toBe('more in WooCommerce; do it in WooCommerce');
-		expect(at(null)).toBe('more in the app; do it in the app');
+		// WooCommerce by its own path: its REST namespace, and its legacy API.
+		expect(at('shop.example.com', 'https://shop.example.com/wp-json/wc/v3/orders/5')).toBe('more in WooCommerce; do it in WooCommerce');
+		expect(at('shop.example.com', 'https://shop.example.com/wc-api/v3/orders/5')).toBe('more in WooCommerce; do it in WooCommerce');
+		expect(at('shop.example.com', 'https://shop.example.com/WC-API')).toBe('more in WooCommerce; do it in WooCommerce');
+		// Any other path is the app: a WordPress route, a batch, a route named in the query.
+		expect(at('shop.example.com', 'https://shop.example.com/wp-json/wp/v2/users/5')).toBe('more in the app; do it in the app');
+		expect(at('api.example.com', 'https://api.example.com/batch/v1')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/?rest_route=/wc/v3/orders/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/wcx/v3/orders/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com')).toBe('more in the app; do it in the app');
+		expect(at(null, 'https://shop.example.com/wp-json/wc/v3/orders/5')).toBe('more in the app; do it in the app');
 		for (const key of ['effect_field', 'in_app_bexio', 'in_app_woocommerce', 'in_app_unknown']) {
 			expect(i18nSource, key).toMatch(new RegExp(`'bulk\\.invalid\\.${key}': \\{ de: .+, en: .+ \\}`));
 		}
@@ -1728,10 +1739,18 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(entries.length).toBeGreaterThan(5);
 		// Every entry is one line here: one written over several would not be read, so it fails.
 		expect(entries.length, 'an entry over several lines').toBe(body.split('effect:').length - 1);
+		// Every entry is one of three classes, each named as the page names it: bexio by its host,
+		// WooCommerce by its own path, and the app for the rest, which the list below names one by one.
+		const theApp = ['path: WP_USERS,', 'path: WP_APPLICATION_PASSWORDS,', 'path: /\\/batch\\/v\\d+$/,'];
 		for (const e of entries) {
 			if (e.includes('host:')) expect(e, e).toContain("host: 'api.bexio.com'");
-			else expect(e, e).toMatch(/path: WOO\(/);
+			else if (/path: WOO\(|path: \/\\\/wc-api\(/.test(e)) continue;
+			else expect(theApp.some((p) => e.includes(p)), e).toBe(true);
 		}
+		expect(entries.filter((e) => theApp.some((p) => e.includes(p)))).toHaveLength(theApp.length);
+		expect(bulkEffectApp('api.bexio.com', 'https://api.bexio.com/4.0/banking/payments/1')).toBe('bexio');
+		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wc-api/v3/orders/5')).toBe('woocommerce');
+		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wp-json/wp/v2/users/5')).toBeNull();
 	});
 	it('names the reason by its code with the next step on a run that is not Shopify', () => {
 		expect(bulkInvalidText('not_found', false, true, i18n)).toBe('bulk.invalid.other');
