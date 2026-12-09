@@ -22,10 +22,12 @@ const item = (id: string) => ({
 });
 
 const patches: Array<{ id: string; action: unknown }> = [];
+const reloads: string[] = [];
 
 beforeEach(() => {
 	toasts.length = 0;
 	patches.length = 0;
+	reloads.length = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const m = /\/inbox\/items\/([^/]+)\/action$/.exec(u);
@@ -33,11 +35,19 @@ beforeEach(() => {
 			patches.push({ id: decodeURIComponent(m[1]!), action: (JSON.parse(String(init?.body)) as { action: unknown }).action });
 			return json({ ok: true });
 		}
-		if (u.includes('/inbox/items?')) return json({ items: [item('m1'), item('m2')] });
+		if (/\/inbox\/items\/[^/]+\/snooze$/.test(u)) return json({ ok: true });
+		if (u.includes('/inbox/items?')) {
+			reloads.push(u);
+			return json({ items: u.includes('snoozedOnly') ? [item('s1')] : [item('m1'), item('m2')] });
+		}
 		return json({ counts: {} });
 	}));
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(async () => {
+	vi.unstubAllGlobals();
+	const { setLocale } = await import('../i18n.svelte.js');
+	setLocale('de');
+});
 
 describe('hiding one mail', () => {
 	it('confirms in both languages that only lynox hides it, with an undo for that mail', async () => {
@@ -69,9 +79,44 @@ describe('hiding one mail', () => {
 		expect(getLastAction()).toEqual({ kind: 'archive', itemId: 'm2' });
 
 		patches.length = 0;
+		reloads.length = 0;
 		first.handler();
-		await vi.waitFor(() => expect(patches).toEqual([{ id: 'm1', action: null }]));
+		// The undo has run to its end once it reloaded the list.
+		await vi.waitFor(() => expect(reloads.length).toBeGreaterThan(0));
+		expect(patches).toEqual([{ id: 'm1', action: null }]);
 		expect(getLastAction(), 'the pending undo of the later mail stays').toEqual({ kind: 'archive', itemId: 'm2' });
+	});
+
+	it('confirms a hide from the snoozed zone too, and its undo reloads that zone', async () => {
+		const { loadSnoozedItems, setItemAction } = await import('./inbox.svelte.js');
+		await loadSnoozedItems();
+		expect(await setItemAction('s1', 'archived')).toBe(true);
+		expect(toasts.map((x) => x.message)).toEqual(['Nur in lynox ausgeblendet. Im Postfach bleibt die Mail unverändert.']);
+		reloads.length = 0;
+		toasts[0]!.action!.handler();
+		await vi.waitFor(() => expect(reloads.some((u) => u.includes('snoozedOnly'))).toBe(true));
+		expect(patches.at(-1)).toEqual({ id: 's1', action: null });
+	});
+
+	it('does not undo a newer action on the same mail from the hide\'s toast', async () => {
+		const { loadInboxItems, setItemAction, setItemSnooze } = await import('./inbox.svelte.js');
+		await loadInboxItems('requires_user');
+		await setItemAction('m1', 'archived');
+		const hide = toasts[0]!.action!;
+		await setItemAction('m1', 'replied');
+		patches.length = 0;
+		hide.handler();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(patches, 'a reply after the hide stays').toEqual([]);
+
+		await loadInboxItems('requires_user');
+		await setItemAction('m2', 'archived');
+		const second = toasts.at(-1)!.action!;
+		await setItemSnooze('m2', new Date(Date.now() + 3_600_000));
+		patches.length = 0;
+		second.handler();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(patches, 'a snooze after the hide stays').toEqual([]);
 	});
 
 	it('shows no hide confirmation for other actions', async () => {

@@ -663,7 +663,7 @@ export async function loadInboxItems(
 }
 
 /**
- * Apply a user action (archive / reply / snooze / clear-to-unhandled).
+ * Apply a user action (hide / reply / snooze / clear-to-unhandled).
  * Pass `null` to undo a prior action. Optimistic — rolls back on error.
  * Returns true when the server accepted the action.
  */
@@ -693,6 +693,9 @@ export async function setItemAction(
 		}
 		return false;
 	}
+	// A hide's toast undoes that hide only while it is the item's latest action.
+	if (action === 'archived') hiddenByToast.add(id);
+	else hiddenByToast.delete(id);
 	// UNDO (action=null) needs a reload to find which bucket the item moved back to.
 	if (action === null) {
 		// Undoing one item leaves a pending undo of another in place.
@@ -700,17 +703,27 @@ export async function setItemAction(
 		await Promise.all([loadInboxCounts(), loadInboxItems('requires_user')]);
 	} else if (found) {
 		itemsByBucket[found.bucket] = itemsByBucket[found.bucket].filter((i) => i.id !== id);
-		if (action === 'archived') {
-			lastAction = { kind: 'archive', itemId: id };
-			// Hiding changes nothing in the mailbox; the confirmation says so, with its undo.
-			addToast(t('inbox.hide_mailbox_note'), 'info', 8_000, {
-				label: t('inbox.bulk_undo'),
-				handler: () => void setItemAction(id, null),
-			});
-		}
+		if (action === 'archived') lastAction = { kind: 'archive', itemId: id };
 		await loadInboxCounts();
 	}
+	// Hiding changes nothing in the mailbox; the confirmation says so, with its undo. A snoozed
+	// item is not in the zone lists (`found` is undefined), and its hide is confirmed all the same.
+	if (action === 'archived') {
+		const fromSnoozed = found === undefined;
+		addToast(t('inbox.hide_mailbox_note'), 'info', 8_000, {
+			label: t('inbox.bulk_undo'),
+			handler: () => void undoHide(id, fromSnoozed),
+		});
+	}
 	return true;
+}
+
+/** Items whose latest action is a hide a toast still offers to undo. */
+const hiddenByToast = new Set<string>();
+
+async function undoHide(id: string, fromSnoozed: boolean): Promise<void> {
+	if (!hiddenByToast.has(id)) return;
+	if (await setItemAction(id, null) && fromSnoozed) await loadSnoozedItems();
 }
 
 export type SnoozePreset = 'later_today' | 'tomorrow_morning' | 'monday_9am' | 'next_week';
@@ -747,6 +760,7 @@ export async function setItemSnooze(
 		addToast(t('inbox.error_snooze'), 'error');
 		return false;
 	}
+	hiddenByToast.delete(id);
 	if (until !== null) {
 		lastAction = { kind: 'snooze', itemId: id };
 	} else {
@@ -760,7 +774,7 @@ export async function setItemSnooze(
 }
 
 /**
- * Reverse the most recent undoable action (archive or snooze). No-op when
+ * Reverse the most recent undoable action (hide or snooze). No-op when
  * the slot is empty. The slot survives an inverse failure so the user can
  * press Z again once the network recovers — `setItem*` only mutates
  * `lastAction` on its own success path, so a failed inverse leaves the

@@ -295,8 +295,8 @@
 	// Bulk actions surface their 60s undo through the shared toast (one toast
 	// region, not a second stack colliding in the same corner). The toast
 	// auto-dismisses after the undo window; clicking "Rückgängig" reverses it.
-	// The copy reflects the actual action — a snooze must not read "archived".
-	function showBulkUndo(bulkId: string, action: BulkAction, count: number): void {
+	// The copy reflects the actual action — a snooze must not read "hidden".
+	function showBulkUndo(bulkId: string, action: Extract<BulkAction, 'archived' | 'snoozed'>, count: number): void {
 		const undoZone = zone === 'snoozed' ? 'requires_user' : zone;
 		addToast(
 			bulkUndoMessage(action, count),

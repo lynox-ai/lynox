@@ -24,7 +24,7 @@ describe('bulkUndoMessage', () => {
 
 	it('keeps the snooze text for a bulk snooze of one or several', () => {
 		setLocale('de');
-		expect(bulkUndoMessage('snoozed', 1)).not.toContain('ausgeblendet');
-		expect(bulkUndoMessage('snoozed', 2)).not.toContain('ausgeblendet');
+		expect(bulkUndoMessage('snoozed', 1)).toBe('1 zurückgestellt');
+		expect(bulkUndoMessage('snoozed', 2)).toBe('2 zurückgestellt');
 	});
 });

@@ -11,7 +11,7 @@
 
 	interface Props {
 		/** Fires after a bulk action is applied so the parent can show the UNDO toast. */
-		onApplied?: (bulkId: string, action: BulkAction, count: number) => void;
+		onApplied?: (bulkId: string, action: BarAction, count: number) => void;
 		/** Opens a chat with the selected items loaded as context (bulk escalate). */
 		onEscalate?: (ids: string[]) => void;
 	}
@@ -19,7 +19,10 @@
 	const { onApplied, onEscalate }: Props = $props();
 	const count = $derived(getSelectionCount());
 
-	async function run(action: BulkAction): Promise<void> {
+	/** The actions this bar offers; its undo toast has a text for each. */
+	type BarAction = Extract<BulkAction, 'archived' | 'snoozed'>;
+
+	async function run(action: BarAction): Promise<void> {
 		const result = await applyBulkAction(action);
 		if (result !== null) onApplied?.(result.bulkId, action, result.itemCount);
 	}
