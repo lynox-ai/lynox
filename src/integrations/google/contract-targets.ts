@@ -34,12 +34,12 @@ function shown(raw: unknown): string {
   return [...cleaned].slice(0, 120).join('');
 }
 
-async function authorised(auth: GoogleAuth): Promise<TargetFetch> {
+async function authorised(auth: GoogleAuth, stop?: AbortSignal): Promise<TargetFetch> {
   const token = await auth.getAccessToken();
   return (url, init) => googleFetch(url, {
     ...init,
     headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(30_000),
+    signal: stop === undefined ? AbortSignal.timeout(30_000) : AbortSignal.any([AbortSignal.timeout(30_000), stop]),
   }, auth.hostPolicy);
 }
 
@@ -80,8 +80,10 @@ interface AclRule { role?: unknown; scope?: { type?: unknown; value?: unknown } 
  * external content. Any target that cannot be read, or that fails, refuses the whole grant,
  * named by its place in the list.
  */
-export async function resolveContractTargets(auth: GoogleAuth, targets: ContractTargets, fetchImpl?: TargetFetch): Promise<TargetResolution> {
-  const get = fetchImpl ?? await authorised(auth);
+export async function resolveContractTargets(auth: GoogleAuth, targets: ContractTargets, fetchImpl?: TargetFetch, stop?: AbortSignal): Promise<TargetResolution> {
+  const read = fetchImpl ?? await authorised(auth, stop);
+  // A stopped run reads nothing more: the next request throws, and so does one in flight.
+  const get: TargetFetch = (url, init) => (stop?.aborted === true ? Promise.reject(new Error('stopped')) : read(url, init));
   // The connected account's address, as the grant recorded it: never from the request.
   const account = typeof auth.grantEmail === 'string' && auth.grantEmail !== '' ? auth.grantEmail.toLowerCase() : undefined;
   const rows: ResolvedTarget[] = [];

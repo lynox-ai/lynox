@@ -5696,7 +5696,9 @@ export class Agent implements IAgent {
   /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
   private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
     if (tool.targetPrivateNow === undefined) return false;
-    try { return await tool.targetPrivateNow(target) === true; } catch { return false; }
+    // The run's stop reaches the check: a stopped run reads nothing more, and nothing is lifted.
+    const stop = this.abortController?.signal;
+    try { return await tool.targetPrivateNow(target, stop) === true && stop?.aborted !== true; } catch { return false; }
   }
 
   /**

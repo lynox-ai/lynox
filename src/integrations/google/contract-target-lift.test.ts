@@ -51,15 +51,19 @@ const sent: Array<{ method: string; url: string }> = [];
  * which holds only what was written.
  */
 const checks: string[] = [];
+/** Every request in order, a check as `check`, anything else as its method. */
+const order: string[] = [];
 /** Set by a test: the calendar was shared with someone after the grant was accepted. */
 let calendarSharedNow = false;
+/** Set by a test: the spreadsheet was shared with someone after the grant was accepted. */
+let sheetSharedNow = false;
 function privateCheck(url: string): Response | undefined {
   const ok = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) { checks.push(url); return ok({ revisions: [{ id: '1', published: false }] }); }
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
     checks.push(url);
     const id = decodeURIComponent(url.slice('https://www.googleapis.com/drive/v3/files/'.length).split('?')[0]!);
-    return ok({ id, name: 'Plan', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, shared: false });
+    return ok({ id, name: 'Plan', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, shared: sheetSharedNow });
   }
   if (url.startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList/')) {
     checks.push(url);
@@ -75,6 +79,7 @@ function json(body: unknown): Response {
 const mockFetch = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
   const method = init?.method ?? 'GET';
   const check = privateCheck(url);
+  order.push(check !== undefined ? 'check' : method);
   if (check !== undefined) return check;
   sent.push({ method, url });
   if (url.includes(':append')) return json({ updates: { updatedRange: 'A1:B1', updatedRows: 1, updatedCells: 2 } });
@@ -86,7 +91,7 @@ vi.stubGlobal('fetch', mockFetch);
 
 const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
 let savedEnv: string | undefined;
-beforeEach(() => { sent.length = 0; checks.length = 0; calendarSharedNow = false; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+beforeEach(() => { sent.length = 0; checks.length = 0; order.length = 0; calendarSharedNow = false; sheetSharedNow = false; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
 afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
 
 function auth(): GoogleAuth {
@@ -132,6 +137,7 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     expect(sent).toEqual([{ method: 'PUT', url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent('A1:B1')}?valueInputOption=RAW` }]);
     // Google was asked first whether the file is still private: its metadata, then its revisions.
     expect(checks).toHaveLength(2);
+    expect(order).toEqual(['check', 'check', 'PUT']);
   });
 
   it('records no guard block for it, and the run\'s ledger keeps its row', async () => {
@@ -182,11 +188,46 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     ['a contract that is not reviewed', () => runAgent(withGrantId({ ...targetsContract, origin: 'authorship' }, 'grant-1')), 'google_sheets', write(SHEET)],
     ['no contract', () => runAgent(undefined), 'google_sheets', write(SHEET)],
   ];
-  it.each(blocked)('stays blocked for %s, and nothing is sent', async (_label, agent, tool, input) => {
+  it.each(blocked)('stays blocked for %s, Google is not asked, and nothing is sent', async (_label, agent, tool, input) => {
     const result = await call(agent(), tool, input);
     expect(result.is_error).toBe(true);
     expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(checks).toEqual([]);
     expect(sent).toEqual([]);
+  });
+
+  it('a tool that cannot say whether its target is private now is never lifted: blocked, and nothing is sent', async () => {
+    const a = auth();
+    const sheets = createSheetsTool(() => a) as unknown as ToolEntry;
+    const withoutCheck = { ...sheets, targetPrivateNow: undefined };
+    const agent = new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', tools: [withoutCheck], autonomy: 'autonomous', conversationLatch: ConversationLatch.detached(), capabilityContract: runContract } as ConstructorParameters<typeof Agent>[0]);
+    const result = await call(agent, 'google_sheets', write(SHEET));
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(sent).toEqual([]);
+  });
+
+  it('a run that was stopped is not lifted: Google is not asked, blocked, and nothing is sent', async () => {
+    const agent = runAgent(runContract);
+    (agent as unknown as { abortController: AbortController }).abortController = new AbortController();
+    (agent as unknown as { abortController: AbortController }).abortController.abort();
+    const result = await call(agent, 'google_sheets', write(SHEET));
+    expect(result.is_error).toBe(true);
+    expect(checks).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it('a run someone watches, the file shared since the grant: not lifted, the guard asks, and a yes writes it as typed, not as plain text', async () => {
+    const asked: string[] = [];
+    const agent = new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', tools: tools(), autonomy: 'autonomous', conversationLatch: ConversationLatch.detached(), capabilityContract: runContract,
+      promptUser: async (q: unknown, o?: string[]) => { asked.push(JSON.stringify(q)); return o?.[0] ?? 'allow'; } } as ConstructorParameters<typeof Agent>[0]);
+    sheetSharedNow = true;
+    const result = await call(agent, 'google_sheets', { ...write(SHEET), values: [['a', 'b']] });
+    expect(result.is_error, String(result.content)).not.toBe(true);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(checks).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toContain('valueInputOption=USER_ENTERED');
   });
 
   it('stays blocked once the switch is off at run time', async () => {
@@ -206,6 +247,7 @@ describe('a new event in a fixed contract calendar in the workflow run', () => {
     expect(sent).toEqual([{ method: 'POST', url: `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CAL)}/events?sendUpdates=none` }]);
     // Google was asked first whether the calendar is still private: the list entry, then who it is shared with.
     expect(checks).toHaveLength(2);
+    expect(order).toEqual(['check', 'check', 'POST']);
   });
 
   it('shared with someone after the grant was accepted: not lifted, refused, and nothing is sent', async () => {
@@ -222,10 +264,11 @@ describe('a new event in a fixed contract calendar in the workflow run', () => {
     ['in another calendar', event(OTHER_CAL)],
     ['as an update', { action: 'update_event', calendar_id: CAL, event_id: 'ev1', updates: { summary: 'y' } }],
     ['as a delete', { action: 'delete_event', calendar_id: CAL, event_id: 'ev1' }],
-  ])('stays blocked %s, and nothing is sent', async (_label, input) => {
+  ])('stays blocked %s, Google is not asked, and nothing is sent', async (_label, input) => {
     const result = await call(runAgent(runContract), 'google_calendar', input);
     expect(result.is_error).toBe(true);
     expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(checks).toEqual([]);
     expect(sent).toEqual([]);
   });
 });

@@ -414,11 +414,11 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     // own, shared with no one and not published (`resolveContractTargets`, the check the grant was
     // accepted under).
     // Not connected, a failed read or any other answer is `false`.
-    targetPrivateNow: async (target) => {
+    targetPrivateNow: async (target, stop) => {
       if (target.kind !== 'document') return false;
       const auth = getAuth();
       if (auth === null) return false;
-      const resolved = await resolveContractTargets(auth, { documents: [target.value], calendars: [] });
+      const resolved = await resolveContractTargets(auth, { documents: [target.value], calendars: [] }, undefined, stop);
       return resolved.ok;
     },
     // The spreadsheet and the range a write lands in, as the read row names them; never a value.

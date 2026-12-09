@@ -260,9 +260,10 @@ export interface ToolEntry<TInput = unknown> {
    * for every call the agent would lift for that target (`contractTargetOf`), after the guard found
    * nothing else: only `true` lifts it, and a lifted write to a file this conversation read is then
    * not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a failed
-   * read or a throw included, leaves the call unlifted. Absent: never lifted.
+   * read or a throw included, leaves the call unlifted. Absent: never lifted. `stop` is the run's
+   * own stop: once it fires, nothing more is read and the answer is not `true`.
    */
-  targetPrivateNow?: ((target: SendTarget) => Promise<boolean>) | undefined;
+  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal) => Promise<boolean>) | undefined;
   /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a

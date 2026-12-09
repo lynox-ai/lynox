@@ -119,6 +119,17 @@ describe('resolving fixed targets for the grant dialog', () => {
     expect(await resolveContractTargets(auth, { documents: [SHEET, SECOND], calendars: [] }, two.fetch)).toEqual({ ok: false, error: 'File #2 is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.' });
   });
 
+  it('a stopped run reads nothing more: before the first request, and after one in flight', async () => {
+    const before = answering({ [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: unpublished } });
+    await expect(resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, before.fetch, AbortSignal.abort())).rejects.toThrow('stopped');
+    expect(before.urls).toEqual([]);
+    const stop = new AbortController();
+    const during = answering({ [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: unpublished } });
+    const stopping: TargetFetch = async (url, init) => { const res = await during.fetch(url, init); stop.abort(); return res; };
+    await expect(resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, stopping, stop.signal)).rejects.toThrow('stopped');
+    expect(during.urls).toHaveLength(1);
+  });
+
   it('refuses a file that is not a spreadsheet', async () => {
     const { fetch } = answering({ [`/files/${SHEET}`]: { body: { ...ownFile, mimeType: 'application/vnd.google-apps.document' } } });
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toEqual({ ok: false, error: 'File #1 is not a Google spreadsheet. Only spreadsheets can be named.' });

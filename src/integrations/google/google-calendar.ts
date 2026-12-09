@@ -183,11 +183,11 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
     // A fixed contract target, read again from Google at the moment of the write: still the
     // account's own calendar, shared with no one (`resolveContractTargets`, the check the grant was
     // accepted under). Not connected, a failed read or any other answer is `false`.
-    targetPrivateNow: async (target) => {
+    targetPrivateNow: async (target, stop) => {
       if (target.kind !== 'calendar') return false;
       const auth = getAuth();
       if (auth === null) return false;
-      const resolved = await resolveContractTargets(auth, { documents: [], calendars: [target.value] });
+      const resolved = await resolveContractTargets(auth, { documents: [], calendars: [target.value] }, undefined, stop);
       return resolved.ok;
     },
     outwardWrite: (input) => (CALENDAR_WRITE_ACTIONS.has(input.action) ? input.action : null),

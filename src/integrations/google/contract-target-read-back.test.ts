@@ -114,7 +114,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
   it.each([
     ['write', { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] }],
     ['append', { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] }],
-  ])('a %s to it is written, after Drive was asked at the write whether it is still private', async (_action, input) => {
+  ])('a %s to it is written, Drive asked at the write whether it is still private', async (_action, input) => {
     const agent = await afterRead();
     const from = sent.length;
     const result = await call(agent, input);
@@ -215,7 +215,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
       return agent;
     };
 
-    it('CONTROL: still private, it is written, after Drive was asked at the write', async () => {
+    it('CONTROL: still private, it is written, and Drive was asked at the write', async () => {
       const agent = taintedRun();
       const from = sent.length;
       const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
