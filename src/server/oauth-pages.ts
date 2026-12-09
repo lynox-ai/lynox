@@ -318,8 +318,9 @@ const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
  * A profile name as a page shows it. Only its first {@link NAME_READ_MAX} code points are read;
  * they are shown as {@link shownOneLine} gives them, each character as a reader counts it kept to
  * {@link CLUSTER_MAX} code points, and cut between characters (a flag or an accented letter stays
- * whole) to {@link SHOWN_PROFILE_NAME_MAX}. A name cut in any of these ways ends in an ellipsis. Empty when
- * nothing visible is left.
+ * whole) to {@link SHOWN_PROFILE_NAME_MAX} including the ellipsis. A name cut in any of these ways
+ * ends in one ellipsis, at its end even where a long character inside it was cut. Empty when
+ * nothing visible is left (a name of nothing but ellipses keeps one).
  */
 export function shownProfileName(name: string): string {
   let read = '';
@@ -340,6 +341,8 @@ export function shownProfileName(name: string): string {
     chars.push(points.slice(0, CLUSTER_MAX).join(''));
     if (chars.length > SHOWN_PROFILE_NAME_MAX) { chars.length = SHOWN_PROFILE_NAME_MAX - 1; cut = true; break; }
   }
+  // A cut name keeps room for its ellipsis within the limit.
+  if (cut && chars.length === SHOWN_PROFILE_NAME_MAX) chars.length = SHOWN_PROFILE_NAME_MAX - 1;
   const shown = chars.join('');
   // One ellipsis, also when the name itself ended in one where it was cut.
   return cut ? `${shown.trimEnd().replace(/…+$/u, '').trimEnd()}…` : shown;
@@ -389,12 +392,12 @@ export function connectedText(provider: string): OAuthText {
 
 /**
  * The 200 page when the provider granted more than was asked: the first ten extra scopes by id,
- * then how many more (an id with nothing visible counts among those). With no id to show, the
- * sentence names none.
+ * then how many more (an id with nothing visible counts among those). With no visible id at all,
+ * the sentence names none.
  */
 export function connectedWithMoreText(grantedBeyond: readonly string[]): OAuthText {
   // Ids the provider sent: in one line, not cut (a scope can be a long address).
-  const ids = grantedBeyond.slice(0, 10).map(shownOneLine).filter((id) => id !== '');
+  const ids = grantedBeyond.map(shownOneLine).filter((id) => id !== '').slice(0, 10);
   const rest = grantedBeyond.length - ids.length;
   const en = ids.length === 0 ? '' : `: ${ids.join(', ')}${rest > 0 ? `, and ${String(rest)} more` : ''}`;
   const de = ids.length === 0 ? '' : `: ${ids.join(', ')}${rest > 0 ? ` und ${String(rest)} weitere` : ''}`;

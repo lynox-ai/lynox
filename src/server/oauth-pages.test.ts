@@ -326,6 +326,8 @@ describe('a name or id from outside lynox on a page', () => {
 
   // Every export is either a text builder called here or named as something else, so a new
   // export fails this test until it is sorted: a builder joins BUILDERS, anything else joins OTHER.
+  // What it does not catch: a name builder put into OTHER, or an export in OTHER that later takes
+  // a name. Both are a change to this list or to a signature, which review sees.
   const OTHER = [
     'ENGINE_LESS_PAGE_CLOSE', 'OAUTH_BACK_PATHS', 'OAUTH_CONSENT_CSP', 'OAUTH_HELPER_TEXTS', 'OAUTH_PAGE_CSP', 'OAUTH_PAGE_CSS',
     'OAUTH_PAGE_STYLE_HASH', 'OAUTH_RESULT_TEXTS', 'SHOWN_PROFILE_NAME_MAX',
@@ -366,6 +368,18 @@ describe('a name or id from outside lynox on a page', () => {
       en: 'The provider granted more access than this connection asks for. The token the provider issued holds all of it. If that is not what you want, narrow the app\'s permissions at the provider and connect again.',
       de: 'Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.',
     });
+  });
+
+  it('keeps a cut name with its ellipsis within the limit', () => {
+    const exact = 'v'.repeat(SHOWN_PROFILE_NAME_MAX);
+    const shown = connectedText(`${exact}${cp(0x200b).repeat(300)}`).en.replace(' is connected to lynox.', '');
+    expect(shown).toBe(`${'v'.repeat(SHOWN_PROFILE_NAME_MAX - 1)}…`);
+    expect(Array.from(shown)).toHaveLength(SHOWN_PROFILE_NAME_MAX);
+  });
+
+  it('names visible ids of the provider that come after ten hidden ones', () => {
+    const hidden = Array.from({ length: 10 }, () => cp(0x200b));
+    expect(connectedWithMoreText([...hidden, 'admin', 'write_all']).en).toContain('asks for: admin, write_all, and 10 more. The token');
   });
 
   it('marks a name cut at its read bound or inside one long character with one ellipsis', () => {
