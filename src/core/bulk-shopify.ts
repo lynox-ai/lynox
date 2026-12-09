@@ -476,9 +476,10 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
         const own = at.removal.digests;
         if (now === undefined || Object.keys(at.removal.after).some((f) => now[f] !== own[f])) return { kind: 'stale' };
         const got = await client.graphqlWrite(endpoint, at.removal, undefined, onSend, onRefused);
-        // A removal held back by a rate limit is sent again only after the wait: the digests read
-        // before it no longer vouch for the field, so the retry finds none and counts a conflict.
-        if (got.kind === 'retry_after' || got.kind === 'rate_limited') digests.delete(key);
+        // A removal held back by a rate limit is not sent again in this pass: the digests read
+        // before the wait no longer vouch for the field. The target fails, and a resume reads it
+        // fresh before it removes anything.
+        if (got.kind === 'retry_after' || got.kind === 'rate_limited') return { kind: 'failed' };
         if (got.kind !== 'ok') return got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
