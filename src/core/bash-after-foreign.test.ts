@@ -212,12 +212,18 @@ describe('a thread whose record an earlier session set', () => {
     let reads = 0;
     const sink: ConversationLatchSink = { armReadOutside: () => {}, readOutside: () => { reads++; return false; } };
     const ask = asker('deny');
-    const agent = agentOf({ tools: [stub('read_file'), stub('google_docs')], promptUser: ask.fn });
+    // A tool that reads nothing from outside, so no call arms the latch and every call meets the
+    // gates on a latch that is not set.
+    const local = stub('local_note');
+    const agent = agentOf({ tools: [local], promptUser: ask.fn });
     agent.conversationLatch = ConversationLatch.forThread('th', sink);
     agent.loadMessages([]);
     expect(reads, 'the load reads the record').toBe(1);
-    await batch(agent, 'google_docs', { action: 'list' });
-    await call(agent, 'google_docs', { action: 'list' });
+    await batch(agent, 'local_note', { text: 'a' });
+    await call(agent, 'local_note', { text: 'b' });
+    expect(local.calls, 'positive control: both calls ran').toHaveLength(2);
+    expect(agent.conversationSawUntrusted, 'positive control: nothing armed the latch').toBe(false);
+    expect(ask.asked).toEqual([]);
     expect(reads, 'no read per call').toBe(1);
   });
 
