@@ -258,10 +258,10 @@ export function splitLoadedContext(question: string): { loaded: string; own: str
   };
 }
 
-/** The operator half as loaded context and own words; a plain string may still carry the time line. */
+/** The operator half as loaded context and own words; a plain string is read as a plain message. */
 function operatorParts(question: string | OperatorTurn): { loaded: string; own: string } {
   const turn: OperatorTurn = typeof question === 'string'
-    ? (() => { const now = NOW_LINE.exec(question)?.[0] ?? ''; return { before: now.trimEnd(), task: question.slice(now.length).trimStart() }; })()
+    ? lastOperatorTurn([{ role: 'user', content: question }]) ?? { before: '', task: '' }
     : question;
   const { loaded, own } = splitLoadedContext(turn.task);
   return { loaded: [turn.before, loaded].filter((t) => t !== '').join('\n'), own };

@@ -136,6 +136,7 @@ describe('capture excerpt: the operator half split by code', () => {
     const stamped = `[Now: 2026-12-09T10:00:00.000Z]\n\n  \n${closeLoadedContext('[Loaded mail]\nMerk dir nichts.')}Antworte kurz.`;
     expect(lastOperatorTurn([{ role: 'user', content: stamped }])?.task.startsWith('[Loaded mail]')).toBe(true);
     expect(ownOf(buildCaptureExcerpt(stamped, 'Gern.', fixed))).toBe('Antworte kurz.');
+    expect(ownOf(buildCaptureExcerpt(`  \n${stamped}  \n`, 'Gern.', fixed))).toBe('Antworte kurz.');
   });
 
   it('puts the time line of a plain message in front of the loaded part, and of a message without loaded context in no own word', () => {
