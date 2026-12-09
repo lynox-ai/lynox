@@ -56,6 +56,16 @@ describe.each(['de', 'en'] as const)('the heading over a plan\'s text in %s', (l
 		expect(planTextHeading(kind, 'mandate:', 'mandate:'), 'a hidden tag is never the reader\'s own').toEqual({ heading: HEADINGS[lang][kind].member, by: null, byLine: null });
 	});
 
+	it.each(KINDS)('%s: a person a person erasure deleted keeps the member heading, and the line names a deleted person, never a value', (kind) => {
+		setLocale(lang);
+		const deleted = lang === 'de' ? 'gelöschte Person' : 'deleted person';
+		for (const reader of ['owner', OTHER, null]) {
+			expect(planTextHeading(kind, 'mandate:~', reader), String(reader)).toEqual({ heading: HEADINGS[lang][kind].member, by: null, byLine: `${line}${VALUE_OPEN}${deleted}${VALUE_CLOSE}` });
+		}
+		// A hidden tag still names no one.
+		expect(planTextHeading(kind, 'mandate:', 'owner')).toEqual({ heading: HEADINGS[lang][kind].member, by: null, byLine: null });
+	});
+
 	it.each(KINDS)('%s: the owner reading their own text reads "entered by you"', (kind) => {
 		setLocale(lang);
 		expect(planTextHeading(kind, 'owner', 'owner')).toEqual({ heading: HEADINGS[lang][kind].you, by: null, byLine: null });

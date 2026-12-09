@@ -8,6 +8,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
 import { withoutForeignMarks } from '../core/foreign-marks.js';
+import { erasePlanMarks } from '../core/plan-mark-erasure.js';
 import { stampExpect } from '../core/plan-stamp.js';
 import type { TriggerRecord } from '../types/pipeline.js';
 
@@ -208,6 +209,40 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     expect(asMandate.get(owners)).toMatchObject({ created_by: 'owner', text_by: 'owner' });
     const asOwner = await list(ownerCookie);
     expect(asOwner.get(ole)).toMatchObject({ created_by: OLE, text_by: OLE });
+  });
+
+  it('after a person erasure, the list and the stamp preview send the writer of the text as a deleted person, without grant or address', async () => {
+    const db = engine.getEngineDb()!.getDb();
+    const UNA = 'mandate:una@example.invalid';
+    const una = await create(ownerCookie, { title: 'Una plan', scheduleCron: '0 9 * * 1' });
+    db.prepare("UPDATE triggers SET created_by = ?, created_mandate_id = 'g-una', text_by = ? WHERE id = ?").run(UNA, UNA, una);
+    const ole = await create(ownerCookie, { title: 'Ole text', scheduleCron: '0 9 * * 1' });
+    db.prepare('UPDATE triggers SET created_by = ?, text_by = ? WHERE id = ?').run(OLE, OLE, ole);
+    expect(erasePlanMarks(db, 'una@example.invalid')).toBe(1);
+    expect(textBy(una), 'positive control: the stored writer is the grant\'s pseudonym').toBe('mandate:~g-una');
+    const list = async (cookie: string): Promise<Map<string, Record<string, unknown>>> => {
+      (api as unknown as Inner).rateCounts.clear();
+      const res = await fetch(`${base}/api/triggers`, { headers: { cookie: `lynox_session=${cookie}` } });
+      expect(res.status).toBe(200);
+      const body = await res.json() as { triggers: Array<Record<string, unknown> & { id: string }> };
+      return new Map(body.triggers.map((t) => [t.id, t]));
+    };
+    const asOwner = await list(ownerCookie);
+    expect(asOwner.get(una)).toMatchObject({ created_by: 'mandate:', text_by: 'mandate:~' });
+    expect(JSON.stringify(asOwner.get(una))).not.toContain('una@example.invalid');
+    // A writer no erasure touched still names its address to the owner.
+    expect(asOwner.get(ole)).toMatchObject({ text_by: OLE });
+    // A person with access reads either only as another person with access.
+    const asMandate = await list(mandateCookie);
+    expect(asMandate.get(una)).toMatchObject({ text_by: 'mandate:' });
+    expect(asMandate.get(ole)).toMatchObject({ text_by: 'mandate:' });
+    const preview = await ask('GET', `/api/tasks/${una}/stamp-preview`, ownerCookie);
+    expect(preview.status, JSON.stringify(preview.json)).toBe(200);
+    expect(preview.json['text_by']).toBe('mandate:~');
+    expect(JSON.stringify(preview.json)).not.toContain('una@example.invalid');
+    const olePreview = await ask('GET', `/api/tasks/${ole}/stamp-preview`, ownerCookie);
+    expect(olePreview.status).toBe(200);
+    expect(olePreview.json['text_by']).toBe(OLE);
   });
 
   it('the list names its reader by their own tag: the owner as owner, a person with access by their own address', async () => {

@@ -121,7 +121,7 @@ import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './bill
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, shownTextBy, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -527,11 +527,16 @@ export const WORKFLOW_TAKEOVER_REFUSALS: Record<WorkflowTakeoverRefusal | 'chang
  * `chatExists` decides whether the escalation's chat still stands and has something in it;
  * without it, once the chat is deleted, or while it is empty, the trigger links to no chat.
  */
-/** A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its prefix. */
+/**
+ * A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its
+ * prefix. Who wrote the text (`text_by`) keeps the bare mark too, so its heading can say a deleted
+ * person wrote it ({@link shownTextBy}).
+ */
 const MARK_COLUMNS = ['created_by', 'edited_by', 'mandate_editor', 'covered_created_by', 'covered_edited_by'] as const;
 function shownMarks<T extends object>(row: T): T {
   const out = { ...row } as Record<string, unknown>;
   for (const col of MARK_COLUMNS) if (typeof out[col] === 'string') out[col] = shownMandateTag(out[col] as string);
+  if (typeof out['text_by'] === 'string') out['text_by'] = shownTextBy(out['text_by']);
   return out as T;
 }
 
@@ -11310,8 +11315,9 @@ export class LynoxHTTPApi {
         // Who wrote the title and description, for the heading above them. A field of its own beside
         // `subject`, never inside it: `subject` is the digest's input field for field, and the writer
         // is not what the owner stamps, so a later note of who wrote the text cannot refuse a confirm.
-        // The route is the owner's only, who reads every mark as stored, so nothing is hidden here.
-        text_by: trigger.text_by ?? null,
+        // The route is the owner's only: no mark is hidden from them, but a pseudonym a person
+        // erasure wrote leaves as the bare mark, as on the schedule list (`shownMarks`).
+        text_by: typeof trigger.text_by === 'string' ? shownTextBy(trigger.text_by) : null,
         by,
         workflow,
         asks,

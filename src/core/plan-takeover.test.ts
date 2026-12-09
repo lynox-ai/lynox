@@ -1407,6 +1407,81 @@ describe('after a person erasure took the address of a person with access', () =
     expect(await planAsks(b.history.getTrigger('p')!, b.history, isLive(b))).toBeUndefined();
   });
 
+  /** Sets who wrote a plan's title and description. */
+  const wrote = (b: Box, id: string, textBy: string): void => {
+    b.db.prepare('UPDATE triggers SET text_by = ? WHERE id = ?').run(textBy, id);
+  };
+
+  it('the writer of the text takes the grant of the editor mark of the same address, else of the creator mark, compared trimmed and in any case', () => {
+    const b = box();
+    // Editor and creator name the person under two grants: the editor's wins.
+    plan(b, 'both', { by: ADDR, grant: 'g1' });
+    editor(b, 'triggers', 'both', ADDR, 'g2');
+    wrote(b, 'both', tag(' H@X.ch '));
+    // Another person edited it last: the creator's grant.
+    plan(b, 'creator', { by: ADDR, grant: 'g3' });
+    editor(b, 'triggers', 'creator', 'o@x.ch', 'g9');
+    wrote(b, 'creator', tag(ADDR));
+    expect(planMarksNaming(b.db, ADDR)).toEqual(['triggers:both', 'triggers:creator']);
+    erasePlanMarks(b.db, ADDR);
+    expect(row(b, 'both')['text_by']).toBe('mandate:~g2');
+    expect(row(b, 'creator')['text_by']).toBe('mandate:~g3');
+    expect(row(b, 'creator')['mandate_editor'], 'the other person\'s mark stays').toBe(tag('o@x.ch'));
+  });
+
+  it('on a plan the owner took over, the writer of the text takes the grant of the covered mark, not a pseudonym of its own', () => {
+    const b = box();
+    // The owner's marks in front, the person's moved to the covered ones (as a takeover leaves them).
+    plan(b, 'edited', {});
+    b.db.prepare("UPDATE triggers SET created_by = 'owner', covered_created_by = ?, covered_created_id = 'g5', covered_edited_by = ?, covered_edited_id = 'g6' WHERE id = 'edited'").run(tag(ADDR), tag(ADDR));
+    wrote(b, 'edited', tag(ADDR));
+    plan(b, 'created', {});
+    b.db.prepare("UPDATE triggers SET created_by = 'owner', covered_created_by = ?, covered_created_id = 'g7' WHERE id = 'created'").run(tag(' h@X.CH'));
+    wrote(b, 'created', tag(ADDR));
+    erasePlanMarks(b.db, ADDR);
+    const e = row(b, 'edited');
+    const c = row(b, 'created');
+    expect([e['text_by'], e['covered_edited_by'], e['covered_created_by'], e['created_by']]).toEqual(['mandate:~g6', 'mandate:~g6', 'mandate:~g5', 'owner']);
+    expect([c['text_by'], c['covered_created_by']]).toEqual(['mandate:~g7', 'mandate:~g7']);
+    expect(holdsAddress(b)).toBe(false);
+  });
+
+  it('a plan that names the person only as the writer of its text is found and erased with the run\'s one value; other writers stay, and a second run changes nothing', () => {
+    const b = box();
+    for (const [id, by] of [['only', tag(ADDR)], ['other', tag('o@x.ch')], ['model', 'lynox'], ['owners', 'owner']] as const) {
+      plan(b, id, {});
+      b.db.prepare("UPDATE triggers SET created_by = 'owner' WHERE id = ?").run(id);
+      wrote(b, id, by);
+    }
+    // A mark of the same person without a grant, in the same run.
+    plan(b, 'nogrant', { by: ADDR, grant: null });
+    expect(planMarksNaming(b.db, ADDR)).toEqual(['triggers:nogrant', 'triggers:only']);
+    expect(grantsNaming(b.db, ADDR)).toEqual([]);
+    expect(erasePlanMarks(b.db, ADDR)).toBe(2);
+    expect(holdsAddress(b)).toBe(false);
+    const erased = row(b, 'only')['text_by'] as string;
+    expect(erased).toBe(row(b, 'nogrant')['created_by']);
+    expect(erased).toMatch(/^mandate:~n-[0-9a-f]+$/);
+    expect(isErasedMandateEmail(erased.slice('mandate:'.length))).toBe(true);
+    expect(['other', 'model', 'owners'].map((id) => row(b, id)['text_by'])).toEqual([tag('o@x.ch'), 'lynox', 'owner']);
+    expect(erasePlanMarks(b.db, ADDR)).toBe(0);
+    expect(planMarksNaming(b.db, ADDR)).toEqual([]);
+    expect(row(b, 'only')['text_by']).toBe(erased);
+  });
+
+  it('a workflow has no writer of its text: the erasure writes its marks and the plan\'s writer of the text together', () => {
+    const b = box();
+    const columns = (t: string): string[] => (b.db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name);
+    expect(columns('workflows')).not.toContain('text_by');
+    expect(columns('triggers'), 'positive control: the plan has one').toContain('text_by');
+    workflow(b, 'w', { email: ADDR, grant: 'g1' });
+    plan(b, 'p', { by: ADDR, grant: 'g1', effect: 'run_workflow', workflow: 'w' });
+    wrote(b, 'p', tag(ADDR));
+    expect(erasePlanMarks(b.db, ADDR)).toBe(2);
+    expect(b.db.prepare("SELECT created_by FROM workflows WHERE id = 'w'").get()).toEqual({ created_by: 'mandate:~g1' });
+    expect([row(b, 'p')['created_by'], row(b, 'p')['text_by']]).toEqual(['mandate:~g1', 'mandate:~g1']);
+  });
+
   it('the German title says whose access ended without a name to put in it', () => {
     const entry: PausedFor = { mandateId: 'g1', email: '~g1', reason: 'revoked', endsAt: nowS() - H, roles: ['created'], closedPrompt: false };
     expect([1, 2].map((c) => pauseNotice(entry, c, 'none', 'de').title)).toEqual([

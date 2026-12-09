@@ -163,6 +163,15 @@ export function shownMandateEmail(email: string): string {
   return isErasedMandateEmail(email) ? '' : email;
 }
 
+/**
+ * Who wrote a plan's text (`text_by`) as an output to the owner may name it: a pseudonym's tag
+ * becomes the prefix and the bare mark, so the heading can say a deleted person wrote it without
+ * the grant id. Any other value is passed as it is.
+ */
+export function shownTextBy(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX + ERASED_MANDATE_MARK : tag;
+}
+
 /** A tag as an output may name it: a pseudonym's tag keeps the prefix and loses the rest. */
 export function shownMandateTag(tag: string): string {
   return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX : tag;

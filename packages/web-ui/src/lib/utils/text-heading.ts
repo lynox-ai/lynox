@@ -8,6 +8,8 @@ export type PlanTextKind = 'instruction' | 'reminder' | 'backup';
 const MODEL_WRITER = 'lynox';
 const OWNER_WRITER = 'owner';
 const MANDATE_TAG = 'mandate:';
+/** What the engine sends after the prefix for a person a person erasure deleted (`shownTextBy`). */
+const ERASED_MARK = '~';
 
 /** The five headings of each text, by who wrote it and who reads it. */
 const KEYS: Record<PlanTextKind, { model: string; member: string; you: string; owner: string; plain: string }> = {
@@ -51,7 +53,9 @@ export interface PlanTextHeading {
  *  - `owner`, read by anyone else: "entered by the owner".
  *  - another person with access (`mandate:<address>`): the heading says a person with access
  *    entered it, and a line of its own under it names them. A tag the engine hid from this reader
- *    (sent as the bare prefix) names no one, and then there is no line at all.
+ *    (sent as the bare prefix) names no one, and then there is no line at all. A person a person
+ *    erasure deleted (sent as the prefix and the bare mark, `mandate:~`) is named as a deleted
+ *    person, as plan author marks name them.
  *  - nothing, or a value no writer produces (a row from before the engine recorded it): the plain
  *    heading, which claims no writer.
  */
@@ -65,6 +69,7 @@ export function planTextHeading(kind: PlanTextKind, textBy: unknown, readerTag: 
 	if (textBy === OWNER_WRITER) return plain(keys.owner);
 	if (textBy.startsWith(MANDATE_TAG)) {
 		const address = textBy.slice(MANDATE_TAG.length).trim();
+		if (address === ERASED_MARK) return { heading: t(keys.member), by: null, byLine: tf('triggers.text_entered_by', { by: shownWhole(t('mandate.deleted')) }) };
 		const by = address === '' ? null : address;
 		return { heading: t(keys.member), by, byLine: by === null ? null : tf('triggers.text_entered_by', { by: shownWhole(by) }) };
 	}
