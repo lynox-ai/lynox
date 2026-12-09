@@ -124,11 +124,19 @@ describe('a tier slot or a preset on Mistral', () => {
     expect(readProviderResetNotice()).toBeNull();
   });
 
-  it('keeps a preset that pins no Mistral when it drops a stored slot, and writes no line: the tier runs on the preset\'s slot', () => {
+  it('keeps a preset that pins no Mistral when it drops a stored slot; no line where the preset\'s slot runs the tier off Anthropic', () => {
+    vi.stubEnv('LYNOX_MANAGED_FIREWORKS_ENABLED', 'true');
+    vi.stubEnv('FIREWORKS_API_KEY', 'fw-test');
     writeConfig({ provider: 'anthropic', tier_preset: 'efficient', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
     expect(resetProviderOffList()).toBeNull();
     expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
     expect(readProviderResetNotice()).toBeNull();
+  });
+
+  it('writes the line where managed hardening drops that preset slot and the tier falls to Anthropic', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'efficient', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
   });
 
   it('keeps a preset whose Mistral tier an own slot overrides, and drops it once that slot is Mistral too', () => {

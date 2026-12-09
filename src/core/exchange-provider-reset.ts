@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomicSync } from './atomic-write.js';
-import { getLynoxDir, readUserConfig, saveUserConfig } from './config.js';
+import { getLynoxDir, loadConfig, readUserConfig, saveUserConfig } from './config.js';
 import { processErrorText } from './error-egress.js';
 import { providerListApplies } from './contained-providers.js';
 import { poolSuppliesLLMKeys } from './llm/provider-keys.js';
@@ -86,10 +86,10 @@ export function configPicksMistral(config: PickFields): boolean {
 
 /**
  * At boot, before the configuration is loaded: puts a Mistral pick back on Anthropic and records
- * the notice. A tier slot on Mistral goes, so its tier runs on the preset's slot where a preset
- * stays, else on the provider; a preset that puts a tier on Mistral goes too. The notice says the
- * switch to Anthropic, so it is written only when the provider moved there, or every tier this
- * changed now runs there; otherwise a notice from an earlier boot is cleared. Returns the notice it
+ * the notice. A tier slot on Mistral goes, and a preset that puts a tier on Mistral goes too; the
+ * tier then runs where the loaded configuration puts it. The notice says the switch to Anthropic,
+ * so it is written only when the provider moved there, or every tier this changed now runs there
+ * as loaded; otherwise a notice from an earlier boot is cleared. Returns the notice it
  * wrote, or `null` when it wrote none.
  */
 export function resetProviderOffList(now: Date = new Date()): ProviderResetNotice | null {
@@ -131,15 +131,23 @@ export function resetProviderOffList(now: Date = new Date()): ProviderResetNotic
     : [];
   if (presetTiers.length > 0) delete next.tier_preset;
   saveUserConfig(next);
-  // The line says lynox switched to Anthropic. A tier this changed runs on the slot a staying
-  // preset has for it, else on the provider: the line is true where the provider moved, or where
-  // every such tier now runs on Anthropic. Otherwise no line, and a line from an earlier boot goes
-  // on purpose, even one that was true then: the page shows one line, and it would describe a
-  // configuration this boot changed again.
-  const kept = typeof next.tier_preset === 'string' ? expandTierPreset(next.tier_preset)?.tier_set : undefined;
-  const runsOnAnthropic = (tier: ModelTier): boolean =>
-    (kept?.[tier]?.provider ?? next.provider ?? 'anthropic') === 'anthropic';
-  const allOnAnthropic = [...tiers, ...presetTiers].every(runsOnAnthropic);
+  // The line says lynox switched to Anthropic: true where the provider moved, or where every tier
+  // this changed now runs on Anthropic. Where a tier runs is the loader's answer, not the file's:
+  // a staying preset's slot, the control plane's tier set, managed hardening and the model
+  // blocklist all decide it, so the configuration is loaded as the engine will load it. Otherwise
+  // no line, and a line from an earlier boot goes on purpose, even one that was true then: the
+  // page shows one line, and it would describe a configuration this boot changed again.
+  let allOnAnthropic = false;
+  try {
+    const loaded = loadConfig();
+    // A changed tier keeps no stored slot, so a loaded slot for it comes from a preset or the
+    // control plane's tier set, and both load as hybrid routing: the slot is what runs.
+    const runsOnAnthropic = (tier: ModelTier): boolean =>
+      (loaded.tier_set?.[tier]?.provider ?? loaded.provider ?? 'anthropic') === 'anthropic';
+    allOnAnthropic = [...tiers, ...presetTiers].every(runsOnAnthropic);
+  } catch {
+    // The engine's own load reports what is wrong; without a load there is no claim to make.
+  }
   if (!baseReset && !allOnAnthropic) {
     clearProviderResetNotice();
     return null;
