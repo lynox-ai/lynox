@@ -16,9 +16,9 @@ import {
  *   instance's network settings for every search, so no search goes out; the way out is the network
  *   settings, not SearXNG. `restartHelps`: the settings allow a provider a restart would register
  *   (the SearXNG a restart would use, or the fallback), which lynox picks up only when it restarts.
- * - `fallback-searxng-refused`: the boot refused the SearXNG URL by an egress rule, a rule still
- *   refuses it, and the fallback searches; `rule` is that rule's code (`policy-https`,
- *   `policy-allowlist`, `policy-deny`, `policy`).
+ * - `fallback-searxng-refused`: an egress rule refuses the SearXNG URL a restart would use, and the
+ *   fallback searches; `rule` is that rule's code (`policy-https`, `policy-allowlist`,
+ *   `policy-deny`, `policy`).
  * - `fallback-searxng-after-restart`: the boot refused the SearXNG URL by an egress rule, the
  *   settings allow it now, and the fallback searches until the instance restarts.
  * - `fallback`: the fallback searches, no SearXNG refused by policy.
@@ -56,10 +56,12 @@ export function webSearchPromptCase(
   }
   if (status === 'none') return { kind: 'none' };
   if (ddgRefused) return { kind: 'policy-blocks-search', restartHelps: restartSearxngAllowed };
-  // The fallback searches. Its text names SearXNG only where the boot refused it by policy.
-  if (bootRefusal === null || !bootRefusal.code.startsWith('policy') || restartUrl === null) return { kind: 'fallback' };
-  if (restartRefusal === undefined) return { kind: 'fallback-searxng-after-restart' };
-  return { kind: 'fallback-searxng-refused', rule: policyRefusalCode(restartRefusal) };
+  // The fallback searches. A SearXNG a restart would use that a rule refuses is named with the rule.
+  if (restartUrl === null) return { kind: 'fallback' };
+  if (restartRefusal !== undefined) return { kind: 'fallback-searxng-refused', rule: policyRefusalCode(restartRefusal) };
+  // Allowed now: only where the boot refused it by policy is it known that the policy, not an
+  // unreachable SearXNG, kept it out.
+  return bootRefusal !== null && bootRefusal.code.startsWith('policy') ? { kind: 'fallback-searxng-after-restart' } : { kind: 'fallback' };
 }
 
 /** The suffix for a case; every kind has one, so a new kind cannot go without. */

@@ -170,15 +170,18 @@ function networkSettingsOwner(provisioned: boolean): string {
 /**
  * Appended when \`web_research\` is registered but this instance's network settings refuse its
  * provider, so each call ends with "Blocked: …". The way out is the network settings, so it names
- * neither SearXNG nor docker. \`restartHelps\`: the settings allow the other provider, which lynox
- * uses only after a restart; the line then names the restart.
+ * neither SearXNG nor docker. \`restartHelps\`: the settings allow a provider a restart would register
+ * (the SearXNG it would use, or the fallback); the line then says lynox can use it after a restart,
+ * not that search works again: whether that provider answers is not known here.
  */
 export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelps = false): string {
   const cause = restartHelps
-    ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox uses only after a restart'
+    ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox can use only after a restart'
     : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
   const restart = !restartHelps ? ''
-    : provisioned ? ' Search works again after lynox restarts this hosted instance, and only lynox can do that.' : ' Search works again after lynox restarts.';
+    : provisioned
+      ? ' The settings allow another search provider, which lynox can use after a restart. Only lynox can restart this hosted instance.'
+      : ' The settings allow another search provider, which lynox can use after a restart.';
   return `
 
 ## Web search is blocked by the network settings of this instance
@@ -194,15 +197,15 @@ export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelp
 - Do not suggest SearXNG, \`docker compose\` or \`SEARXNG_URL\`: they do not change this setting.`;
 }
 
-/** The rule that refused the SearXNG URL at boot, by its code, in the model's words. */
+/** The rule that refuses the SearXNG URL, by its code, in the model's words. */
 const SEARXNG_REFUSED_RULE: Readonly<Record<string, string>> = {
   'policy-https': 'they allow only https, and the SearXNG address uses http',
   'policy-allowlist': 'the SearXNG host is not on the network allow-list',
 };
 
 /**
- * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused the SearXNG URL by an egress
- * rule (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
+ * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a SearXNG URL an egress rule refuses
+ * (\`code\`: \`policy-https\`, \`policy-allowlist\`, \`policy\`) while the fallback searches: the
  * improvement points at that rule, not at setting SearXNG up; on a hosted instance at lynox support,
  * which sets those settings.
  */

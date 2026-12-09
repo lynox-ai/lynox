@@ -82,11 +82,19 @@ describe('which web-search suffix a session gets', () => {
     expect(webSearchPromptCase('configured', null, onlyB, new SearXNGProvider(SEARXNG), 'https://b.example.com')).toEqual(blocked(true));
     expect(webSearchPromptCase('configured', null, onlyB, new SearXNGProvider(SEARXNG), SEARXNG)).toEqual(blocked(false));
     expect(webSearchPromptCase('configured', null, onlyB, new SearXNGProvider(SEARXNG), null)).toEqual(blocked(false));
-    // The fallback is refused, SearXNG was not reached at boot (no refusal) and is allowed now.
+    // The fallback is refused, SearXNG was not reached at boot (no refusal) and is allowed now:
+    // the settings allow it, and the text says lynox can use it after a restart, not that it answers.
     expect(webSearchPromptCase('fallback', null, onlyB, null, 'https://b.example.com')).toEqual(blocked(true));
     // A URL the boot would refuse for itself is not one a restart uses, and does not break the prompt.
     expect(webSearchPromptCase('fallback', null, onlyB, null, 'not a url')).toEqual(blocked(false));
     expect(webSearchPromptCase('fallback', boot('policy-allowlist'), ctx(() => {}), null, 'not a url')).toEqual({ kind: 'fallback' });
+  });
+
+  it('names a rule that refuses the SearXNG a restart would use, without a boot refusal too', () => {
+    // SearXNG was not reached at boot; the owner saved B, which the allow-list leaves out.
+    expect(webSearchPromptCase('fallback', null, listWith, null, 'https://b.example.com')).toEqual({ kind: 'fallback-searxng-refused', rule: 'policy-allowlist' });
+    // Allowed and never refused by policy: whether it answers is not known, so no claim about it.
+    expect(webSearchPromptCase('fallback', null, allowAll, null, 'https://b.example.com')).toEqual({ kind: 'fallback' });
   });
 
   it('judges the SearXNG URL a restart would use, and names the rule that refuses it now', () => {
@@ -102,9 +110,11 @@ describe('which web-search suffix a session gets', () => {
 });
 
 describe('the code of a SearXNG refused by policy', () => {
-  it('names the rule, or none', () => {
+  it('names the rule, or plain policy', () => {
     expect(policyRefusalCode({ rule: 'policy', message: '' })).toBe('policy');
     expect(policyRefusalCode({ rule: 'allowlist', message: '' })).toBe('policy-allowlist');
+    expect(policyRefusalCode({ rule: 'https', message: '' })).toBe('policy-https');
+    expect(policyRefusalCode({ rule: 'deny', message: '' })).toBe('policy-deny');
   });
 });
 
@@ -178,11 +188,11 @@ describe('the suffix when the network settings block every search', () => {
 
 describe('the blocked suffix when a restart brings search back', () => {
   it.each([
-    [false, ' Only the owner of this instance can change them. Search works again after lynox restarts.'],
-    [true, ' lynox sets them for this hosted instance. The owner of this instance can ask lynox support about them at support@lynox.ai. Search works again after lynox restarts this hosted instance, and only lynox can do that.'],
+    [false, ' Only the owner of this instance can change them. The settings allow another search provider, which lynox can use after a restart.'],
+    [true, ' lynox sets them for this hosted instance. The owner of this instance can ask lynox support about them at support@lynox.ai. The settings allow another search provider, which lynox can use after a restart. Only lynox can restart this hosted instance.'],
   ] as const)('names the provider it started with and the restart (hosted: %s)', (provisioned, who) => {
     const text = policyBlocksSearchPromptSuffix(provisioned, true);
-    expect(text).toContain('do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox uses only after a restart.');
+    expect(text).toContain('do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox can use only after a restart.');
     expect(text).not.toContain('allow no search provider');
     expect(text).toContain(`> "Web search is blocked by the network settings of this instance.${who}"`);
     expect(text.split('docker compose').length - 1).toBe(1);
