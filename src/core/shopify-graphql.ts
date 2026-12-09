@@ -13,7 +13,7 @@
 import { OAUTH_PRESETS } from './oauth-presets.js';
 
 /** The read forms. Closed: a form id that is not one of these mints nothing. */
-export type ShopifyReadForm = 'shopify_products_list' | 'shopify_product_read' | 'shopify_media_list' | 'shopify_media_read';
+export type ShopifyReadForm = 'shopify_products_list' | 'shopify_product_read' | 'shopify_media_list' | 'shopify_media_read' | 'shopify_metafield_definition';
 
 /** Products per list page: Shopify's maximum for `first` ("up to a maximum of 250 resources", shopify.dev pagination, read 2026-10-22). */
 export const SHOPIFY_LIST_PAGE_SIZE = 250;
@@ -40,6 +40,9 @@ export const SHOPIFY_READ_DOCUMENTS: Readonly<Record<ShopifyReadForm, string>> =
   shopify_product_read: 'query($id: ID!) { product(id: $id) { id title descriptionHtml productType vendor status tags seo { title description } } }',
   shopify_media_list: 'query($n: Int!, $q: String!, $m: Int!) { products(first: $n, sortKey: ID, query: $q) { nodes { id media(first: $m) { nodes { id mediaContentType } pageInfo { hasNextPage } } } } }',
   shopify_media_read: 'query($id: ID!) { node(id: $id) { ... on MediaImage { id alt } } }',
+  // The namespace and the owner type are literals: a definition outside `custom` or of another
+  // owner cannot be read, so it cannot be bound. `first: 2` so a second answer shows as one too many.
+  shopify_metafield_definition: 'query($k: String!) { metafieldDefinitions(first: 2, ownerType: PRODUCT, namespace: "custom", key: $k) { nodes { namespace key ownerType type { name } } } }',
 });
 
 /** A store host as the preset derives it: one subdomain label of `myshopify.com`, nothing else.
@@ -252,7 +255,10 @@ export function shopifyTargetReadBody(gid: string): string | null {
 }
 
 /** The write forms. Closed, like {@link ShopifyReadForm}. */
-export type ShopifyWriteForm = 'shopify_product' | 'shopify_media_alt';
+export type ShopifyWriteForm = 'shopify_product' | 'shopify_media_alt' | 'shopify_product_metafields';
+
+/** The write forms with one fixed document each; the metafield form has one per number of fields ({@link SHOPIFY_METAFIELD_SET_DOCUMENTS}). */
+export type ShopifySingleDocumentWriteForm = Exclude<ShopifyWriteForm, 'shopify_product_metafields'>;
 
 /**
  * One operation each, no fragment; the input object is a literal and only scalars are variables,
@@ -264,7 +270,7 @@ export type ShopifyWriteForm = 'shopify_product' | 'shopify_media_alt';
  * (`bulk-html.ts`, `html-tree.ts`); a run that does not set it sends no variable for it, which
  * leaves the description untouched (§16.8 M10).
  */
-export const SHOPIFY_WRITE_DOCUMENTS: Readonly<Record<ShopifyWriteForm, string>> = Object.freeze({
+export const SHOPIFY_WRITE_DOCUMENTS: Readonly<Record<ShopifySingleDocumentWriteForm, string>> = Object.freeze({
   shopify_product: 'mutation($id: ID!, $title: String, $descriptionHtml: String, $seoTitle: String, $seoDescription: String) { productUpdate(product: {id: $id, title: $title, descriptionHtml: $descriptionHtml, seo: {title: $seoTitle, description: $seoDescription}}) { product { id } userErrors { field message } } }',
   // `productUpdateMedia` is deprecated in favour of `fileUpdate` (PRD shopify-preset §16.3 item 3).
   shopify_media_alt: 'mutation($id: ID!, $alt: String) { fileUpdate(files: [{id: $id, alt: $alt}]) { files { id alt } userErrors { field message code } } }',
@@ -356,6 +362,156 @@ export function shopifyMediaAltWriteBody(gid: string, after: Readonly<Record<str
   return JSON.stringify({ query: SHOPIFY_WRITE_DOCUMENTS.shopify_media_alt, variables: { id: gid, alt } });
 }
 
+/** The one namespace a metafield run writes: the store owner's own. Another namespace is another row. */
+export const SHOPIFY_METAFIELD_NAMESPACE = 'custom';
+
+/** The prefix of a metafield's field in a flat image: `metafield:custom.<key>`. */
+export const SHOPIFY_METAFIELD_FIELD_PREFIX = `metafield:${SHOPIFY_METAFIELD_NAMESPACE}.`;
+
+/** The most metafields one run writes per product: one document each for 1 to this many. */
+export const SHOPIFY_METAFIELD_PAIRS_MAX = 5;
+
+/**
+ * The metafield types a run may write: scalar values only. Closed — a reference, a list, rich
+ * text, JSON, a URL or money is not written, whatever the store's definition says.
+ */
+export const SHOPIFY_METAFIELD_TYPES: readonly string[] = Object.freeze([
+  'single_line_text_field', 'multi_line_text_field', 'number_integer', 'number_decimal', 'boolean',
+  'date', 'dimension', 'weight', 'volume',
+]);
+
+/** A metafield key the engine writes: lower-case letters, digits and `_`, 2 to 64 of them. Narrower than Shopify's own. */
+const METAFIELD_KEY = /^[a-z0-9_]{2,64}$/;
+
+/** A `compareDigest` as Shopify returns it: 64 hex digits (measured, 2026-12-09). */
+const METAFIELD_DIGEST = /^[0-9a-f]{64}$/;
+
+/** Whether `key` is a metafield key the engine writes. */
+export function isShopifyMetafieldKey(key: string): boolean {
+  return METAFIELD_KEY.test(key);
+}
+
+/** Whether `type` is one of {@link SHOPIFY_METAFIELD_TYPES}. */
+export function isShopifyMetafieldType(type: string): boolean {
+  return SHOPIFY_METAFIELD_TYPES.includes(type);
+}
+
+/** The field of the metafield `key` in a flat image. */
+export function shopifyMetafieldField(key: string): string {
+  return `${SHOPIFY_METAFIELD_FIELD_PREFIX}${key}`;
+}
+
+/** The key of a metafield field, or null when `field` is not one the engine writes. */
+export function shopifyMetafieldKeyOf(field: string): string | null {
+  if (!field.startsWith(SHOPIFY_METAFIELD_FIELD_PREFIX)) return null;
+  const key = field.slice(SHOPIFY_METAFIELD_FIELD_PREFIX.length);
+  return isShopifyMetafieldKey(key) ? key : null;
+}
+
+const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
+
+/** Documents indexed by the number of fields minus one, built once: a constant of the engine like the others. */
+function metafieldDocuments(build: (n: number) => string): readonly string[] {
+  return Object.freeze(range(SHOPIFY_METAFIELD_PAIRS_MAX).map((i) => build(i + 1)));
+}
+
+/**
+ * The reads of a product's metafields, one aliased field per key, the namespace a literal. A
+ * metafield the product does not have answers `null`.
+ */
+export const SHOPIFY_METAFIELD_READ_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
+  `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
+
+/**
+ * The writes of a product's metafields: one `metafieldsSet` with every field, the namespace a
+ * literal, the type and the digest variables. A `compareDigest` of `null` means "only if the
+ * product has none"; a digest means "only if it is still this value" (measured, 2026-12-09) —
+ * Shopify writes nothing of the call otherwise.
+ */
+export const SHOPIFY_METAFIELD_SET_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
+  `mutation($o: ID!, ${range(n).map((i) => `$k${String(i)}: String!, $t${String(i)}: String!, $v${String(i)}: String!, $d${String(i)}: String`).join(', ')}) { metafieldsSet(metafields: [${range(n).map((i) => `{ownerId: $o, namespace: "custom", key: $k${String(i)}, type: $t${String(i)}, value: $v${String(i)}, compareDigest: $d${String(i)}}`).join(', ')}]) { metafields { key value compareDigest } userErrors { field message code } } }`);
+
+/**
+ * The removal of metafields a run itself set, for an undo of a field that was empty before.
+ * Shopify takes no digest here (measured, 2026-12-09), so the caller reads first; a metafield
+ * already gone answers `null` in `deletedMetafields`, not an error.
+ */
+export const SHOPIFY_METAFIELD_DELETE_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
+  `mutation($o: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { metafieldsDelete(metafields: [${range(n).map((i) => `{ownerId: $o, namespace: "custom", key: $k${String(i)}}`).join(', ')}]) { deletedMetafields { ownerId namespace key } userErrors { field message } } }`);
+
+/** The keys of `fields`, sorted, or null when one is not a metafield field, one repeats, or there are none or too many. */
+function metafieldKeysOf(fields: readonly string[]): string[] | null {
+  if (fields.length === 0 || fields.length > SHOPIFY_METAFIELD_PAIRS_MAX) return null;
+  const keys = fields.map(shopifyMetafieldKeyOf);
+  if (keys.some((k) => k === null)) return null;
+  const sorted = (keys as string[]).slice().sort();
+  return sorted.some((k, i) => i > 0 && k === sorted[i - 1]) ? null : sorted;
+}
+
+/** The body that reads one metafield definition of products in `custom`, or null for a key the engine does not write. */
+export function shopifyMetafieldDefinitionReadBody(key: string): string | null {
+  if (!isShopifyMetafieldKey(key)) return null;
+  return JSON.stringify({ query: SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, variables: { k: key } });
+}
+
+/** The body that reads the metafields `fields` of the product `gid`, keys in sorted order; null when they do not fit. */
+export function shopifyMetafieldReadBody(gid: string, fields: readonly string[]): string | null {
+  if (productGidNumber(gid) === null) return null;
+  const keys = metafieldKeysOf(fields);
+  if (keys === null) return null;
+  const variables: Record<string, string> = { id: gid };
+  keys.forEach((k, i) => { variables[`k${String(i)}`] = k; });
+  return JSON.stringify({ query: SHOPIFY_METAFIELD_READ_DOCUMENTS[keys.length - 1], variables });
+}
+
+/**
+ * The body that sets the metafields of `after` on the product `gid`, or null when it does not
+ * fit: `gid` not a product GID; a field that is not a metafield field, repeats, or is one too
+ * many; a value that is not text or is empty (Shopify refuses an empty one, measured); a field
+ * without a type in `types` or with one outside {@link SHOPIFY_METAFIELD_TYPES}; a field without
+ * an entry in `digests`, or one that is neither `null` nor a digest. Keys in sorted order, so
+ * equal after-states build equal bytes.
+ */
+export function shopifyMetafieldSetBody(
+  gid: string, after: Readonly<Record<string, unknown>>,
+  types: Readonly<Record<string, string>>, digests: Readonly<Record<string, string | null>>,
+): string | null {
+  if (productGidNumber(gid) === null) return null;
+  const keys = metafieldKeysOf(Object.keys(after));
+  if (keys === null) return null;
+  const variables: Record<string, string | null> = { o: gid };
+  for (const [i, key] of keys.entries()) {
+    const field = shopifyMetafieldField(key);
+    const value = after[field];
+    const type = Object.hasOwn(types, key) ? types[key] : undefined;
+    const digest = Object.hasOwn(digests, field) ? digests[field] : undefined;
+    if (typeof value !== 'string' || value === '') return null;
+    if (type === undefined || !isShopifyMetafieldType(type)) return null;
+    if (digest === undefined || (digest !== null && !METAFIELD_DIGEST.test(digest))) return null;
+    const n = String(i);
+    variables[`k${n}`] = key;
+    variables[`t${n}`] = type;
+    variables[`v${n}`] = value;
+    variables[`d${n}`] = digest;
+  }
+  return JSON.stringify({ query: SHOPIFY_METAFIELD_SET_DOCUMENTS[keys.length - 1], variables });
+}
+
+/**
+ * The body that removes the metafields of `after` from the product `gid`, or null when it does
+ * not fit: as {@link shopifyMetafieldSetBody}, and every value must be `null` — a removal is only
+ * the undo of a field that was empty before, never a value of a plan.
+ */
+export function shopifyMetafieldDeleteBody(gid: string, after: Readonly<Record<string, unknown>>): string | null {
+  if (productGidNumber(gid) === null) return null;
+  const fields = Object.keys(after);
+  const keys = metafieldKeysOf(fields);
+  if (keys === null || fields.some((f) => after[f] !== null)) return null;
+  const variables: Record<string, string> = { o: gid };
+  keys.forEach((k, i) => { variables[`k${String(i)}`] = k; });
+  return JSON.stringify({ query: SHOPIFY_METAFIELD_DELETE_DOCUMENTS[keys.length - 1], variables });
+}
+
 /**
  * One read a bulk run sends: a list page after the last id, or one target's before-image. A
  * product list page's `filters` is required, `{}` for every product: a caller that forgot them
@@ -425,16 +581,40 @@ export function shopifyReadRequest(read: ShopifyRead, room = SHOPIFY_READ_DETAIL
   return body === null ? null : { body, detail: `${read.form} ${read.gid}` };
 }
 
-/** One write a bulk run sends: a product's fields or an image's `alt`, set to its approved after-state. */
-export interface ShopifyWrite {
-  readonly form: ShopifyWriteForm;
-  readonly gid: string;
-  readonly after: Readonly<Record<string, unknown>>;
-}
+/**
+ * One write a bulk run sends: a product's fields or an image's `alt`, set to its approved
+ * after-state; or a product's metafields, set (with the type bound to each and the digest each
+ * must still have) or removed.
+ */
+export type ShopifyWrite =
+  | {
+    readonly form: ShopifySingleDocumentWriteForm;
+    readonly gid: string;
+    readonly after: Readonly<Record<string, unknown>>;
+  }
+  | {
+    readonly form: 'shopify_product_metafields';
+    readonly op: 'set';
+    readonly gid: string;
+    readonly after: Readonly<Record<string, unknown>>;
+    readonly types: Readonly<Record<string, string>>;
+    readonly digests: Readonly<Record<string, string | null>>;
+  }
+  | {
+    readonly form: 'shopify_product_metafields';
+    readonly op: 'delete';
+    readonly gid: string;
+    readonly after: Readonly<Record<string, unknown>>;
+  };
 
 /** The body a write sends, built here from the form, the target and its after-state; null when they do not fit. */
 export function shopifyWriteRequest(write: ShopifyWrite): string | null {
-  return write.form === 'shopify_media_alt'
-    ? shopifyMediaAltWriteBody(write.gid, write.after)
-    : shopifyProductWriteBody(write.gid, write.after);
+  switch (write.form) {
+    case 'shopify_media_alt': return shopifyMediaAltWriteBody(write.gid, write.after);
+    case 'shopify_product': return shopifyProductWriteBody(write.gid, write.after);
+    case 'shopify_product_metafields':
+      return write.op === 'set'
+        ? shopifyMetafieldSetBody(write.gid, write.after, write.types, write.digests)
+        : shopifyMetafieldDeleteBody(write.gid, write.after);
+  }
 }

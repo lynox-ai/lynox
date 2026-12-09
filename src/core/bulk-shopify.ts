@@ -355,6 +355,7 @@ export function shopifyContextOf(data: unknown, fields: readonly string[]): Reco
  * object, which the writer reads as changed by someone else — a conflict, never overwritten.
  */
 export function shopifyTargetIo(client: ExternalClient, endpoint: string, form: ShopifyWriteForm = 'shopify_product'): TargetIo {
+  const single = form === 'shopify_product_metafields' ? null : form;
   return {
     async read(key): Promise<ExternalRead> {
       const got = await client.graphqlRead(endpoint, form === 'shopify_media_alt' ? { form: 'shopify_media_read', gid: key } : { form: 'shopify_product_read', gid: key });
@@ -363,8 +364,12 @@ export function shopifyTargetIo(client: ExternalClient, endpoint: string, form: 
       if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
       return { kind: 'ok', value: image.value };
     },
-    write: (key, value, onSend, onRefused) =>
-      client.graphqlWrite(endpoint, { form, gid: key, after: value }, undefined, onSend, onRefused),
+    // The metafield form writes with the types and digests its run bound, which this io does not
+    // hold: it sends nothing here (fail-closed) until it is given them.
+    write: single === null
+      ? () => Promise.resolve({ kind: 'refused' })
+      : (key, value, onSend, onRefused) =>
+        client.graphqlWrite(endpoint, { form: single, gid: key, after: value }, undefined, onSend, onRefused),
   };
 }
 

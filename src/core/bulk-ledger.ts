@@ -3383,6 +3383,9 @@ export class BulkLedger {
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;
     const form = this.shopifyFormOfFamily(run);
+    // The metafield form's writes carry the types and digests its run bound; none is built here
+    // (fail-closed), so its apply mints no grant and sends nothing.
+    if (form === 'shopify_product_metafields') return null;
     const gidNumber = form === 'shopify_media_alt' ? mediaImageGidNumber : productGidNumber;
     const rows = this.engineDb.getDb().prepare(
       `SELECT seq, target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
