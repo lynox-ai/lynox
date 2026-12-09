@@ -2382,9 +2382,16 @@ describe('verdicts that differ from the rest of the run', () => {
 		answer(new Response(JSON.stringify({ digest: 'd1', kind: 'link', group: 'marked', hosts: ['planted.example'], counts: [1], offset: 0, total: 450 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
 		await settle();
 		expect(listed()).toBe(400);
+		// The network fails: caught there, nothing escapes the click.
+		const escaped: unknown[] = [];
+		const onEscape = (reason: unknown): void => { escaped.push(reason); };
+		process.on('unhandledRejection', onEscape);
+		onTestFinished(() => { process.off('unhandledRejection', onEscape); });
 		fail = true;
 		more().click();
 		await settle();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(escaped).toEqual([]);
 		expect(listed()).toBe(400);
 		expect(more().disabled).toBe(false);
 		expect(pages.at(-1)).toMatch(/offset=400&/);
