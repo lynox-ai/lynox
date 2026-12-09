@@ -864,7 +864,7 @@ export const BULK_KEY_PARTS_MAX = 256;
  *  (U-341). A key longer than {@link BULK_KEY_PARTS_MAX} as stored stays whole: in the table its
  *  column grows, in the list of what an undo deletes it wraps where it would leave its box. A
  *  hidden character's mark holds no separator, so it cuts the shown key where the stored one is cut. */
-export function bulkKeyParts(key: string, show: (text: string) => string = (text) => text): string[] {
+export function bulkKeyParts(key: string, show: (text: string) => string): string[] {
 	const shown = show(key);
 	if (key.length > BULK_KEY_PARTS_MAX) return [shown];
 	return shown.split(/(?<=[-._])/);
@@ -873,7 +873,7 @@ export function bulkKeyParts(key: string, show: (text: string) => string = (text
 /** A field name, shown by `show`, in parts, each a place its box may break after: an underscore or
  *  a dot. A hyphen is no such place; the page glues it to the character after it (`HyphenGlue`,
  *  U-387). A name longer than {@link BULK_KEY_PARTS_MAX} as stored stays whole. */
-export function bulkFieldNameParts(name: string, show: (text: string) => string = (text) => text): string[] {
+export function bulkFieldNameParts(name: string, show: (text: string) => string): string[] {
 	const shown = show(name);
 	if (name.length > BULK_KEY_PARTS_MAX) return [shown];
 	// Cut between the characters a reader sees, so a mark that follows a dot or an underscore (an
@@ -1230,7 +1230,8 @@ export function bulkProbeTarget(targetSystem: string, target: { key: string; tit
 		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
 	}
 	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
-	return { kind: 'key', key: bulkVisibleText(target.key) };
+	// A key is a name: every hidden character marked, and the box shows it in storage order (U-610).
+	return { kind: 'key', key: bulkVisibleName(target.key) };
 }
 
 /** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there

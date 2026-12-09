@@ -106,6 +106,11 @@ describe('bulkProbeTarget', () => {
 		expect(bulkProbeTarget(`http:${HOST}`, { key: KEY, title: '  ' }, i18nStub)).toEqual({ kind: 'key', key: KEY });
 	});
 
+	it('marks every hidden character of an address without a name, also one running text keeps between letters (U-610)', () => {
+		const key = `https://${HOST}/p/\u05D0\u200C\u05D1`;
+		expect(bulkProbeTarget(`http:${HOST}`, { key }, i18nStub)).toEqual({ kind: 'key', key: `https://${HOST}/p/\u05D0\u27E8U+200C\u27E9\u05D1` });
+	});
+
 	it('makes control and bidi characters visible in the name and in the address', () => {
 		const shown = bulkProbeTarget(`http:${HOST}`, { key: KEY, title: 'Kanne \u202Egnirts\u202C\u0007' }, i18nStub);
 		expect(shown).toEqual({ kind: 'name', name: bulkVisibleText('Kanne \u202Egnirts\u202C\u0007'), id: '11' });
@@ -213,6 +218,20 @@ describe('the probe sentence (U-550)', () => {
 		expect(bound?.textContent).toBe(`${KEY}.`);
 		expect(bound?.querySelector('[data-testid="bulk-probe-key"]')?.className).toContain('whitespace-normal');
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')).toBeNull();
+	});
+
+	it('shows an address written right to left in storage order, left to right, each of its pieces as well (U-610)', async () => {
+		const key = `https://${HOST}/p/\u05D0\u05D1-12`;
+		run = makeRun({ probe: { key, fields: ['regular_price'] } });
+		targets = [wooTarget(undefined, key)];
+		await render();
+		const box = sentence()?.querySelector('[data-testid="bulk-probe-key"]') as HTMLElement;
+		expect(box.textContent).toBe(key);
+		expect(box.getAttribute('dir')).toBe('ltr');
+		expect(box.className).toContain('[unicode-bidi:isolate-override] [direction:ltr]');
+		const pieces = [...box.querySelectorAll('span')];
+		expect(pieces.length).toBeGreaterThan(0);
+		for (const piece of pieces) expect(piece.className).toContain('[unicode-bidi:isolate-override] [direction:ltr]');
 	});
 
 	it('shows a name the engine decoded as it reads, as text', async () => {

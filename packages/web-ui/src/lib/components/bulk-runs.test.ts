@@ -19,6 +19,8 @@ import { MERGE_REFUSAL_CODES } from '../../../../../src/core/subject-merge-runne
 
 /** A sentence's isolated names (FSI … PDI) read without the two marks, for the word-for-word cases. */
 const unisolated = (text: string): string => text.replace(/[\u2068\u2069]/g, '');
+/** Shows a text as it is: for the cases that only test how a key or name is cut. */
+const same = (text: string): string => text;
 
 const TABLE: Record<string, string> = {
 	'bulk.label': '{n} Ziele · {target}',
@@ -1721,6 +1723,11 @@ describe('a name inside a sentence (U-610)', () => {
 		expect(bulkIsolatedName('Acme')).toBe('\u2068Acme\u2069');
 	});
 
+	it('isolates each status the status line names, its own word as well as one no store has', () => {
+		expect(bulkListStatusText({ status: ['active', 'pub\u200Clished'] }, raw)).toBe(
+			'bulk.list.filter_status{"status":"bulk.list.value{\\"value\\":\\"\u2068bulk.list.status.active\u2069\\"} bulk.list.or bulk.list.value{\\"value\\":\\"\u2068pub\u27E8U+200C\u27E9lished\u2069\\"}"}');
+	});
+
 	it('isolates each value of a list filter and marks a joiner between letters', () => {
 		expect(bulkListFilterText({ vendor: ['Ac\u200Cme', 'Acme'] }, raw)).toBe(
 			'bulk.list.filter_vendor{"vendor":"bulk.list.value{\\"value\\":\\"\u2068Ac\u27E8U+200C\u27E9me\u2069\\"} bulk.list.or bulk.list.value{\\"value\\":\\"\u2068Acme\u2069\\"}"}');
@@ -2128,7 +2135,7 @@ describe('the markup list of a target (1010)', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2231,7 +2238,7 @@ describe('the singular of a count of one', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2346,7 +2353,7 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2603,21 +2610,21 @@ describe('bulkVisibleName', () => {
 describe('bulkFieldNameParts', () => {
 	it('cuts a field name after each dot and underscore, not after a hyphen, and keeps its text', () => {
 		const name = 'meta.regular-price_net';
-		expect(bulkFieldNameParts(name)).toEqual(['meta.', 'regular-price_', 'net']);
-		expect(bulkFieldNameParts(name).join('')).toBe(name);
-		expect(bulkFieldNameParts('a__b')).toEqual(['a_', '_', 'b']);
-		expect(bulkFieldNameParts('a.')).toEqual(['a.']);
-		expect(bulkFieldNameParts('price')).toEqual(['price']);
+		expect(bulkFieldNameParts(name, same)).toEqual(['meta.', 'regular-price_', 'net']);
+		expect(bulkFieldNameParts(name, same).join('')).toBe(name);
+		expect(bulkFieldNameParts('a__b', same)).toEqual(['a_', '_', 'b']);
+		expect(bulkFieldNameParts('a.', same)).toEqual(['a.']);
+		expect(bulkFieldNameParts('price', same)).toEqual(['price']);
 		// An accent after a dot or an underscore stays with it as one character; it never opens a part alone.
-		expect(bulkFieldNameParts('a.\u0301b')).toEqual(['a.\u0301', 'b']);
-		expect(bulkFieldNameParts('a_\u0301_b')).toEqual(['a_\u0301', '_', 'b']);
-		expect(bulkFieldNameParts('')).toEqual(['']);
+		expect(bulkFieldNameParts('a.\u0301b', same)).toEqual(['a.\u0301', 'b']);
+		expect(bulkFieldNameParts('a_\u0301_b', same)).toEqual(['a_\u0301', '_', 'b']);
+		expect(bulkFieldNameParts('', same)).toEqual(['']);
 	});
 
 	it('leaves a field name longer than the limit whole, and cuts one at the limit', () => {
 		const at = '_'.repeat(BULK_KEY_PARTS_MAX);
-		expect(bulkFieldNameParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
-		expect(bulkFieldNameParts(`${at}_`)).toEqual([`${at}_`]);
+		expect(bulkFieldNameParts(at, same)).toHaveLength(BULK_KEY_PARTS_MAX);
+		expect(bulkFieldNameParts(`${at}_`, same)).toEqual([`${at}_`]);
 	});
 
 	it('measures the limit on the name as stored, and cuts its shown form (U-610)', () => {
@@ -2642,18 +2649,18 @@ describe('bulkKeyParts', () => {
 
 	it('cuts a key after each hyphen, dot and underscore and keeps its text', () => {
 		const key = 'a-b.c_d';
-		expect(bulkKeyParts(key)).toEqual(['a-', 'b.', 'c_', 'd']);
-		expect(bulkKeyParts(key).join('')).toBe(key);
+		expect(bulkKeyParts(key, same)).toEqual(['a-', 'b.', 'c_', 'd']);
+		expect(bulkKeyParts(key, same).join('')).toBe(key);
 	});
 
 	// A key from the source can be a megabyte of separators: one part each would put a node per
 	// character on the page.
 	it('leaves a key longer than the limit whole, and cuts one at the limit', () => {
 		const at = '-'.repeat(BULK_KEY_PARTS_MAX);
-		expect(bulkKeyParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
+		expect(bulkKeyParts(at, same)).toHaveLength(BULK_KEY_PARTS_MAX);
 		const over = '-'.repeat(1_048_576);
-		expect(bulkKeyParts(over)).toEqual([over]);
-		expect(bulkKeyParts(`${at}-`)).toEqual([`${at}-`]);
+		expect(bulkKeyParts(over, same)).toEqual([over]);
+		expect(bulkKeyParts(`${at}-`, same)).toEqual([`${at}-`]);
 	});
 });
 
@@ -2890,7 +2897,7 @@ describe('the list of every host behind a spread line', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);

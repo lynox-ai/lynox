@@ -118,6 +118,16 @@ describe('a target key and a field name as the engine compares them', () => {
 		expect(shown.textContent).toBe(key);
 		expect(shown.getAttribute('dir')).toBe('ltr');
 		expect(shown.className).toContain('[unicode-bidi:isolate-override]');
+		// A host is no name the engine compares: its box keeps the page's order.
+		const host = target.querySelector('[data-testid="bulk-host"]') as HTMLElement;
+		expect(host.getAttribute('dir')).toBeNull();
+		expect(host.className).not.toContain('isolate-override');
+	});
+
+	it('marks a joiner between letters of a key: a key is a name, not running text', async () => {
+		shownTargets = [{ ...TARGETS[0]!, key: `https://shop.example.com/p/${HEB}\u200C${HEB2}` }];
+		await renderDetail();
+		expect(target.querySelector('[data-testid="bulk-target-key"]')?.textContent).toBe(`https://shop.example.com/p/${HEB}\u27E8U+200C\u27E9${HEB2}`);
 	});
 
 	it('shows a field name without a label in storage order, each of its parts as well', async () => {
