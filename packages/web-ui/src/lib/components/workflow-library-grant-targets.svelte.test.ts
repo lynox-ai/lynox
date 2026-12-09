@@ -164,12 +164,24 @@ describe('the fixed targets of a grant', () => {
 	const stored = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.example.com'], pathPatterns: ['/v1/reports'], paramConstraints: {}, targets: { documents: [SHEET], calendars: [] } };
 	const offLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-contract-off]')].map((l) => `${l.getAttribute('data-contract-off')}: ${l.textContent?.trim()}`);
 
-	it('says of each stored part whose switch is off that it is switched off on this instance', async () => {
+	it('with every stored part switched off: one sentence for all, under the title of what is saved', async () => {
 		await openDialog({ grantEnabled: false, targetsEnabled: false }, wf({ capabilityContract: stored }));
-		expect(offLines()).toEqual([
-			'requests: Die Anfragen oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.',
-			'targets: Die Tabellen und Kalender oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.',
-		]);
+		expect(offLines()).toEqual(['all: Für alle Aktionen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Gespeicherte ausgehende Aktionen dieses Workflows:');
+		expect(target.textContent).not.toContain('Ohne Rückfrage darf dieser Workflow');
+	});
+
+	it('with one stored part switched off: a sentence for that part, under the title of what it may do', async () => {
+		await openDialog({ grantEnabled: true, targetsEnabled: false }, wf({ capabilityContract: stored }));
+		expect(offLines()).toEqual(['targets: Für die Tabellen und Kalender oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+	});
+
+	it('with the only stored part switched off: its own sentence, under the title of what is saved', async () => {
+		const onlyTargets = { ...stored, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [] };
+		await openDialog({ grantEnabled: true, targetsEnabled: false }, wf({ capabilityContract: onlyTargets }));
+		expect(offLines()).toEqual(['targets: Für die Tabellen und Kalender oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Gespeicherte ausgehende Aktionen dieses Workflows:');
 	});
 
 	it('CONTROL: with both switches on no part is said to be switched off', async () => {

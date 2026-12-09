@@ -412,3 +412,26 @@ export function confirmOutcome(status: number, code: string | undefined): Confir
 export function awaitsStampRefusal(status: number, body: unknown, pipelineId: string): boolean {
   return status === 409 && isRecord(body) && body['code'] === 'workflow_awaits_stamp' && body['pipelineId'] === pipelineId;
 }
+
+/** The sentence for each part a listed contract has switched off. */
+export const CONTRACT_OFF_KEY = {
+  requests: 'workflow_library.contract_requests_off',
+  targets: 'workflow_library.contract_targets_off',
+  all: 'workflow_library.contract_all_off',
+} as const;
+
+/**
+ * How a listed contract reads while switches are off: which sentence says so, and whether the list
+ * still claims to be allowed. A part counts only when listed; with every listed part off, the
+ * list is what the workflow keeps, not what it may do now. Both parts off is one sentence.
+ */
+export function contractOffState(listed: { requests: boolean; targets: boolean }, on: { requests: boolean; targets: boolean }): {
+  off: 'requests' | 'targets' | 'all' | null;
+  allOff: boolean;
+} {
+  const requestsOff = listed.requests && !on.requests;
+  const targetsOff = listed.targets && !on.targets;
+  const off = requestsOff && targetsOff ? 'all' : requestsOff ? 'requests' : targetsOff ? 'targets' : null;
+  const allOff = (listed.requests || listed.targets) && (!listed.requests || requestsOff) && (!listed.targets || targetsOff);
+  return { off, allOff };
+}

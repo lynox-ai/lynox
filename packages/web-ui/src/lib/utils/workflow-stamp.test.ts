@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  contractOffState,
   awaitsLineKey, awaitsStampRefusal, confirmOutcome, modeKey, offersStamp, onFailureKey, stampChanges, stillOffLine, parseStampPreview, templateText, timeoutText, visible,
 } from './workflow-stamp.js';
 
@@ -380,5 +381,23 @@ describe('awaitsStampRefusal — a refused schedule whose way out is this stamp'
     expect(awaitsStampRefusal(409, { ...body, code: 'changed' }, 'wf-1')).toBe(false);
     expect(awaitsStampRefusal(400, body, 'wf-1')).toBe(false);
     expect(awaitsStampRefusal(409, null, 'wf-1')).toBe(false);
+  });
+});
+
+describe('contractOffState — what a listed contract says while switches are off', () => {
+  const both = { requests: true, targets: true };
+  it('both listed parts off: one sentence for all, and the list is only what is saved', () => {
+    expect(contractOffState(both, { requests: false, targets: false })).toEqual({ off: 'all', allOff: true });
+  });
+  it('one listed part off: that part, and the list still says what may run', () => {
+    expect(contractOffState(both, { requests: true, targets: false })).toEqual({ off: 'targets', allOff: false });
+    expect(contractOffState(both, { requests: false, targets: true })).toEqual({ off: 'requests', allOff: false });
+  });
+  it('the only listed part off: that part, and the list is only what is saved', () => {
+    expect(contractOffState({ requests: false, targets: true }, { requests: true, targets: false })).toEqual({ off: 'targets', allOff: true });
+  });
+  it('CONTROL: a part that is not listed is never said to be off', () => {
+    expect(contractOffState({ requests: false, targets: true }, { requests: false, targets: true })).toEqual({ off: null, allOff: false });
+    expect(contractOffState({ requests: false, targets: false }, { requests: false, targets: false })).toEqual({ off: null, allOff: false });
   });
 });

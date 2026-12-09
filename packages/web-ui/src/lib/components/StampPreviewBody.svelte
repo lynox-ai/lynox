@@ -4,7 +4,7 @@
 	import MarkedLine from './MarkedLine.svelte';
 	import { fillTemplate } from '../i18n-fill.js';
 	import { personName, shownWhole } from '../utils/plan-takeover.js';
-	import { modeKey, onFailureKey, templateText, timeoutText, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
+	import { CONTRACT_OFF_KEY, contractOffState, modeKey, onFailureKey, templateText, timeoutText, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 	import { allowedLines } from '../utils/stamp-contract.js';
 	import { effortName, thinkingName, tierName } from '../utils/tier-words.js';
 	import { MARKED_PART_FOCUS, markedPart } from '../utils/dialog-sticky.js';
@@ -30,6 +30,8 @@
 	const WRAP = '[overflow-wrap:anywhere]';
 	// Ids that name each marked part by its mark and its title (markedPart).
 	const uid = $props.id();
+	// An engine that sends no switch state reads as all on: nothing is said to be off.
+	const contractOff = $derived(contractOffState({ requests: (p.contract?.length ?? 0) > 0, targets: p.targets !== null }, { requests: p.contractOn?.requests !== false, targets: p.contractOn?.targets !== false }));
 </script>
 
 <!-- A tier by its name, as the settings show it; a model the step names by its id, set apart, as it is. -->
@@ -96,7 +98,7 @@
 		<p data-testid="stamp-contract-none" class="mt-3 text-xs text-text-subtle">{t('workflow_library.contract_none')}</p>
 	{:else if p.contract !== null || p.targets !== null}
 		<div class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 mt-3 text-xs">
-			<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t('workflow_library.schedule_contract_title')}</p>
+			<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t(contractOff.allOff ? 'workflow_library.schedule_contract_saved_title' : 'workflow_library.schedule_contract_title')}</p>
 			<ul class="space-y-0.5 text-text-subtle font-mono">
 				<!-- Keyed by position: a cross product can list the same tuple twice. -->
 				{#each p.contract ?? [] as line, i (i)}
@@ -110,11 +112,8 @@
 				{/each}
 			</ul>
 			<!-- A part whose switch is off on this instance lifts nothing in a run. -->
-			{#if (p.contract?.length ?? 0) > 0 && p.contractOn?.requests === false}
-				<p data-testid="stamp-contract-off" class="mt-1 text-text-subtle">{t('workflow_library.contract_requests_off')}</p>
-			{/if}
-			{#if p.targets !== null && p.contractOn?.targets === false}
-				<p data-testid="stamp-contract-off" class="mt-1 text-text-subtle">{t('workflow_library.contract_targets_off')}</p>
+			{#if contractOff.off !== null}
+				<p data-testid="stamp-contract-off" class="mt-1 text-text-subtle">{t(CONTRACT_OFF_KEY[contractOff.off])}</p>
 			{/if}
 		</div>
 	{/if}

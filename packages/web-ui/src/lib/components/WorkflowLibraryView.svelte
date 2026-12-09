@@ -17,7 +17,7 @@
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
+	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 
 	// The card actions show on hover only where there is room beside the name AND a pointer that
 	// hovers. Below `md` they sit under the name and stay visible, and on a device without hover
@@ -189,6 +189,7 @@
 	const contractShown = $derived(scheduleModalWf === null ? null : contractLines(scheduleModalWf.capabilityContract));
 	// The fixed spreadsheets and calendars the stored contract names, by ID (`contractTargets`).
 	const targetsShown = $derived(scheduleModalWf === null ? null : contractTargets(scheduleModalWf.capabilityContract));
+	const contractOff = $derived(contractOffState({ requests: (contractShown?.length ?? 0) > 0, targets: targetsShown !== null }, { requests: grantEnabled, targets: targetsEnabled }));
 	/** The schedule dialog's own error: shown in the dialog, so a page error (a run, a delete) never lands
 	 *  there, and a refusal of the schedule is not covered by the dialog. */
 	let scheduleError = $state('');
@@ -1098,7 +1099,7 @@
 				<p data-testid="schedule-contract-none" class="mb-4 text-xs text-text-subtle">{t('workflow_library.contract_none')}</p>
 			{:else if contractShown !== null}
 				<div class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 mb-4 text-xs">
-					<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t('workflow_library.schedule_contract_title')}</p>
+					<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t(contractOff.allOff ? 'workflow_library.schedule_contract_saved_title' : 'workflow_library.schedule_contract_title')}</p>
 					<ul class="space-y-0.5 text-text-subtle font-mono">
 						<!-- Keyed by position: a cross product can list the same tuple twice. -->
 						{#each contractShown as line, i (i)}
@@ -1113,11 +1114,8 @@
 					</ul>
 					<!-- A part whose switch is off on this instance lifts nothing in a run; it is still listed,
 					     because the contract keeps it, but not as if it counted. -->
-					{#if contractShown.length > 0 && !grantEnabled}
-						<p data-contract-off="requests" class="mt-1 text-text-subtle">{t('workflow_library.contract_requests_off')}</p>
-					{/if}
-					{#if targetsShown !== null && !targetsEnabled}
-						<p data-contract-off="targets" class="mt-1 text-text-subtle">{t('workflow_library.contract_targets_off')}</p>
+					{#if contractOff.off !== null}
+						<p data-contract-off={contractOff.off} class="mt-1 text-text-subtle">{t(CONTRACT_OFF_KEY[contractOff.off])}</p>
 					{/if}
 				</div>
 			{/if}
