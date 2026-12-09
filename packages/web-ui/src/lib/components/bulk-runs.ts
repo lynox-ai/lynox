@@ -2150,17 +2150,19 @@ const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
 };
 /** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
- *  bexio by its host; WooCommerce where the target's path is one of its own (`/wc/`, `/wc-api`);
- *  every other target, a WordPress route or one named in the query included, as "the app". */
+ *  bexio on its host under one of its API versions; WooCommerce where the target's path is one of
+ *  its own (`/wc/`, `/wc-api`) and no WordPress route follows it, since a site may serve its REST
+ *  routes under any prefix; every other target as "the app", which is general but never wrong. */
 export function bulkEffectApp(host: string | null, target?: string): 'bexio' | 'woocommerce' | null {
 	if (host === null || host === '') return null;
-	if (host.toLowerCase() === 'api.bexio.com') return 'bexio';
 	let path: string;
 	try {
 		path = new URL(target ?? '').pathname;
 	} catch {
 		return null;
 	}
+	if (host.toLowerCase() === 'api.bexio.com') return /^\/\d+\.\d+\//.test(path) ? 'bexio' : null;
+	if (/\/(?:wp\/v\d+|batch\/v\d+)(?:\/|$)/i.test(path)) return null;
 	return /\/wc(?:-api)?(?:\/|$)/i.test(path) ? 'woocommerce' : null;
 }
 /** The refusals of taking a target out or putting it back that the owner's page words by

@@ -433,7 +433,7 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 				// A reason is a lookup key; one without a sentence is shown through bulkVisibleText (tested).
 				if (/bulkInvalidText\($/.test(before)) continue;
 				// The target's address names the program the sentence names (bulkEffectApp); nothing of it is shown.
-				if (/^bulkInvalidText\([^]*, target: $/.test(before)) continue;
+				if (hit[0] === 'target.key' && /^bulkInvalidText\(target\.error, [^{}()]*\{[^{}]*, target: $/.test(before)) continue;
 				// A key of an object literal names a placeholder; it shows nothing.
 				if (/^\s*:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue;
 				// A test of the value, not a display of it: a length or a comparison.
@@ -455,6 +455,10 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 		expect(unwrapped(raw)).toEqual(['run.probe.key', "tf('k', { dup: merge.dupName })"]);
 		// A placeholder named like a supplied value is not one.
 		expect(unwrapped("<script></script><p>{tf('k', { field: bulkVisibleText(f.field) })}</p>")).toEqual([]);
+		// The target's address passed to name the program is read, not shown; anything else in that place is shown.
+		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: target.key })}</p>')).toEqual([]);
+		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: merge.dupName })}</p>')).toHaveLength(1);
+		expect(unwrapped("<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x }) + tf('k', { target: target.key })}</p>")).toHaveLength(1);
 	});
 });
 
@@ -1709,7 +1713,10 @@ describe('what the preview says about a target lynox leaves out', () => {
 		const own: BulkI18n = { t: (k) => table[k] ?? k, tf: (k, v) => Object.entries(v).reduce((x, [n, w]) => x.replaceAll(`{${n}}`, w), table[k] ?? k) };
 		const at = (host: string | null, target?: string): string => bulkInvalidText('effect_field', false, true, own, { field: undefined, host, dataStore: false, target });
 		expect(at('api.bexio.com', 'https://api.bexio.com/2.0/kb_invoice/1')).toBe('more in bexio; do it in bexio');
-		expect(at('API.bexio.com')).toBe('more in bexio; do it in bexio');
+		expect(at('API.bexio.com', 'https://API.bexio.com/4.0/banking/payments/1')).toBe('more in bexio; do it in bexio');
+		// A path bexio does not serve is not bexio's, on its host either.
+		expect(at('api.bexio.com', 'https://api.bexio.com/batch/v1')).toBe('more in the app; do it in the app');
+		expect(at('api.bexio.com')).toBe('more in the app; do it in the app');
 		// WooCommerce by its own path: its REST namespace, and its legacy API.
 		expect(at('shop.example.com', 'https://shop.example.com/wp-json/wc/v3/orders/5')).toBe('more in WooCommerce; do it in WooCommerce');
 		expect(at('shop.example.com', 'https://shop.example.com/wc-api/v3/orders/5')).toBe('more in WooCommerce; do it in WooCommerce');
@@ -1719,6 +1726,10 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(at('api.example.com', 'https://api.example.com/batch/v1')).toBe('more in the app; do it in the app');
 		expect(at('shop.example.com', 'https://shop.example.com/?rest_route=/wc/v3/orders/5')).toBe('more in the app; do it in the app');
 		expect(at('shop.example.com', 'https://shop.example.com/wcx/v3/orders/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/foo-wc/v3/orders/5')).toBe('more in the app; do it in the app');
+		// A site may serve its REST routes under a prefix of that name: a WordPress route after it is WordPress's.
+		expect(at('shop.example.com', 'https://shop.example.com/wc/wp/v2/users/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/wc/batch/v1')).toBe('more in the app; do it in the app');
 		expect(at('shop.example.com')).toBe('more in the app; do it in the app');
 		expect(at(null, 'https://shop.example.com/wp-json/wc/v3/orders/5')).toBe('more in the app; do it in the app');
 		for (const key of ['effect_field', 'in_app_bexio', 'in_app_woocommerce', 'in_app_unknown']) {
