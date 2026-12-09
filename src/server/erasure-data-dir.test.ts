@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
+import { reduceErrorTextForProcess, _resetErrorEgress } from '../core/error-egress.js';
 import { acquireSlot, EXPORT_SLOT_FILE, readSlot } from '../core/export-slot.js';
 import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests } from '../core/restore-lock.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -367,4 +368,52 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
       rmSync(target, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // An acknowledged unknown entry is named by whoever put it there. When it fails to go, the
+  // answer names it to the owner; the container log names it only by its place on an instance
+  // with an exact connection.
+  describe('an acknowledged unknown entry that fails to go', () => {
+    const ENTRY = 'zz-order-4711-jane-roe';
+    const failToRemove = async (): Promise<{ all: string; failed: string[] }> => {
+      mkdirSync(join(dir, ENTRY, 'locked'), { recursive: true });
+      writeFileSync(join(dir, ENTRY, 'locked', 'kept.txt'), mark('kept'));
+      // Readable, so the walk passes it; not writable, so the file in it cannot be removed.
+      chmodSync(join(dir, ENTRY, 'locked'), 0o500);
+      const lines: string[] = [];
+      const write = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+        lines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString());
+        return true;
+      }) as unknown as typeof process.stderr.write);
+      try {
+        const first = await erase();
+        expect(first.body['code']).toBe('unknown_entries');
+        const second = await erase({ remove_unknown: first.body['unknown'] });
+        expect(second.status).toBe(500);
+        return { all: lines.join(''), failed: second.body['failed'] as string[] };
+      } finally {
+        write.mockRestore();
+        chmodSync(join(dir, ENTRY, 'locked'), 0o700);
+        rmSync(join(dir, ENTRY), { recursive: true, force: true });
+      }
+    };
+
+    afterEach(() => { _resetErrorEgress(); });
+
+    it('on an instance with an exact connection, the log names it by its place, and the answer by its name', async () => {
+      // Root removes anything; the failure is only reachable for an ordinary user.
+      if (process.getuid?.() === 0) return;
+      reduceErrorTextForProcess();
+      const { all, failed } = await failToRemove();
+      expect(all).toContain('⚠ /api/data: data_dir:#1 failed: Error\n');
+      expect(all).not.toContain(ENTRY);
+      expect(failed).toContain(`data_dir:${ENTRY}`);
+    }, 60_000);
+
+    it('elsewhere, the log names it by its name, as before', async () => {
+      if (process.getuid?.() === 0) return;
+      const { all, failed } = await failToRemove();
+      expect(all).toContain(`⚠ /api/data: data_dir:${ENTRY} failed: `);
+      expect(failed).toContain(`data_dir:${ENTRY}`);
+    }, 60_000);
+  });
 });

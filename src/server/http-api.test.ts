@@ -23335,6 +23335,9 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
     describe('the wipe log line names a failed item', () => {
       const wipeWithFailures = async (): Promise<{ lines: string[]; all: string[]; failed: string[] }> => {
         const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        // console.* bypasses the stderr spy under vitest; a log line written through it counts too.
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         try {
           let failed: string[] = [];
           await swapEngine({
@@ -23354,10 +23357,13 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
             const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
             failed = (await res.json() as { failed: string[] }).failed;
           });
-          const all = stderr.mock.calls.map(c => String(c[0]));
-          return { lines: all.filter(l => l.startsWith('⚠ /api/data: ')), all, failed };
+          const written = stderr.mock.calls.map(c => String(c[0]));
+          const all = [...written, ...[...warn.mock.calls, ...error.mock.calls].map(c => c.map(String).join(' '))];
+          return { lines: written.filter(l => l.startsWith('⚠ /api/data: ')), all, failed };
         } finally {
           stderr.mockRestore();
+          warn.mockRestore();
+          error.mockRestore();
         }
       };
 
