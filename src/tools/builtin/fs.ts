@@ -535,10 +535,12 @@ function secondNameRefusal(path: string): string {
 
 /**
  * The refusal for reading a workspace file with a second name. The way out goes through the user:
- * a file they upload again is stored under a new name of its own, with one name.
+ * a file they upload again is stored under a new name of its own, with one name. Outside the
+ * workspace the other name may be any file the process can read, one the check would refuse.
  */
-function readSecondNameRefusal(path: string): string {
-  return `${path} has more than one name (a hard link); the file tools do not read such a file, because its other name may be a file outside the workspace. ` +
+function readSecondNameRefusal(path: string, inWorkspace: boolean): string {
+  const other = inWorkspace ? 'a file outside the workspace' : 'a file you may not read';
+  return `${path} has more than one name (a hard link); the file tools do not read such a file, because its other name may be ${other}. ` +
     'Nothing was read. Do not read it with bash either, for the same reason. ' +
     'Tell the user that this file could not be read, and ask them to give you its content another way, for example by uploading it again.';
 }
@@ -603,7 +605,7 @@ export function writeResolvedFile(path: string, data: string, create: boolean): 
  * The caller closes the descriptor. Every refusal names the file by `path`, never by the process
  * handle the walk went through: `link` says a link on the way, `notFile` a file that is no regular file.
  */
-function openResolvedRead(path: string, refusal: { readonly link: () => string; readonly notFile: () => string }): number {
+export function openResolvedRead(path: string, refusal: { readonly link: () => string; readonly notFile: () => string }): number {
   if (!isAbsolute(path) || path === '/') throw new Error(`${path} is not a resolved file path.`);
   const inArtifacts = isInArtifactsRoot(path);
   const root = inArtifacts ? artifactsRoot() : '/';
@@ -764,15 +766,22 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
         // A second name may be a file of the engine's outside the workspace, as for a write.
         if (fstatSync(fd).nlink > 1) {
           closeSync(fd);
-          throw new Error(readSecondNameRefusal(target.shown));
+          throw new Error(readSecondNameRefusal(target.shown, true));
         }
       } else {
-        // Resolved by the check: a link on the way that turns up after it is refused, not followed.
+        // Resolved by the check, so a link on the way was either followed then (a live one) or
+        // stood at the file and pointed at nothing (a dead one): either way the walk refuses a link
+        // it meets now instead of following it.
         const resolvedPath = target.path;
         fd = openResolvedRead(resolvedPath, {
           link: () => resolvedReadLinkRefusal(resolvedPath),
           notFile: () => `${resolvedPath} is not a regular file; read_file reads only regular files.`,
         });
+        // The check judged this name; another name of the same file it never saw.
+        if (fstatSync(fd).nlink > 1) {
+          closeSync(fd);
+          throw new Error(readSecondNameRefusal(resolvedPath, false));
+        }
       }
       // Wrap file content in untrusted-data envelope. The content originates
       // outside the agent's trust boundary (user-provided file, attacker-
@@ -916,9 +925,10 @@ export const editFileTool: ToolEntry<EditFileInput> = {
         }
       } else {
         try {
-          // The path is resolved, so a link on the way to the file, the file's own included, was
-          // set after that. The read walks the path as the write does, every folder without links,
-          // and refuses such a link before anything is read or compared with old_string.
+          // The path is resolved, so a link on the way to the file was set after that, or is the
+          // file's own dead link, which the resolution could not follow. The read walks the path as
+          // the write does, every folder without links, and refuses such a link before anything is
+          // read or compared with old_string.
           fd = openResolvedRead(realPath, {
             link: () => isInArtifactsRoot(realPath) ? linkRefusal(realPath, relative(artifactsRoot(), realPath)) : resolvedLinkRefusal(realPath),
             notFile: () => `${realPath} is not a regular file; edit_file edits only regular files.`,

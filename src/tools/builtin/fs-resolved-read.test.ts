@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
-import { realpathSync as realpathNow, renameSync, symlinkSync } from 'node:fs';
+import { linkSync, realpathSync as realpathNow, renameSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -142,6 +142,30 @@ describe.runIf(LINUX)('read_file with a workspace, a folder on the way to a file
     setTenantWorkspace(wsDir);
     const out = await readFileTool.handler({ path: join(tmp, 'judged', 'notes.txt') });
     expect(out).toContain('hello world');
+  });
+});
+
+describe('read_file outside the workspace, a file with a second name', () => {
+  /** The refusal, whole. */
+  const secondNameText = (path: string): string =>
+    `read_file: ${path} has more than one name (a hard link); the file tools do not read such a file, because its other name may be a file you may not read. ` +
+    'Nothing was read. Do not read it with bash either, for the same reason. ' +
+    'Tell the user that this file could not be read, and ask them to give you its content another way, for example by uploading it again.';
+
+  for (const withWorkspace of [true, false]) {
+    it(`is refused, and nothing of it comes back (${withWorkspace ? 'with' : 'without'} a workspace)`, async () => {
+      if (withWorkspace) setTenantWorkspace(wsDir);
+      const path = join(tmp, 'judged', 'second.txt');
+      linkSync(join(tmp, 'other', 'notes.txt'), path);
+      const message = await failure(readFileTool.handler({ path }));
+      expect(message).toBe(secondNameText(path));
+      expect(message).not.toContain('private');
+    });
+  }
+
+  it('control: the same file under its one name is read', async () => {
+    const out = await readFileTool.handler({ path: join(tmp, 'other', 'notes.txt') });
+    expect(out).toContain('private other');
   });
 });
 
