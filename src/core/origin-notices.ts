@@ -1018,12 +1018,13 @@ function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string 
   const o = refusal.origin;
   // The origin named after the plan or its workflow: built with a stand-in, worded away below. A
   // trigger's origin loses who set it up and its "Confirm recipients" way, both the owner's.
-  // A mail's sender or a page's host is named only as content lynox read: a reply goes to the
-  // sender, so naming them would name the target left out below.
+  // Only an origin that names no value is said as it is. Any other (a mail's sender, a page's host,
+  // a helper's address) is said only as content lynox read: a reply goes to the sender, so naming
+  // it would name the target left out below.
   const origin: SendOrigin = o.kind === 'workflowRun' ? { kind: 'workflowRun', name: LEFT_OUT }
     : o.kind === 'triggerRun' ? { kind: 'triggerRun', name: LEFT_OUT, setUpBy: { kind: 'unknown' } }
-      : o.kind === 'readMail' || o.kind === 'readPage' ? { kind: 'readContent' }
-        : o;
+      : o.kind === 'readContent' || o.kind === 'childAgent' || o.kind === 'eventGuests' || o.kind === 'unknown' ? o
+        : { kind: 'readContent' };
   // The targets too: they can come from the chat the reader may not read. Built with stand-ins, then
   // named by their kind (a recipient, an address) or left out where the sentence names the kind.
   const targets: OriginTargets = { values: refusal.targets.values.map((_, i) => `${LEFT_OUT_TARGET}${String(i + 1)}`), unreadable: refusal.targets.unreadable };

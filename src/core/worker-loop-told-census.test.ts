@@ -32,7 +32,7 @@ const FIXED = /^(?:this\.#notices\(\)\.\w+|this\.#bulkNotices\(\)\.\w+|say\.\w+|
 
 /** A notice that takes an argument, each with why the argument holds no word of the plan. */
 const ARGUED: readonly { call: string; why: string }[] = [
-  { call: 'this.#notices().unknownEffect(effect)', why: 'the plan\'s effect, one of lynox\'s own kinds' },
+  { call: 'this.#notices().unknownEffect(effect)', why: 'the stored effect column, which never holds a plan\'s text; not run_workflow, so no workflow and no hidden reader' },
   { call: 'this.#notices().workflowGone(undefined)', why: 'no argument' },
   { call: 'this.#notices().workflowGone(task.pipeline_id)', why: 'the workflow\'s id, which lynox makes' },
 ];
