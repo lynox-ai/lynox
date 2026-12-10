@@ -830,6 +830,7 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
       CREATE TABLE pipeline_runs (
         id TEXT PRIMARY KEY, manifest_name TEXT, status TEXT,
         manifest_json TEXT, step_count INTEGER,
+        workflow_id TEXT, -- added in v41; v80 indexes it
         started_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       INSERT INTO pipeline_runs (id, status) VALUES
@@ -868,7 +869,9 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // v59 closed_reason on pending_prompts — why a question was closed,
     // v60 mandate_id on pending_prompts — the grant a mandate's question ends with;
     // … v76 `unknown` in the grant set of every escalation thread that holds a message;
-    // v77 the chat client's message key on runs and thread_messages, with its author on runs):
+    // v77 the chat client's message key on runs and thread_messages, with its author on runs;
+    // v78 the link targets an answer may show; v79 which run with no chat saved an artifact version;
+    // v80 the index on a pipeline run's workflow):
     //
     // ⚠ This assertion is the one thing in the repo that makes a new migration announce
     // itself, and it does so by failing in a file whose NAME is about the verb mirror —
@@ -876,7 +879,7 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // ran six other test files and found this only through a review. The roster above is
     // the reason to keep it that way: it is a list of what the schema IS, maintained
     // because the number beside it refuses to be wrong.
-    expect((db.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
+    expect((db.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
     // v45 landed the relocated metrics table:
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='metrics'").get())
       .toEqual({ name: 'metrics' });

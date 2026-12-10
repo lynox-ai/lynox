@@ -15,7 +15,7 @@ import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { WireSnapshot } from './wire-capture.js';
 import { WIRE_CAPTURE_RETENTION_MS, isWireCaptureClosed } from './wire-capture.js';
 import { normalizeTier } from '../types/index.js';
-import type { RequestPrincipal } from './request-principal.js';
+import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
 import { validateContractAgainstSteps } from '../orchestrator/contract-validation.js';
 import * as analytics from './run-history-analytics.js';
 import * as persistence from './run-history-persistence.js';
@@ -1748,6 +1748,10 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (artifact_id, version)
    );
    CREATE INDEX IF NOT EXISTS idx_artifact_run_refs_run ON artifact_run_refs(run_id);`,
+  // v80: the workflow a pipeline run ran, for the reads that judge a run by its workflow
+  // (`getPipelineRunWorkflows`, `getWorkflowOriginChats`, `getWorkflowsRunFromChats`). Index only.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (80);
+   CREATE INDEX IF NOT EXISTS idx_pipeline_runs_workflow ON pipeline_runs(workflow_id);`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -1755,6 +1759,13 @@ export type WorkflowGrantLookup =
   | { state: 'found'; grant: WorkflowGrantRow }
   | { state: 'missing'; grantId: string }
   | { state: 'unavailable'; grantId: string };
+
+/**
+ * How many parent runs {@link RunHistory.getPipelineRunWorkflows} follows above a run before it
+ * gives up and reads the run as one only the owner may read. Far above any nesting a workflow can
+ * start; it only bounds the walk over rows that name each other as parents.
+ */
+export const PIPELINE_RUN_CHAIN_LIMIT = 32;
 
 export class RunHistory {
   private db: Database.Database;
@@ -2260,8 +2271,17 @@ export class RunHistory {
     return results;
   }
 
-  getRun(id: string): RunRecord | undefined {
-    const row = this.db.prepare('SELECT * FROM runs WHERE id = ? OR id LIKE ?').get(id, `${id}%`) as RunRecord | undefined;
+  /**
+   * A run by its id or the start of it. `reader`: who asks. Only the owner finds one by the start
+   * of its id, and the run with exactly that id answers first; anyone else names it whole. A `%`
+   * or `_` in the id is a character, not a wildcard. Without a reader (lynox's own lookups of ids
+   * it holds) the start finds one as for the owner.
+   */
+  getRun(id: string, reader?: RequestPrincipal): RunRecord | undefined {
+    const row = (reader !== undefined && !isOwnerPrincipal(reader)
+      ? this.db.prepare('SELECT * FROM runs WHERE id = ?').get(id)
+      : this.db.prepare("SELECT * FROM runs WHERE id = ? OR id LIKE ? ESCAPE '\\' ORDER BY id = ? DESC LIMIT 1")
+        .get(id, `${id.replace(/[\\%_]/g, '\\$&')}%`, id)) as RunRecord | undefined;
     return row ? this._decRun(row) : undefined;
   }
 
@@ -3277,12 +3297,12 @@ export class RunHistory {
     ).all() as Array<{ id: string }>).map((r) => r.id);
   }
 
-  getPipelineStepStats(days: number, hiddenChats: readonly string[] = []) {
-    return analytics.getPipelineStepStats(this.db, days, hiddenChats);
+  getPipelineStepStats(days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []) {
+    return analytics.getPipelineStepStats(this.db, days, hiddenChats, hiddenWorkflows);
   }
 
-  getPipelineCostStats(days: number, hiddenChats: readonly string[] = []) {
-    return analytics.getPipelineCostStats(this.db, days, hiddenChats);
+  getPipelineCostStats(days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []) {
+    return analytics.getPipelineCostStats(this.db, days, hiddenChats, hiddenWorkflows);
   }
 
   getAvgStepCostByModelTier(days: number) {
@@ -3538,6 +3558,55 @@ export class RunHistory {
   }
 
   /**
+   * The workflows each of `ids` that names a workflow run ran under, by exact id: its own and those
+   * of the runs above it, up to the run that started them all. A run a workflow step started (a
+   * nested run) names its parent run, not a workflow, and carries the words of every workflow
+   * above it, so a reader of it is judged by all of them. A run's step rows name the run as their
+   * chat, so a reader of them is judged by these workflows too.
+   *
+   * A chat id, or a run under no workflow, has no entry. `null` when the run that started it all
+   * cannot be found: a parent run that is not recorded, or a chain of parents deeper than
+   * {@link PIPELINE_RUN_CHAIN_LIMIT} (a cycle among the rows ends there too). A caller reads `null`
+   * as a run no one but the owner may read. Throws what the read throws.
+   */
+  getPipelineRunWorkflows(ids: readonly string[]): Map<string, readonly string[] | null> {
+    if (ids.length === 0) return new Map();
+    const rows = this.db.prepare(`
+      WITH RECURSIVE chain(start_id, parent_id, workflow_id, depth) AS (
+        SELECT id, parent_run_id, workflow_id, 0 FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?))
+        UNION ALL
+        SELECT chain.start_id, p.parent_run_id, p.workflow_id, chain.depth + 1
+          FROM chain JOIN pipeline_runs p ON p.id = chain.parent_id
+          WHERE chain.parent_id IS NOT NULL AND chain.parent_id != '' AND chain.depth < ?
+      )
+      SELECT start_id, parent_id, workflow_id, depth FROM chain ORDER BY start_id, depth
+    `).all(JSON.stringify([...new Set(ids)]), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
+    const chains = new Map<string, Array<{ parent_id: string | null; workflow_id: string | null }>>();
+    for (const row of rows) {
+      const chain = chains.get(row.start_id) ?? [];
+      chain.push(row);
+      chains.set(row.start_id, chain);
+    }
+    const out = new Map<string, readonly string[] | null>();
+    for (const [id, chain] of chains) {
+      // The last row read is the top of the chain only when it names no parent: otherwise its
+      // parent is not recorded, or the limit stopped the walk.
+      const top = chain[chain.length - 1]!;
+      if (top.parent_id !== null && top.parent_id !== '') { out.set(id, null); continue; }
+      const workflows = [...new Set(chain.flatMap((r) => (r.workflow_id !== null && r.workflow_id !== '' ? [r.workflow_id] : [])))];
+      if (workflows.length > 0) out.set(id, workflows);
+    }
+    return out;
+  }
+
+  /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words.
+   *  Throws what the read throws. */
+  getWorkflowsRunFromChats(): string[] {
+    return (this.db.prepare("SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND workflow_id != '' AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all() as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
    * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
    * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
    * started on a schedule names none. Throws what the read throws.
@@ -3626,13 +3695,18 @@ export class RunHistory {
     return persistence.getRecentPipelineRuns(this.db, limit);
   }
 
-  getPipelineRun(id: string): {
+  /**
+   * A workflow run by its id or the start of it. `reader`: who asks. Only the owner finds one by
+   * the start of its id; anyone else names it whole, since the start of an id names any chat's run.
+   * Without a reader (lynox's own lookups of ids it holds) the start finds one as before.
+   */
+  getPipelineRun(id: string, reader?: RequestPrincipal): {
     id: string; manifest_name: string; status: string; manifest_json: string;
     total_duration_ms: number; total_cost_usd: number; total_tokens_in: number;
     total_tokens_out: number; step_count: number; parent_run_id: string | null;
     error: string | null; workflow_id: string | null; started_at: string; completed_at: string | null;
   } | undefined {
-    return persistence.getPipelineRun(this.db, id);
+    return persistence.getPipelineRun(this.db, id, reader !== undefined && !isOwnerPrincipal(reader));
   }
 
   getPipelineStepResults(pipelineRunId: string): Array<{
@@ -3927,9 +4001,9 @@ export class RunHistory {
     this._requireTriggerStore().insertWebhook(params);
   }
 
-  /** Retrieve the manifest JSON for a pipeline run (by pipeline_runs.id). */
+  /** Retrieve the manifest JSON for a pipeline run, by its whole id (pipeline_runs.id). */
   getPipelineRunManifest(pipelineRunId: string): string | undefined {
-    const row = persistence.getPipelineRun(this.db, pipelineRunId);
+    const row = persistence.getPipelineRun(this.db, pipelineRunId, true);
     return row?.manifest_json;
   }
 
