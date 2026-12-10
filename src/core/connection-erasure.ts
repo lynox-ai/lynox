@@ -456,6 +456,20 @@ export function closeGoogleOnProviderRefusal(engineDb: Database.Database, grantI
 }
 
 /**
+ * Whether a refusal of `refused` is about an outdated copy of a connection that still lives: the
+ * newer token's grant `live` lies in the same open epoch. A refresh rotates the token and keeps its
+ * grant, or mints a grant that joins the epoch, so either way the epoch goes on under `live`.
+ * Should the grant be gone, the credential holding the newer token is refused on its own next
+ * refresh, without a newer token beside it, and that refusal is recorded.
+ */
+export function googleRefusalOfLiveEpoch(engineDb: Database.Database, refused: string | undefined, live: string | undefined): boolean {
+  if (refused === undefined || live === undefined) return false;
+  const ledger = new GrantLedger(engineDb);
+  const epoch = ledger.epochOf(refused, 'google');
+  return epoch !== undefined && ledger.grantInOpenEpoch(refused, 'google') && ledger.epochOf(live, 'google') === epoch;
+}
+
+/**
  * The boot's close: the open Google epoch, if there is one, ends `ended_unseen` by `system`. The
  * boot calls it when the vault holds no token, or one whose grant does not lie in the open epoch.
  * Returns the epoch it closed, or null.
@@ -912,6 +926,8 @@ export function blankRunHistoryRows(historyDb: Database.Database, scope: Fallbac
     // What a run with no chat may link to (`runTargetSink`) names the addresses it read: they go
     // with the run's content. There is no column to blank, so the rows are deleted.
     historyDb.prepare("DELETE FROM allowed_link_targets WHERE key IN (SELECT 'run:' || id FROM erase_pipelines)").run();
+    // Which artifact versions such a run saved, so they may show its links, goes with it the same way.
+    historyDb.prepare('DELETE FROM artifact_run_refs WHERE run_id IN (SELECT id FROM erase_pipelines)').run();
     const pipelineIds = (historyDb.prepare('SELECT id FROM erase_pipelines').all() as Array<{ id: string }>).map((r) => r.id);
     // The workflows those runs executed: a run's id is its own, the workflow's is `workflow_id`.
     const workflowIds = (historyDb.prepare('SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND id IN (SELECT id FROM erase_pipelines)').all() as Array<{ id: string }>).map((r) => r.id);

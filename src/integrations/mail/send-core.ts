@@ -98,7 +98,7 @@ import {
   recordMailSend,
 } from './tools/rate-limit.js';
 import { joinPrompts, pv, singleLine } from '../../core/prompt-value.js';
-import { MAIL_DIALOG, type DialogLanguage } from '../../tools/dialog-text.js';
+import { MAIL_DIALOG, escapeQuoted, type DialogLanguage } from '../../tools/dialog-text.js';
 import type { PromptText } from '../../types/index.js';
 
 /**
@@ -493,39 +493,39 @@ export async function resolveSendingAddress(provider: MailProvider): Promise<str
 const PREVIEW_VALUE_MAX = 120;
 
 /**
- * A free-text value inside the sending line, as one quoted string: collapsed to one line,
- * capped at {@link PREVIEW_VALUE_MAX} characters, the double quotes U+201C–U+201F and the
- * full-width U+FF02 folded to `"`, then JSON-quoted so every `"` and `\` in it is escaped.
- * Without the quotes an id such as `x) — sends as boss@corp.ch (y` closed the parenthesis and
- * wrote a second sender phrase onto the line; a `”` the JSON escape leaves alone read the same
- * way to a human. Other quote-like characters (« », ❝ ❞, 〝 〞) are NOT folded — the address
- * stays first whatever follows it. Every account id
- * and display name on the From/Account line goes through here — the reply preview's
- * read-via note included.
+ * A free-text value in the sending line, as it stands between the marks of the question's
+ * language: collapsed to one line, capped at {@link PREVIEW_VALUE_MAX} characters, every
+ * quote-like character and `\` in it escaped (`escapeQuoted`), so it cannot close its marks and
+ * write a second sender phrase onto the line. Without the marks an id such as
+ * `x) — sends as boss@corp.ch (y` closed the parenthesis. The display name, the account id that
+ * stands in for an unknown address, and the reply's read-via note all go through here.
  */
-export function quotedPreviewValue(value: string): string {
-  const chars = [...singleLine(value).replace(/[\u201C-\u201F\uFF02]/gu, '"')];
-  const capped = chars.length > PREVIEW_VALUE_MAX ? `${chars.slice(0, PREVIEW_VALUE_MAX - 1).join('')}…` : chars.join('');
-  return JSON.stringify(capped);
+export function quotedLineValue(value: string): string {
+  const chars = [...singleLine(value)];
+  return escapeQuoted(chars.length > PREVIEW_VALUE_MAX ? `${chars.slice(0, PREVIEW_VALUE_MAX - 1).join('')}…` : chars.join(''));
 }
 
 /**
  * The sending account as the user should see it before approving: the address the mail goes
- * out from first, then — quoted, after it — the account id when it differs and the display
- * name the recipient will see next to the address. Both are free text, so they come after the
- * address, as quoted strings, where they cannot pass themselves off as the address.
+ * out from first, then, in brackets, the display name the recipient will see next to it, in the
+ * quotation marks of the question's language. The address and the name are values; the
+ * brackets and the marks are the question's own, and no words stand around them, so the line
+ * reads the same in every language. The name is free text (a model can set it when it connects
+ * an account), so it comes after the address and quoted, where it cannot pass itself off as the
+ * address. The account id is not shown: the address already says which mailbox sends. Only when
+ * no address is known does the id stand in for it, quoted.
  */
-export function previewSendingAccount(provider: MailProvider, sendingAddress: string): string {
+export function previewSendingAccount(provider: MailProvider, sendingAddress: string, language: DialogLanguage = 'en'): PromptText {
   const address = singleLine(sendingAddress);
-  const parts: string[] = [];
-  if (address === '' || address !== singleLine(provider.accountId)) parts.push(`account ${quotedPreviewValue(provider.accountId)}`);
+  // The marks are written here, not interpolated: an interpolated mark would be a value.
+  const quoted = (value: string): PromptText => language === 'de' ? pv`„${quotedLineValue(value)}“` : pv`“${quotedLineValue(value)}”`;
   const name = provider.fromDisplayName ?? '';
-  // Hidden only when it is blank or the address byte for byte. A name that merely looks equal
+  // Hidden when it is blank or the address itself, in any case. A name that merely looks equal
   // once collapsed — a bidi override in it — is still shown, so the user learns a name is set;
   // the preview shows it collapsed and cannot show the override the recipient gets.
-  if (name.trim() !== '' && name !== sendingAddress) parts.push(`display name ${quotedPreviewValue(name)}`);
-  if (address === '') return parts.join(', ');
-  return parts.length > 0 ? `${address} (${parts.join(', ')})` : address;
+  const named = name.trim() !== '' && name.toLowerCase() !== sendingAddress.toLowerCase()
+    ? pv` (${quoted(name)})` : pv``;
+  return address === '' ? pv`${quoted(provider.accountId)}${named}` : pv`${address}${named}`;
 }
 
 /**
@@ -537,7 +537,7 @@ export function buildSendPreview(ctx: SendCoreBeforeSendCtx, language: DialogLan
   const said = MAIL_DIALOG[language];
   const persona = ctx.accountConfig ? said.persona(truncate(personaFor(ctx.accountConfig), 120)) : pv``;
   const bodyPreview = buildBodyBlock(ctx.body, language);
-  const from = previewSendingAccount(ctx.provider, ctx.sendingAddress);
+  const from = previewSendingAccount(ctx.provider, ctx.sendingAddress, language);
   if (ctx.isMassSend) {
     const recipients = [...ctx.to, ...ctx.cc, ...ctx.bcc].map((a) => `  • ${singleLine(a.address)}`).join('\n');
     return said.massSend(String(ctx.uniqueRecipientCount), from, persona, recipients, singleLine(ctx.subject), bodyPreview);

@@ -313,7 +313,7 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'stepReportedUnnamed', 'stepFailedUnnamed', 'stepDeclinedUnnamed', 'stepFailed',
   'stepFailedItem', 'stepDeclined', 'stepDeclinedItem', 'workflowRef', 'workflowReply',
   'workflowCompleted', 'workflowGone', 'eventReason', 'eventsNotRun', 'unknownEffect',
-  'watchChanged', 'watchFetchFailed', 'watchFetchReason',
+  'watchChanged', 'watchSeedLead', 'watchFetchFailed', 'watchFetchReason',
   'watchPolicyRefused',
   // A run that never started: the task's title, the budget's amounts, the times it names.
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
