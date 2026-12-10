@@ -101,6 +101,8 @@ describe('whether a reminder reached the owner, by reader', () => {
     }
     expect((ownerSent as { list: string }).list).not.toContain('REMINDER NOT DELIVERED');
     expect((mandateSent as { filtered: string[][] }).filtered).toEqual([['r'], [], []]);
+    // The mandate's own edit stamps the row; the comparison above holds without that stamp.
+    expect((mandateSent as { route: string }).route).not.toContain('mandate_edited_at');
   });
 
   it('the record of a trigger\'s last wakeup goes to the owner alone', () => {
