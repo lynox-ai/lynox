@@ -187,6 +187,36 @@ describe('a target that is one text', () => {
     expect(inChangedLines([{ field: '', spans: [[6, 9]], claims: ['8|l'] }], after, diff)).toEqual([]);
   });
 
+  it('keeps a new number whose unit stands on the next line left as it was, cut to the changed line', () => {
+    const before = 'Kanne\n% Baumwolle';
+    const after = 'Kanne 90\n% Baumwolle';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    expect(diff).toMatchObject({ kind: 'text', from: 0, added: ['Kanne 90'] });
+    const whole = targetUnsourced(before, after, []);
+    expect(whole[0]!.claims).toEqual(['90|%']);
+    expect(inChangedLines(whole, after, diff)).toEqual([{ field: '', spans: [[6, 8]], claims: ['90|%'] }]);
+  });
+
+  it('keeps a new unit whose number stands on the line before, left as it was, cut to the changed line', () => {
+    const before = 'Fasst 500\nAus Glas';
+    const after = 'Fasst 500\nml aus Glas';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    expect(diff).toMatchObject({ kind: 'text', from: 1, added: ['ml aus Glas'] });
+    const whole = targetUnsourced(before, after, []);
+    expect(whole[0]!.claims).toEqual(['500|ml']);
+    expect(inChangedLines(whole, after, diff)).toEqual([{ field: '', spans: [[0, 2]], claims: ['500|ml'] }]);
+  });
+
+  it('counts and holds the approval of a target whose new number has its unit on a line left as it was', () => {
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k000', before: { absent: false, value: 'Kanne\n% Baumwolle' }, after: 'Kanne 90\n% Baumwolle' }],
+    });
+    expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, of: 1, seen: 0 });
+    expect(ledger.getPreview(s.id)[0]!.unsourced).toEqual([{ field: '', spans: [[6, 8]], claims: ['90|%'] }]);
+    expect(ledger.approve(s.id, { checksum: ledger.computeChecksum(s.id)! })).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
+  });
+
   it('reads a reference in a changed line as the engine reads it, counting the value the page shows', () => {
     const before = 'Kanne\nAlt.';
     const after = 'Kanne\nNur &#53; l.';

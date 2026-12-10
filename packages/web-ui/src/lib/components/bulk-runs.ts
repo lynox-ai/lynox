@@ -2489,12 +2489,13 @@ export function bulkClaimPieces(text: string, spans: readonly (readonly [number,
 }
 
 /** The places of one changed line of a target that is one text: the engine counts them in its changed
- *  lines joined by a line break (`diff.added`); here they are moved into line `i`. */
+ *  lines joined by a line break (`diff.added`); here they are moved into line `i`. A place across a
+ *  line break (a number, its unit on the next line) is marked on each line it reaches, cut to it. */
 export function bulkLineSpans(spans: readonly (readonly [number, number])[], lines: readonly string[], i: number): [number, number][] {
 	let at = 0;
 	for (let j = 0; j < i; j++) at += lines[j]!.length + 1;
 	const end = at + (lines[i]?.length ?? 0);
-	return spans.filter(([a, b]) => a >= at && b <= end).map(([a, b]): [number, number] => [a - at, b - at]);
+	return spans.filter(([a, b]) => a < end && b > at).map(([a, b]): [number, number] => [Math.max(a, at) - at, Math.min(b, end) - at]);
 }
 
 /** The line under the filter: how many targets it shows. */

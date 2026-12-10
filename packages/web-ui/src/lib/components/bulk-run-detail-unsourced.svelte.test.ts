@@ -119,6 +119,15 @@ describe('bulkLineSpans', () => {
 		expect(bulkLineSpans([[10, 15], [23, 27]], lines, 1)).toEqual([[6, 10]]);
 		expect(lines[1]!.slice(6, 10)).toBe('2 kg');
 	});
+
+	it('marks a place across a line break on each line it reaches, cut to the line', () => {
+		const lines = ['Fasst 250', 'ml aus Glas'];
+		// "250\nml" is one place, 6 to 12 in the lines joined.
+		expect(bulkLineSpans([[6, 12]], lines, 0)).toEqual([[6, 9]]);
+		expect(bulkLineSpans([[6, 12]], lines, 1)).toEqual([[0, 2]]);
+		expect(lines[0]!.slice(6, 9)).toBe('250');
+		expect(lines[1]!.slice(0, 2)).toBe('ml');
+	});
 });
 
 describe('the counts', () => {

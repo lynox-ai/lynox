@@ -1394,7 +1394,9 @@ export function isWooProductKey(key: string): boolean {
 
 /** A target that is one text is shown by its changed lines ({@link diffTarget}): its places are
  *  moved to count in those lines joined by a line break. A place in a line it leaves as it is
- *  cannot be one (that line's numbers stand in the before-image), and is dropped all the same. */
+ *  cannot be one (that line's numbers stand in the before-image), and is dropped all the same. A
+ *  place that reaches across the edge of the changed lines (a number at the end of the last one, its
+ *  unit on the next line left as it is) stays, cut to the changed lines: the number is new. */
 export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: TargetDiff, htmlFields: readonly string[] = []): FieldUnsourced[] {
   if (typeof after !== 'string' || diff.kind !== 'text') return fields;
   const lines = after.split('\n');
@@ -1402,9 +1404,11 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
   const end = base + diff.added.join('\n').length;
   return fields.flatMap((f) => {
     if (f.field !== '') return [f];
-    const kept = f.spans.filter(([a, b]) => a >= base && b <= end);
-    const spans = kept.map(([a, b]): [number, number] => [a - base, b - base]);
-    const movedWords = (f.words ?? []).filter(([a, b]) => a >= base && b <= end).map(([a, b]): [number, number] => [a - base, b - base]);
+    const touches = ([a, b]: readonly [number, number]): boolean => a < end && b > base;
+    const cut = ([a, b]: readonly [number, number]): [number, number] => [Math.max(a, base) - base, Math.min(b, end) - base];
+    const kept = f.spans.filter(touches);
+    const spans = kept.map(cut);
+    const movedWords = (f.words ?? []).filter(touches).map(cut);
     const words = movedWords.length > 0 ? { words: movedWords } : {};
     const { words: _was, ...rest } = f;
     // Places cut at the most a field names keep its count whole, as the field's own count does.
