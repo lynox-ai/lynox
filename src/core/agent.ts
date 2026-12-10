@@ -89,6 +89,7 @@ import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
+import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
   writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
@@ -5448,6 +5449,25 @@ export class Agent implements IAgent {
     );
   }
 
+  /**
+   * Whether a person named exactly this file or calendar as a fixed target of the reviewed
+   * contract this run holds. Read from the run's own contract, not from {@link governingContract}:
+   * a target names one file and holds after outside content, where the request grant is withheld.
+   * Only in the reviewed workflow's own run (the grant ID is set only by the run that verified the
+   * stamp, never by a bulk run), and only while its switch is on now, read per call. A host or a
+   * mail address is never a contract target.
+   */
+  contractNamesTarget(target: SendTarget): boolean {
+    const contract = this.capabilityContract;
+    if (contract?.origin !== 'reviewed' || contract.targets === undefined) return false;
+    if (grantIdOf(contract) === undefined) return false;
+    if (!workflowTargetsEnabled()) return false;
+    const { documents, calendars } = contract.targets as { documents?: unknown; calendars?: unknown };
+    if (target.kind === 'document') return Array.isArray(documents) && documents.includes(target.value);
+    if (target.kind === 'calendar') return Array.isArray(calendars) && calendars.includes(target.value);
+    return false;
+  }
+
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
   private _ownerKnownVerdict(target: SendTarget, asRead = false): OwnerKnownVerdict {
@@ -5460,6 +5480,9 @@ export class Agent implements IAgent {
     // A document a create call in this conversation made: no outside text chose its ID
     // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
     if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
+    // A file or calendar the person named in the reviewed contract of this run, also after outside
+    // content (`contractNamesTarget`).
+    if (this.contractNamesTarget(target)) return 'known';
     if (target.kind === 'host') {
       // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
@@ -5534,7 +5557,7 @@ export class Agent implements IAgent {
    *   asked with a blocked question, which a run nobody watches refuses before it is stored. A
    *   yes holds for this call only: nothing is added, and the slot is not `allKnown`.
    */
-  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send'): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send', lifted?: SendTarget): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     // `sendTargetsWhenLatched` counts only when the conversation had taken in foreign content BEFORE
     // this call's batch: a reading tool arms the latch for its own call before this check runs, so
     // the latch as it stands now would gate the first read of a clean conversation. The flags hold
@@ -5623,7 +5646,12 @@ export class Agent implements IAgent {
     // it as the place its writes go: a person wrote that for this automation.
     if (writing && foreign.length === 0 && only !== undefined && only.kind === 'document' && READ_BACK_TOOLS.has(tc.name)
       && !this.createdDocuments.has(only.value) && this.createdDocuments.wasRead(only.value)
-      && this.ownerKnown?.namedInInstruction?.(only) !== true) {
+      && this.ownerKnown?.namedInInstruction?.(only) !== true
+      // A write lifted for this very file by the reviewed contract of this run, in the one form
+      // a fixed target lifts (`contractTargetOf`): a person named the file for this workflow when
+      // they accepted it. A call is lifted only while the file is still private, read again from
+      // Google for this call (`ToolEntry.targetPrivateNow`); anything else asks as before.
+      && !(lifted !== undefined && lifted.kind === only.kind && lifted.value === only.value)) {
       return this._checkReadBackWrite(tc, only.value, filingCall, guardRefuses);
     }
     if (foreign.length === 0) return { origin: { known, allKnown: true } };
@@ -5687,6 +5715,14 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
     }
     return { origin: passed };
+  }
+
+  /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
+  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
+    if (tool.targetPrivateNow === undefined) return false;
+    // The run's stop reaches the check: a stopped run reads nothing more, and nothing is lifted.
+    const stop = this.abortController?.signal;
+    try { return await tool.targetPrivateNow(target, stop) === true && stop?.aborted !== true; } catch { return false; }
   }
 
   /**
@@ -5852,12 +5888,29 @@ export class Agent implements IAgent {
     // model). Named fields only, never the key or the endpoint: every destructive tool's check gets
     // this, and a field added to the snapshot later must not reach them by default.
     const inherits = this.getProviderConfig();
-    const signal = reviewedLater
+    const guardProvider = {
+      provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
+      openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
+    };
+    // A write to a fixed file or calendar a person named in the reviewed contract of this run: the
+    // guard is asked first with this tool's own `destructive` rule left out, and when that finds
+    // nothing the call is lifted, with no block recorded for it. Any other rule the call trips
+    // decides as before (the guard is then asked as usual); a hard block is never lifted. Only
+    // while the target is, read again from Google now, still the account's own and shared or
+    // published with no one (`ToolEntry.targetPrivateNow`); anything else is not lifted. The
+    // handler is told the target and checks the call's form itself (`liftedTarget`).
+    let liftedTarget: SendTarget | undefined;
+    if (!reviewedLater && tool?.contractTargetOf !== undefined) {
+      let named: SendTarget | null = null;
+      try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
+      if (named !== null && this.contractNamesTarget(named)) {
+        const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall, { destructiveOf: tc.name });
+        if (rest === null && await this._liftedTargetPrivateNow(tool, named)) liftedTarget = named;
+      }
+    }
+    const signal = reviewedLater || liftedTarget !== undefined
       ? null
-      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, {
-        provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
-        openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
-      }, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall);
+      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -5892,7 +5945,7 @@ export class Agent implements IAgent {
         return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(unasked), is_error: true };
       }
     }
-    const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall);
+    const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall, 'send', liftedTarget);
     if ('refusal' in originCheck) return originCheck.refusal;
     // A call whose own targets were a list (a share's address, an event's guests) also writes to a
     // file or a calendar the first pass did not read: checked after it, as a write, with its own
@@ -6178,6 +6231,7 @@ export class Agent implements IAgent {
     // same sources as the outward trail above (`instance-trail.ts`).
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
+      ...(liftedTarget !== undefined ? { liftedTarget } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),

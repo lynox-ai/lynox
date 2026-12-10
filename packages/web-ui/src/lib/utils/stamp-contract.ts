@@ -53,3 +53,21 @@ export function contractLines(contract: unknown): string[] | null {
 	if (!names(tools) || !names(methods) || !names(hosts) || !names(paths) || !tools.includes('http_request')) return [];
 	return hosts.flatMap((h) => paths.flatMap((p) => methods.map((m) => `${m} https://${h}${p}`)));
 }
+
+/**
+ * The fixed files and calendars a stored contract names (`CapabilityContract.targets`), by ID, in
+ * the order the grant dialog took them. Null when it names none, or when the field is not two lists
+ * of IDs (the engine refuses such a contract at the save, and a run lifts nothing for it). Only IDs:
+ * names and owners are read from Google in the dialog, and not stored.
+ */
+export function contractTargets(contract: unknown): { documents: string[]; calendars: string[] } | null {
+	if (contract === undefined || contract === null || typeof contract !== 'object' || Array.isArray(contract)) return null;
+	const raw = (contract as Record<string, unknown>)['targets'];
+	if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	const t = raw as Record<string, unknown>;
+	const names = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+	const documents = t['documents'];
+	const calendars = t['calendars'];
+	if (!names(documents) || !names(calendars) || documents.length + calendars.length === 0) return null;
+	return { documents: [...documents], calendars: [...calendars] };
+}

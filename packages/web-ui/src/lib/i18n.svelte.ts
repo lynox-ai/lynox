@@ -3344,6 +3344,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.schedule_cron_required': { de: 'Bitte einen Cron-Zeitplan angeben.', en: 'Please enter a cron schedule.' },
 	'workflow_library.schedule_asks_title': { de: 'Diese Schritte können dir während des Laufs Fragen stellen. Auf jede Frage wartet der Lauf bis zu 24 Stunden, und solange er wartet, startet dieser Zeitplan keinen weiteren Lauf. Bleibt eine Frage unbeantwortet, endet der Lauf, bevor die nächsten Schritte laufen:', en: 'These steps may ask you questions while the workflow runs. The run waits up to 24 hours for each answer, and while it waits, this schedule starts no other run. If a question goes unanswered, the run ends before the next steps run:' },
 	'workflow_library.schedule_contract_title': { de: 'Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:', en: 'Without asking, this workflow may perform these outgoing actions:' },
+	'workflow_library.schedule_contract_saved_title': { de: 'Gespeicherte ausgehende Aktionen dieses Workflows:', en: 'Saved outgoing actions of this workflow:' },
 	// In place of the list when a contract grants nothing (U-451). Reading stays possible: the grant
 	// only lifts the refusal of writes, so a sentence that said "no outgoing actions" would be false.
 	'workflow_library.contract_none': { de: 'Dieser Workflow hat keine Freigabe, ohne Rückfrage an andere Dienste zu schreiben. Lesen kann er weiterhin.', en: 'This workflow has no permission to write to other services without asking. It can still read from them.' },
@@ -3470,6 +3471,16 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.grant_unkeyed': { de: 'Diese Instanz hat keinen Vault-Schlüssel. Die Prüfsumme der Freigabe schützt dann nicht gegen jemanden, der die Datenbank direkt ändern kann.', en: 'This instance has no vault key. The grant\'s checksum then does not protect against someone who can change the database directly.' },
 	'workflow_library.grant_preview_required': { de: 'Bitte zuerst die Vorschau der Freigabe ansehen.', en: 'Please look at the preview of the grant first.' },
 	'workflow_library.grant_preview_failed': { de: 'Vorschau fehlgeschlagen.', en: 'Preview failed.' },
+	'workflow_library.grant_targets_title': { de: 'Feste Tabellen und Kalender', en: 'Fixed spreadsheets and calendars' },
+	'workflow_library.grant_targets_hint': { de: 'Der geplante Lauf darf Werte in genau diese Tabellen schreiben und Termine ohne Gäste in genau diese Kalender eintragen, auch nachdem er fremde Inhalte gelesen hat. Werte kommen als Text in die Zellen, nie als Formel. Nur Tabellen und Kalender, die dem verbundenen Google-Konto gehören und bei der Freigabe mit niemandem geteilt sind.', en: 'The scheduled run may write values into exactly these spreadsheets and add events without guests to exactly these calendars, also after it has read external content. Values go into the cells as text, never as formulas. Only spreadsheets and calendars the connected Google account owns and that are shared with no one at the time of approval.' },
+	'workflow_library.grant_documents': { de: 'Tabellen-IDs, eine pro Zeile', en: 'Spreadsheet IDs, one per line' },
+	'workflow_library.grant_calendars': { de: 'Kalender-IDs, eine pro Zeile', en: 'Calendar IDs, one per line' },
+	'workflow_library.grant_targets_preview_title': { de: 'Diese Ziele werden erlaubt:', en: 'These targets will be allowed:' },
+	'workflow_library.grant_target_document': { de: 'Tabelle', en: 'Spreadsheet' },
+	'workflow_library.grant_target_calendar': { de: 'Kalender', en: 'Calendar' },
+	'workflow_library.contract_requests_off': { de: 'Für die Anfragen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.', en: 'For the requests above, writing without asking is currently switched off on this instance. Scheduled runs and runs started here do not perform them.' },
+	'workflow_library.contract_targets_off': { de: 'Für die Tabellen und Kalender oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.', en: 'For the spreadsheets and calendars above, writing without asking is currently switched off on this instance. Scheduled runs and runs started here do not perform them.' },
+	'workflow_library.contract_all_off': { de: 'Für alle Aktionen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.', en: 'For all actions above, writing without asking is currently switched off on this instance. Scheduled runs and runs started here do not perform them.' },
 
 	// Integrations
 	'integrations.title': { de: 'Integrationen', en: 'Integrations' },

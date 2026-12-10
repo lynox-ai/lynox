@@ -29,8 +29,9 @@ function oneLine(s: string): string {
 function renderConsent(
   planned: PlannedPipeline,
   meta: {
-    inboundContract: { httpMethods: string[]; hostPatterns: string[] } | undefined;
+    inboundContract: { httpMethods: string[]; hostPatterns: string[]; targets?: { documents: string[]; calendars: string[] } | undefined } | undefined;
     inboundContractOverbroad: boolean;
+    inboundTargetsUnshown: number;
     injectionFlagged: boolean;
     secretRefs: string[];
   },
@@ -62,6 +63,13 @@ function renderConsent(
         `Those grants were NOT imported — it runs with no unattended write access until you ` +
         `explicitly re-grant them.`,
     );
+    // Only ID-shaped IDs are named, shortened; anything else in their place is counted.
+    const named = meta.inboundContract.targets;
+    const ids = named === undefined ? [] : [...named.documents.map((id) => `spreadsheet ${id}`), ...named.calendars.map((id) => `calendar ${id}`)];
+    if (ids.length + meta.inboundTargetsUnshown > 0) {
+      const unshown = meta.inboundTargetsUnshown > 0 ? `${ids.length > 0 ? ', and ' : ''}${String(meta.inboundTargetsUnshown)} more not in the form of an ID` : '';
+      lines.push(`It also named fixed targets to write to without asking: ${ids.join(', ')}${unshown}. Those were NOT imported either.`);
+    }
     if (meta.inboundContractOverbroad) {
       lines.push(
         `⚠ It requested access to ANY host — unusually broad. Review carefully before granting anything.`,
@@ -216,9 +224,11 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
         ? {
             httpMethods: result.inboundContract.httpMethods,
             hostPatterns: result.inboundContract.hostPatterns,
+            targets: result.inboundContract.targets,
           }
         : undefined,
       inboundContractOverbroad: result.inboundContractOverbroad,
+      inboundTargetsUnshown: result.inboundTargetsUnshown,
       injectionFlagged: result.injectionFlagged,
       secretRefs: result.secretRefs,
     });

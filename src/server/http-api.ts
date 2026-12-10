@@ -170,12 +170,15 @@ import { WorkflowStore, type WorkflowAuthorship } from '../core/workflow-store.j
 import { ConnectionStore } from '../core/connection-store.js';
 import { InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
+import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { requestLogUrl } from './request-log-url.js';
 import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
 import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverRefusal } from '../core/plan-takeover.js';
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps, type WorkflowTakeoverRefusal } from '../core/workflow-takeover.js';
 import { EngineLessRefused } from '../core/engine-less-refusal.js';
+import type { ContractTargets } from '../types/capability-contract.js';
+import type { ResolvedTarget } from '../integrations/google/contract-targets.js';
 import { BulkTriggerLockedError, ForeignTodoError, InvalidDueDateError, TodoHasForeignSubtasksError, TriggerFieldsNotCarriedError, TriggerTierUnsupportedError, titleIsWorkflowName, isTriggerModelTierUpdate, triggerTakesModelTier, type BeforeTriggerWrite, type TaskManager, watchRefusedNow, storedRunCause, type BlockedReason } from '../core/task-manager.js';
 import { redactConfigForResponse } from '../core/secret-fields.js';
 import { cpFetch } from '../core/connector-egress.js';
@@ -301,7 +304,7 @@ const READS: MandateStance = { kind: 'reads' };
  * schedule dialog lists the tools, and the methods, hosts and paths a run may write to). Listed,
  * not subtracted: a field a contract gains later reaches no one but the owner until it is named here.
  */
-const CONSENT_CONTRACT_FIELDS = ['version', 'grantedTools', 'httpMethods', 'hostPatterns', 'pathPatterns'] as const;
+const CONSENT_CONTRACT_FIELDS = ['version', 'grantedTools', 'httpMethods', 'hostPatterns', 'pathPatterns', 'targets'] as const;
 
 interface DynamicRoute {
   method: string;
@@ -396,6 +399,11 @@ function stampShown(planned: PlannedPipeline): {
   mode: PlannedPipeline['mode']; onFailure: NonNullable<PlannedPipeline['on_failure']>; limits: PlannedPipeline['limits'] | null;
   contract: string[] | null; parameters: Array<{ name: string; required: boolean; default: unknown; allowed: ShownAllowed | null }>;
   runs: StampRuns;
+  /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none;
+   *  `unreadable` for targets of another shape, which the view refuses to show as granting nothing. */
+  targets: { documents: string[]; calendars: string[] } | 'unreadable' | null;
+  /** Whether each part of the contract counts on this instance now: a part whose switch is off lifts nothing in a run. */
+  contractOn: { requests: boolean; targets: boolean };
 } {
   const contract: unknown = planned.capabilityContract ?? undefined;
   const constraints = typeof contract === 'object' && contract !== null ? (contract as { paramConstraints?: unknown }).paramConstraints : undefined;
@@ -414,7 +422,25 @@ function stampShown(planned: PlannedPipeline): {
       allowed: allowedShown(constraints, p.name),
     })),
     runs: runsFrom(planned),
+    // Shown beside the request lines: a contract that names only targets still writes without
+    // asking, so it is never shown as one that grants nothing.
+    targets: shownTargets(contract),
+    contractOn: { requests: requestGrantOn(), targets: targetsGrantOn() },
   };
+}
+
+/** A contract's fixed targets as two lists of IDs; null when it names none (absent, or two empty
+ *  lists); `unreadable` when they are present in another shape. */
+function shownTargets(contract: unknown): { documents: string[]; calendars: string[] } | 'unreadable' | null {
+  if (typeof contract !== 'object' || contract === null) return null;
+  const raw = (contract as { targets?: unknown }).targets;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return 'unreadable';
+  const t = raw as { documents?: unknown; calendars?: unknown };
+  const ids = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (!ids(t.documents) || !ids(t.calendars)) return 'unreadable';
+  if (t.documents.length + t.calendars.length === 0) return null;
+  return { documents: [...t.documents], calendars: [...t.calendars] };
 }
 
 /** Where a workflow may run, as the stamp says it: `anywhere` is a chat, a schedule and an agent in
@@ -3333,6 +3359,23 @@ export class LynoxHTTPApi {
     const wf = plan.workflowMember;
     const endedOn = !anyEnded ? null : wf === undefined ? 'plan' : this._workflowAuthorEnded(wf) ? 'workflow' : 'workflow_other';
     return { ...shown, ended: shown.ended || endedOn !== null, ended_on: endedOn };
+  }
+
+  /**
+   * The fixed targets of a grant as Google names them now, each owned by the connected account,
+   * or why not. No targets: nothing to read. The grant dialog's preview and its acceptance both
+   * read through here, so the acceptance never trusts what the preview showed.
+   */
+  private async _resolveGrantTargets(engine: Engine, targets: ContractTargets | undefined): Promise<{ ok: true; rows: ResolvedTarget[] } | { ok: false; error: string }> {
+    if (targets === undefined) return { ok: true, rows: [] };
+    const auth = engine.getGoogleAuth();
+    if (auth === null) return { ok: false, error: 'Connect Google first: a fixed file or calendar is read from the connected account.' };
+    const { resolveContractTargets } = await import('../integrations/google/contract-targets.js');
+    try {
+      return await resolveContractTargets(auth, targets);
+    } catch {
+      return { ok: false, error: 'The files and calendars could not be read from Google. Try again.' };
+    }
   }
 
   /** Whether this request's run counts as the owner's own chat (`IAgent.ownerWatching`): only the owner
@@ -10209,9 +10252,9 @@ export class LynoxHTTPApi {
         });
       }
       // Whether the schedule dialog may offer a write grant at all (the feature switch).
-      const { workflowGrantEnabled } = await import('../core/workflow-grant.js');
+      const { workflowGrantEnabled, workflowTargetsEnabled } = await import('../core/workflow-grant.js');
       // Who reads: only the owner gets the button to the stamp view, whose routes are the owner's.
-      jsonResponse(res, 200, { workflows: workflows.slice(0, limit), grantEnabled: workflowGrantEnabled(), viewer: ownerViews ? 'owner' : 'mandate' });
+      jsonResponse(res, 200, { workflows: workflows.slice(0, limit), grantEnabled: workflowGrantEnabled(), targetsEnabled: workflowTargetsEnabled(), viewer: ownerViews ? 'owner' : 'mandate' });
     }, READS);
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/workflows/:id/run', async (_req, res, params, body) => {
@@ -10633,8 +10676,11 @@ export class LynoxHTTPApi {
     // line per (method, URL), the bound values, and the checksum the acceptance must echo.
     // Writes nothing. Closed, with the acceptance, by the feature switch.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/workflows/:id/grant-preview', async (_req, res, params, body) => {
-      const { workflowGrantEnabled, prepareWorkflowGrant } = await import('../core/workflow-grant.js');
-      if (!workflowGrantEnabled()) { errorResponse(res, 403, 'Granting a workflow unattended writes is not enabled on this instance.'); return; }
+      const { workflowGrantEnabled, workflowTargetsEnabled, prepareWorkflowGrant, grantPartsRefusal } = await import('../core/workflow-grant.js');
+      // Open while either part of a grant is; each part the body asks for needs its own switch.
+      if (!workflowGrantEnabled() && !workflowTargetsEnabled()) { errorResponse(res, 403, 'Granting a workflow unattended writes is not enabled on this instance.'); return; }
+      const partsRefusal = body && typeof body === 'object' ? grantPartsRefusal(body as Record<string, unknown>) : null;
+      if (partsRefusal !== null) { errorResponse(res, 403, partsRefusal); return; }
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
       const engineDb = engine.getEngineDb();
@@ -10655,11 +10701,24 @@ export class LynoxHTTPApi {
       if (refusalKind === 'unreadable') { errorResponse(res, 403, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, 'unreadable_workflow'); return; }
       if (!isSchedulableWorkflow(planned)) { errorResponse(res, 400, `Workflow "${planned.id}" asks for more than an answer from its owner and cannot be scheduled.`); return; }
       const prepared = prepareWorkflowGrant(planned, {
-        method: b['method'], host: b['host'], paths: b['paths'], params: b['params'], cron: scheduleCron, afterUntrusted: b['afterUntrusted'],
+        method: b['method'], host: b['host'], paths: b['paths'], targets: b['targets'], params: b['params'], cron: scheduleCron, afterUntrusted: b['afterUntrusted'],
       }, engineDb);
       if (!prepared.ok) { errorResponse(res, 400, prepared.error); return; }
+      // Fixed targets are read from Google with the owner's account: names, owners and whether an
+      // ID exists. So only the owner, in their browser session, previews them, as only they accept.
+      if (prepared.contract.targets !== undefined) {
+        if (this._refuseUnlessOwner(_req, res, 'name fixed files and calendars for a workflow')) return;
+        if (this._ambientOf(_req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+          errorResponse(res, 403, 'Fixed files and calendars are named only in the owner\'s browser session, not with a token.', 'session_only');
+          return;
+        }
+      }
+      const targets = await this._resolveGrantTargets(engine, prepared.contract.targets);
+      if (!targets.ok) { errorResponse(res, 400, targets.error); return; }
       jsonResponse(res, 200, {
         tuples: prepared.tuples,
+        // Only for a grant that names targets: each read from Google now, by name and owner.
+        ...(targets.rows.length > 0 ? { targets: targets.rows } : {}),
         boundParams: prepared.boundParams,
         afterUntrusted: prepared.afterUntrusted,
         binding: prepared.binding,
@@ -11052,8 +11111,8 @@ export class LynoxHTTPApi {
           // Accepting a write grant stamps the workflow and writes its unattended-write
           // contract in one act: only the owner grants.
           if (this._refuseUnlessOwner(_req, res, 'grant a workflow unattended writes')) return;
-          const { workflowGrantEnabled, acceptWorkflowGrant } = await import('../core/workflow-grant.js');
-          if (!workflowGrantEnabled()) { errorResponse(res, 403, 'Granting a workflow unattended writes is not enabled on this instance.'); return; }
+          const { workflowGrantEnabled, workflowTargetsEnabled, prepareWorkflowGrant, acceptWorkflowGrant, grantPartsRefusal } = await import('../core/workflow-grant.js');
+          if (!workflowGrantEnabled() && !workflowTargetsEnabled()) { errorResponse(res, 403, 'Granting a workflow unattended writes is not enabled on this instance.'); return; }
           // A grant makes the contract's hosts count as named by the owner, so it is given in the
           // owner's browser session only, as recipients are confirmed: never with a token.
           if (this._ambientOf(_req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
@@ -11062,11 +11121,22 @@ export class LynoxHTTPApi {
           }
           if (typeof rawGrant !== 'object' || rawGrant === null || Array.isArray(rawGrant)) { errorResponse(res, 400, 'Invalid "grant".'); return; }
           const g = rawGrant as Record<string, unknown>;
+          const partsRefusal = grantPartsRefusal(g);
+          if (partsRefusal !== null) { errorResponse(res, 403, partsRefusal); return; }
           const engineDb = engine.getEngineDb();
           if (!requireService(res, engineDb, 'Engine database')) return;
+          // The targets are read from Google again here, not taken from the preview: what is
+          // accepted is what the account owns now.
+          const shapeOnly = prepareWorkflowGrant(planned, {
+            method: g['method'], host: g['host'], paths: g['paths'], targets: g['targets'], params: rawParams, cron: scheduleCron, afterUntrusted: g['afterUntrusted'],
+          }, engineDb);
+          if (shapeOnly.ok) {
+            const targets = await this._resolveGrantTargets(engine, shapeOnly.contract.targets);
+            if (!targets.ok) { errorResponse(res, 400, targets.error); return; }
+          }
           try {
             const accepted = acceptWorkflowGrant(planned, {
-              method: g['method'], host: g['host'], paths: g['paths'], params: rawParams, cron: scheduleCron,
+              method: g['method'], host: g['host'], paths: g['paths'], targets: g['targets'], params: rawParams, cron: scheduleCron,
               afterUntrusted: g['afterUntrusted'], checksum: g['checksum'], name: g['name'],
               title: title ?? planned.name,
             }, this._authOrigin.get(_req) ?? 'unknown', { history, taskManager, hasher: engineDb });
