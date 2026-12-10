@@ -18,7 +18,7 @@ import type { BudgetCapName } from './session-budget.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
 import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
 import type { ShownMandate } from './request-principal.js';
-import type { BudgetNoteRef } from './render-projection.js';
+import { RUN_QUESTION_OPENER, RUN_REPORT_OPENER, type BudgetNoteRef } from './render-projection.js';
 import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
@@ -387,11 +387,17 @@ export interface WorkerNotices {
   /** A resumed run whose new chat could not be contained (W14). */
   resumedRunNotContained(provisioned: boolean): string;
   /**
-   * A watched page that changed, with the analysis (E15): the push only, the thread's seed stays
-   * English (`watchChangedSeed`). The analysis is marked as the page's summary that lynox did not
-   * check (U-499), and the push is cut in the analysis, never in that sentence.
+   * A watched page that changed, with the analysis (E15): the push. The analysis is marked as the
+   * page's summary that lynox did not check (U-499), and the push is cut in the analysis, never in
+   * that sentence.
    */
   watchChanged(url: string, analysis: string): string;
+  /**
+   * The first line of a watch's thread (`watchChangedSeed`): where the report comes from, the
+   * address and the mark on the summary. It is the thread's first visible line, so it names the
+   * watch: the engine's opener above it does not render.
+   */
+  watchSeedLead(url: string): string;
   /** A watched page that could not be read, with the cause in lynox's own words: the run's failed result and its notice. */
   watchFetchFailed(url: string, cause: WatchFetchCause): string;
   /** The same reason and what happens next, without the lead that names the page (the trigger card shows the page). */
@@ -460,6 +466,8 @@ export interface WorkerNotices {
   resetToday(time: string): string;
   resetTomorrow(time: string): string;
   resetOn(date: string, time: string): string;
+  /** A past date after "since" ("Waiting since June 12 at …"): English takes no "on" there. */
+  sinceOn(date: string, time: string): string;
 }
 
 /** The sentence that marks a watch's analysis as the page's, unchecked (U-499). */
@@ -482,17 +490,17 @@ function cutAt(s: string, n: number): string {
 }
 
 /**
- * The seed of a watch's escalation thread: English model context, which the owner also reads as
- * lynox's bubble. The analysis is a model's summary of a page someone else controls, so it stands
+ * The seed of a watch's escalation thread, in the notices' language: model context, which the
+ * owner also reads as lynox's bubble. The analysis is a model's summary of a page someone else controls, so it stands
  * below a sentence that says so, as a quote: every line of it starts with `> `, an empty one is
  * `>`, so no line of the page's summary reads as lynox's own words (U-499). Line breaks at the
  * end are left out, so the quote does not end in an empty line.
  */
-export function watchChangedSeed(url: string, analysis: string): string {
+export function watchChangedSeed(notices: Pick<WorkerNotices, 'watchSeedLead'>, url: string, analysis: string): string {
   const quoted = analysis.replace(/[\s\u0085]+$/u, '').split(LINE_BREAK)
     .map((line) => (line.trim() === '' ? '>' : `> ${line}`))
     .join('\n');
-  return `${addressLine(url)} changed. ${WATCH_SUMMARY_MARK.en}\n\n${quoted}`;
+  return `${notices.watchSeedLead(url)}\n\n${quoted}`;
 }
 
 /**
@@ -581,8 +589,8 @@ const EN: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 A watch changed by ${by.address} reports a changed page` : `🔍 A page ${by.address} set a watch on has changed`,
   helperWatchChanged: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
   helperWatchChangedPush: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
-  reportOpener: 'What happened with my automation?',
-  questionOpener: 'My scheduled workflow has a question.',
+  reportOpener: RUN_REPORT_OPENER.en,
+  questionOpener: RUN_QUESTION_OPENER.en,
   questionFrom: (title: string) => `From your scheduled workflow "${inQuotes(title)}":`,
   helperQuestionTitle: (by: ShownMandate | undefined) => by === undefined
     ? 'A plan someone you let in set up has a question'
@@ -651,6 +659,7 @@ const EN: WorkerNotices = Object.freeze({
     ? `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, write to support@lynox.ai.`
     : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the lynox server log names the cause.`,
   watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} changed.`, WATCH_SUMMARY_MARK.en),
+  watchSeedLead: (url: string) => `A page you set a watch on has changed: ${addressLine(url)}. ${WATCH_SUMMARY_MARK.en}`,
   watchFetchFailed: (url: string, cause: WatchFetchCause) => `The watched page ${url} could not be read: ${watchFetchReasonEn(cause)}`,
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
@@ -692,6 +701,7 @@ const EN: WorkerNotices = Object.freeze({
   resetToday: (time: string) => `today at ${time}`,
   resetTomorrow: (time: string) => `tomorrow at ${time}`,
   resetOn: (date: string, time: string) => `on ${date} at ${time}`,
+  sinceOn: (date: string, time: string) => `${date} at ${time}`,
 });
 
 /** A resumed run whose new chat could not be contained, in English (ux U-089). */
@@ -789,8 +799,8 @@ const DE: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 Eine Beobachtung, die ${by.address} geändert hat, meldet eine Änderung` : `🔍 Eine Seite, die ${by.address} beobachten lässt, hat sich geändert`,
   helperWatchChanged: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
   helperWatchChangedPush: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
-  reportOpener: 'Was ist mit meiner Automation passiert?',
-  questionOpener: 'Mein geplanter Workflow hat eine Frage.',
+  reportOpener: RUN_REPORT_OPENER.de,
+  questionOpener: RUN_QUESTION_OPENER.de,
   questionFrom: (title: string) => `Aus deinem geplanten Workflow „${inQuotes(title)}“:`,
   helperQuestionTitle: (by: ShownMandate | undefined) => by === undefined
     ? 'Ein Plan von jemandem, dem du Zugang gegeben hast, hat eine Frage'
@@ -858,6 +868,7 @@ const DE: WorkerNotices = Object.freeze({
     ? `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, schreib an support@lynox.ai.`
     : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das lynox-Server-Log den Grund.`,
   watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} hat sich geändert.`, WATCH_SUMMARY_MARK.de),
+  watchSeedLead: (url: string) => `Eine Seite, die du beobachten lässt, hat sich geändert: ${addressLine(url)}. ${WATCH_SUMMARY_MARK.de}`,
   watchFetchFailed: (url: string, cause: WatchFetchCause) => `Die beobachtete Seite ${url} liess sich nicht lesen: ${watchFetchReasonDe(cause)}`,
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
@@ -903,6 +914,7 @@ const DE: WorkerNotices = Object.freeze({
   resetTomorrow: (time: string) => `morgen um ${time}`,
   // "ab dem 1. Dezember", not "ab am": the slot follows "ab".
   resetOn: (date: string, time: string) => `dem ${date} um ${time}`,
+  sinceOn: (date: string, time: string) => `dem ${date} um ${time}`,
 });
 
 /** A cause no new attempt changes: the owner has to change the watch's address or delete it. */
@@ -1019,11 +1031,18 @@ export function resetAt(at: Date, now: Date, lang: NoticeLanguage, timeZone?: st
   return { day: 'on', date, time };
 }
 
-/** {@link resetAt} after a preposition: "Next try tomorrow at …", "seit heute um …". */
+/** {@link resetAt} after a preposition that looks ahead: "Next try tomorrow at …". After "since": {@link sinceWhen}. */
 export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
   const n = WORKER_NOTICES[lang];
   const r = resetAt(at, now, lang, timeZone);
   return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/** {@link resetAt} after "since": a moment that has passed, so today or a date ("since June 12 at …"). */
+export function sinceWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  const r = resetAt(at, now, lang, timeZone);
+  return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.sinceOn(r.date, r.time);
 }
 
 /** What the notice of a run that never started needs to know about the instance. */
@@ -1059,22 +1078,22 @@ export type NotRunCause =
 
 /**
  * Why a background run did not start, and what the owner can do: the budget with its amount, the
- * spend, when its period starts anew and, on a self-hosted instance, where to change it — or
- * lynox's own sentence for a check before the run or the content check, without their text,
- * which may be a third party's.
+ * spend, when its period starts anew and, on a self-hosted instance or for a cap the owner set,
+ * where to change it — or lynox's own sentence for a check before the run or the content check,
+ * without their text, which may be a third party's.
  */
 export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotRunContext): string {
   const n = WORKER_NOTICES[lang];
   const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
-  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
-  const ownStep = ctx.managed ? '' : ` ${n.ownCapNext}`;
+  // An own cap changes on the limits page, on every tier, a managed plan included.
+  const ownStep = ` ${n.ownCapNext}`;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
     // The check's reason is in the instance's log, which only a self-hosted owner reads.
     case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
-    case 'waiting': return `${n.waitingForOthers(resetWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
+    case 'waiting': return `${n.waitingForOthers(sinceWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
       const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
