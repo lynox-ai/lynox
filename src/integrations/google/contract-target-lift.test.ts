@@ -369,10 +369,17 @@ describe('the guard lift leaves every other rule in place', () => {
     expect(lifted?.warning).toContain('[BLOCKED');
   });
 
-  it('decides the same in the dialog language as in English', () => {
+  it('asks in the dialog language by the same rule under a lift as without it', () => {
     const lift = { destructiveOf: 'google_sheets' };
     expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'de', undefined, undefined, false, lift)).toBeNull();
-    const other = isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'de', undefined, undefined, false, { destructiveOf: 'google_calendar' });
-    expect(other?.warning).toBe(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'google_calendar' })?.warning);
+    // The question in German comes from the rule that decided: the command after outside content,
+    // and the system file the reading tool reads. A rule input lost on the way to the German
+    // question would fall back to the English one.
+    const bash = (language: 'en' | 'de', l?: { destructiveOf: string }) => JSON.stringify(isDangerousDetailed('bash', { command: 'cat package.json' }, 'supervised', undefined, 'run-1', undefined, undefined, language, undefined, undefined, true, l)?.prompt);
+    expect(bash('de', { destructiveOf: 'bash' })).toBe(bash('de'));
+    expect(bash('de', { destructiveOf: 'bash' })).not.toBe(bash('en', { destructiveOf: 'bash' }));
+    const read = (language: 'en' | 'de', l?: { destructiveOf: string }) => JSON.stringify(isDangerousDetailed('read_file', { path: 'notes.txt' }, 'supervised', undefined, undefined, undefined, undefined, language, undefined, '/etc/shadow', false, l)?.prompt);
+    expect(read('de', { destructiveOf: 'read_file' })).toBe(read('de'));
+    expect(read('de', { destructiveOf: 'read_file' })).not.toBe(read('en', { destructiveOf: 'read_file' }));
   });
 });
