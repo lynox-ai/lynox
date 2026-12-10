@@ -23,7 +23,7 @@ import {
 import { parseFollowUps, followUpsFromToolInput, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
 import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
-import { turnEndSettlesTools, promptCreatedAtMs, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
+import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
 import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
 import { setContext, clearContext } from './context-panel.svelte.js';
 import { loadThreads, getRunStatus } from './threads.svelte.js';
@@ -42,6 +42,7 @@ import { newTurnKey, collapseKeyedRetries, answeredKeys, type LiveRun } from '..
 import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
 import { targetKey, type LinkPolicy } from '../utils/allowed-targets.js';
 import { targetSet } from './link-policy.js';
+import { secretWriteRefusal } from '../utils/secret-write-refusal.js';
 
 // Re-export the canonical UsageInfo + helpers from the pure module so existing
 // `import { UsageInfo } from './chat.svelte.js'` callers keep working.
@@ -131,11 +132,16 @@ export interface ChatMessage {
 	failedOffline?: boolean;
 	/** The failure above happened before the server answered the request that starts the turn
 	 *  (connection lost, server unreachable), so the turn may or may not have arrived. Nothing
-	 *  sends it again without first asking the server whether a turn is still running. */
+	 *  sends it again without first asking the server whether a turn is still running. Its bubble
+	 *  says "no response", as for `noResponse`: no answer came, and the turn may have arrived. */
 	sendUnconfirmed?: boolean;
 	/** The failure above was the instance not answering the send (a 502 or 503 without a code):
 	 *  whether the turn began is not known, so the bubble says "no response" rather than "not sent". */
 	noResponse?: boolean;
+	/** The failure above was the user's own stop, made while the message waited (the busy poll or
+	 *  the wait the server names for its key). Nothing sends it again by itself, also not on the
+	 *  next `online`: only a tap does, which clears this. */
+	stoppedByUser?: boolean;
 	/** The key this message got once, when its bubble was made (`newTurnKey`), sent as `client_key`
 	 *  with every send of it, so a send repeated after its answer was lost does not run it twice.
 	 *  Never put on another message. A message loaded from the server carries the key it was sent
@@ -239,9 +245,10 @@ export interface PermissionPrompt {
 	 *  which is exactly how this rendered before the split existed. */
 	segments?: PromptSegment[];
 	options?: string[];
-	/** Timeout in ms from server — used for countdown display */
+	/** The time the question had left when this tab learned of it, in ms, from the server's
+	 *  `expiresInMs` (never the full timeout): the countdown runs from here. */
 	timeoutMs?: number;
-	/** Timestamp when the prompt was received */
+	/** When this tab learned of the question (its own clock), the start of that countdown. */
 	receivedAt?: number;
 	/** Persistent prompt ID (for resumable prompts) */
 	promptId?: string;
@@ -650,8 +657,9 @@ function probeManagedTier(): Promise<void> {
 
 /**
  * Whose session it is, for the next step of a note on a message the spending cap blocked
- * (`budget-note.ts`): a mandate's session names the owner, a managed plan names no step, and
- * anyone else is `self`, who gets the limits page only on a self-hosted instance. Null while the
+ * (`budget-note.ts`): a mandate's session names the owner, a managed plan names a step only for
+ * a cap the owner set, and anyone else is `self`, who gets the limits page on a self-hosted
+ * instance or for an own cap. Null while the
  * tier is not known yet.
  */
 export function getBudgetAudience(): BudgetAudience | null {
@@ -717,9 +725,10 @@ let containedOrigin = $state<{ id: string; removedHidden: boolean } | null>(null
 /** The input text for that chat, until its first run. */
 let containedPrefillText = $state<string | null>(null);
 let retryStatus = $state<{ attempt: number; maxAttempts: number; reason?: 'retry' | 'busy' } | null>(null);
-// Controller for the 409 "busy" poll loop — shared so abortRun() and a
-// thread switch can cut it short without waiting for the 3s tick or the
-// 6 min cap to elapse. Kept at module scope alongside _resumeController.
+// Controller for the 409 "busy" poll loop — shared so abortRun() can cut it
+// short without waiting for the 3s tick or the 6 min cap to elapse. A thread
+// switch does not cut it: the loop sees `sessionId !== sid` and ends.
+// Kept at module scope alongside _resumeController.
 let _queuePollController: AbortController | null = null;
 /** Held for the duration of the reconnect probe so a burst of `online` events
  *  cannot start two probes — and therefore two billed refires — for one turn. */
@@ -735,6 +744,11 @@ let _offlineProbeInFlight = false;
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
 let _userStopEpoch = -1;
+/** The busy polls' (and key waits') controllers the user's stop cut. Only such a cut marks the
+ *  waiting message `stoppedByUser`: the same controller is also cut by a review, or by a new send
+ *  that finds a question open. A thread switch leaves the loop without cutting it. A set, not the
+ *  last one: a second stop before the loop has read the first must not unmark it. */
+const _userStoppedPolls = new WeakSet<AbortController>();
 let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 
 /** The queued message the server last held for a review the fetch after it did not show. Held a
@@ -796,6 +810,7 @@ function refireFailedTurn(msg: ChatMessage): void {
 	msg.failedOffline = false;
 	msg.sendUnconfirmed = false;
 	msg.noResponse = false;
+	msg.stoppedByUser = false;
 	msg.queued = true;
 	msg.queueId = newQueueId();
 	messageQueue.push({ id: msg.queueId, task: msg.content, ...(msg.context ? { runOptions: { context: msg.context } } : {}), turnKey: turnKeyOf(msg) });
@@ -811,6 +826,8 @@ if (typeof window !== 'undefined') {
 		isOffline = false;
 		// Auto-retry the last failed message
 		const lastFailed = [...messages].reverse().find((m) => m.role === 'user' && m.failed);
+		// The user stopped it while it waited: a reconnect does not take that back.
+		if (lastFailed?.stoppedByUser === true) return;
 		// An open review holds the next send, so nothing is probed or asked while it is open.
 		// Answering it does not re-fire the turn: it waits for the next `online` or a tap.
 		if (lastFailed && !isStreaming && !pendingChangeset) {
@@ -992,6 +1009,12 @@ class SessionStartRefusedError extends Error {
 /** The conversation was deleted (410). It is not opened again, so nothing retries it. */
 class ThreadDeletedError extends Error {
 	constructor() { super('thread_deleted'); this.name = 'ThreadDeletedError'; }
+}
+
+/** A send that starts a turn got no headers within its bound (RUN_SEND_HEADERS_MS). The server
+ *  may have the message all the same, so it ends as one without an answer, not as one not sent. */
+class RunSendTimeoutError extends Error {
+	constructor() { super('run_send_timeout'); this.name = 'RunSendTimeoutError'; }
 }
 
 function handleSessionExpired(assistantIdx?: number, userMsgIdx?: number): void {
@@ -1658,7 +1681,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
 	}
 }
 
@@ -1666,9 +1689,10 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * A turn failed before the server answered the request that starts it: no connection, an
  * unreadable session answer, a request cut off. The server may or may not have the turn, so
  * the message is marked failed AND unconfirmed: it is never sent again without first asking
- * whether a turn is still running (`askBeforeResend`).
+ * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
+ * it reports deleted are answers: no run started, and the message is failed only.
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context']): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1686,6 +1710,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	const shownFromSavedCopy = inTurnThread && turn.userMsg !== null && _hydratedLocal !== null
 		&& messages === _hydratedLocal;
 	const sameThread = ownMsg !== null || shownFromSavedCopy || (turn.userMsg === null && messages === turn.messages);
+	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
+	// answer: no run started, so the message is not sent.
+	const unconfirmed = !threadDeleted && refusedStatus === null;
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;
 		if (!userMsg && queueId !== undefined) userMsg = messages.find((m) => m.role === 'user' && m.queueId === queueId);
@@ -1699,8 +1726,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		if (userMsg) {
 			userMsg.queued = false;
 			userMsg.failed = true;
-			userMsg.sendUnconfirmed = true;
-			userMsg.noResponse = false;
+			userMsg.sendUnconfirmed = unconfirmed;
+			// A send cut at its bound got no answer, and is shown as such.
+			userMsg.noResponse = noAnswer;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		// In a reloaded copy the empty reply is a new object too: the one right after the turn.
@@ -1728,7 +1756,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		// so going back shows it, can send it again, and is not replaced by the server's shorter
 		// transcript (which never got it). Not when the turn's thread is the one on screen: what
 		// is shown there is what gets saved.
-		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg);
+		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed);
 		return;
 	}
 	// Another turn is streaming in this thread by now: the screen and the queue are its.
@@ -1741,8 +1769,11 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// message stays on screen, failed, to be copied into a new chat.
 	// A session the server refused is not a lost connection. A rate limit says so; other refusals
 	// get the text their status maps to (often the general one), since the body is not read.
+	// A send cut at its bound is told as a 502 or 503 without a code is: the instance did not
+	// answer, which says neither that the message ran nor that it did not.
 	chatError = threadDeleted ? t('chat.error_thread_deleted')
 		: refusedStatus !== null ? mapApiError(refusedStatus, '')
+		: noAnswer ? t('chat.error_instance_unresponsive')
 		: t('chat.error_connection');
 	chatErrorDetail = null;
 	if (threadDeleted) {
@@ -1769,7 +1800,7 @@ function isSameTurn(a: ChatMessage, b: ChatMessage): boolean {
 }
 
 /** Mark a turn failed in a thread's saved copy, adding it when the copy predates it. */
-function markFailedInSavedThread(threadId: string, msg: ChatMessage): void {
+function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true): void {
 	// A thread archived or deleted meanwhile stays gone.
 	if (_droppedThreads.has(threadId)) return;
 	const root = readPersistedRoot();
@@ -1782,7 +1813,9 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage): void {
 	const saved = list[i]!;
 	saved.queued = false;
 	saved.failed = true;
-	saved.sendUnconfirmed = true;
+	saved.sendUnconfirmed = unconfirmed;
+	// As on screen: a send cut at its bound got no answer, and is shown as such.
+	saved.noResponse = noAnswer;
 	const next = list[i + 1];
 	if (next && next.role === 'assistant' && !next.content && !next.blocks?.length && !next.toolCalls?.length) {
 		list.splice(i + 1, 1);
@@ -1893,6 +1926,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	if (!shown) {
 		msg.failed = false;
 		msg.sendUnconfirmed = false;
+		msg.stoppedByUser = false;
 		// A typed message sent again is still the user's own words. It is the same message, so it
 		// goes with its key.
 		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
@@ -1913,6 +1947,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	msg.failed = false;
 	msg.sendUnconfirmed = false;
 	msg.noResponse = false;
+	msg.stoppedByUser = false;
 	msg.queued = true;
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
@@ -1997,6 +2032,24 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
  *  at most; then it is failed, for a tap. */
 const TURN_KEY_MAX_WAITS = 30;
 
+/** How long one send of a turn waits for the headers of its answer. The answer's body (the run's
+ *  stream) has its own handling. */
+export const RUN_SEND_HEADERS_MS = 60_000;
+
+/** The same bound for a send that carries files: their upload is part of the wait. */
+export const RUN_SEND_HEADERS_FILES_MS = 300_000;
+
+/** The longest wait a rate limit's Retry-After gets before the one send again. */
+export const RUN_RETRY_AFTER_MAX_MS = 30_000;
+
+/** The wait a rate limit's Retry-After (seconds) names: 5 s when it names none a number can be
+ *  read from, never less than nothing, and never more than RUN_RETRY_AFTER_MAX_MS. */
+export function retryAfterWaitMs(header: string | null): number {
+	const seconds = Number.parseInt(header ?? '', 10);
+	if (!Number.isFinite(seconds) || seconds < 0) return 5_000;
+	return Math.min(seconds * 1000, RUN_RETRY_AFTER_MAX_MS);
+}
+
 /** The wait before such a send, as the server names it (`retryAfterMs`), within sane bounds. */
 function turnKeyWaitMs(retryAfterMs: number | undefined): number {
 	if (retryAfterMs === undefined || !Number.isFinite(retryAfterMs)) return 1000;
@@ -2080,6 +2133,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		messages[queuedIdx]!.queued = false;
 		messages[queuedIdx]!.failed = false;
 		messages[queuedIdx]!.noResponse = false;
+		messages[queuedIdx]!.stoppedByUser = false;
 		// A bubble saved before messages had keys takes the one its queue entry got on loading.
 		if (!isChatRunClientKey(messages[queuedIdx]!.turnKey) && runOptions?.turnKey !== undefined) messages[queuedIdx]!.turnKey = runOptions.turnKey;
 		userMsgIdx = queuedIdx;
@@ -2138,11 +2192,32 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
 
-	let res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload)
-	});
+	// The sends made here (the first, and the one again after a lost session, a rate limit or a
+	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
+	// or RUN_SEND_HEADERS_FILES_MS when they carry files, whose upload is part of the wait. Such a
+	// send then fails as one without an answer (RunSendTimeoutError). The bound applies to the wait
+	// for the headers.
+	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
+	const sendRun = async (): Promise<Response> => {
+		const own = new AbortController();
+		// run-group-starter: the bound on one send's wait for the headers of its answer.
+		const timer = setTimeout(() => own.abort(), headersMs);
+		try {
+			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: own.signal,
+			});
+		} catch (err) {
+			if (own.signal.aborted) throw new RunSendTimeoutError();
+			throw err;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	let res = await sendRun();
 
 	// Session record missing (e.g. after container restart, eviction) —
 	// recreate via the resume path and retry. Without `resumeThreadId`, the
@@ -2162,25 +2237,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			throw err;
 		}
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
-	// Rate limited — show feedback, wait, and retry once
+	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
-		const retryAfter = parseInt(res.headers.get('Retry-After') ?? '5', 10);
 		retryStatus = { attempt: 1, maxAttempts: 1 };
-		await new Promise(r => setTimeout(r, retryAfter * 1000));
+		await new Promise(r => setTimeout(r, retryAfterWaitMs(res.headers.get('Retry-After'))));
 		retryStatus = null;
 		retried = true;
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
 	// Provider error (502/503) — retry once after 2s (Vertex AI cold start). Not the server's own
@@ -2195,11 +2261,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		await new Promise(r => setTimeout(r, 2000));
 		retryStatus = null;
 		retried = true;
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
 	// The answers to this message's key (`client_key`): the same message is running, is being
@@ -2209,13 +2271,15 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	/** The wait ran out, or was cut (a stop, another thread): the message is failed, for a tap.
 	 *  `error` is said only when the wait ran out. `mayRun`: the server may start or have started
 	 *  the turn (it was being prepared, or a send was cut off on its way), so the message is also
-	 *  unconfirmed and nothing sends it again without asking first. */
-	const failKeyedTurn = (error: string | null, mayRun: boolean): void => {
+	 *  unconfirmed and nothing sends it again without asking first. `stopped`: the user's stop cut
+	 *  the wait, so nothing sends it again by itself either. */
+	const failKeyedTurn = (error: string | null, mayRun: boolean, stopped = false): void => {
 		if (sessionId === sid && _resumeGeneration === turnGen) {
 			if (turn.userMsg) {
 				turn.userMsg.queued = false;
 				turn.userMsg.failed = true;
 				if (mayRun) turn.userMsg.sendUnconfirmed = true;
+				if (stopped) turn.userMsg.stoppedByUser = true;
 			}
 			const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 			if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
@@ -2241,6 +2305,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			own.failedOffline = false;
 			own.sendUnconfirmed = false;
 			own.noResponse = false;
+			own.stoppedByUser = false;
 		}
 		// The list, the streaming state and the error belong to this opening of this thread; after a
 		// switch (or a reopen) they are another chat's, and are left as it has them.
@@ -2296,7 +2361,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
 				if (controller.signal.aborted || sessionId !== sid) {
-					failKeyedTurn(null, answer.code === 'turn_in_progress');
+					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller));
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2307,7 +2372,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
-				if (controller.signal.aborted) { failKeyedTurn(null, true); return true; }
+				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller)); return true; }
 				throw err;
 			} finally {
 				if (!shared && _queuePollController === controller) _queuePollController = null;
@@ -2513,6 +2578,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				if (messages[userMsgIdx]) {
 					messages[userMsgIdx]!.queued = false;
 					messages[userMsgIdx]!.failed = true;
+					if (_userStoppedPolls.has(pollController)) messages[userMsgIdx]!.stoppedByUser = true;
 				}
 				if (messages[assistantIdx] && !messages[assistantIdx]!.content) {
 					messages.splice(assistantIdx, 1);
@@ -3157,8 +3223,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				question: String(data['question'] ?? ''),
 				segments: parsePromptSegments(data['segments']),
 				options: data['options'] as string[] | undefined,
-				timeoutMs: data['timeoutMs'] as number | undefined,
-				receivedAt: Date.now(),
+				...promptClock(data),
 				promptId: data['promptId'] as string | undefined,
 				multiSelect: data['multi_select'] === true,
 				origin: originFromEvent(data),
@@ -3175,8 +3240,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			pendingTabsPrompt = {
 				promptId,
 				questions,
-				timeoutMs: typeof data['timeoutMs'] === 'number' ? data['timeoutMs'] : undefined,
-				receivedAt: Date.now(),
+				...promptClock(data),
 				origin: originFromEvent(data),
 			};
 			break;
@@ -3787,11 +3851,28 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 	return 'lost';
 }
 
-/** Result of a vault write attempt — distinguishes the three failure modes
+/** Result of a vault write attempt — distinguishes the failure modes
  *  so the agent can react correctly. Mirrors `SecretOutcome` on the engine
- *  side (core/src/types/agent.ts). See PRD/feedback 2026-05-18 for why a
- *  plain boolean wasn't enough. */
-export type SecretSubmitResult = 'saved' | 'managed_blocked' | 'vault_error';
+ *  side (core/src/types/agent.ts), except that a built-in provider's client secret is told
+ *  apart from a retired one here, for the toast; both report `preset_client_secret` to the engine.
+ *  See PRD/feedback 2026-05-18 for why a plain boolean wasn't enough. */
+export type SecretSubmitResult = 'saved' | 'managed_blocked' | 'preset_client' | 'retired_preset_client' | 'vault_error';
+
+/** The outcome the engine is told for a submit result (`SecretOutcome`). */
+function secretOutcomeWire(result: SecretSubmitResult): 'saved' | 'managed_blocked' | 'preset_client_secret' | 'vault_error' {
+	return result === 'preset_client' || result === 'retired_preset_client' ? 'preset_client_secret' : result;
+}
+
+/** The toast the secret card shows for a submit result: the i18n key, its kind and how long it stays. */
+export function secretSubmitToast(result: SecretSubmitResult): { key: string; type: 'success' | 'error'; ms: number } {
+	switch (result) {
+		case 'saved': return { key: 'chat.secret_saved', type: 'success', ms: 3000 };
+		case 'managed_blocked': return { key: 'chat.secret_managed_blocked', type: 'error', ms: 7000 };
+		case 'preset_client': return { key: 'secrets.preset_client_use_form', type: 'error', ms: 7000 };
+		case 'retired_preset_client': return { key: 'secrets.retired_preset_client', type: 'error', ms: 7000 };
+		case 'vault_error': return { key: 'chat.secret_vault_error', type: 'error', ms: 5000 };
+	}
+}
 
 /** Vault PUT timeout — if the server doesn't respond within this window we
  *  surface a vault_error to the engine so the user can retry. Without it a
@@ -3821,23 +3902,27 @@ export async function submitSecret(name: string, value: string): Promise<SecretS
 			body: JSON.stringify({ value }),
 			signal: ac.signal,
 		});
-		// 403 = managed-tier write-allowlist rejected the name (only the LLM
-		// provider keys are user-writable on managed). The agent must NOT
-		// retry — surface this as a distinct status so the tool result tells
-		// it to escalate to admin provisioning instead of looping.
+		// 403 has two readings, told apart by the response's `code`: a built-in provider's client
+		// secret (only the profile's connection form writes it), or a name the platform manages.
+		// They get different advice: for the first, asking again under another name would store
+		// the secret outside that form, so it must not come back as managed_blocked.
+		const refused: SecretSubmitResult | undefined = vaultRes.status === 403
+			? await secretWriteRefusal(vaultRes).then((why) => (why === 'preset_client' || why === 'retired_preset_client' ? why : 'managed_blocked'))
+			: undefined;
+		// A 403 whose body did not arrive before the timeout is unread, not a managed name.
+		const status: SecretSubmitResult = vaultRes.ok
+			? 'saved'
+			: refused !== undefined && !ac.signal.aborted
+				? refused
+				: 'vault_error';
 		clearTimeout(timer);
 		// The run may have asked a new question while the vault write was under way; its card
 		// replaced this one and stays. A resume may have shown this same question again.
-		const status: SecretSubmitResult = vaultRes.ok
-			? 'saved'
-			: vaultRes.status === 403
-				? 'managed_blocked'
-				: 'vault_error';
 		if (isSameCard(pendingSecretPrompt, card)) pendingSecretPrompt = null;
 		await fetch(`${getApiBase()}/sessions/${sid}/secret-saved`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ status, promptId }),
+			body: JSON.stringify({ status: secretOutcomeWire(status), promptId }),
 		});
 		return status;
 	} catch {
@@ -4033,25 +4118,12 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 		// Restored the same way for every kind: a prompt that named its workflow
 		// while the stream was live must still name it after a reload (v52).
 		const origin = originFromPending(data['origin']);
-		// The countdown is `timeoutMs - (now - receivedAt)`, so `receivedAt` has
-		// to mean "when the prompt was CREATED", not "when this tab learned of
-		// it". Stamping `Date.now()` here restarts the clock on every reload:
-		// a prompt three hours into its 24h TTL rendered as 23:59:49 (observed
-		// 2026-09-06), i.e. the UI promises time the prompt does not have, and
-		// promises it again after each refresh. The server already sends
-		// `createdAt` — a SQLite `datetime()` string in UTC without a zone
-		// suffix, which `Date.parse` would otherwise read as LOCAL time, so
-		// normalise before parsing. Falls back to now when absent or unparseable
-		// (an old engine, a malformed row): a restarted clock is wrong, but a
-		// NaN one renders nothing at all.
-		const createdAt = promptCreatedAtMs(data['createdAt'], Date.now());
 		if (promptType === 'ask_user' && kind === 'tabs' && Array.isArray(data['questions'])) {
 			pendingTabsPrompt = {
 				promptId: String(data['promptId'] ?? ''),
 				questions: data['questions'] as TabsPromptQuestion[],
 				partialAnswers: Array.isArray(data['partialAnswers']) ? (data['partialAnswers'] as (string | null)[]) : undefined,
-				timeoutMs: data['timeoutMs'] as number | undefined,
-				receivedAt: createdAt,
+				...promptClock(data),
 				origin,
 			};
 			card = 'other';
@@ -4060,8 +4132,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				question: String(data['question'] ?? ''),
 				segments: parsePromptSegments(data['segments']),
 				options: data['options'] as string[] | undefined,
-				timeoutMs: data['timeoutMs'] as number | undefined,
-				receivedAt: createdAt,
+				...promptClock(data),
 				promptId: data['promptId'] as string | undefined,
 				// Restore multi-select pills on reconnect (v33) — without this the
 				// prompt degraded to single-select after a reload mid-prompt.
@@ -4114,7 +4185,10 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 export async function abortRun(): Promise<boolean> {
 	if (!sessionId) return false;
 	// Cancel the 409 "busy" poll first (synchronous) so the loop stops
-	// re-POSTing /run before the server /abort round-trip even begins.
+	// re-POSTing /run before the server /abort round-trip even begins. The poll it cuts is
+	// named, so the message it held is marked as stopped by the user when the loop ends on it. A stop
+	// while no poll is open cuts nothing and marks nothing.
+	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;
 	// Stamp the stop BEFORE the round-trip — see _userStopEpoch. The server
@@ -4428,16 +4502,29 @@ export async function reviewKnowledge(
 export function getMessages() {
 	return messages;
 }
+/**
+ * A question's countdown, from the time the server says it has left (`expiresInMs`, read from
+ * the stored question's own end), counted from now. A reload asks the server again, so it does not
+ * restart a full day. Without it (an older engine) the card shows no countdown rather than a
+ * guessed one.
+ */
+function promptClock(data: Record<string, unknown>): { timeoutMs: number | undefined; receivedAt: number } {
+	const left = data['expiresInMs'];
+	return { timeoutMs: typeof left === 'number' && Number.isFinite(left) && left >= 0 ? left : undefined, receivedAt: Date.now() };
+}
+
 /** The codes `done.notice` may carry: a run the engine ended with a sentence of its own. */
 const ENGINE_NOTICES = ['content_refused', 'run_blocked'] as const;
-/** How the engine opens a hook's block; the note's title says it, so the line keeps the reason. */
-const RUN_BLOCKED_PREFIX = 'Run blocked: ';
+/** How the engine opens a hook's block, in the instance's language; the note's title says it, so
+ *  the line keeps the reason. */
+const RUN_BLOCKED_PREFIXES = ['Run blocked: ', 'Lauf blockiert: '] as const;
 function engineNotice(value: unknown): (typeof ENGINE_NOTICES)[number] | undefined {
 	return ENGINE_NOTICES.find((c) => c === value);
 }
 /** The note block for lynox's own sentence; a run the spending cap blocked carries which cap. */
 function noticeBlock(code: (typeof ENGINE_NOTICES)[number], result: string, budget: BudgetNoteRef | undefined): ContentBlock {
-	const text = code === 'run_blocked' && result.startsWith(RUN_BLOCKED_PREFIX) ? result.slice(RUN_BLOCKED_PREFIX.length) : result;
+	const prefix = code === 'run_blocked' ? RUN_BLOCKED_PREFIXES.find((p) => result.startsWith(p)) : undefined;
+	const text = prefix !== undefined ? result.slice(prefix.length) : result;
 	return code === 'run_blocked' && budget !== undefined ? { type: 'notice', code, text, budget } : { type: 'notice', code, text };
 }
 /** Add a temporary placeholder message (e.g. voice transcription bubble). Returns its index. */

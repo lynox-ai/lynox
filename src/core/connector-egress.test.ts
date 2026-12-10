@@ -457,7 +457,7 @@ describe('the policy reaches every module that threads it', () => {
   it('google-docs.ts — the shared helper', async () => {
     const { createDocsTool } = await import('../integrations/google/google-docs.js');
     const out = await createDocsTool(() => fakeAuth(DENY))
-      .handler({ action: 'read', document_id: 'doc-1' }, noAgent) as string;
+      .handler({ action: 'read', document_id: 'Doc_0123456789' }, noAgent) as string;
     expect(out).toMatch(/network_policy=deny-all/);
     expect(mockFetch).not.toHaveBeenCalled();
   });

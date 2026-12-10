@@ -831,9 +831,9 @@ describe('WorkerLoop', () => {
     expect(opts.opener).toBe('What happened with my automation?');
     // The analysis is a summary of a page someone else controls: the thread keeps that record.
     expect(opts.readOutside).toBe(true);
-    // The body stays English model context (the watch's seed) and names no title. The analysis
-    // stands as a quote below a sentence that marks it as the page's, unchecked (U-499).
-    expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+    // The body opens with where it comes from (the opener above it does not render) and names no
+    // title. The analysis stands as a quote below a sentence that marks it as the page's, unchecked.
+    expect(opts.body).toBe('A page you set a watch on has changed: https://x.test. Summary of the page, not checked by lynox:\n\n> Price changed.');
     expect(opts.body).not.toContain('Ignore the owner');
     expect(opts.title).toBe(`\uD83D\uDD0D ${title}`);
   });
@@ -937,11 +937,11 @@ describe('WorkerLoop', () => {
       return { engine, stderr };
     }
 
-    it('pushes a German owner\'s watch change in German and keeps the thread\'s seed English (ux Rest-P E15)', async () => {
+    it('tells a German owner of a watch change in German, in the push and in the thread\'s seed', async () => {
       const taskManager = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
       const { engine } = await watchEscalation(taskManager, undefined, 'de');
       const opts = vi.mocked(engine.escalateToUser).mock.calls[0]![0] as { body: string; pushBody?: string };
-      expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+      expect(opts.body).toBe('Eine Seite, die du beobachten lässt, hat sich geändert: https://x.test. Zusammenfassung der Seite, nicht von lynox geprüft:\n\n> Price changed.');
       expect(opts.pushBody).toBe('https://x.test hat sich geändert. Zusammenfassung der Seite, nicht von lynox geprüft:\n\nPrice changed.');
     });
 
@@ -2191,7 +2191,7 @@ describe('WorkerLoop', () => {
       }
       const said = lines.join('');
       expect(said, 'the remaining headroom').toContain('$0.00');
-      expect(said, 'AND which cap it ran into').toContain('Daily spending cap');
+      expect(said, 'AND which cap it ran into').toContain('Daily budget of $15.00 reached');
     });
 
     it('prints the headroom it measured, not a constant', async () => {
@@ -2398,9 +2398,9 @@ describe('WorkerLoop', () => {
     describe('a stop on the room left in the daily or monthly budget says to wait, not to split', () => {
       const spent = (usd: number) => ({ getCostByDay: () => [{ day: FIXED_DAY, cost_usd: usd, run_count: 1 }] });
       /** The recorded result and the push of one budget-capped run under the given caps. */
-      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number): Promise<{ recorded: string; push: string }> {
+      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'>; ownCaps?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number, task: TriggerRecord = makeTask()): Promise<{ recorded: string; push: string }> {
         configurePersistentBudget({ costProvider: spent(spentUSD), ...caps });
-        const tm = makeTaskManager([makeTask()]);
+        const tm = makeTaskManager([task]);
         const router = makeNotificationRouter();
         const engine = makeEngine({ taskManager: tm, session: sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 }, undefined, hookCeilingUSD) });
         await new WorkerLoop(engine, router, 60_000).tick();
@@ -2435,6 +2435,32 @@ describe('WorkerLoop', () => {
         // A managed instance speaks German by default: this is also the German witness.
         expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan an own cap below the plan\'s is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+        expect(recorded).toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan the plan\'s own cap still names no step', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
+        expect(recorded).not.toMatch(/Dein eigenes|Einstellungen → Limits/);
+      });
+
+      it('on a managed plan a run that acts for a mandate gets neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
       });
 
       it('the session ceiling, not the budget, set the grant: the way out stays "split it"', async () => {
@@ -2489,6 +2515,24 @@ describe('WorkerLoop', () => {
         const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
         expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Settings → Limits');
+      });
+
+      it('an own cap under the plan\'s ceiling is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        // A hosted instance speaks German unless set otherwise.
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+      });
+
+      it('a run that acts for a mandate is told neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
       });
 
       it('both budgets short and only one set by env: the settings are not offered', async () => {
@@ -6370,6 +6414,50 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     // session's slot or stay answerable with no waiter.
     const drained = store.getPending(SESSION_ID);
     expect(drained, 'a failing run still drains its question').toBeUndefined();
+  });
+
+  // A wait refused because a read of its row failed (the store's expiry check on the timer)
+  // closes the question: left alone it stayed answerable with nobody reading the answer and
+  // held the session's slot for its TTL.
+  it('closes a question whose wait failed on a read, fails the call and the run, and frees the slot', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let failed: unknown;
+    let questionId: string | undefined;
+    const store = makeRealStore();
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const session = {
+      sessionId: SESSION_ID,
+      _recreateAgent: vi.fn(),
+      promptUser: undefined as ((q: string, o?: string[]) => Promise<string>) | undefined,
+      run: vi.fn(async () => {
+        const asked = session.promptUser!('Allow?', ['Yes', 'No']);
+        asked.catch(() => { /* read below */ });
+        await new Promise((r) => setTimeout(r, 60)); // let the row land
+        questionId = store.getPending(SESSION_ID)?.id;
+        const read = vi.spyOn(store, 'getById').mockImplementation(() => { throw new Error('database is locked'); });
+        await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+        read.mockRestore();
+        try { await asked; } catch (err: unknown) { failed = err; }
+        return 'Done.';
+      }),
+    };
+    const tm = makeTaskManager([makeTask()]);
+    const engine = makeEngine({
+      taskManager: tm,
+      session: session as unknown as Session,
+      promptStore: store,
+    });
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    closers.unshift(() => { loop.stop(); write.mockRestore(); vi.useRealTimers(); });
+    await loop.tick();
+    await settle(() => failed !== undefined && vi.mocked(tm.recordTaskRun).mock.calls.length > 0);
+    // The model carried on after the failed call ('Done.'); the run still ends failed.
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.at(-1)?.[2], 'the run ends failed, not succeeded').toBe('failed');
+    expect(questionId, 'positive control: the question was stored').toBeDefined();
+    expect((failed as Error).message, 'the failure goes through').toBe('database is locked');
+    expect(store.getById(questionId!)!.status, 'the question is closed').toBe('expired');
+    expect(store.getById(questionId!)!.closed_reason).toBe('run_stopped');
+    expect(() => store.insertAskUser(SESSION_ID, 'Next?'), 'the slot is free again').not.toThrow();
   });
 
   // 12 — a TEARDOWN leaves the row alone, and the cancellation happens anyway.

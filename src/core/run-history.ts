@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { basename, join, dirname } from 'node:path';
 import { renameSync } from 'node:fs';
-import { hkdfSync, randomBytes, randomUUID, createCipheriv, createHmac } from 'node:crypto';
+import { hkdfSync, randomBytes, randomUUID, createCipheriv, createHmac, createHash } from 'node:crypto';
 import { sha256Short } from './utils.js';
 import { getLynoxDir } from './config.js';
 import { CRYPTO_ALGORITHM, CRYPTO_KEY_LENGTH, CRYPTO_IV_LENGTH, CRYPTO_TAG_LENGTH } from './crypto-constants.js';
@@ -318,6 +318,11 @@ function generateId(): string {
 
 export function hashTask(text: string): string {
   return sha256Short(text);
+}
+
+/** The full SHA-256 of an artifact's text, as `artifact_run_refs.content_sha256` holds it. */
+function artifactContentHash(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
 const MIGRATIONS: string[] = [
@@ -1727,6 +1732,22 @@ const MIGRATIONS: string[] = [
      at TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (key, address)
    );`,
+  // v79: which run with no chat saved a version of an artifact (`recordArtifactRun`), so the
+  // artifact route serves that run's link targets. Recorded on the server side at save time.
+  // `content_sha256` is the hash of the text the run saved: the reference holds only for that
+  // text. Deleted with the run's content (`blankRunHistoryRows`, `deleteRun`) and with the
+  // artifact (`forgetArtifactRuns`). No backfill: an artifact saved before has no row, and shows
+  // every address as text.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (79);
+   CREATE TABLE IF NOT EXISTS artifact_run_refs (
+     artifact_id TEXT NOT NULL,
+     version INTEGER NOT NULL,
+     run_id TEXT NOT NULL,
+     content_sha256 TEXT NOT NULL,
+     at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (artifact_id, version)
+   );
+   CREATE INDEX IF NOT EXISTS idx_artifact_run_refs_run ON artifact_run_refs(run_id);`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -2242,6 +2263,35 @@ export class RunHistory {
   getRun(id: string): RunRecord | undefined {
     const row = this.db.prepare('SELECT * FROM runs WHERE id = ? OR id LIKE ?').get(id, `${id}%`) as RunRecord | undefined;
     return row ? this._decRun(row) : undefined;
+  }
+
+  /**
+   * Where the run `id` was spawned from, by its exact id (never a prefix): its kind, session and
+   * parent run. `undefined` for no such run. Holds no text, so nothing is decrypted.
+   */
+  getSpawnLink(id: string): { run_type: string; session_id: string | null; spawn_parent_id: string | null } | undefined {
+    return this.db.prepare('SELECT run_type, session_id, spawn_parent_id FROM runs WHERE id = ?').get(id) as
+      { run_type: string; session_id: string | null; spawn_parent_id: string | null } | undefined;
+  }
+
+  /**
+   * The run a nested workflow run was started in (`pipeline_runs.parent_run_id`), by its exact id:
+   * `null` for a run with none, `undefined` for no such run.
+   */
+  getPipelineRunParent(id: string): string | null | undefined {
+    const row = this.db.prepare('SELECT parent_run_id FROM pipeline_runs WHERE id = ?').get(id) as { parent_run_id: string | null } | undefined;
+    return row === undefined ? undefined : row.parent_run_id;
+  }
+
+  /**
+   * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
+   * ends its row when it completes, fails or is aborted. A row stays `running` past its run when
+   * a crash cut the run off, or when recording its end failed; {@link sweepStuckRuns} ends such a
+   * row at the next boot. A run whose row could not be written at all is not seen here.
+   */
+  hasActiveRunInSession(sessionId: string): boolean {
+    if (sessionId === '') return false;
+    return this.db.prepare("SELECT 1 FROM runs WHERE session_id = ? AND status = 'running' LIMIT 1").get(sessionId) !== undefined;
   }
 
   /**
@@ -3506,6 +3556,38 @@ export class RunHistory {
     return persistence.getPipelineRunOrigin(this.db, id);
   }
 
+  /**
+   * Note which run with no chat saved `version` of artifact `artifactId`, with the text it saved.
+   * A save with no such run (`runId` undefined) removes any note for that version, so a version
+   * number used again after the artifact was deleted reads no earlier run. Throws what the write throws.
+   */
+  recordArtifactRun(artifactId: string, version: number, runId: string | undefined, content: string): void {
+    if (runId === undefined || runId === '') {
+      this.db.prepare('DELETE FROM artifact_run_refs WHERE artifact_id = ? AND version = ?').run(artifactId, version);
+      return;
+    }
+    this.db.prepare(`INSERT INTO artifact_run_refs (artifact_id, version, run_id, content_sha256) VALUES (?, ?, ?, ?)
+      ON CONFLICT (artifact_id, version) DO UPDATE SET run_id = excluded.run_id, content_sha256 = excluded.content_sha256, at = datetime('now')`)
+      .run(artifactId, version, runId, artifactContentHash(content));
+  }
+
+  /** Remove every note for artifact `artifactId`, when the artifact itself is deleted. Throws what the write throws. */
+  forgetArtifactRuns(artifactId: string): void {
+    this.db.prepare('DELETE FROM artifact_run_refs WHERE artifact_id = ?').run(artifactId);
+  }
+
+  /**
+   * The run with no chat that saved this version of the artifact with exactly this text, as
+   * {@link recordArtifactRun} noted it; `undefined` when none did, or the text is not the one it
+   * saved. Throws what the read throws.
+   */
+  getArtifactRun(artifactId: string, version: number, content: string): string | undefined {
+    const row = this.db.prepare('SELECT run_id, content_sha256 FROM artifact_run_refs WHERE artifact_id = ? AND version = ?')
+      .get(artifactId, version) as { run_id: string; content_sha256: string } | undefined;
+    if (row === undefined || row.content_sha256 !== artifactContentHash(content)) return undefined;
+    return row.run_id;
+  }
+
   updatePipelineRun(id: string, params: {
     status?: string | undefined;
     totalDurationMs?: number | undefined;
@@ -4077,6 +4159,8 @@ export class RunHistory {
       ).all(id) as Array<{ id: number }>;
       for (const pr of pipelineRunIds) {
         this.db.prepare('DELETE FROM pipeline_step_results WHERE pipeline_run_id = ?').run(pr.id);
+        // Which artifact versions that run saved goes with the run.
+        this.db.prepare('DELETE FROM artifact_run_refs WHERE run_id = ?').run(pr.id);
       }
       this.db.prepare('DELETE FROM pipeline_runs WHERE parent_run_id = ?').run(id);
       // Extended debug capture: wire snapshots are keyed by run_id, so retention

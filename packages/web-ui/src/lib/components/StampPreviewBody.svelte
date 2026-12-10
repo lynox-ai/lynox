@@ -3,7 +3,7 @@
 	import Icon from '../primitives/Icon.svelte';
 	import MarkedLine from './MarkedLine.svelte';
 	import { fillTemplate } from '../i18n-fill.js';
-	import { shownWhole } from '../utils/plan-takeover.js';
+	import { personName, shownWhole } from '../utils/plan-takeover.js';
 	import { modeKey, onFailureKey, templateText, timeoutText, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 	import { allowedLines } from '../utils/stamp-contract.js';
 	import { effortName, thinkingName, tierName } from '../utils/tier-words.js';
@@ -60,7 +60,7 @@
 		{/if}
 		{#if p.asks}
 			<!-- Who may answer its questions on a schedule besides the owner: a name only when it is one person; with more, each plan's stamp says who. -->
-			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks" data-asks-count={p.asks.count} class="col-span-2 {WRAP}"><MarkedLine text={p.asks.name !== null ? fillTemplate(t('workflow_library.stamp.asks_one'), { name: shownWhole(p.asks.name) }) : fillTemplate(t('workflow_library.stamp.asks_many'), { n: String(p.asks.count) })} /></dd>
+			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks" data-asks-count={p.asks.count} class="col-span-2 {WRAP}"><MarkedLine text={p.asks.name !== null ? fillTemplate(t('workflow_library.stamp.asks_one'), { name: shownWhole(personName(p.asks.name)) }) : fillTemplate(t('workflow_library.stamp.asks_many'), { n: String(p.asks.count) })} /></dd>
 		{:else if asksNone}
 			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks-none" class="col-span-2 {WRAP}">{t('workflow_library.stamp.asks_none')}</dd>
 		{/if}

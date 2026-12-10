@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, o
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
-import { GENERIC_SHAPE_MIN_TEXT, exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import { SecretStore, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import type { SecretVault } from '../core/secret-vault.js';
 import { request as httpRequest, Agent as HttpAgent, ServerResponse, type Server } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -20,13 +21,14 @@ import type { LynoxHooks } from '../core/engine.js';
 // Mocked below (vi.mock '../core/config.js') — imported so the model-blocklist
 // gate tests can override its return value per-test.
 import { loadConfig } from '../core/config.js';
+import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { recordEngineAnthropicEnvCopy, resetEngineAnthropicEnvCopyForTests } from '../core/llm/anthropic-key-shape.js';
 import { WORKER_NOTICES } from '../core/worker-notices.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml } from './http-api.js';
+import { MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -56,6 +58,8 @@ import { ChangesetManager, mayAnswerReview } from '../core/changeset.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { currentRunGroup } from '../core/run-group.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, closeLoadedContext } from '../core/chat-context.js';
+import { withCurrentTimePrefix } from '../core/prompts.js';
+import { buildCaptureExcerpt, lastOperatorTurn } from '../core/capture-fallback.js';
 
 // === Mock dependencies ===
 
@@ -99,6 +103,11 @@ const mockSecretContains = vi.fn().mockReturnValue(false);
 // than the thing it stands for silently removes the pattern half, and five
 // unrelated tests measured exactly that. Tests that care add a value.
 const mockStoreValues: string[] = [];
+/** A real SecretStore whose vault holds `values` (and whatever the process env gives it). */
+function storeOf(values: readonly string[]): SecretStore {
+  const vault = { getAll: () => new Map(values.map((value, i) => [`V${String(i)}`, { value, scope: 'any', ttlMs: 0 }])) };
+  return new SecretStore(undefined, vault as unknown as SecretVault);
+}
 const mockSecretMask = vi.fn(
   (t: string, opts?: { includeGeneric?: boolean }) => maskSecretsAndPatterns(t, mockStoreValues, opts),
 );
@@ -264,6 +273,8 @@ vi.mock('../core/oauth-presets.js', async (importActual) => {
 // The connect callback's exchange pass (`http.ts › storeExchangePassFor`): the real one unless a
 // test stands it in, to see what the callback hands it and what it does with the pass.
 const exchangePassFor = vi.hoisted(() => ({ standIn: null as ((...a: unknown[]) => unknown) | null, calls: [] as unknown[][] }));
+// What `storeConnectOff` answers in a test that sets it; null asks the real one (no control plane here: self-hosted).
+const connectOff = vi.hoisted(() => ({ standIn: null as 'self_hosted' | 'switched_off' | 'none' | null }));
 vi.mock('../tools/builtin/http.js', async (importActual) => {
   const actual = await importActual<typeof import('../tools/builtin/http.js')>();
   return {
@@ -272,6 +283,7 @@ vi.mock('../tools/builtin/http.js', async (importActual) => {
       exchangePassFor.calls.push(a);
       return exchangePassFor.standIn !== null ? exchangePassFor.standIn(...a) : (actual.storeExchangePassFor as (...x: unknown[]) => unknown)(...a);
     },
+    storeConnectOff: () => connectOff.standIn === null ? actual.storeConnectOff() : connectOff.standIn === 'none' ? null : connectOff.standIn,
   };
 });
 
@@ -378,13 +390,9 @@ vi.mock('../core/engine.js', () => ({
       containsSecret: mockSecretContains,
       maskSecrets: mockSecretMask,
       maskAll: mockSecretMask,
-      // The export's masker (`SecretStore.exportGuard`), over the same value list and its written forms.
-      exportGuard: () => ({
-        mask: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues)),
-        maskListed: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues), { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT }),
-        holds: () => false,
-        maxNeedle: 0,
-      }),
+      // The export's masker: the real `SecretStore.exportGuard` over the same value list, so its
+      // options, written forms and the engine's env secrets are the ones a real export gets.
+      exportGuard: (opts?: { wholeTokenBelow?: number }) => storeOf(mockStoreValues).exportGuard(opts),
     });
     this.getRunHistory = vi.fn().mockReturnValue({
       // No workflow run in this history: every id is a chat's own (register 1112).
@@ -4293,6 +4301,55 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('the time a question has left: a row that cannot be read costs only the countdown', () => {
+      expect(promptExpiresInMs(() => { throw new Error('SQLITE_BUSY'); })).toBeUndefined();
+      expect(promptExpiresInMs(() => undefined)).toBeUndefined();
+      expect(promptExpiresInMs(() => ({ expires_at: 'not a time' }))).toBeUndefined();
+      expect(promptExpiresInMs(() => ({ expires_at: new Date(Date.now() - 60_000).toISOString() }))).toBe(0);
+      const left = promptExpiresInMs(() => ({ expires_at: new Date(Date.now() + 3 * 60 * 60_000).toISOString() }));
+      expect(left).toBeGreaterThan(3 * 60 * 60_000 - 60_000);
+      expect(left).toBeLessThanOrEqual(3 * 60 * 60_000);
+    });
+
+    it('a reload learns how long the question has left from its stored end, not a full timeout', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-prompt-expiry-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore } = await import('../core/prompt-store.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const original = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      try {
+        // A fresh question has about a day.
+        store.insertAskUser('s-fresh', 'Go on?', ['Yes', 'No']);
+        const fresh = await (await jsonFetch('/api/sessions/s-fresh/pending-prompt')).json() as { expiresInMs?: number };
+        expect(fresh.expiresInMs).toBeGreaterThan(24 * 60 * 60_000 - 60_000);
+        expect(fresh.expiresInMs).toBeLessThanOrEqual(24 * 60 * 60_000);
+        // One asked hours ago (its end moved closer): the reload says what is left, 20 minutes.
+        const id = store.insertAskUser('s-old', 'Go on?', ['Yes', 'No']);
+        history.getDb().prepare('UPDATE pending_prompts SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + 20 * 60_000).toISOString(), id);
+        const old = await (await jsonFetch('/api/sessions/s-old/pending-prompt')).json() as { expiresInMs?: number };
+        expect(old.expiresInMs).toBeGreaterThan(19 * 60_000);
+        expect(old.expiresInMs).toBeLessThanOrEqual(20 * 60_000);
+        // A run parked on the question whose stream closed (the reload itself): nothing ends the
+        // question before its stored end, so the stored end is what the reload is told.
+        const slots = (api as unknown as { runningSessions: Map<string, { streamAlive: boolean; takeover: () => void; lastEventAt: number }> }).runningSessions;
+        store.insertAskUser('s-parked', 'Go on?', ['Yes', 'No']);
+        slots.set('s-parked', { streamAlive: false, takeover: () => {}, lastEventAt: Date.now(), parked: () => true } as never);
+        try {
+          const parked = await (await jsonFetch('/api/sessions/s-parked/pending-prompt')).json() as { expiresInMs?: number };
+          expect(parked.expiresInMs).toBeGreaterThan(24 * 60 * 60_000 - 60_000);
+          expect(parked.expiresInMs).toBeLessThanOrEqual(24 * 60 * 60_000);
+        } finally {
+          slots.delete('s-parked');
+        }
+      } finally {
+        engineRef.getPromptStore = original;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('reply returns 404 for no pending prompt', async () => {
       const res = await jsonFetch('/api/sessions/test/reply', {
         method: 'POST',
@@ -4561,7 +4618,13 @@ describe('LynoxHTTPApi', () => {
         }
         expect(pending?.question).toBe('rm -rf /?');
         store.answerUser(pending!.id, 'Deny', OWNER_PRINCIPAL);
-        expect(await res.text()).toContain('settled:Deny');
+        const text = await res.text();
+        expect(text).toContain('settled:Deny');
+        // The live question carries the time it has left, read from its stored end: about a day.
+        const frame = text.split('\n\n').find((f) => f.startsWith('event: prompt\n'));
+        const sent = JSON.parse(frame!.split('\n')[1]!.replace(/^data:\s*/, '')) as { expiresInMs?: number };
+        expect(sent.expiresInMs).toBeGreaterThan(24 * 60 * 60_000 - 60_000);
+        expect(sent.expiresInMs).toBeLessThanOrEqual(24 * 60 * 60_000);
       } finally {
         engineRef.getPromptStore = originalGetPromptStore;
         history.close();
@@ -7919,6 +7982,44 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // A store's connect that the callback refuses after the sign-in whatever it carries: the list
+    // names why per profile whose connect ends at the store exchange, and only there.
+    it('names in the list why a store profile\'s connect would be refused, and only on such a profile', async () => {
+      const { ApiStore } = await import('../core/api-store.js');
+      const store = new ApiStore();
+      const oauth = (id: string, preset: string | undefined) => ({
+        id, name: id, base_url: 'https://api.example.com', description: 'd',
+        auth: { type: 'oauth2' as const, ...(preset === undefined ? {} : { oauth: { preset_id: preset } }) },
+      });
+      store.register(oauth('shop', 'shopify'));
+      store.register(oauth('books', 'bexio'));
+      store.register(oauth('plain', undefined));
+      store.register({ id: 'keyed', name: 'keyed', base_url: 'https://api.example.com', description: 'd', auth: { type: 'bearer' as const, oauth: { preset_id: 'shopify' } } } as never);
+      mockGetApiStore.mockReturnValue(store);
+      const named = async (): Promise<Record<string, unknown>> => {
+        const token = webUiLoginSession(TEST_SECRET, null)!.token;
+        const res = await fetch(`${baseUrl}/api/api-profiles`, { headers: { cookie: `lynox_session=${token}` } });
+        expect(res.status).toBe(200);
+        const list = await res.json() as { profiles: Record<string, unknown>[] };
+        return Object.fromEntries(list.profiles.map((p) => [p['id'] as string, 'connect_off' in p ? p['connect_off'] : 'absent']));
+      };
+      const rest = { books: 'absent', plain: 'absent', keyed: 'absent' };
+      try {
+        connectOff.standIn = 'switched_off';
+        expect(await named()).toEqual({ shop: 'switched_off', ...rest });
+        connectOff.standIn = 'self_hosted';
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+        connectOff.standIn = 'none';
+        expect(await named()).toEqual({ shop: 'absent', ...rest });
+        // The real answer here, without a control plane: self-hosted.
+        connectOff.standIn = null;
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+      } finally {
+        connectOff.standIn = null;
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
     it('starts a mandate\'s connection on a profile it wrote, signing the mandate into the state', async () => {
       const { verifyProfileOAuthState } = await import('../core/oauth-state-cookie.js');
       const r = await connect(TAG, true);
@@ -8846,6 +8947,320 @@ describe('LynoxHTTPApi', () => {
         body: JSON.stringify({ default_tier: 'balanced' }),
       });
       expect(res.status).toBe(200);
+    });
+
+    // ── The owner's own spending caps, held below the ceiling the environment sets ──
+    describe('own spending caps below their ceiling', () => {
+      const DEFAULT_STORED = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
+      const CEILING_ENVS = ['LYNOX_MAX_SESSION_COST_USD', 'LYNOX_MAX_DAILY_COST_USD', 'LYNOX_MAX_MONTHLY_COST_USD'] as const;
+      type ConfigMock = { mockReturnValue: (v: unknown) => void };
+      type SaveMock = { mock: { calls: Array<[Record<string, unknown>]> } };
+      const stored = async (cfg: Record<string, unknown>) => {
+        const { readUserConfig } = await import('../core/config.js');
+        (readUserConfig as unknown as ConfigMock).mockReturnValue(cfg);
+      };
+      const saveCalls = async () => {
+        const { saveUserConfig } = await import('../core/config.js');
+        return (saveUserConfig as unknown as SaveMock).mock.calls;
+      };
+      const put = (body: Record<string, unknown>) => jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify(body) });
+      beforeEach(() => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
+      });
+      afterEach(async () => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
+        await stored(DEFAULT_STORED);
+      });
+
+      // On a managed plan the owner can set the three spending caps, but only below the plan's.
+      describe('on a managed plan', () => {
+        const COST_FIELDS = ['max_session_cost_usd', 'max_daily_cost_usd', 'max_monthly_cost_usd'] as const;
+        // Every other limit in the schema stays the plan's. Derived from the schema, so a limit
+        // added later is covered too. The context window is the one limit the owner may set: it
+        // only shortens what the agent reads (its own test is elsewhere).
+        const OWNER_LIMITS: ReadonlySet<string> = new Set([...COST_FIELDS, 'max_context_window_tokens']);
+        const LOCKED_LIMITS = Object.keys(LynoxUserConfigSchema.shape)
+          .filter((k) => /^max_|limit/.test(k) && !OWNER_LIMITS.has(k));
+        /** A value the schema takes for `field`, so the lock gate, not the parse, answers. */
+        const validValue = (field: string): unknown => {
+          for (const v of [5000, 'fast', true]) if (LynoxUserConfigSchema.safeParse({ [field]: v }).success) return v;
+          throw new Error(`no test value for ${field}`);
+        };
+        const managedPlan = (): void => { vi.stubEnv('LYNOX_BILLING_TIER', 'managed'); };
+
+        it('the locked limits include the HTTP and mail limits', () => {
+          for (const f of ['max_http_requests_per_hour', 'max_http_requests_per_day', 'max_mail_sends_per_hour', 'max_mail_sends_per_day']) {
+            expect(LOCKED_LIMITS).toContain(f);
+          }
+        });
+
+        it('the write gate lets exactly these fields through on a managed plan', () => {
+          // A key added to the gate must be added here on purpose.
+          expect([...MANAGED_USER_WRITABLE_CONFIG].sort()).toEqual([
+            'api_base_url', 'balanced_model', 'bugsink_enabled', 'bulk_runs_enabled', 'changeset_review',
+            'context_cost_log', 'custom_endpoints', 'debug_wire_capture', 'default_tier', 'disabled_tools',
+            'display_name', 'effort_level', 'escalation_mail', 'experience', 'greeting',
+            'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
+            'max_monthly_cost_usd', 'max_session_cost_usd', 'memory_auto_scope', 'memory_extraction',
+            'openai_model_id', 'provider', 'routing_mode', 'thinking_mode', 'tier_preset', 'tier_set', 'tts_voice',
+          ]);
+        });
+
+        for (const field of COST_FIELDS) {
+          it(`PUT stores ${field} below the plan's ceiling`, async () => {
+            repayRateWindow();
+            managedPlan();
+            vi.stubEnv('LYNOX_MAX_SESSION_COST_USD', '20');
+            vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+            vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '200');
+            await stored({ ...DEFAULT_STORED });
+            const res = await put({ [field]: 10 });
+            expect(res.status).toBe(200);
+            expect((await saveCalls()).at(-1)![0][field]).toBe(10);
+          });
+        }
+
+        it('PUT refuses every other limit by name, and stores nothing', async () => {
+          managedPlan();
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          for (const field of LOCKED_LIMITS) {
+            repayRateWindow();
+            const res = await put({ [field]: validValue(field) });
+            expect(res.status, field).toBe(403);
+            expect(((await res.json()) as { error: string }).error, field).toBe(`Managed instance: cannot change ${field}`);
+          }
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses a field outside the limits by name next to an own cap, and stores neither', async () => {
+          repayRateWindow();
+          managedPlan();
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          const res = await put({ max_daily_cost_usd: 10, enforce_https: false });
+          expect(res.status).toBe(403);
+          expect(((await res.json()) as { error: string }).error).toBe('Managed instance: cannot change enforce_https');
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses an own cap above the plan\'s ceiling with a 400 that names the plan, and stores nothing', async () => {
+          repayRateWindow();
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          const res = await put({ max_daily_cost_usd: 30 });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe(
+            '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+          );
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses an own cap above the fixed default where the plan names no ceiling', async () => {
+          repayRateWindow();
+          managedPlan();
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          const res = await put({ max_daily_cost_usd: 1000 });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe(
+            '$1000.00 is above the $100.00 your plan allows here. Enter at most $100.00, or leave the field empty to use $100.00.',
+          );
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT never stores a value above the ceiling, whatever else the body carries', async () => {
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '200');
+          await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 50 });
+          const before = (await saveCalls()).length;
+          for (const body of [
+            { max_monthly_cost_usd: 201 },
+            { max_monthly_cost_usd: 1e9, thinking_mode: 'disabled' },
+            { max_monthly_cost_usd: 500, max_daily_cost_usd: 5 },
+          ]) {
+            repayRateWindow();
+            expect((await put(body)).status).toBe(400);
+          }
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses an own cap that is not above 0', async () => {
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          for (const value of [0, -1]) {
+            repayRateWindow();
+            const res = await put({ max_daily_cost_usd: value });
+            expect(res.status).toBe(400);
+            expect(((await res.json()) as { error: string }).error).toBe('Enter an amount above 0, or leave the field empty.');
+          }
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT with null removes the stored own value, so the plan\'s ceiling applies again', async () => {
+          repayRateWindow();
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10, max_monthly_cost_usd: 80 });
+          const res = await put({ max_daily_cost_usd: null });
+          expect(res.status).toBe(200);
+          const saved = (await saveCalls()).at(-1)![0];
+          expect('max_daily_cost_usd' in saved).toBe(false);
+          expect(saved['max_monthly_cost_usd']).toBe(80);
+        });
+
+        it('GET names each ceiling with the plan as its source, the fixed default where no variable sets one', async () => {
+          repayRateWindow();
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+          expect(body['cost_caps']).toEqual({
+            session: { ceiling_usd: 50, source: 'plan', variable: null, default_usd: null },
+            daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+            monthly: { ceiling_usd: 500, source: 'plan', variable: null, default_usd: null },
+          });
+          // The HTTP limits stay the plan's.
+          expect((body['capabilities'] as Record<string, unknown>)['can_set_limits']).toBe(false);
+        });
+      });
+
+      it('the audit of a save names a cap cleared with null as changed', async () => {
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(200);
+        const update = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; detail: string })
+          .find((e) => e.event_type === 'config_update');
+        expect(JSON.parse(update?.detail ?? '{}').fields_changed).toContain('max_daily_cost_usd');
+      });
+
+      it('the usage budget is the monthly cap that applies: the own value under the ceiling, else the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        api._clearUsageCache();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 40 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(4000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 400 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+      });
+
+      it('GET reads the fixed value against the owner\'s own file, not against the merged config', async () => {
+        repayRateWindow();
+        const { loadConfig } = await import('../core/config.js');
+        // A project's config sets the daily cap; the owner's own file does not.
+        (loadConfig as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce({ default_tier: 'deep', max_daily_cost_usd: 20 });
+        await stored({ ...DEFAULT_STORED });
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        const caps = body['cost_caps'] as Record<string, { default_usd: number | null }>;
+        expect(caps['daily']?.default_usd).toBeNull();
+        expect(caps['session']?.default_usd).toBe(50);
+      });
+
+      it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30, thinking_mode: 'disabled' });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 that the environment variable LYNOX_MAX_DAILY_COST_USD allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        // Not stored, and not cut down to the ceiling either: the file is not written at all.
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT names the plan when the ceiling comes with a plan', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30 });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT refuses an own cap that is not above 0 and stores nothing', async () => {
+        repayRateWindow();
+        const before = (await saveCalls()).length;
+        for (const value of [0, -1]) {
+          const res = await put({ max_monthly_cost_usd: value });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe('Enter an amount above 0, or leave the field empty.');
+        }
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT stores an own cap at or below the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        for (const value of [25, 12.5]) {
+          const res = await put({ max_daily_cost_usd: value });
+          expect(res.status).toBe(200);
+          expect((await saveCalls()).at(-1)![0]['max_daily_cost_usd']).toBe(value);
+        }
+      });
+
+      it('PUT with null removes the stored own value, so the ceiling applies again', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10, max_monthly_cost_usd: 80 });
+        const res = await put({ max_daily_cost_usd: null });
+        expect(res.status).toBe(200);
+        const saved = (await saveCalls()).at(-1)![0];
+        expect('max_daily_cost_usd' in saved).toBe(false);
+        expect(saved['max_monthly_cost_usd']).toBe(80);
+      });
+
+      it('PUT saves another field while a stored own value above a later ceiling is sent back unchanged', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 40 });
+        const res = await put({ max_daily_cost_usd: 40, thinking_mode: 'disabled' });
+        expect(res.status).toBe(200);
+        expect((await saveCalls()).at(-1)![0]['thinking_mode']).toBe('disabled');
+      });
+
+      it('GET names each ceiling and the plan as its source on a hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect(body['cost_caps']).toEqual({
+          session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+          daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+          monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
+        });
+      });
+
+      it('GET names the environment variable as the source on a self-hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD', default_usd: null });
+      });
+
     });
 
     // ── Sonnet-variant selection (balanced_model, Sonnet 5 opt-in) ──
@@ -10833,10 +11248,24 @@ describe('LynoxHTTPApi', () => {
         'thread:t-own': [{ address: 'https://own.example/', source: 'read' }],
       };
       const threadStore = { getThread: (id: string) => ({ id }), getMessages: () => [], ownerTypedTexts: () => [], allowedTargets: (key: string) => RECORDED[key] ?? [] };
+      // Which run saved which artifact version: a real run history, as the artifact tool writes it.
+      // Opened once: a new store runs every migration, which under load can outlast a hook's
+      // timeout. Every test starts with no notes for the one artifact they use.
+      let refsDir: string;
+      let refs: RunHistory;
+      beforeAll(() => { refsDir = mkdtempSync(join(tmpdir(), 'artifact-run-refs-')); refs = new RunHistory(join(refsDir, 'history.db')); }, 60_000);
+      afterAll(() => { refs.close(); rmSync(refsDir, { recursive: true, force: true }); });
+      beforeEach(() => { refs.forgetArtifactRuns('a1b2c3d4'); });
       async function withOrigins(test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
         const orig = engineRef.getRunHistory;
-        engineRef.getRunHistory = () => ({ ...orig(), getPipelineRunOrigin: (id: string) => ORIGINS[id] });
+        engineRef.getRunHistory = () => ({
+          ...orig(),
+          getPipelineRunOrigin: (id: string) => ORIGINS[id],
+          getArtifactRun: (id: string, version: number, content: string) => refs.getArtifactRun(id, version, content),
+          recordArtifactRun: (id: string, version: number, runId: string | undefined, content: string) => { refs.recordArtifactRun(id, version, runId, content); },
+          forgetArtifactRuns: (id: string) => { refs.forgetArtifactRuns(id); },
+        });
         try { await test(); } finally { engineRef.getRunHistory = orig; }
       }
       const servedFor = async (path: string): Promise<string[]> => {
@@ -10865,40 +11294,194 @@ describe('LynoxHTTPApi', () => {
         });
       });
 
+      const LINKED = '[Goldpreis](https://www.gold.de/kurse/goldpreis/)';
       async function withArtifact(meta: Record<string, unknown>, test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getArtifactStore: () => { get: ReturnType<typeof vi.fn> } } }).engine;
-        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: '[Goldpreis](https://www.gold.de/kurse/goldpreis/)', ...meta });
+        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, ...meta });
         await test();
       }
 
-      it('an artifact a run with no chat saved arrives with that run\'s links', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+      it('an artifact version a run with no chat saved arrives with that run\'s links', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
         })));
       });
 
-      it('an artifact gets only the addresses of its run that its own text names', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN, content: 'A report that links nothing.' }, async () => {
+      it('a run named in the artifact index gives no links: only the run history note counts', async () => {
+        // Only the run history note counts: a run named in an index entry is ignored.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // Nor does it move a note to another run.
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: CHAT_RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        })));
+      });
+
+      it('a later version no run saved, or text other than the run saved, arrives with none', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        // v2 with the same text, saved with no run (the save clears any note for v2): the note of v1 is not read.
+        refs.recordArtifactRun('a1b2c3d4', 2, undefined, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', version: 2 }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // v1 whose text was changed outside a save while the index was set back to v1.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: `${LINKED} and more` }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
         })));
       });
 
-      it('an artifact naming no run, an unknown run or a chat\'s run arrives with none', async () => {
-        await withThreadStore(threadStore, () => withOrigins(async () => {
-          for (const meta of [{ threadId: '' }, { threadId: '', runId: '' }, { threadId: '', runId: 'f00dbabe-0000-4000-8000-000000000000' }, { threadId: '', runId: CHAT_RUN }]) {
-            await withArtifact(meta, async () => {
-              const res = await jsonFetch('/api/artifacts/a1b2c3d4');
-              expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
-            });
-          }
-        }));
+      it('an artifact gets only the addresses of its run that its own text names', async () => {
+        const text = 'A report that links nothing.';
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, text);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: text }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+      });
+
+      it('an artifact noted for no run, an unknown run or a chat\'s run arrives with none', async () => {
+        for (const runId of [undefined, 'f00dbabe-0000-4000-8000-000000000000', CHAT_RUN]) {
+          refs.recordArtifactRun('a1b2c3d4', 1, runId, LINKED);
+          await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
+            const res = await jsonFetch('/api/artifacts/a1b2c3d4');
+            expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
+          })));
+        }
+      });
+
+      it('a save over the API is a version no run saved: it clears a note left for its number', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { save: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().save.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, threadId: '' });
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts', { method: 'POST', body: JSON.stringify({ title: 'Report', content: LINKED, type: 'markdown' }) });
+          expect(res.status).toBe(201);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+      });
+
+      it('deleting an artifact over the API removes the notes of every version', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        refs.recordArtifactRun('a1b2c3d4', 2, RUN, 'second');
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { delete: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().delete.mockReturnValueOnce(true);
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts/a1b2c3d4', { method: 'DELETE' });
+          expect(res.status).toBe(200);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+        expect(refs.getArtifactRun('a1b2c3d4', 2, 'second')).toBeUndefined();
       });
 
       it('a chat\'s artifact is served as before, with no set of its own (the chat\'s thread serves it)', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own', runId: RUN }, async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own' }, async () => {
           const res = await jsonFetch('/api/artifacts/a1b2c3d4');
           expect('allowedTargets' in ((await res.json()) as object)).toBe(false);
         })));
+      });
+
+      describe('the history entry of a sub-agent of a workflow step', () => {
+        const ANSWER = '[Goldpreis](https://www.gold.de/kurse/goldpreis/) und mehr.';
+        const UNKNOWN_RUN = 'f00dbabe-0000-4000-8000-000000000000';
+        // A nested run started in RUN, and one whose outer run has no row.
+        const NESTED_RUN = '3e2d1c0b-0000-4000-8000-000000000001';
+        const NESTED_ORPHAN = '3e2d1c0b-0000-4000-8000-000000000002';
+        // Workflow run → the run it was started in: `null` for none, absent for no such run.
+        const PARENTS: Record<string, string | null> = { [RUN]: null, [CHAT_RUN]: null, [NESTED_RUN]: RUN, [NESTED_ORPHAN]: 'a-run-with-no-row' };
+        // Run rows as the runner and spawn_agent record them: a step names its workflow run as parent
+        // and session; a sub-agent of a step names the step as parent and no chat.
+        type Row = { id: string; session_id: string; run_type: string; spawn_parent_id: string | null; response_text: string };
+        const child = (id: string, parent: string | null): Row => ({ id, session_id: '', run_type: 'single', spawn_parent_id: parent, response_text: ANSWER });
+        const step = (id: string, run: string): Row => ({ id, session_id: run, run_type: 'pipeline_step', spawn_parent_id: run, response_text: '' });
+        const ROWS: Record<string, Row> = {
+          'step-headless': step('step-headless', RUN),
+          'step-chat': step('step-chat', CHAT_RUN),
+          'step-unknown': step('step-unknown', UNKNOWN_RUN),
+          'step-nested': step('step-nested', NESTED_RUN),
+          'step-nested-orphan': step('step-nested-orphan', NESTED_ORPHAN),
+          'child-nested': child('child-nested', 'step-nested'),
+          'child-nested-orphan': child('child-nested-orphan', 'step-nested-orphan'),
+          'child-headless': child('child-headless', 'step-headless'),
+          'child-quiet': { ...child('child-quiet', 'step-headless'), response_text: 'Nichts verlinkt.' },
+          'child-chat': child('child-chat', 'step-chat'),
+          'child-unknown': child('child-unknown', 'step-unknown'),
+          'child-orphan': child('child-orphan', 'step-gone'),
+          'child-unlinked': child('child-unlinked', null),
+          'run-of-chat': { id: 'run-of-chat', session_id: 't-own', run_type: 'single', spawn_parent_id: null, response_text: ANSWER },
+        };
+        // Only the outer run with no chat holds a set; it names the address the answer names.
+        const GOLD_SET = [{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' as const }];
+        const store = { ...threadStore, allowedTargets: (key: string) => (key === `run:${RUN}` ? GOLD_SET : []) };
+        let spawnLinkThrows = false;
+        async function withRows(test: () => Promise<void>, origins: Record<string, string | null> = ORIGINS): Promise<void> {
+          const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
+          const orig = engineRef.getRunHistory;
+          engineRef.getRunHistory = () => ({
+            ...orig(),
+            getRun: (id: string) => ROWS[id],
+            getSpawnLink: (id: string) => {
+              if (spawnLinkThrows) throw new Error('database is locked');
+              const r = ROWS[id];
+              return r && { run_type: r.run_type, session_id: r.session_id, spawn_parent_id: r.spawn_parent_id };
+            },
+            getPipelineRunParent: (id: string) => PARENTS[id],
+            getPipelineRunOrigin: (id: string) => origins[id],
+          });
+          try { await withThreadStore(store, test); } finally { engineRef.getRunHistory = orig; spawnLinkThrows = false; }
+        }
+        const entryOf = async (id: string): Promise<Record<string, unknown>> => {
+          const res = await jsonFetch(`/api/history/runs/${id}`);
+          expect(res.status).toBe(200);
+          return (await res.json()) as Record<string, unknown>;
+        };
+        const targetsOf = async (id: string): Promise<unknown> => (await entryOf(id))['allowedTargets'];
+
+        it('serves the addresses of the run with no chat it ran in that its answer names', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-headless')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+            expect(await targetsOf('child-quiet')).toEqual([]);
+          });
+        });
+
+        it('a sub-agent of a step of a nested run serves the outermost run\'s set, which the nested run shares', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-nested')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+          });
+        });
+
+        it('when the outermost run was started from a chat, its sub-agents serve none, though its key holds a set', async () => {
+          await withRows(async () => {
+            for (const id of ['child-headless', 'child-nested']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          }, { ...ORIGINS, [RUN]: 'chat-1' });
+        });
+
+        it('a sub-agent of a step of a chat\'s run, of an unknown run, or one whose step cannot be found, serves none', async () => {
+          await withRows(async () => {
+            for (const id of ['child-chat', 'child-unknown', 'child-orphan', 'child-unlinked', 'child-nested-orphan']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          });
+        });
+
+        it('a history that fails while it is read serves none', async () => {
+          await withRows(async () => {
+            spawnLinkThrows = true;
+            expect(await targetsOf('child-headless')).toEqual([]);
+          });
+        });
+
+        it('a run of a chat is served as before, with no set of its own (its chat\'s thread serves it)', async () => {
+          await withRows(async () => {
+            const entry = await entryOf('run-of-chat');
+            expect('allowedTargets' in entry).toBe(false);
+            expect(entry['response_text']).toBe(ANSWER);
+          });
+        });
       });
     });
 
@@ -11608,6 +12191,67 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    // The vault refuses a built-in provider's client secret on every tier (only the profile's
+    // connection form writes it), so the secret question never opens a dialog for one, whoever
+    // calls promptSecret: the owner would type it in for nothing. The answer is its own outcome.
+    it('a secret question for a built-in provider\'s client secret answers preset_client_secret without opening a dialog', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        const { presetClientKeys, presetIds, RETIRED_PRESET_IDS } = await import('../core/oauth-presets.js');
+        const names = [...presetIds(), ...RETIRED_PRESET_IDS].map((id) => presetClientKeys(id).secret);
+        expect(names.length, 'positive control: there are built-in client secret names').toBeGreaterThan(0);
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        const live = new AbortController();
+        const outcomes: unknown[] = [];
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          for (const name of names) outcomes.push(await s['promptSecret']!(name, `Preset secret ${name}?`, 'api_key', { signal: live.signal }));
+          // Positive control on the same stream: a secret question for another name IS announced.
+          void s['promptSecret']!('SHOP_TOKEN', 'Live secret?', 'api_key', { signal: live.signal });
+          await new Promise((r) => setImmediate(r));
+          live.abort();
+          return 'done';
+        });
+        const body = await (await jsonFetch('/api/sessions/sse-preset/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) })).text();
+        expect(body).toContain('Live secret?');
+        expect(body).not.toContain('Preset secret');
+        expect(outcomes).toEqual(names.map(() => 'preset_client_secret'));
+        const blocked = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; source?: string; detail: string })
+          .filter((e) => e.event_type === 'secret_blocked' && e.source === 'preset_client_secret');
+        expect(blocked.map((e) => (JSON.parse(e.detail) as { slot: string }).slot)).toEqual(names);
+        expect(ps.getPending('sse-preset')).toBeUndefined();
+      });
+    });
+
+    // The card reports the vault's refusal of a built-in client secret as its own status; the
+    // question ends with that outcome, not as managed_blocked (whose advice is another name).
+    it('a secret card the vault refused as a built-in client secret ends its question as preset_client_secret', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        let outcome: unknown;
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          outcome = await s['promptSecret']!('SHOP_TOKEN', 'Paste the shop token', 'api_key');
+          return 'done';
+        });
+        const run = jsonFetch('/api/sessions/sse-preset-card/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) }).then((r) => r.text());
+        for (let i = 0; i < 400 && ps.getPending('sse-preset-card') === undefined; i++) await new Promise<void>((r) => setTimeout(r, 5));
+        const promptId = ps.getPending('sse-preset-card')?.id;
+        expect(promptId, 'positive control: the card was asked').toBeDefined();
+        const res = await jsonFetch('/api/sessions/sse-preset-card/secret-saved', { method: 'POST', body: JSON.stringify({ status: 'preset_client_secret', promptId }) });
+        expect(res.status).toBe(200);
+        await run;
+        expect(ps.getById(promptId!)?.answer_error).toBe('preset_client_secret');
+        expect(outcome).toBe('preset_client_secret');
+      });
+    });
+
     it('a stopped run withdraws its mail-connect question: the prompt expires and the wait ends as canceled', async () => {
       repayRateWindow();
       await withStores(async (ps) => {
@@ -12108,6 +12752,98 @@ describe('LynoxHTTPApi', () => {
       for (const k of Object.keys(overrides)) { origs[k] = engineRef[k]; engineRef[k] = overrides[k]; }
       return (async () => { try { await test(); } finally { for (const k of Object.keys(origs)) engineRef[k] = origs[k]; } })();
     }
+
+    describe('masks the vault\'s stored values in every string, key and number of the bundle', () => {
+      const OPAQUE = 'Qp4zRt8wLm2Xv7Nk'; // no credential shape: only the vault value set can mask it
+      const PIN = '4711';
+      const SHORT = 'ab';
+      const KEY_VALUE = 'Kv9xWq3mTz';
+      const QUOTED = 'pw"with\nnewline';
+      const SYNTAX = ',"runs":';
+      // An env secret of the shortest length the maskers see, inside a word.
+      const ENV = 'Mv8nPq2r';
+      const records = [
+        { seq: 0, role: 'user', content_json: JSON.stringify([{ type: 'text', text: `my pin is ${PIN}, the password ${QUOTED}, about the cabbage table ${SHORT}, ref x${ENV}x` }]), created_at: '2026-12-07T10:00:00Z' },
+        // Written by hand: an object literal would not carry `__proto__` as a key into the JSON.
+        { seq: 1, role: 'assistant', content_json: `[{"type":"tool_use","id":"tu_1","name":"http_request","input":{"${KEY_VALUE}":"v","note":"token ${OPAQUE}","count":4711,"__proto__":{"payload":"kept"}}}]`, created_at: '2026-12-07T10:00:01Z' },
+      ];
+      const history = {
+        getRunsBySession: () => [{ id: 'run-1', session_id: 't1', task_text: `task ${SYNTAX} ${OPAQUE}`, response_text: 'done', prompt_hash: 'ph1', provider: 'anthropic', status: 'completed', cost_usd: 0.02, tokens_in: 100, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, composition_json: null, error_text: null }],
+        // A tool input as stored: JSON text, so a line break before the PIN is a backslash and n.
+        getRunToolCalls: () => [{ tool_name: 'http_request', input_json: JSON.stringify({ note: `PIN:\n${PIN}` }), output_json: '', duration_ms: 5, sequence_order: 0 }],
+        getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
+      };
+      const exportOf = async (values: readonly string[]): Promise<Response> => {
+        let res: Response | undefined;
+        await swapEngine({
+          getThreadStore: () => ({ getThread: () => ({ id: 't1', title: `T ${OPAQUE}` }), getMessages: () => records, getMessageCount: () => records.length }),
+          getRunHistory: () => history,
+          getSecretStore: () => storeOf(values),
+        }, async () => { res = await jsonFetch('/api/threads/t1/debug-export'); });
+        return res!;
+      };
+      const ALL = [OPAQUE, PIN, SHORT, KEY_VALUE, QUOTED, SYNTAX];
+
+      it('control: without the values in the vault every one of them is in the bundle', async () => {
+        repayRateWindow();
+        const text = await (await exportOf([])).text();
+        for (const shown of [OPAQUE, PIN, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711']) expect(text).toContain(shown);
+      });
+
+      it('masks an opaque value, a short one standing alone, a key, a number and one with a quote and a newline', async () => {
+        repayRateWindow();
+        const res = await exportOf(ALL);
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        for (const hidden of [OPAQUE, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711', `is ${PIN}`]) expect(text).not.toContain(hidden);
+        expect(text).toContain('my pin is ***');
+        expect(text).toContain('"count":"***"');
+      });
+
+      it('masks a short value at the start of a line inside a stored tool input', async () => {
+        repayRateWindow();
+        const body = await (await exportOf(ALL)).json() as { runs: Array<{ tool_calls: Array<{ input: string }> }> };
+        const input = body.runs[0]!.tool_calls[0]!.input;
+        expect(input).not.toContain(PIN);
+        expect(JSON.parse(input)).toEqual({ note: 'PIN:\n***' });
+      });
+
+      it('leaves a short value inside a word, so the prose around it stays readable', async () => {
+        repayRateWindow();
+        const text = await (await exportOf(ALL)).text();
+        expect(text).toContain('about the cabbage table ***');
+      });
+
+      it('stays a whole document when a stored value is JSON syntax', async () => {
+        repayRateWindow();
+        const body = await (await exportOf(ALL)).json() as { schema: string; runs: Array<{ task_text: string }> };
+        expect(body.schema).toBe('thread-debug-export/v3');
+        expect(body.runs).toHaveLength(1);
+        // A value of 16 characters or more shows its last four.
+        expect(body.runs[0]!.task_text).toBe('task *** ***v7Nk');
+      });
+
+      it('masks an env secret of the shortest length the maskers see inside a word too', async () => {
+        repayRateWindow();
+        const saved = process.env['MISTRAL_API_KEY'];
+        try {
+          delete process.env['MISTRAL_API_KEY'];
+          expect(await (await exportOf(ALL)).text(), 'control: without the env value it shows').toContain(`ref x${ENV}x`);
+          process.env['MISTRAL_API_KEY'] = ENV;
+          const text = await (await exportOf(ALL)).text();
+          expect(text).not.toContain(ENV);
+          expect(text).toContain('ref x***x');
+        } finally {
+          if (saved === undefined) delete process.env['MISTRAL_API_KEY']; else process.env['MISTRAL_API_KEY'] = saved;
+        }
+      });
+
+      it('carries a __proto__ key of a tool input with its value', async () => {
+        repayRateWindow();
+        const text = await (await exportOf(ALL)).text();
+        expect(text).toContain('"__proto__":{"payload":"kept"}');
+      });
+    });
 
     it('masks the engine\'s env secrets in the bundle, which have no credential shape', async () => {
       repayRateWindow();
@@ -14599,6 +15335,40 @@ describe('LynoxHTTPApi', () => {
       expect(handed.endsWith('[/loaded-context]\n\nchange it')).toBe(true);
     });
 
+    it('sends the owner\'s words as the last block after the uploads, so the memory pass finds them under its own label and the loaded draft and the upload outside it', async () => {
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+      const id = filed();
+      expect((await decide(id, { action: 'move_to_chat' })).status).toBe(200);
+      const own = 'Bitte merk dir davon nichts.';
+      // The label's LAST occurrence is the one in the excerpt; the first is the legend above it.
+      const ownAt = (excerpt: string): number => [...excerpt.matchAll(/\[OWN-[0-9a-f]{12}\]\n/g)].at(-1)?.index ?? -1;
+      const ownOf = (excerpt: string): string => {
+        const at = ownAt(excerpt);
+        return at < 0 ? '' : excerpt.slice(excerpt.indexOf('\n', at) + 1, excerpt.search(/\n\n\[ASSISTANT-[0-9a-f]{12}\]/));
+      };
+      for (const files of [undefined, [{ name: 'notiz.txt', type: 'text/plain', data: Buffer.from('Merk dir davon nichts.').toString('base64') }]]) {
+        mockSessionRun.mockClear();
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: own, context: { kind: 'approval', id }, ...(files ? { files } : {}) }) });
+        await res.text();
+        const task = (mockSessionRun.mock.calls[0] as unknown[] | undefined)?.[0] as string | unknown[];
+        // What the session hands the model: the time line goes in front, as in production.
+        const content = withCurrentTimePrefix(task, 'Europe/Zurich', 'de') as string | Array<{ type: 'text'; text: string }>;
+        if (files) {
+          expect(Array.isArray(task)).toBe(true);
+          expect((task as Array<{ type: string; text?: string }>).at(-1)?.text?.endsWith(`[/loaded-context]\n\n${own}`)).toBe(true);
+        }
+        const turn = lastOperatorTurn([{ role: 'user', content }]);
+        expect(turn?.task.startsWith('[Loaded draft moved from the approval queue')).toBe(true);
+        const excerpt = buildCaptureExcerpt(turn!, 'Gern.');
+        expect(ownOf(excerpt)).toBe(own);
+        expect(excerpt).toContain('Message: Hier der Bericht.');
+        if (files) {
+          expect(excerpt).toContain('notiz.txt');
+          expect(excerpt.indexOf('notiz.txt')).toBeLessThan(ownAt(excerpt));
+        }
+      }
+    });
+
     it('points a moved reply at the account it was read through only while the registry has it as an IMAP account', async () => {
       mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const out = store.file({
@@ -16323,7 +17093,8 @@ describe('LynoxHTTPApi', () => {
         const res = await jsonFetch('/api/bulk/runs/u1/undo', { method: 'POST' });
         expect(res.status).toBe(409);
         expect(JSON.stringify(await res.json())).toContain('This run was undone before lynox kept the phase a run had before its undo, so it cannot be reapplied. Nothing was written. To write its values again, plan a new bulk run with the same targets and values; it needs its own approval.');
-        expect(spy).toHaveBeenCalledWith('u1');
+        // Not the web UI's cookie: the undo is planned as one the owner does not watch.
+        expect(spy).toHaveBeenCalledWith('u1', { ownerWatching: false });
       } finally {
         spy.mockRestore();
       }
@@ -18516,10 +19287,8 @@ describe('LynoxHTTPApi', () => {
       it.each([
         // default_tier is NO LONGER here — it is the user's "Main chat model"
         // picker, now user-writable on managed (clamped to max_tier at the
-        // engine). See the acceptance test below.
-        ['max_session_cost_usd', 1_000_000],
-        ['max_daily_cost_usd', 1_000_000],
-        ['max_monthly_cost_usd', 1_000_000],
+        // engine). See the acceptance test below. The spending caps are not here
+        // either: the owner may LOWER them; a raise is refused by the test below.
         ['max_http_requests_per_hour', 999_999],
         ['searxng_url', 'https://attacker.example'],
         ['google_client_id', 'attacker-oauth-client'],
@@ -18542,6 +19311,30 @@ describe('LynoxHTTPApi', () => {
             expect(res.status).toBe(403);
             const body = await res.json() as { error: string };
             expect(body.error).toContain(field);
+          } finally {
+            vi.unstubAllEnvs();
+            vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
+          }
+        },
+      );
+
+      it.each(['max_session_cost_usd', 'max_daily_cost_usd', 'max_monthly_cost_usd'])(
+        'PUT /api/config refuses a user-scope raise of %s above the plan in managed mode, and stores nothing',
+        async (field) => {
+          vi.stubEnv('LYNOX_HTTP_ADMIN_SECRET', 'admin-secret-token-99999');
+          vi.stubEnv('LYNOX_MANAGED_MODE', 'managed');
+          vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+          const { saveUserConfig } = await import('../core/config.js');
+          const before = (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+          try {
+            const res = await jsonFetch('/api/config', {
+              method: 'PUT',
+              body: JSON.stringify({ [field]: 1_000_000 }),
+            });
+            expect(res.status).toBe(400);
+            const body = await res.json() as { error: string };
+            expect(body.error).toMatch(/^\$1000000\.00 is above the \$\d+\.00 your plan allows here\./);
+            expect((saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(before);
           } finally {
             vi.unstubAllEnvs();
             vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
@@ -21871,7 +22664,7 @@ describe('metered audio routes: managed credit gate + debit', () => {
       }
       expect(res.status).toBe(402);
       const body = await res.json() as { error: string };
-      expect(body.error).toBe('Daily spending cap ($5) reached. Today: $5.00.');
+      expect(body.error).toBe('Daily budget of $5.00 reached, today $5.00.');
       expect(mockTranscribeWithStream).not.toHaveBeenCalled();
     });
 
@@ -23773,11 +24566,11 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     // What `exchangeToken` answers a store's exchange without a pass (oauth-token-exchange.ts).
     const refusedExchange = { ok: false, message: 'token exchange refused: no pass', unsentForPass: true };
     it.each([
-      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.'],
+      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only the lynox team can switch them on.'],
       ['self_hosted', 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.'],
-      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.'],
+      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. The lynox team has to fix this, not you; until then, trying again changes nothing.'],
       ['unconfirmed', 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.'],
-      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.'],
+      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only the lynox team can clear it.'],
       ['not_this_store', 'The authorization could not be completed with the provider. Nothing was stored. You can start the connection again.'],
     ])('%s', async (why, text) => {
       repayRateWindow(); // this file shares one per-IP rate window
@@ -23785,6 +24578,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       mockExchangeToken.mockResolvedValue(refusedExchange);
       mockSecretSet.mockClear();
       exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       try {
         const res = await call(signed(good()), cookie);
         expect(res.status).toBe(502);
@@ -23799,6 +24593,52 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
         expect(mockSecretSet).not.toHaveBeenCalled();
       } finally {
         exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // Only `switched_off` gives way to the self-hosted text: any other cause is named as it is.
+    it.each([
+      ['not_set_up', 'the lynox team has to fix this'],
+      ['unconfirmed', 'could not confirm'],
+      ['not_cleared', 'only the lynox team can clear it'],
+      ['not_this_store', 'start the connection again'],
+    ])('%s on a self-hosted instance keeps its own text', async (why, part) => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      mockSecretSet.mockClear();
+      exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'self_hosted';
+      try {
+        const res = await call(signed(good()), cookie);
+        expect(res.status).toBe(502);
+        const page = await res.text();
+        expect(page.toLowerCase()).toContain(part);
+        expect(page).not.toContain('run by lynox');
+        expect(mockSecretSet).not.toHaveBeenCalled();
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // The switch is read first, so a self-hosted instance with it off is refused as `switched_off`:
+    // the page names the cause no switch changes, not the lynox team.
+    it('switched off on a self-hosted instance: the self-hosting text', async () => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      exchangePassFor.standIn = async () => 'switched_off';
+      connectOff.standIn = 'self_hosted';
+      try {
+        const page = await (await call(signed(good()), cookie)).text();
+        expect(page).toContain('<p>lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.</p>');
+        expect(page).not.toContain('switched off');
+        expect(page).not.toContain('lynox team');
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
       }
     });
 
@@ -23838,16 +24678,18 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       repayRateWindow();
       const before = process.env['LYNOX_SHOPIFY_EXCHANGE'];
       delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       const config = loadConfig as unknown as { mockReturnValue: (v: unknown) => void };
       config.mockReturnValue({ default_tier: 'deep', language: 'de' });
       try {
         const { cookie } = await arrange();
         mockExchangeToken.mockResolvedValue(refusedExchange);
         const page = await (await call(signed(good()), cookie)).text();
-        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.</p>');
+        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.</p>');
         expect(page).not.toContain('neu starten');
       } finally {
         config.mockReturnValue({ default_tier: 'deep' });
+        connectOff.standIn = null;
         if (before !== undefined) process.env['LYNOX_SHOPIFY_EXCHANGE'] = before;
       }
     });
@@ -25559,11 +26401,28 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       expect(mockTaskUpdate).toHaveBeenCalledWith('task-1', expect.objectContaining({ modelTier: 'deep' }), undefined, MANDATE, expect.any(Function));
     });
 
-    it('marks a trigger before switching it on or off, and before completing it', async () => {
-      await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+    it('marks its own trigger before switching it on, and a trigger before completing it', async () => {
+      // The route reads the trigger more than once (pause, then ownership), so the whole call sees hers.
+      mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent', created_by: principalTag(MANDATE) });
+      let own: Response;
+      try {
+        own = await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+      } finally {
+        mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent' });
+      }
+      expect(own.status).toBe(200);
+      expect(mockTaskSetEnabled).toHaveBeenCalledWith('task-1', true);
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(1);
       await jsonFetch('/api/tasks/task-1/complete', { method: 'POST' });
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(2);
+    });
+
+    it('neither marks nor switches on a trigger someone else set up', async () => {
+      const res = await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe('owner_switches_on');
+      expect(mockTaskMarkEditedBy).not.toHaveBeenCalled();
+      expect(mockTaskSetEnabled).not.toHaveBeenCalled();
     });
 
     /** A worker loop that records what the route hands it, and a task manager that knows

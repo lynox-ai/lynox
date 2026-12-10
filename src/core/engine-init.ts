@@ -36,8 +36,10 @@ import { ifReturned, ifStored, InstanceWriteUnrecorded, withInstanceWriteAs, typ
 import { ALL_NAMESPACES } from '../types/index.js';
 import { INSTANCE_WRITE_SITES } from './mandate-tool-lock.js';
 import type { KnowledgeStoreResult } from '../types/index.js';
-import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, type BudgetCapName, type PersistentCaps } from './session-budget.js';
+import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, defaultCapUSD, type BudgetCapName, type PersistentCaps } from './session-budget.js';
 import { describeConnectionTokens } from './profile-secret-view.js';
+import { cpSuppliesLLMKey } from '../contract/vocab.js';
+import { readEnvAlias } from './env.js';
 import { applyHttpRateLimits, applyEnforceHttps, applyNetworkPolicy } from './tool-context.js';
 import type { ToolContext } from './tool-context.js';
 import { configureMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
@@ -91,22 +93,83 @@ export function configureBudgetAndRateLimits(
   configureEgressPolicy(userConfig, toolContext);
 }
 
+/** A spending cap the owner can set, with the environment variable that sets its ceiling. */
+export type CostCapName = 'session' | BudgetCapName;
+
+export const COST_CAP_ENV: Readonly<Record<CostCapName, string>> = {
+  session: 'LYNOX_MAX_SESSION_COST_USD',
+  daily: 'LYNOX_MAX_DAILY_COST_USD',
+  monthly: 'LYNOX_MAX_MONTHLY_COST_USD',
+};
+
+const COST_CAP_FIELD = {
+  session: 'max_session_cost_usd',
+  daily: 'max_daily_cost_usd',
+  monthly: 'max_monthly_cost_usd',
+} as const satisfies Record<CostCapName, keyof LynoxUserConfig>;
+
 /**
- * The session/daily/monthly caps for this config. An environment variable wins over the
- * config value and is recorded as such (`setByEnv`), so a stop can tell whether the owner
- * can raise the cap in the settings at all.
+ * One cap as it applies: the ceiling the environment sets (on a control-plane instance its plan,
+ * on a self-hosted one its operator; on a managed plan without one, the fixed default), the
+ * owner's own value from the config, and which of the two holds. The lower one holds: an own value can only take the cap down, never above the ceiling.
+ * Without a ceiling the own value alone holds, as before ceilings existed.
+ */
+export interface CostCapState {
+  ceilingUSD: number | undefined;
+  ownUSD: number | undefined;
+  appliesUSD: number | undefined;
+  /** The own value is the one that holds (it is set, and no ceiling is lower). */
+  ownHolds: boolean;
+}
+
+/** An own value as the config holds it: a number, or nothing. */
+function ownValue(v: unknown): number | undefined {
+  return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
+}
+
+/** Each ceiling read where it is named, so the env contract finds its read site. */
+const COST_CAP_CEILING: Readonly<Record<CostCapName, () => number | undefined>> = {
+  session: () => envFloat('LYNOX_MAX_SESSION_COST_USD'),
+  daily: () => envFloat('LYNOX_MAX_DAILY_COST_USD'),
+  monthly: () => envFloat('LYNOX_MAX_MONTHLY_COST_USD'),
+};
+
+export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
+  // On a managed plan the plan sets every cap: where the environment names none, the fixed default
+  // is its ceiling, so an own value can take a cap down there too but never lift it above what
+  // held without one. Elsewhere a cap without a ceiling is the owner's own value alone. Under a
+  // ceiling, an own value not above 0 is no own value: the settings refuse it, and one carried in
+  // must not stop every run. Without a ceiling it keeps its meaning.
+  const ceilingUSD = COST_CAP_CEILING[cap]() ?? (cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER')) ? defaultCapUSD(cap) : undefined);
+  const raw = ownValue(userConfig[COST_CAP_FIELD[cap]]);
+  const ownUSD = raw !== undefined && ceilingUSD !== undefined && !(raw > 0) ? undefined : raw;
+  if (ownUSD === undefined) return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
+  if (ceilingUSD === undefined || ownUSD < ceilingUSD) return { ceilingUSD, ownUSD, appliesUSD: ownUSD, ownHolds: true };
+  return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
+}
+
+/**
+ * The session/daily/monthly caps for this config: per cap the lower of the environment's ceiling
+ * and the owner's own value ({@link costCapState}). Recorded with it: which caps have a ceiling
+ * (`setByEnv`) and where the owner's own value holds (`ownCaps`), so a stop can name the cap that
+ * stopped it and whether the owner can change it.
  */
 export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCaps {
-  const dailyEnv = envFloat('LYNOX_MAX_DAILY_COST_USD');
-  const monthlyEnv = envFloat('LYNOX_MAX_MONTHLY_COST_USD');
+  const session = costCapState(userConfig, 'session');
+  const daily = costCapState(userConfig, 'daily');
+  const monthly = costCapState(userConfig, 'monthly');
   const setByEnv: BudgetCapName[] = [];
-  if (dailyEnv !== undefined) setByEnv.push('daily');
-  if (monthlyEnv !== undefined) setByEnv.push('monthly');
+  if (daily.ceilingUSD !== undefined) setByEnv.push('daily');
+  if (monthly.ceilingUSD !== undefined) setByEnv.push('monthly');
+  const ownCaps: BudgetCapName[] = [];
+  if (daily.ownHolds) ownCaps.push('daily');
+  if (monthly.ownHolds) ownCaps.push('monthly');
   return {
-    sessionCapUSD: envFloat('LYNOX_MAX_SESSION_COST_USD') ?? userConfig.max_session_cost_usd,
-    dailyCapUSD: dailyEnv ?? userConfig.max_daily_cost_usd,
-    monthlyCapUSD: monthlyEnv ?? userConfig.max_monthly_cost_usd,
+    sessionCapUSD: session.appliesUSD,
+    dailyCapUSD: daily.appliesUSD,
+    monthlyCapUSD: monthly.appliesUSD,
     setByEnv,
+    ownCaps,
   };
 }
 
@@ -553,11 +616,30 @@ export function capSecretsListing(text: string, max: number): string {
   return `${kept}${SECRETS_CUT_NOTE}${SECRETS_CLOSER}`;
 }
 
+/**
+ * The `api_key` config.json holds on disk, read as plain JSON and without a word: also from a file
+ * the config schema rejects (the engine then runs without it, but the key is still on disk), and
+ * without repeating the warning `loadConfig` already wrote for such a file.
+ */
+function configFileApiKeyOnDisk(): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(getLynoxDir(), 'config.json'), 'utf-8'));
+    const value = typeof parsed === 'object' && parsed !== null ? (parsed as { api_key?: unknown }).api_key : undefined;
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
   let vault: SecretVault | null = null;
   let store: SecretStore | null = null;
+  // The key config.json holds on disk, read before the move into the vault and before the
+  // environment's or the vault's key replaces `userConfig.api_key`. Where the move skips it (the
+  // Anthropic name is already filled), it stays in the file, so the store masks it as well.
+  const configFileApiKey = configFileApiKeyOnDisk();
 
   // Auto-generate vault key for new users (idempotent — Engine.init() already
   // hoists this ahead of _initPersistence so the stores are encrypted; this
@@ -659,6 +741,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
+    store.maskAlso(configFileApiKey);
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic

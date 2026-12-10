@@ -1462,8 +1462,9 @@ async function stopMidWrite(n: number, holdAt: string, opts: { atomic?: boolean;
  * tick on the real ledger: the tick must end the run as the owner's stop would, and write
  * nothing — not skip it and leave it unhalted with its trigger spent.
  */
-async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?: number } = {}): Promise<{
+async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?: number; byOperator?: boolean; language?: 'de' | 'en'; ownerStopped?: boolean } = {}): Promise<{
   runId: string; state: Map<string, string>; writes: Map<string, number>; records: Array<[string, string, string]>;
+  pushes: Array<{ title: string; body: string; audience?: string }>;
 }> {
   const { runId, initial } = recordMemoryRun(n, opts);
   approve(runId);
@@ -1483,6 +1484,9 @@ async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?:
     getToolContext: () => ({ containment: null }),
     getBulkLedger: () => (on ? ledger : null),
     getBulkLedgerSwitchedOff: () => (on ? null : ledger),
+    // Left out unless the test says who turned bulk runs off: a stand-in without it reads as the owner.
+    ...(opts.byOperator === undefined ? {} : { bulkOffByOperator: () => opts.byOperator }),
+    ...(opts.language === undefined ? {} : { config: { language: opts.language } }),
     getDataStore: () => store,
     getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
     getUserConfig: () => ({}),
@@ -1491,8 +1495,9 @@ async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?:
   } as unknown as Engine;
   const mod = await import('./bulk-apply.js');
   const spy = vi.spyOn(mod, 'bulkWriterFor').mockReturnValue(writer);
+  const pushes: Array<{ title: string; body: string; audience?: string }> = [];
   try {
-    const loop = new WorkerLoop(engine, { hasChannels: () => true, notify: vi.fn(async () => {}) } as unknown as NotificationRouter, 60_000);
+    const loop = new WorkerLoop(engine, { hasChannels: () => true, notify: vi.fn(async (m: { title: string; body: string; audience?: string }) => { pushes.push(m); return []; }) } as unknown as NotificationRouter, 60_000);
     if (opts.heldElsewhere !== undefined) {
       // One tick while on: it writes what it can and ends pending on the held target, re-armed.
       await loop.tick();
@@ -1502,10 +1507,14 @@ async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?:
       triggers.updateFields(`bulk-${runId}`, { nextRunAt: new Date(Date.now() - 1_000).toISOString() });
     }
     on = false;
+    // The owner stopped the run before the tick that finds bulk runs off.
+    if (opts.ownerStopped === true) expect(ledger.requestStop(runId)).toBe(true);
     const before = records.length;
     await loop.tick();
     await vi.waitFor(() => expect(records.length).toBeGreaterThan(before), { timeout: 10_000 });
-    return { runId, state, writes, records: records.slice(before) };
+    // A push is sent without being awaited: give it the turn it takes.
+    await sleep(0);
+    return { runId, state, writes, records: records.slice(before), pushes };
   } finally {
     spy.mockRestore();
   }
@@ -1538,6 +1547,178 @@ describe('bulk runs switched off while a run waits between ticks', () => {
     const s = ledger.getStatus(out.runId)!;
     expect([s.phase, s.haltReason]).toEqual(['aborted', BULK_HALT_REASONS.atomicStoppedRolledBack]);
     expect(out.records.map((r) => r[2])).toEqual(['stopped']);
+  });
+});
+
+/**
+ * Bulk runs turned off by the lynox team, not the owner: a pool instance restarted without the
+ * control plane's flag (`Engine.bulkOffByOperator`). The tick ends the run as above, under the
+ * team's own reason, and tells the owner alone, with the way to get bulk runs back.
+ */
+describe('bulk runs turned off by the lynox team while a run waits between ticks', () => {
+  it('a write run is halted with the team\'s reason, recorded as stopped, and only the owner is told, in English', async () => {
+    const out = await tickWhileOff(4, { byOperator: true });
+    expect(out.writes.size, 'nothing written').toBe(0);
+    const s = ledger.getStatus(out.runId)!;
+    expect([s.phase, s.applied, s.haltReason]).toEqual(['approved', 0, BULK_HALT_REASONS.bulkRunsOff]);
+    expect(out.records.map((r) => [r[1], r[2]])).toEqual([['Bulk runs turned off by the lynox team. 0 applied, of 4 targets.', 'stopped']]);
+    expect(out.pushes.map((p) => [p.body, p.audience])).toEqual([
+      ['Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.', 'owner'],
+    ]);
+    expect(out.pushes[0]!.title).toBe('⏹ Bulk run stopped');
+    // Resumable once bulk runs are on again.
+    expect(ledger.resume(out.runId, { checksum: ledger.computeChecksum(out.runId)! }).ok).toBe(true);
+  });
+
+  it('tells the owner in German on a German instance', async () => {
+    const out = await tickWhileOff(4, { byOperator: true, language: 'de' });
+    expect(out.records.map((r) => r[1])).toEqual(['Massenläufe vom lynox-Team ausgeschaltet. 0 geschrieben, von 4 Zielen.']);
+    expect(out.pushes.map((p) => [p.body, p.audience])).toEqual([
+      ['Massenläufe vom lynox-Team ausgeschaltet. Sollen sie hier wieder laufen, schreib an support@lynox.ai.', 'owner'],
+    ]);
+  });
+
+  it('a half-written ATOMIC run is rolled back under the team\'s reason, and only the owner is told', async () => {
+    const out = await tickWhileOff(3, { atomic: true, heldElsewhere: 0, byOperator: true });
+    expect([...out.state.values()]).toEqual(['v0', 'v1', 'v2']);
+    const s = ledger.getStatus(out.runId)!;
+    expect([s.phase, s.haltReason]).toEqual(['aborted', BULK_HALT_REASONS.atomicOffRolledBack]);
+    expect(out.records.map((r) => r[2])).toEqual(['stopped']);
+    expect(out.records[0]![1].startsWith('Bulk runs turned off by the lynox team. The run applied completely or not at all, so lynox took everything back. ')).toBe(true);
+    expect(out.pushes.map((p) => [p.body, p.audience])).toEqual([
+      ['Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.', 'owner'],
+    ]);
+  });
+
+  it('an ATOMIC undo stopped by the team restores what it took back, and says so in its own sentence', async () => {
+    const { runId } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = memory({ k000: 'v0', k001: 'v1', k002: 'v2' });
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    expect(ledger.getRunForApply(undo.status.id)!.atomic).toBeTruthy();
+    // The team's off reaches the undo after its first take-back, between two targets.
+    let writes = 0;
+    const stopping: TargetWriter = {
+      read: (k, f) => writer.read(k, f),
+      async write(k, after, ...rest) {
+        const r = await writer.write(k, after, ...rest);
+        if (++writes === 1) ledger.requestStop(undo.status.id);
+        return r;
+      },
+    };
+    const out = await runBulkEffect(undo.status.id, 'bulk_undo', { ...effectDeps(stopping), stopCause: 'operator' });
+    expect(out.status).toBe('stopped');
+    expect(out.summary.startsWith('Bulk runs turned off by the lynox team. The undo applied completely or not at all, so nothing is changed. ')).toBe(true);
+    const s = ledger.getStatus(undo.status.id)!;
+    expect([s.phase, s.haltReason]).toEqual(['aborted', BULK_HALT_REASONS.atomicOffRolledBack]);
+    // What the run wrote is there again: the undo took back nothing in the end.
+    expect([...state.values()]).toEqual(['w0', 'w1', 'w2']);
+    // In German too.
+    expect(BULK_NOTICES.de.atomicEnded('operator', true, true)).toBe('Massenläufe vom lynox-Team ausgeschaltet. Die Rücknahme galt nur ganz oder gar nicht, darum ist nichts geändert.');
+  });
+
+  it('tells the owner once per turning off: two runs and further ticks make one push; on again and off again, one more', async () => {
+    const triggers = new TriggerStore(engineDb);
+    const records: Array<[string, string, string]> = [];
+    const recordTaskRun = vi.fn((id: string, result: string, status: string) => {
+      records.push([id, result, status]);
+      triggers.updateFields(id, { status: status === 'success' ? 'completed' : status === 'stopped' ? 'stopped' : 'failed', nextRunAt: null });
+    });
+    let on = false;
+    const engine = {
+      getTaskManager: () => ({ getDueTriggers: () => triggers.getDue(), getExpiredWaitingTriggers: () => [], endWait: () => false,
+        claimLease: triggers.claimLease.bind(triggers), renewLease: triggers.renewLease.bind(triggers), releaseLease: triggers.releaseLease.bind(triggers), recordTaskRun }),
+      getToolContext: () => ({ containment: null }),
+      getBulkLedger: () => (on ? ledger : null),
+      getBulkLedgerSwitchedOff: () => (on ? null : ledger),
+      bulkOffByOperator: () => !on,
+      getDataStore: () => store,
+      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+      getUserConfig: () => ({}),
+      getEngineDb: () => null,
+      getMandateEnds: () => null,
+    } as unknown as Engine;
+    const approved = (): string => {
+      const { runId } = recordMemoryRun(2);
+      approve(runId);
+      return runId;
+    };
+    const { writer } = memory({ k000: 'v0', k001: 'v1' });
+    const mod = await import('./bulk-apply.js');
+    const spy = vi.spyOn(mod, 'bulkWriterFor').mockReturnValue(writer);
+    const pushes: Array<{ body: string; audience?: string }> = [];
+    try {
+      const loop = new WorkerLoop(engine, { hasChannels: () => true, notify: vi.fn(async (m: { body: string; audience?: string }) => { pushes.push(m); return []; }) } as unknown as NotificationRouter, 60_000);
+      const tickUntil = async (n: number): Promise<void> => {
+        await loop.tick();
+        await vi.waitFor(() => expect(records.length).toBe(n), { timeout: 10_000 });
+        await sleep(0);
+      };
+      const first = [approved(), approved()];
+      await tickUntil(2);
+      // Each run keeps its own result.
+      expect(records.map((r) => r[1])).toEqual(['Bulk runs turned off by the lynox team. 0 applied, of 2 targets.', 'Bulk runs turned off by the lynox team. 0 applied, of 2 targets.']);
+      for (const id of first) expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.bulkRunsOff);
+      // A further tick with nothing due, and one that halts a third run: still the one push.
+      await loop.tick();
+      approved();
+      await tickUntil(3);
+      expect(pushes.map((p) => [p.body, p.audience])).toEqual([
+        ['Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.', 'owner'],
+      ]);
+      // On again: a run is written. Off again: the next halt tells the owner again, once.
+      on = true;
+      approved();
+      await tickUntil(4);
+      expect(records[3]![2]).toBe('success');
+      on = false;
+      approved();
+      approved();
+      await tickUntil(6);
+      // The written run's own push between them is its success, not the team's off.
+      const offPushes = pushes.filter((p) => p.body === 'Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.');
+      expect(offPushes.map((p) => p.audience)).toEqual(['owner', 'owner']);
+      expect(pushes).toHaveLength(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a run the owner stopped before the tick stays the owner\'s stop when the lynox team turned bulk runs off: no team reason, no push', async () => {
+    const stopped = await tickWhileOff(4, { byOperator: true, ownerStopped: true });
+    expect(ledger.getStatus(stopped.runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    expect(stopped.records.map((r) => r[2])).toEqual(['stopped']);
+    expect(stopped.pushes).toEqual([]);
+    expect(stopped.writes.size).toBe(0);
+    // Control: the same tick without the owner's mark is the team's off, and the owner is told.
+    const off = await tickWhileOff(4, { byOperator: true });
+    expect(ledger.getStatus(off.runId)!.haltReason).toBe(BULK_HALT_REASONS.bulkRunsOff);
+    expect(off.pushes.map((p) => p.audience)).toEqual(['owner']);
+  });
+
+  it('a mark the tick set itself is the lynox team\'s, although the mark is there when the cause is read: the team\'s reason and the owner\'s push', async () => {
+    // Every read of the mark finds it, as one does after this tick set it: only the tick's own
+    // setting of the mark tells it apart from the owner's.
+    const read = vi.spyOn(ledger, 'isStopRequested').mockReturnValue(true);
+    try {
+      const out = await tickWhileOff(4, { byOperator: true });
+      expect(ledger.getStatus(out.runId)!.haltReason).toBe(BULK_HALT_REASONS.bulkRunsOff);
+      expect(out.records.map((r) => r[2])).toEqual(['stopped']);
+      expect(out.pushes.map((p) => p.audience)).toEqual(['owner']);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('the owner\'s own off (or an engine that cannot say) stays the owner\'s stop: no push', async () => {
+    for (const byOperator of [false, undefined]) {
+      const out = await tickWhileOff(4, byOperator === undefined ? {} : { byOperator });
+      expect(ledger.getStatus(out.runId)!.haltReason, String(byOperator)).toBe(BULK_HALT_REASONS.stoppedByOwner);
+      expect(out.pushes, String(byOperator)).toEqual([]);
+    }
   });
 });
 

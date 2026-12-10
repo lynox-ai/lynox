@@ -10,6 +10,7 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
 	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
@@ -104,6 +105,9 @@
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
 		recipients_unconfirmed?: boolean;
+		// Someone else's plan, read by a person with access: they may pause it, and only the owner
+		// resumes it (`GET /api/triggers`, sent only where it holds).
+		owner_switches_on?: boolean;
 		// Its workflow ran from a chat this person may not read: no title, no name, no instruction
 		// (`GET /api/triggers`); the list says so in place of the title.
 		chat_unreadable?: boolean;
@@ -649,7 +653,8 @@
 	function fmtDate(iso: string): string {
 		// The time is written by `clockTime`, as on the schedule line beside it, so a card has one form.
 		const d = new Date(iso);
-		if (Number.isNaN(d.getTime())) return d.toLocaleString();
+		// A time the engine handed over that is not one reads as unknown, in the card's own language.
+		if (Number.isNaN(d.getTime())) return t('tasks.date_unknown');
 		const locale = getLocale();
 		const day = d.toLocaleDateString(locale === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' });
 		return `${day}, ${clockTime(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, locale)}`;
@@ -832,7 +837,7 @@
 							{#if trigger.blocked_reason}
 								{@const parts = blockedReasonParts(trigger.blocked_reason, t)}
 								{#if parts.before !== '' || parts.host !== null}
-								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]">{label}</span><wbr />{/each}</bdi>{/if}{parts.after}</p>
+								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
 							{/if}
 							<!-- A confirmed watch names its page too: its escalation leaves the address out when
@@ -931,14 +936,20 @@
 							     the takeover button (or, to a helper, the line under the badge) say. -->
 							<!-- Nor where the policy keeps a watch from its page: the run would read nothing. A
 							     failed run's stored cause keeps it: the next run may read the page. -->
-							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason)}
+							<!-- Nor to a person with access at a plan someone else set up or last changed: the
+							     server starts only their own by hand. No line in its place: the plan keeps its schedule (U-594). -->
+							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason) && trigger.owner_switches_on !== true}
 								<button onclick={() => runNow(trigger)} data-trigger-run-now disabled={busy[trigger.id]} aria-label={t('triggers.run_now')} title={t('triggers.run_now')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] text-accent-text hover:bg-accent/20 transition-opacity disabled:opacity-40">▶ {t('triggers.run_now')}</button>
 							{/if}
 							<!-- Not at a paused plan. Open, it waits for its takeover: next to its badge the switch
 							     read as a second pause, and a helper's is refused. After the takeover it comes
 							     back, and an own pause set before stays. Nor at a completed plan, paused or not: it never
 							     runs again, whatever the switch says, and a switch without effect contradicts its mark (U-275 N2, N6). -->
-							{#if trigger.paused !== true && trigger.status !== 'completed'}
+							<!-- A person with access pauses any plan, and resumes only one of their own: at
+							     someone else's paused plan the resume would be refused, so the line says who resumes it. -->
+							{#if trigger.paused !== true && trigger.status !== 'completed' && trigger.enabled === 0 && trigger.owner_switches_on === true}
+								<span data-trigger-resume-owner-only class="text-[10px] text-text-muted">{t('triggers.resume_owner_only_notice')}</span>
+							{:else if trigger.paused !== true && trigger.status !== 'completed'}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
 							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->

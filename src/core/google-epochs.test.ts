@@ -134,6 +134,9 @@ describe('Google epochs', () => {
     // Google refuses the first grant to the stale instance: recorded by that grant, closes nothing.
     mockFetch.mockImplementationOnce(async () => refused());
     await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    // The vault keeps the reconnect's token: the stale refusal deleted nothing.
+    expect(storedGrant()).toBe(g2);
+    expect(a.isAuthenticated()).toBe(true);
 
     // Drop 2, by the grant of the reconnect.
     expect(removal(a)).toMatchObject({ closedIt: true });
@@ -205,6 +208,123 @@ describe('Google epochs', () => {
     expect(vi.mocked(console.warn).mock.calls.map((c) => String(c[0])).some((l) => l.includes('Google grant mint failed'))).toBe(false);
     expect(mintGoogleGrant(raw, 'scope-change', first, new Date())).toBeNull();
     expect(mintGoogleGrant(raw, 'scope-change', 'a-grant-in-no-epoch', new Date())).toBeNull();
+  });
+
+  it('a stale instance refused on a token the live one rotated records nothing; the live one refused on its own token deletes it, records the grant and closes the epoch', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth(); // bound to the same token, before the rotation
+    // The live instance refreshes: Google rotates the refresh token, the grant stays. The answer
+    // expires within the refresh buffer, so the next call refreshes again.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-rotated-xxxx', refresh_token: 'refresh-token-rotated-x', expires_in: 1, scope: READ }));
+    await a.getAccessToken();
+    expect(storedGrant()).toBe(g1);
+
+    // The stale instance presents the outdated token and is refused: no record, the vault and the
+    // epoch stay, and only its own copy goes.
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records()).toEqual([]);
+    expect(openEpoch()?.epoch_id).toBe(e1);
+    expect(storedGrant()).toBe(g1);
+    expect(stale.isAuthenticated()).toBe(false);
+
+    // The grant is gone after all: the live instance is refused on the token the vault holds. It
+    // deletes it, the refusal is recorded by the grant, and that record closes the epoch.
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(a.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(v.store.has(KEY)).toBe(false);
+    expect(a.isAuthenticated()).toBe(false);
+    expect(openEpoch()).toBeUndefined();
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['provider_revoked', 'provider', g1, e1, 1],
+    ]);
+  });
+
+  it('a stale instance refused while a scope-change grant of the same epoch is stored records nothing, and the epoch stays open', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // The live instance refreshes: a rotated token with other scopes, so a scope-change grant joins E1.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-scoped-xxxxx', refresh_token: 'refresh-token-scoped-x', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
+    await a.getAccessToken();
+    const g2 = a.grantId!;
+    expect(g2).not.toBe(g1);
+    expect(ledger.epochGrants(e1)).toEqual([g1, g2]);
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records()).toEqual([]);
+    expect(openEpoch()?.epoch_id).toBe(e1);
+    expect(storedGrant()).toBe(g2);
+    expect(stale.isAuthenticated()).toBe(false);
+  });
+
+  it('a stale instance refused while the stored grant shares an epoch that is already closed records the refusal, closing nothing', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // A scope-change grant joins E1, then the owner's removal closes E1 by it; the token stays stored.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-scoped-xxxxx', refresh_token: 'refresh-token-scoped-x', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
+    await a.getAccessToken();
+    const g2 = a.grantId!;
+    expect(ledger.epochGrants(e1)).toEqual([g1, g2]);
+    expect(removal(a)).toMatchObject({ closedIt: true });
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['owner_delete', 'owner', g2, e1, 1],
+      ['provider_revoked', 'provider', g1, e1, 0],
+    ]);
+    expect(openEpoch()).toBeUndefined();
+    expect(storedGrant()).toBe(g2);
+  });
+
+  it('a stale instance refused after a new consent records its grant in its closed epoch, closing nothing, and keeps the new token', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    await consent(a); // a new consent: E1 is superseded, a new epoch opens
+    const g2 = a.grantId!;
+    const e2 = ledger.epochOf(g2, 'google')!;
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['superseded', 'system', g1, e1, 1],
+      ['provider_revoked', 'provider', g1, e1, 0],
+    ]);
+    expect(openEpoch()?.epoch_id).toBe(e2);
+    expect(storedGrant()).toBe(g2);
+  });
+
+  it('a stale instance refused while the stored token carries no grant records the refusal and closes the open epoch', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // Another token without a grant (its mint failed): nothing says the epoch goes on under it.
+    const other = JSON.parse(v.store.get(KEY)!) as Record<string, unknown>;
+    delete other['grant_id'];
+    v.store.set(KEY, JSON.stringify({ ...other, refresh_token: 'refresh-token-no-grant-x' }));
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['provider_revoked', 'provider', g1, e1, 1],
+    ]);
+    expect(openEpoch()).toBeUndefined();
+    expect(v.store.has(KEY)).toBe(true);
   });
 
   it('reload, re-consent on the new instance, the stale one writes the first token back, reboot: one open epoch holds the loaded token\'s grant', async () => {

@@ -10,6 +10,8 @@ export interface BudgetNoteRef {
 	cap: 'daily' | 'monthly' | 'unknown';
 	limitUSD?: number;
 	spentUSD?: number;
+	/** The cap is the owner's own value, below the ceiling: named as theirs, with where it changes. */
+	own?: boolean;
 }
 
 /**
@@ -17,7 +19,8 @@ export interface BudgetNoteRef {
  * - `self`: the owner of a self-hosted or hosted (own key) instance. Only a self-hosted owner
  *   gets the limits page: on hosted the control plane sets the daily cap in the environment,
  *   and that wins over the page, so the page cannot change the cap that applies;
- * - `plan`: a managed plan — the cap comes with the plan, so the note names no step;
+ * - `plan`: a managed plan — a cap that comes with the plan names no step; a cap the owner set
+ *   below it names the limits page, as on any tier;
  * - `owner`: someone else's workspace (a mandate) — only the owner can.
  */
 export type BudgetAudience = 'self' | 'plan' | 'owner';
@@ -33,6 +36,7 @@ export function parseBudgetNoteRef(v: unknown): BudgetNoteRef | undefined {
 	const spentUSD = amount(r['spentUSD']);
 	if (limitUSD !== undefined) ref.limitUSD = limitUSD;
 	if (spentUSD !== undefined) ref.spentUSD = spentUSD;
+	if (r['own'] === true) ref.own = true;
 	return ref;
 }
 
@@ -108,8 +112,8 @@ export const SUPPORT_MAILTO = 'mailto:support@lynox.ai';
 /**
  * The note's lines for a blocked run. `audience` and `selfHosted` are null while the page does not
  * know them yet; then the note names no step rather than a wrong one. The limits page is the step
- * only for the owner of a self-hosted instance; a hosted owner and a managed plan get the reason
- * alone, a mandate the owner. A cap reached without its amounts, or with spend that cannot be
+ * for the owner of a self-hosted instance, and on every tier for a cap the owner set; otherwise a
+ * hosted owner and a managed plan get the reason alone, a mandate the owner. A cap reached without its amounts, or with spend that cannot be
  * checked, says so without numbers.
  */
 export function budgetNoteLines(
@@ -125,14 +129,29 @@ export function budgetNoteLines(
 		else if (selfHosted === false) { lines.nextKey = 'chat.note.budget.support_if_stays'; lines.href = SUPPORT_MAILTO; lines.linkKey = 'chat.note.budget.link_support'; }
 		return lines;
 	}
+	const own = ref.own === true;
+	// An own cap reads as "your own" only to the owner; a mandate reads it as the owner's.
+	// Unknown reader is no one: neutral until it is known.
+	const ownKeys = audience !== 'self' && audience !== 'plan'
+		? { daily: 'chat.note.budget.owner_set_daily', monthly: 'chat.note.budget.owner_set_monthly' }
+		: { daily: 'chat.note.budget.own_daily', monthly: 'chat.note.budget.own_monthly' };
 	const lines: BudgetNoteLines = {
-		reasonKey: ref.cap === 'daily' ? 'chat.note.budget.daily' : 'chat.note.budget.monthly',
+		reasonKey: own
+			? ownKeys[ref.cap]
+			: (ref.cap === 'daily' ? 'chat.note.budget.daily' : 'chat.note.budget.monthly'),
 		reasonVars: {
 			limit: formatCapUSD(ref.limitUSD),
 			spent: formatSpentUSD(ref.spentUSD),
 			when: formatResetWhen(budgetResetAt(ref.cap, now), now, lang),
 		},
 	};
+	// An own cap: the owner changes it on the limits page on every tier, a managed plan included;
+	// a mandate is told the owner can.
+	if (own) {
+		if (audience === 'self' || audience === 'plan') { lines.nextKey = 'chat.note.budget.own_next_self'; lines.href = LIMITS_PAGE; lines.linkKey = 'chat.note.budget.link_limits'; }
+		else if (audience === 'owner') lines.nextKey = 'chat.note.budget.own_next_owner';
+		return lines;
+	}
 	if (audience === 'self' && selfHosted === true) { lines.nextKey = 'chat.note.budget.next_self'; lines.href = LIMITS_PAGE; lines.linkKey = 'chat.note.budget.link_limits'; }
 	else if (audience === 'owner') lines.nextKey = 'chat.note.budget.next_owner';
 	return lines;

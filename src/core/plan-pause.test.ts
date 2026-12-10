@@ -691,6 +691,14 @@ describe("the owner's advance warning (641c-2b)", () => {
   };
   const iso = (s: number): string => new Date(s * 1000).toISOString();
 
+  it('names no person a person erasure took the address of: no warning goes out for them', () => {
+    const b = box();
+    plan(b, 'p', { by: 'h@x.ch' });
+    b.db.prepare("UPDATE triggers SET created_by = 'mandate:~g1' WHERE id = 'p'").run();
+    ending(b, NOW + ADVANCE_WARNING_S);
+    expect(claimAdvanceWarnings(b.db, NOW)).toEqual([]);
+  });
+
   it('goes out once the end is less than a day away, not before, not once it has passed, never for a revoke', () => {
     expect(ADVANCE_WARNING_S).toBe(24 * 60 * 60);
     const b = box();

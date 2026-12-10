@@ -12,7 +12,7 @@
 	import MarkedLine from './MarkedLine.svelte';
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
-	import { shownValue, shownWhole } from '../utils/plan-takeover.js';
+	import { personName, shownValue, shownWhole } from '../utils/plan-takeover.js';
 	import { contractLines } from '../utils/stamp-contract.js';
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
@@ -874,7 +874,7 @@
 									{:else if wf.runs_as}
 										<span data-testid="runs-as-badge" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 break-all">
 											<!-- One flex item: the sentence's own space keeps the box from "als". -->
-											<span><MarkedLine text={tf('workflow_library.runs_as', { person: shownValue(wf.runs_as.person) })} /></span>
+											<span><MarkedLine text={tf('workflow_library.runs_as', { person: shownValue(personName(wf.runs_as.person)) })} /></span>
 										</span>
 									{/if}
 								</div>
