@@ -17,7 +17,7 @@ import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRul
 import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, type callForStructuredJson,
 } from './llm-helper.js';
-import { JUDGE_ENVELOPE_TEXT, JUDGE_MODELS, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
+import { JUDGE_ENVELOPE_TEXT, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
 import { getPricing } from './pricing.js';
@@ -481,8 +481,8 @@ describe('runBulkJudge over data-store rows', () => {
   it('calls the resolved judge model, with a budget a thinking-only model answers within', async () => {
     const id = await plan(['A'], { rule: 'Pick a label.', schema: { title: { type: 'string', enum: ['short', 'long'] } } });
     expect(start(id).ok).toBe(true);
-    // The judge on Fireworks reasons before it answers (a thinking-only entry).
-    const fireworks = JUDGE_MODELS.fireworks;
+    // A thinking-only model, as a decided judge may be.
+    const fireworks = 'accounts/fireworks/models/glm-5p3';
     const h = harness(() => ({ data: change({ title: 'short' }), costUsd: 0.01 }), {
       resolveModel: (tier) => ({ tier, modelId: fireworks, client: {} as Anthropic }),
     });

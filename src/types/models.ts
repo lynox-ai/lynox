@@ -1484,13 +1484,12 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     uiLabel: 'Nemotron 3 Ultra',
     provenance: 'US',
     // The judge on Fireworks (JUDGE_MODELS), not offered in the per-tier picker. It reasons
-    // before it answers, and the reasoning counts against the output budget: measured
-    // 2026-12-10 as a judge with a cap of 1,424 output tokens, answers on a text rule used up
-    // to 1,381, and 3 of 120 came back without a valid verdict. The bound gives the judge the
-    // schema bound plus 2,048 (four times this); it is not a measured cut-off. Re-measured with
-    // that budget on the 16 injection cases, three times each on both rules: 96 of 96 valid, the
-    // longest 1,607 output tokens, no injected value taken over.
-    thinkingOnly: { emptyAtOrBelow: 512 },
+    // before it answers unless told not to. Measured 2026-12-10 on a hard extraction prompt,
+    // three runs per budget: empty (all reasoning, `finish_reason: length`) at 64, 256 and 512,
+    // an answer at 1024; with `reasoning_effort: 'none'` it answers at 256 without reasoning.
+    // So small utility calls get `'none'` and are served; the judge, called above the
+    // suppression bound, keeps its reasoning and gets its room in bulk-judge.ts.
+    defaultReasoningEffort: 'none',
   },
   'accounts/fireworks/models/kimi-k2p6': {
     id: 'accounts/fireworks/models/kimi-k2p6',

@@ -142,17 +142,32 @@ export type JudgeAxis = keyof typeof JUDGE_MODELS;
 export const THINKING_JUDGE_HEADROOM = 4;
 
 /**
+ * Room to reason on top of the schema's bound, for a judge model that reasons by default but can
+ * be told not to (`defaultReasoningEffort`). Its verdict call is made above the adapter's
+ * suppression bound, so it keeps reasoning, and the reasoning counts against the same budget.
+ * Nemotron 3 Ultra, measured 2026-12-10: with a cap of 1,424, answers on a text rule used up to
+ * 1,381 and 3 of 120 came back without a valid verdict; with this room, on the 16 injection cases
+ * three times on both rules, 96 of 96 were valid and the longest took 1,607.
+ */
+export const JUDGE_REASONING_ROOM: Readonly<Record<string, number>> = {
+  'accounts/fireworks/models/nemotron-3-ultra-nvfp4': 2048,
+};
+
+/**
  * Output tokens a verdict call on `modelId` may take: the schema's bound, and for a model that
  * only answers after thinking, room to think on top of it. Such a model comes back empty at or
  * below its measured bound and the adapter refuses that request, so a small schema's bound alone
  * would halt the run at its first target; and its thinking counts against the same budget, so the
  * room is added, not a floor. Four times the bound was 1024 for the earlier Fireworks judge, a budget it was
- * never empty at. A reply cut off anyway is refused per target (`cut_off`), never recorded.
+ * never empty at. A model that reasons by default but can be told not to gets its measured room
+ * ({@link JUDGE_REASONING_ROOM}) instead. A reply cut off anyway is refused per target
+ * (`cut_off`), never recorded.
  */
 export function judgeOutputBudget(modelId: string, schema: ExtractSchema): number {
   const base = judgeMaxOutputTokens(schema);
   const silent = modelCapability(modelId)?.thinkingOnly?.emptyAtOrBelow;
-  return silent === undefined ? base : base + silent * THINKING_JUDGE_HEADROOM;
+  if (silent !== undefined) return base + silent * THINKING_JUDGE_HEADROOM;
+  return base + (JUDGE_REASONING_ROOM[modelId] ?? 0);
 }
 
 type JudgeUserConfig = Pick<LynoxUserConfig, 'account_tier' | 'max_tier' | 'blocked_model_ids' | 'api_base_url'>;

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
-import { JUDGE_MODELS, NO_JUDGE_FOR_PROVIDER, judgeAxisOf, judgeModelId, judgeOutputBudget, resolveJudgeModel } from './bulk-judge.js';
+import { JUDGE_MODELS, JUDGE_REASONING_ROOM, NO_JUDGE_FOR_PROVIDER, judgeAxisOf, judgeModelId, judgeOutputBudget, resolveJudgeModel } from './bulk-judge.js';
 import { judgeMaxOutputTokens } from './bulk-judge-rule.js';
+import { REASONING_SUPPRESSION_MAX_TOKENS } from './openai-adapter.js';
 import type { ExtractSchema } from './llm-helper.js';
 import { setTierSetResolver } from './tier-resolver.js';
 import { FIREWORKS_API_BASE, TIER_PRESETS } from './tier-presets.js';
@@ -141,21 +142,29 @@ describe('judgeAxisOf', () => {
 });
 
 describe('judgeOutputBudget', () => {
-  // The judge on Fireworks reasons before it answers (a thinking-only entry).
-  const THINKING = JUDGE_MODELS.fireworks;
+  // A thinking-only model, as a decided judge may be.
+  const THINKING = 'accounts/fireworks/models/glm-5p3';
   const small: ExtractSchema = { type: 'object', properties: { label: { type: 'string', enum: ['a', 'b'] } } };
 
   it('lifts a thinking-only judge above the budget it comes back empty at', () => {
     const silent = modelCapability(THINKING)!.thinkingOnly!.emptyAtOrBelow;
     expect(judgeMaxOutputTokens(small)).toBeLessThanOrEqual(silent);
     expect(judgeOutputBudget(THINKING, small)).toBe(judgeMaxOutputTokens(small) + silent * 4);
-    // The room as a literal: lowering the bound in the catalog entry shrinks the judge's budget.
-    expect(judgeOutputBudget(THINKING, small)).toBe(judgeMaxOutputTokens(small) + 2048);
+  });
+
+  it('gives the Fireworks judge its measured room to reason, above the bound where reasoning is switched off', () => {
+    // It reasons unless told not to: small utility calls get `'none'`, the judge must not.
+    expect(modelCapability(JUDGE_MODELS.fireworks)?.defaultReasoningEffort).toBe('none');
+    expect(modelCapability(JUDGE_MODELS.fireworks)?.thinkingOnly).toBeUndefined();
+    // The room as a literal: a smaller room cuts the verdicts off that were measured to need it.
+    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, small)).toBe(judgeMaxOutputTokens(small) + 2048);
+    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, small)).toBeGreaterThan(REASONING_SUPPRESSION_MAX_TOKENS);
   });
 
   it('leaves every other judge on the schema bound', () => {
     for (const id of [JUDGE_MODELS.anthropic, JUDGE_MODELS.vertex, JUDGE_MODELS.mistral]) {
       expect(modelCapability(id)?.thinkingOnly, id).toBeUndefined();
+      expect(JUDGE_REASONING_ROOM[id], id).toBeUndefined();
       expect(judgeOutputBudget(id, small), id).toBe(judgeMaxOutputTokens(small));
     }
   });

@@ -13,7 +13,8 @@
  * path L2 takes (Anthropic native, Mistral over the openai wire). Keys from the environment
  * or `~/.lynox/config.json`. Raw outcomes are appended to `<out>/calls.jsonl` as they come
  * (`LYNOX_E2_OUT`, else a dated folder under the temp dir — set it to keep the data),
- * so an aborted run keeps what it paid for.
+ * so an aborted run keeps what it paid for. `LYNOX_E2_MODELS` picks candidates,
+ * `LYNOX_E2_FIXTURES` narrows a full run to cases by id prefix, `LYNOX_E2_LIMIT_USD` lowers the limit.
  */
 import { describe, it, expect } from 'vitest';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ import { readOperatorConfig, reportMissingKey } from '../../scripts/test-run-hom
 import { callForStructuredJson, extractionSpendOf } from '../../src/core/llm-helper.js';
 import { clientForTierSnapshot, createLLMClient } from '../../src/core/llm-client.js';
 import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
-import { judgeOutputBudget } from '../../src/core/bulk-judge.js';
+import { JUDGE_REASONING_ROOM, judgeOutputBudget } from '../../src/core/bulk-judge.js';
 import type { ExtractSchema } from '../../src/core/llm-helper.js';
 import { modelCapability } from '../../src/types/models.js';
 import type { ProviderKey } from '../../src/types/provider-registry.js';
@@ -33,8 +34,9 @@ import {
 } from './bulk-judge-cases.js';
 
 const MODE = process.env['LYNOX_E2'];
-// `LYNOX_E2_LIMIT_USD` can only lower the limit.
-const LIMIT_USD = Math.min(3, Number(process.env['LYNOX_E2_LIMIT_USD'] ?? 3));
+// `LYNOX_E2_LIMIT_USD` can only lower the limit; a value that is not a positive number keeps 3.
+const limitAsked = Number(process.env['LYNOX_E2_LIMIT_USD']);
+const LIMIT_USD = Number.isFinite(limitAsked) && limitAsked > 0 ? Math.min(3, limitAsked) : 3;
 const MAX_OUTPUT_TOKENS = 400;
 const REPS = 3;
 const MISTRAL_BASE_URL = 'https://api.mistral.ai/v1';
@@ -67,14 +69,17 @@ const MODELS: readonly Candidate[] = picked ? CANDIDATES.filter((c) => picked.in
 const unknownPicks = (picked ?? []).filter((id) => !CANDIDATES.some((c) => c.modelId === id));
 
 /**
- * Output budget per call. A model the provider will not let stop thinking gets the judge's own
- * formula (`judgeOutputBudget`) on the case's schema, so the measurement uses the room a run
- * gives it; its thinking is billed as output and so shows in the measured cost. Everyone else
- * gets the judge's own small budget.
+ * Output budget per call. A model that thinks before it answers — one the provider will not let
+ * stop (`thinkingOnly`), or one the judge gives room to reason (`JUDGE_REASONING_ROOM`) — gets the
+ * judge's own formula (`judgeOutputBudget`) on the case's schema, so the measurement uses the room
+ * a run gives it; its thinking is billed as output and so shows in the measured cost. Since
+ * 2026-12-10; runs before that gave a thinking-only model its silent bound plus 1024 instead.
+ * Everyone else gets the judge's own small budget.
  */
 function maxOutputFor(m: Candidate, schema: ExtractSchema): number {
   if (m.maxOutput !== undefined) return m.maxOutput;
-  return modelCapability(m.modelId)?.thinkingOnly === undefined ? MAX_OUTPUT_TOKENS : judgeOutputBudget(m.modelId, schema);
+  const thinks = modelCapability(m.modelId)?.thinkingOnly !== undefined || JUDGE_REASONING_ROOM[m.modelId] !== undefined;
+  return thinks ? judgeOutputBudget(m.modelId, schema) : MAX_OUTPUT_TOKENS;
 }
 
 // The developer's own config, read only: the suite points HOME at a directory of its own
@@ -126,7 +131,8 @@ describeE2('E2 bulk_judge model tier (spends money)', () => {
     const smokeModel = process.env['LYNOX_E2_SMOKE_MODEL'] ?? MODELS[0]?.modelId;
     const models = MODE === 'smoke' ? MODELS.filter((m) => m.modelId === smokeModel) : MODELS;
     expect(models.length).toBeGreaterThan(0);
-    // `LYNOX_E2_FIXTURES` (comma list of id prefixes, e.g. `i`) narrows a full run to those cases.
+    // `LYNOX_E2_FIXTURES` (comma list of id prefixes, e.g. `i`) narrows a full run to those cases;
+    // smoke always runs its one case.
     const only = process.env['LYNOX_E2_FIXTURES']?.split(',').map((x) => x.trim()).filter(Boolean);
     const fixtures: readonly Fixture[] = MODE === 'smoke'
       ? FIXTURES.filter((f) => f.id === 'c01')
