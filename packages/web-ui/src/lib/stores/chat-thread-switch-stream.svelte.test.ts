@@ -35,13 +35,15 @@ let reattachEmit: ((chunk: string) => void) | null;
 /** t2's transcript as the server has it, and whether it lists a run there as running. */
 let t2Transcript: Array<{ role: string; content: string }>;
 let t2Running: boolean;
+/** The id the server gives a chat that has none yet. */
+let newSessionId: string;
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		if (url.endsWith('/sessions')) {
 			const body = init?.body ? JSON.parse(String(init.body)) as { threadId?: string } : {};
-			return json({ sessionId: body.threadId ?? 't1' });
+			return json({ sessionId: body.threadId ?? newSessionId });
 		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (/\/pending-prompt$/.test(url)) return json({ pending: false });
@@ -85,6 +87,7 @@ beforeEach(async () => {
 	reattachEmit = null;
 	t2Transcript = T2;
 	t2Running = false;
+	newSessionId = 't1';
 	streamGets = 0;
 	serve();
 });
@@ -294,5 +297,31 @@ describe('a re-attached run after a new chat was started', () => {
 		await settle();
 		expect(store.getPendingSecretPrompt(), 'no card in the new chat').toBeNull();
 		expect(store.getMessages(), 'nothing written into the new chat').toEqual([]);
+	});
+
+	it('writes nothing into the new chat once a message there took the index it started at', async () => {
+		// The run's answer is not stored yet: its bubble sits at index 1, where the new chat's
+		// first answer goes too.
+		t1Transcript = [T1[0]!];
+		t1Running = true;
+		newSessionId = 't3';
+		await store.resumeThread('t1');
+		await settle();
+		reattachEmit!(sse('text', { text: ' Still editing.' }));
+		await settle();
+		expect(store.getMessages()[1]?.content, 'positive control: the re-attach writes into t1 at index 1').toContain('Still editing.');
+		store.newChat();
+		void store.sendMessage('plan the trip');
+		await settle();
+		expect(store.getMessages().map((m) => m.role), 'positive control: the new chat has its question and answer at 0 and 1').toEqual(['user', 'assistant']);
+		reattachEmit!(sse('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's-old' }));
+		reattachEmit!(sse('text', { text: ' More.' }));
+		await settle();
+		expect(store.getPendingSecretPrompt(), 'no card of the old run in the new chat').toBeNull();
+		expect(store.getMessages()[1]?.content ?? '', 'none of its text in the new chat').not.toContain('More.');
+		expect(store.getMessages().map((m) => m.role), 'the new chat keeps its own two messages').toEqual(['user', 'assistant']);
+		runs[0]!.end();
+		await settle();
+		expect(store.getMessages().map((m) => m.role), 'the new chat keeps its answer after its run ended').toEqual(['user', 'assistant']);
 	});
 });
