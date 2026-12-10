@@ -13,6 +13,7 @@ import type { IAgent, LynoxUserConfig, PlannedPipeline, InlinePipelineStep } fro
 import type { CapabilityContract } from '../../types/capability-contract.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { RESERVED_STEP_IDS } from '../../orchestrator/step-id.js';
+import { holdTakenIn } from './taken-in.js';
 
 const mockConfig = { api_key: 'test-key' } as LynoxUserConfig;
 
@@ -117,6 +118,14 @@ describe('update_workflow_steps (Slice C edit-via-chat tool)', () => {
     expect(await edit(chat({ external: true }), 'Write it')).toContain('✓ Updated workflow');
     expect(history.workflowTakenIn('wf-1')).toBe('external-tool');
     expect(history.workflowReadsForeign('wf-1')).toBe(true);
+  });
+
+  it('a workflow planned without a run history keeps the mark held beside it when a clean chat edits and saves it', async () => {
+    const planned = makePlanned();
+    holdTakenIn(planned, 'external-tool');
+    storePipeline('wf-1', planned);
+    expect(await edit(chat(), 'Write it')).toContain('✓ Updated workflow');
+    expect(history.workflowTakenIn('wf-1')).toBe('external-tool');
   });
 
   it('marks the chat also when the edit is refused, before the refusal is built', async () => {
