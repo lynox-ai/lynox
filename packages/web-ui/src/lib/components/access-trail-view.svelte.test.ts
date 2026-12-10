@@ -438,7 +438,7 @@ describe('a mandate\'s write to a Google file the owner had not named', () => {
 		const [li] = items();
 		expect(text(li?.querySelector('[data-unnamed]'))).toBe('Ziel nicht von dir genannt');
 		expect(text(li?.querySelector('[data-route]'))).toContain('doc-id-00000001');
-		expect(li?.querySelector('[data-status]')).not.toBeNull();
+		expect(text(li?.querySelector('[data-status]'))).toBe('Beendet');
 	});
 
 	it('shows no mark for a step whose target the owner named', async () => {

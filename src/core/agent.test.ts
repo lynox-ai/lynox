@@ -7781,6 +7781,15 @@ describe('actor trail — a mandate\'s outward tool call', () => {
       expect((recs as NamedRec[])[0]!.targetNamed).toBe(false);
     });
 
+    it('marks the attempt as not named when reading what the owner named throws, and still runs the call', async () => {
+      const { log, recs } = recorder();
+      const handler = vi.fn().mockResolvedValue('ok');
+      const throwing: OwnerKnownReader = { known: () => { throw new TypeError('boom'); } };
+      await run(sheetsTool(handler), WRITE, { principal: MANDATE, auditLog: log, ownerKnown: throwing });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect((recs as NamedRec[])[0]!.targetNamed).toBe(false);
+    });
+
     it('leaves the mark out where the call names no file', async () => {
       const { log, recs } = recorder();
       await run(outward('mail_send', () => 'send', vi.fn().mockResolvedValue('sent')), { to: 'x@example.invalid' }, { principal: MANDATE, auditLog: log });
