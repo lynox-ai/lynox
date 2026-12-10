@@ -539,8 +539,11 @@ vi.mock('../core/engine.js', () => ({
     });
     this.getGoogleAuth = vi.fn().mockReturnValue(mockGoogleAuth);
     this.googleTokenStored = vi.fn().mockReturnValue(false);
-    // The revoke's credential: the one in use, as `getGoogleAuth` gives it at the time of the call.
-    this.googleAuthToRevoke = vi.fn().mockImplementation(async () => (this.getGoogleAuth as () => unknown)());
+    // The revoke runs on the credential in use, as `getGoogleAuth` gives it at the time of the call.
+    this.withGoogleAuthToRevoke = vi.fn().mockImplementation(async (run: (g: unknown) => Promise<unknown>) => {
+      const google = (this.getGoogleAuth as () => unknown)();
+      return google === null ? null : run(google);
+    });
     this.recordGoogleRemoval = mockRecordGoogleRemoval;
     // The pair resolver is the truth for "is Google configured": the secret NAMES
     // can both be present while no single source holds a pair (env id + vault

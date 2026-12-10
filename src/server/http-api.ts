@@ -4796,6 +4796,8 @@ export class LynoxHTTPApi {
           // (`assertNoLockedSlot`): its own sentence names the tier and the way out in Settings.
           // Matched by name: some suites stand in for the config module.
           if (err instanceof Error && err.name === 'LockedSlotError') errorResponse(res, 409, err.message);
+          // A Google credential that waited too long for a running revoke: its own sentence says to retry.
+          else if (err instanceof Error && err.name === 'GoogleConnectionBusyError') errorResponse(res, 503, err.message);
           else errorResponse(res, 500, 'Internal server error');
         }
         // No thread is known here: on an instance that holds an exact connection every route's
@@ -14014,72 +14016,76 @@ export class LynoxHTTPApi {
     }, free('a GET is answered before the dispatcher, where no stance applies; a HEAD reaches the dispatcher and this stance. Either way it completes only the connect its signed state cookie names. This server sets that cookie only from POST /api/google/auth, which is owner-only; the cookie is HMAC-signed with the instance secret'));
 
     this.addStatic('user', 'POST /api/google/revoke', async (req, res, _params, body) => {
-      const google = await engine.googleAuthToRevoke();
-      if (!requireService(res, google, 'Google auth')) return;
-      // The record of this removal, by the grant held now, before anything is awaited: a consent
-      // that lands during an await below opens an epoch of its own, which this record must not
-      // close. The control plane's alias runs this same handler and is named as such.
-      engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
-      // The consent this removal is about, read in the same synchronous step: the revoke below
-      // runs after awaits, and a consent that lands meanwhile is not the one the owner removed.
-      const consentSeq = google.consentSeq;
-      // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
-      // needs the token the revoke gives up. Here and not in `disconnect()`,
-      // which is also the D12 switch-back — a tenant changing brokers must not
-      // lose its backups. A failure never stops the disconnect the user asked
-      // for; it is reported, naming what may remain, so the page does not say
-      // "deleted" for a copy that is still there.
-      //
-      // Only when the caller asks for it, in a JSON body. The route existed
-      // before it deleted anything, and a caller written against that contract
-      // must not start destroying files without knowing.
-      //
-      // And only with an explicit `Content-Type: application/json`. A request
-      // with NO content type is a "simple" request a foreign page can send
-      // without a CORS preflight (a typeless Blob body). The dispatcher now
-      // refuses such a body with 415 before any route runs; this check is kept
-      // as a second one at the route that deletes, so the deletion does not
-      // rest on the dispatcher alone.
-      const contentType = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
-      const wantsDeletion = contentType === 'application/json'
-        && typeof body === 'object' && body !== null
-        && (body as { delete_drive_backups?: unknown }).delete_drive_backups === true;
-      let driveBackups: import('../core/backup-upload-gdrive.js').DriveBackupDeletion | null = null;
-      const backups = engine.getBackupManager();
-      // Held until the token is gone: an upload in between would leave a copy
-      // the deletion never listed.
-      const releaseUploads = wantsDeletion ? backups?.pauseUploads() : undefined;
-      try {
-        if (wantsDeletion) {
-          try {
-            const { deleteUploadedBackups, driveAuthFrom } = await import('../core/backup-upload-gdrive.js');
-            driveBackups = await deleteUploadedBackups(driveAuthFrom(google), () => backups?.uploading ?? false);
-          } catch (err: unknown) {
-            driveBackups = {
-              status: 'degraded', deleted: 0, foldersKept: 0,
-              problems: [`Drive backups were not checked: ${err instanceof Error ? err.message : String(err)}`],
-            };
+      // The credential the revoke acts on, held for the whole revoke: one built for a token no
+      // credential took is the revoke's alone, and nothing else is built until it ends.
+      const handled = await engine.withGoogleAuthToRevoke(async (google) => {
+        // The record of this removal, by the grant held now, before anything is awaited: a consent
+        // that lands during an await below opens an epoch of its own, which this record must not
+        // close. The control plane's alias runs this same handler and is named as such.
+        engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
+        // The consent this removal is about, read in the same synchronous step: the revoke below
+        // runs after awaits, and a consent that lands meanwhile is not the one the owner removed.
+        const consentSeq = google.consentSeq;
+        // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
+        // needs the token the revoke gives up. Here and not in `disconnect()`,
+        // which is also the D12 switch-back — a tenant changing brokers must not
+        // lose its backups. A failure never stops the disconnect the user asked
+        // for; it is reported, naming what may remain, so the page does not say
+        // "deleted" for a copy that is still there.
+        //
+        // Only when the caller asks for it, in a JSON body. The route existed
+        // before it deleted anything, and a caller written against that contract
+        // must not start destroying files without knowing.
+        //
+        // And only with an explicit `Content-Type: application/json`. A request
+        // with NO content type is a "simple" request a foreign page can send
+        // without a CORS preflight (a typeless Blob body). The dispatcher now
+        // refuses such a body with 415 before any route runs; this check is kept
+        // as a second one at the route that deletes, so the deletion does not
+        // rest on the dispatcher alone.
+        const contentType = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+        const wantsDeletion = contentType === 'application/json'
+          && typeof body === 'object' && body !== null
+          && (body as { delete_drive_backups?: unknown }).delete_drive_backups === true;
+        let driveBackups: import('../core/backup-upload-gdrive.js').DriveBackupDeletion | null = null;
+        const backups = engine.getBackupManager();
+        // Held until the token is gone: an upload in between would leave a copy
+        // the deletion never listed.
+        const releaseUploads = wantsDeletion ? backups?.pauseUploads() : undefined;
+        try {
+          if (wantsDeletion) {
+            try {
+              const { deleteUploadedBackups, driveAuthFrom } = await import('../core/backup-upload-gdrive.js');
+              driveBackups = await deleteUploadedBackups(driveAuthFrom(google), () => backups?.uploading ?? false);
+            } catch (err: unknown) {
+              driveBackups = {
+                status: 'degraded', deleted: 0, foldersKept: 0,
+                problems: [`Drive backups were not checked: ${err instanceof Error ? err.message : String(err)}`],
+              };
+            }
           }
+          // `ok` is the local disconnect, which always happens; `revoked_at_google`
+          // says whether Google confirmed the revocation, so the page does not
+          // report one that did not take place.
+          const { revokedAtGoogle } = await google.revoke(consentSeq);
+          jsonResponse(res, 200, {
+            ok: true,
+            revoked_at_google: revokedAtGoogle,
+            drive_backups: driveBackups === null
+              ? { status: 'skipped', deleted: 0, folders_kept: 0, problems: [] }
+              : {
+                status: driveBackups.status,
+                deleted: driveBackups.deleted,
+                folders_kept: driveBackups.foldersKept,
+                problems: driveBackups.problems.map(p => maskForClient(p)),
+              },
+          });
+        } finally {
+          releaseUploads?.();
         }
-        // `ok` is the local disconnect, which always happens; `revoked_at_google`
-        // says whether Google confirmed the revocation, so the page does not
-        // report one that did not take place.
-        const { revokedAtGoogle } = await google.revoke(consentSeq);
-        jsonResponse(res, 200, {
-          ok: true,
-          revoked_at_google: revokedAtGoogle,
-          drive_backups: driveBackups === null
-            ? { status: 'skipped', deleted: 0, folders_kept: 0, problems: [] }
-            : {
-              status: driveBackups.status,
-              deleted: driveBackups.deleted,
-              folders_kept: driveBackups.foldersKept,
-              problems: driveBackups.problems.map(p => maskForClient(p)),
-            },
-        });
-      } finally {
-        releaseUploads?.();
-      }
+        return true;
+      });
+      if (handled === null) requireService(res, null, 'Google auth');
     }, ownerOnly('revoke the Google connection'));
 
     // The control plane asks these two with its admin bearer, which reaches only the admin routes

@@ -357,7 +357,7 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
       return [at, src.indexOf('\n  }\n', at)];
     };
     const [slot, slotEnd] = body('private async _googleAuthSlot(');
-    const [revoke, revokeEnd] = body('async googleAuthToRevoke(');
+    const [revoke, revokeEnd] = body('async withGoogleAuthToRevoke<');
     expect(slot, 'the creation slot exists').toBeGreaterThan(-1);
     expect(revoke, 'the revoke helper exists').toBeGreaterThan(-1);
     const within = (i: number, [a, b]: [number, number]): boolean => i > a && i < b;
@@ -365,6 +365,15 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     expect(creates.filter((c) => within(c.index, [revoke, revokeEnd])), 'the other the revoke helper').toHaveLength(1);
     // The revoke helper's credential is never installed: it touches no field of the slot.
     expect(src.slice(revoke, revokeEnd)).not.toMatch(/this\._googleAuth(?:Held|Creating)?\s*=(?!=)/);
+
+    // Every installed credential comes through the slot, and the slot builds nothing while a
+    // revoke's own credential holds the vault's token: the wait stands before the creation.
+    const slotCalls = [...src.matchAll(/\bthis\._googleAuthSlot\s*\(/g)];
+    expect(slotCalls.filter((c) => !within(c.index, [slot, slotEnd])), 'the four creation paths: boot, claim, broker build, reload').toHaveLength(4);
+    const slotBody = src.slice(slot, slotEnd);
+    const waits = slotBody.indexOf('this._googleRevoking');
+    expect(waits, 'the slot waits for a running revoke').toBeGreaterThan(-1);
+    expect(waits < slotBody.indexOf('this._createGoogleAuth('), 'before it creates').toBe(true);
     const assigns = [...src.matchAll(/\bthis\._googleAuth\s*=(?!=)/g)];
     expect(assigns, '`_googleAuth` has one assignment').toHaveLength(1);
     const line = src.slice(src.lastIndexOf('\n', assigns[0]!.index), assigns[0]!.index);

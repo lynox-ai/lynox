@@ -8,7 +8,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests, releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
 import { handleRunBackfillMetadata, type InboxApiDeps } from '../integrations/inbox/api.js';
-import type { Engine } from '../core/engine.js';
+import { Engine, GoogleConnectionBusyError } from '../core/engine.js';
 import { GoogleAuth } from '../integrations/google/google-auth.js';
 import { scopeToDir } from '../core/scope-resolver.js';
 import type { SecretVault } from '../core/secret-vault.js';
@@ -371,6 +371,82 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       ctx.googleAuth = saved.mail;
     }
   }, 60_000);
+
+  describe('a revoke of a token no credential took holds every creation back', () => {
+    type Slots = { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
+    // As after a restart without a client pair: the boot built no credential, so neither the
+    // engine nor the mail context holds one, and the vault still holds the grant's token. The
+    // client pair is in the env again, so a reload now builds a credential that would take it.
+    async function withUntakenToken(body: (revokeAnswer: { release: () => void }) => Promise<void>): Promise<void> {
+      const engine = engineOf() as unknown as Slots;
+      const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
+      const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
+      engine._googleAuth = null;
+      engine._googleAuthHeld = false;
+      ctx.googleAuth = null;
+      vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-held-back-xxxxxxxx' }));
+      let release!: () => void;
+      const answered = new Promise<Response>((resolve) => { release = () => { resolve(new Response('{}', { status: 200 })); }; });
+      googleFetchMock.mockClear();
+      googleFetchMock.mockImplementationOnce(async () => answered);
+      try {
+        await body({ release });
+      } finally {
+        release();
+        vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+        engine._googleAuth = saved.instance;
+        engine._googleAuthHeld = saved.held;
+        ctx.googleAuth = saved.mail;
+      }
+    }
+    const revokeInFlight = async (): Promise<void> => {
+      for (let i = 0; i < 200 && googleFetchMock.mock.calls.length === 0; i++) await new Promise((r) => setImmediate(r));
+      expect(googleFetchMock, 'fixture: the revoke is waiting for Google').toHaveBeenCalledTimes(1);
+    };
+
+    it('a reload during the revoke builds only after it, and its credential never holds the revoked token', async () => {
+      await withUntakenToken(async ({ release }) => {
+        const engine = engineOf() as unknown as Slots;
+        const revoking = call('POST', '/api/google/revoke');
+        await revokeInFlight();
+        let reloaded = false;
+        const reloading = engineOf().reloadGoogle().then((ok) => { reloaded = true; return ok; });
+        for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+        expect(reloaded, 'the reload waits for the revoke').toBe(false);
+        expect(engine._googleAuth, 'and builds nothing meanwhile').toBeNull();
+
+        release();
+        expect((await revoking).body['revoked_at_google']).toBe(true);
+        await reloading;
+        const built = engine._googleAuth;
+        expect(built, 'the reload built after the revoke').not.toBeNull();
+        expect(built!.holdsGrant, 'without the revoked token').toBe(false);
+        expect(built!.isAuthenticated()).toBe(false);
+        expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+      });
+    }, 60_000);
+
+    it('a creation that waits too long fails with a sentence to retry, and builds nothing beside the revoke', async () => {
+      const wait = Engine.GOOGLE_REVOKE_WAIT_MS;
+      Engine.GOOGLE_REVOKE_WAIT_MS = 50;
+      try {
+        await withUntakenToken(async ({ release }) => {
+          const engine = engineOf() as unknown as Slots;
+          const revoking = call('POST', '/api/google/revoke');
+          await revokeInFlight();
+          await expect(engineOf().reloadGoogle()).rejects.toBeInstanceOf(GoogleConnectionBusyError);
+          const answer = await call('POST', '/api/google/reload');
+          expect(answer.status).toBe(503);
+          expect(String(answer.body['error'])).toContain('Try again in a moment');
+          expect(engine._googleAuth, 'nothing was built beside the revoke').toBeNull();
+          release();
+          expect((await revoking).status).toBe(200);
+        });
+      } finally {
+        Engine.GOOGLE_REVOKE_WAIT_MS = wait;
+      }
+    }, 60_000);
+  });
 
   it('refuses while the inbox classifies, reads in an account, or backfills', async () => {
     const rt = engineOf().getInboxRuntime();
