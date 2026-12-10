@@ -15970,6 +15970,21 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('refuses an undo of an emptied run from the owner\'s web UI session too, before any undo is planned', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const spy = vi.spyOn(bulkLedger, 'planUndo');
+        try {
+          const res = await ownerSessionFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+          expect(spy).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
       it('refuses approving, deselecting a target of and confirming the probe of an emptied run with the sentence', async () => {
         repayRateWindow();
         const previewed = planRun();
