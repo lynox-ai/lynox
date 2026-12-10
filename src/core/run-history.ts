@@ -3633,10 +3633,12 @@ export class RunHistory {
    * {@link getWorkflowOriginChats} for several workflows in one read, for a list of plans: an entry
    * for every one of `workflowIds`, empty where no chat started a run of it. Throws what the read
    * throws, and throws on a row for a workflow it was not asked for, so that no entry stays empty
-   * for a workflow whose runs it could not place.
+   * for a workflow whose runs it could not place. An id the JSON list may not carry byte for byte
+   * (a lone surrogate, a NUL) gets no entry, so the caller reads it on its own
+   * ({@link getWorkflowOriginChats}) rather than trusting an entry this read could not match.
    */
   getWorkflowsOriginChats(workflowIds: readonly string[]): Map<string, string[]> {
-    const ids = [...new Set(workflowIds)];
+    const ids = [...new Set(workflowIds)].filter((id) => !/[\p{Cs}\0]/u.test(id));
     const out = new Map<string, string[]>(ids.map((id) => [id, []]));
     if (ids.length === 0) return out;
     const rows = this.db.prepare("SELECT DISTINCT workflow_id AS wf, origin_thread_id AS id FROM pipeline_runs WHERE workflow_id IN (SELECT value FROM json_each(?)) AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
