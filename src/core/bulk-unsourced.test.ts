@@ -37,8 +37,9 @@ describe('sourceTokensOf', () => {
       tags: ['750 ml'],
       dimensions: { length: '40', weight: 2 },
     };
-    // `dimensions` names a measure: its bare numbers are kept as measures (`|*`).
-    expect(sourceTokensOf(read)).toEqual(['1.3|l', '20|cm', '2|*', '40|*', '750|ml']);
+    // `dimensions` names a measure: its bare numbers are kept as measures (`|*`). A claim word is
+    // kept as its stem's id, never as the word ("Glas" as `glass|#w`).
+    expect(sourceTokensOf(read)).toEqual(['1.3|l', '20|cm', '2|*', '40|*', '750|ml', 'glass|#w']);
   });
 
   it('keeps at most SOURCE_TOKENS_MAX tokens', () => {

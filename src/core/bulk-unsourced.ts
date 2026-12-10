@@ -7,8 +7,11 @@
 // "lynox read this nowhere", not "this is wrong". A conversion ("1,5 l" written as "1500 ml") is
 // marked too; the page says that such a mark may be right.
 //
-// Words (a material, a colour) are not read here: which word is a claim cannot be told without a
-// list per language, and a mark that is mostly wrong teaches the owner to ignore the right one.
+// Words are read the same way, from a fixed list of claim stems (`bulk-claim-words.ts`): a material,
+// an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
+// in any of the stem's forms. A colour or a name is not on the list.
+
+import { claimWordsIn } from './bulk-claim-words.js';
 
 /** Units a measure may carry, lower case, longest first so `ml` is not read as `m`. Each maps to
  *  the form it is compared in. */
@@ -56,6 +59,12 @@ export function tokenKey(t: NumberToken): string {
   return `${t.value}|${t.unit}`;
 }
 
+/** The numbers, measures and claim words `text` holds, by where they stand. A claim word is kept
+ *  as its stem's id under the unit `#w`, never as the word the text has. */
+function claimsIn(text: string): TokenAt[] {
+  return [...numbersIn(text), ...claimWordsIn(text)].sort((a, b) => a.start - b.start || a.end - b.end);
+}
+
 /** Named references a product text uses for a character that may stand in a number or beside it;
  *  any other named one reads as a blank, never as a digit. */
 const NAMED_REFS: Readonly<Record<string, string>> = { nbsp: '\u00a0', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", deg: '°', frac12: '½', times: '×' };
@@ -67,13 +76,13 @@ const TAG_RE = /<[A-Za-z/!?][^<>]*>/y;
 const REF_RE = /&(#0*\d{1,7}|#[xX]0*[\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y;
 
 /**
- * The numbers and measures a text holds where a reader of the page meets them, each at its place in
+ * The numbers, measures and claim words a text holds where a reader of the page meets them, each at its place in
  * the raw text (UTF-16 offsets, end excluded). In markup a tag reads as one blank, and a character
  * reference as the character it names, spanning the whole reference: `&#50;&#53;&#48; ml` is the
  * 250 ml the page shows, marked where it is written. Plain text is read as it stands.
  */
 export function placesOf(text: string, html: boolean): TokenAt[] {
-  if (!html) return numbersIn(text);
+  if (!html) return claimsIn(text);
   let shown = '';
   const from: number[] = [];
   const to: number[] = [];
@@ -98,7 +107,7 @@ export function placesOf(text: string, html: boolean): TokenAt[] {
     put(text[i]!, i, i + 1);
     i++;
   }
-  return numbersIn(shown).map((t) => ({ ...t, start: from[t.start]!, end: to[t.end - 1]! }));
+  return claimsIn(shown).map((t) => ({ ...t, start: from[t.start]!, end: to[t.end - 1]! }));
 }
 
 /** The keys of a text as a reader of the page meets them ({@link placesOf}). */
