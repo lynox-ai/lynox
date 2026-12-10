@@ -121,7 +121,7 @@ import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './bill
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, shownTextBy, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -527,11 +527,16 @@ export const WORKFLOW_TAKEOVER_REFUSALS: Record<WorkflowTakeoverRefusal | 'chang
  * `chatExists` decides whether the escalation's chat still stands and has something in it;
  * without it, once the chat is deleted, or while it is empty, the trigger links to no chat.
  */
-/** A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its prefix. */
+/**
+ * A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its
+ * prefix. Who wrote the text (`text_by`) keeps the bare mark too, so its heading can say a deleted
+ * person wrote it ({@link shownTextBy}).
+ */
 const MARK_COLUMNS = ['created_by', 'edited_by', 'mandate_editor', 'covered_created_by', 'covered_edited_by'] as const;
 function shownMarks<T extends object>(row: T): T {
   const out = { ...row } as Record<string, unknown>;
   for (const col of MARK_COLUMNS) if (typeof out[col] === 'string') out[col] = shownMandateTag(out[col] as string);
+  if (typeof out['text_by'] === 'string') out['text_by'] = shownTextBy(out['text_by']);
   return out as T;
 }
 
@@ -10857,7 +10862,12 @@ export class LynoxHTTPApi {
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
-      const viewer = approvalScopeOf(principal)?.viewer ?? 'none';
+      const scope = approvalScopeOf(principal);
+      const viewer = scope?.viewer ?? 'none';
+      // The reader's own tag, so the page can tell a text the reader wrote ("entered by you") from
+      // one someone else wrote. Their own address is no leak. A reader the page shows as `none`
+      // (a control-plane admin, a mandate without a grant id) gets null: no text names them.
+      const viewerTag = scope === null ? null : scope.viewer === 'owner' ? principalTag(OWNER_PRINCIPAL) : scope.tag;
       const shown = viewer === 'owner'
         ? await Promise.all(triggers.map(async (t, i) => {
           // One row that cannot be read must not cost the owner the whole list. The list is display
@@ -10873,7 +10883,7 @@ export class LynoxHTTPApi {
         : triggers;
       // `viewer` as in `/api/approvals`: the page offers the owner's controls (the takeover) only
       // to the owner's session. The routes check it again; this is what the page shows.
-      jsonResponse(res, 200, { triggers: shown, viewer });
+      jsonResponse(res, 200, { triggers: shown, viewer, viewer_tag: viewerTag });
     }, READS);
 
     // How many plans wait for the owner's takeover, for the dot at "Automation": the pause is told
@@ -11026,6 +11036,11 @@ export class LynoxHTTPApi {
             pipelineParams: JSON.stringify(bound.params),
             createdBy,
             createdMandateId,
+            // A title sent here is the requester's own words. Without one the plan carries the
+            // workflow's name, which this request did not write, so no writer is recorded. Nor is
+            // one for the owner's token without the browser session: its client passes on text the
+            // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
+            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11054,6 +11069,10 @@ export class LynoxHTTPApi {
         const tokenWords = this._ownerTokenWords(_req);
         const baseParams = {
           title, description, assignee, dueDate, createdBy, createdMandateId,
+          // The title and description are the requester's own words, entered here. Not so for the
+          // owner's token without the browser session: the engine takes its text as an outside
+          // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
+          ...(tokenWords === undefined ? { textBy: createdBy } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };
@@ -11134,10 +11153,18 @@ export class LynoxHTTPApi {
         // only adds it: a schedule change marks nothing, and the owner's browser session clears none.
         // A workflow's schedule is not marked, as at its creation: its instruction is the stamped
         // steps, not its title, and a mark would start every run of it as after outside content.
-        const { untrusted: _fromClient, ...edit } = body as Record<string, unknown>;
+        // Who wrote a new title or description is the requester, never what the body claims: a
+        // sent `textBy` is dropped like `untrusted`. That drop is the block, because the route
+        // names no writer for the owner's token without the browser session: its client passes on
+        // text the owner did not type (`_ownerTokenWords`), and the engine takes it as an outside
+        // tool's. A text change without a writer then clears the recorded one (`updateFields`),
+        // which is meant: the old writer is no longer the writer of the text. The manager records
+        // the requester's tag only with a title or description change.
+        const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
+        const byToken = this._ownerTokenWords(_req) !== undefined;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);
-        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
+        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), ...(byToken ? {} : { textBy: principalTag(this._principalOf(_req)) }) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
@@ -11341,6 +11368,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         expect: stampExpect(trigger, listed?.wf ?? null, entries, asks),
         subject,
+        // Who wrote the title and description, for the heading above them. A field of its own beside
+        // `subject`, never inside it: `subject` is the digest's input field for field, and the writer
+        // is not what the owner stamps, so a later note of who wrote the text cannot refuse a confirm.
+        // The route is the owner's only: no mark is hidden from them, but a pseudonym a person
+        // erasure wrote leaves as the bare mark, as on the schedule list (`shownMarks`).
+        text_by: typeof trigger.text_by === 'string' ? shownTextBy(trigger.text_by) : null,
         by,
         workflow,
         asks,
