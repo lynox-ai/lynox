@@ -1018,16 +1018,22 @@ function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string 
   const o = refusal.origin;
   // The origin named after the plan or its workflow: built with a stand-in, worded away below. A
   // trigger's origin loses who set it up and its "Confirm recipients" way, both the owner's.
+  // A mail's sender or a page's host is named only as content lynox read: a reply goes to the
+  // sender, so naming them would name the target left out below.
   const origin: SendOrigin = o.kind === 'workflowRun' ? { kind: 'workflowRun', name: LEFT_OUT }
     : o.kind === 'triggerRun' ? { kind: 'triggerRun', name: LEFT_OUT, setUpBy: { kind: 'unknown' } }
-      : o;
+      : o.kind === 'readMail' || o.kind === 'readPage' ? { kind: 'readContent' }
+        : o;
   // The targets too: they can come from the chat the reader may not read. Built with stand-ins, then
   // named by their kind (a recipient, an address) or left out where the sentence names the kind.
   const targets: OriginTargets = { values: refusal.targets.values.map((_, i) => `${LEFT_OUT_TARGET}${String(i + 1)}`), unreadable: refusal.targets.unreadable };
   let out = namedRunNotice(null, { ...refusal, origin, targets }, lang);
   for (const [from, to] of LEFT_OUT_WORDS[lang]) out = out.split(from).join(to);
   const worded = targets.values.length === 0 ? out : withTargetKind(out, targets, refusal.noun, lang);
-  return worded === null ? leftOutBare(lang) : withActionByCount(worded, refusal.noun, targets.unreadable ? 1 : targets.values.length, lang);
+  if (worded === null) return leftOutBare(lang);
+  const done = withActionByCount(worded, refusal.noun, targets.unreadable ? 1 : targets.values.length, lang);
+  // Fail-closed: a stand-in still there, for a name or a target, gives the bare notice.
+  return done.includes(LEFT_OUT) || done.includes(LEFT_OUT_TARGET) ? leftOutBare(lang) : done;
 }
 
 /**
@@ -1044,7 +1050,7 @@ const UNREAD_ACTION: Readonly<Record<NoticeLanguage, readonly (readonly [string,
       calendarDelete: 'hat im Kalender keinen Termin gelöscht:',
     }],
     ['hat nicht geschrieben:', { document: 'hat nicht in das Dokument geschrieben:', spreadsheet: 'hat nicht in die Tabelle geschrieben:' }],
-    // A share names the file it did not share, as its other forms and the English do (U-639).
+    // A share names the file it did not share, as its forms with a target and the English do (U-639).
     ['hat nichts freigegeben:', { shareRecipient: 'hat die Datei nicht freigegeben:' }],
   ],
   en: [
@@ -1070,8 +1076,6 @@ const PLURAL_ACTION: Readonly<Record<NoticeLanguage, Partial<Record<TargetNoun, 
     calendarAdd: [['hat im Kalender keinen Termin', 'hat in den Kalendern keinen Termin']],
     calendarChange: [['hat im Kalender keinen Termin', 'hat in den Kalendern keinen Termin']],
     calendarDelete: [['hat im Kalender keinen Termin', 'hat in den Kalendern keinen Termin']],
-    document: [['in das Dokument geschrieben:', 'in die Dokumente geschrieben:']],
-    spreadsheet: [['in die Tabelle geschrieben:', 'in die Tabellen geschrieben:']],
   },
   en: {
     page: [['did not read the page:', 'did not read the pages:'], ['If the page should be read anyway', 'If the pages should be read anyway']],
@@ -1082,8 +1086,6 @@ const PLURAL_ACTION: Readonly<Record<NoticeLanguage, Partial<Record<TargetNoun, 
     calendarAdd: [['an event in the calendar:', 'an event in the calendars:']],
     calendarChange: [['an event in the calendar:', 'an event in the calendars:']],
     calendarDelete: [['an event in the calendar:', 'an event in the calendars:']],
-    document: [['to the document:', 'to the documents:']],
-    spreadsheet: [['to the spreadsheet:', 'to the spreadsheets:']],
   },
 };
 

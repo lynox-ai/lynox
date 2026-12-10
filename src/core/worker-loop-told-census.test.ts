@@ -27,8 +27,16 @@ function calls(text: string, name: string): string[] {
   return out;
 }
 
-/** The text a call tells: lynox's own notices, in the owner's language or as stored. */
-const FIXED = /^(?:this\.#notices\(\)\.\w+(?:\([^()]*\))?|this\.#bulkNotices\(\)\.\w+|say\.\w+(?:\([^()]*\))?|reason \? say\.halted\('(?:preview|judge)', reason\) : say\.(?:previewEnded|judgeEnded)|PLAN_ENDED_RESULT)$/;
+/** The text a call tells: lynox's own notices, in the owner's language or as stored, with no argument. */
+const FIXED = /^(?:this\.#notices\(\)\.\w+|this\.#bulkNotices\(\)\.\w+|say\.\w+|reason \? say\.halted\('(?:preview|judge)', reason\) : say\.(?:previewEnded|judgeEnded)|PLAN_ENDED_RESULT)$/;
+
+/** A notice that takes an argument, each with why the argument holds no word of the plan. */
+const ARGUED: readonly { call: string; why: string }[] = [
+  { call: 'this.#notices().unknownEffect(effect)', why: 'the plan\'s effect, one of lynox\'s own kinds' },
+  { call: 'this.#notices().workflowGone(undefined)', why: 'no argument' },
+  { call: 'this.#notices().workflowGone(task.pipeline_id)', why: 'the workflow\'s id, which lynox makes' },
+];
+const told = (text: string): boolean => FIXED.test(text) || ARGUED.some((a) => a.call === text);
 
 /** The calls that tell other text, each with why a hidden reader reads no word of the plan. */
 const JUDGED: readonly { call: string; why: string }[] = [
@@ -51,21 +59,28 @@ describe('what a run\'s end tells a person with access who may not read its chat
       // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
       if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
       const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
-      const told = args[3] ?? args[1] ?? '';
-      return !FIXED.test(told.trim());
+      const toldText = args[3] ?? args[1] ?? '';
+      return !told(toldText.trim());
     });
     expect(open).toEqual([]);
   });
 
+  it('counts a notice with an argument as fixed only when it is listed', () => {
+    expect(told('this.#notices().workflowGone(task.pipeline_id)')).toBe(true);
+    expect(told('this.#notices().workflowGone(task.title)')).toBe(false);
+    expect(told('say.halted(task.title)')).toBe(false);
+  });
+
   it('lists only calls that are there', () => {
     for (const j of JUDGED) expect(found, j.call).toContain(j.call);
+    for (const a of ARGUED) expect(SOURCE.replace(/\s+/g, ' '), a.call).toContain(a.call);
   });
 
   it('refuses before dispatch with fixed notices only', () => {
     const refusals = calls(SOURCE, 'this.#refuseBeforeDispatch').filter((c) => !c.includes('resultSummary: string'));
     expect(refusals.length).toBeGreaterThanOrEqual(4);
     const text = (c: string): string => c.slice(c.lastIndexOf(', ') + 2, -1);
-    expect(refusals.map(text).filter((t) => t !== 'notice' && !FIXED.test(t))).toEqual([]);
+    expect(refusals.map(text).filter((t) => t !== 'notice' && !told(t))).toEqual([]);
     // `notice` is the locked tier's notice, fixed too.
     expect(SOURCE).toMatch(/const notice = this\.#notices\(\)\.slotLocked\(tier\);\n\s+if \(isStartedByHand\(task\.id\)\) \{\n\s+await this\.#refuseBeforeDispatch\(task, entry, notice\);/);
   });

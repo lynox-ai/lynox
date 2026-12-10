@@ -129,6 +129,21 @@ describe('the run notice of a plan from an unshared chat, as a person with acces
     for (const word of ['jane.roe', 'ops@', 'client.example', 'Jane Roe']) expect(out, word).not.toContain(word);
   });
 
+  // A reply goes to the mail's sender, a page read on a host to that host: named as where the
+  // target came from, they would name the target the notice leaves out.
+  it.each([
+    ['de', { kind: 'readMail', sender: 'jane.roe@client.example' }, 'mail'],
+    ['en', { kind: 'readMail', sender: 'jane.roe@client.example' }, 'mail'],
+    ['de', { kind: 'readPage', host: 'client.example' }, 'page'],
+    ['en', { kind: 'readPage', host: 'client.example' }, 'page'],
+  ] as const)('names the mail or page a target came from only as content lynox read (%s, %o)', (lang, origin, noun) => {
+    const out = originRunNotice(null, { targets: VALUES['1']!, noun, origin }, lang);
+    for (const word of ['jane.roe', 'client.example']) expect(out, word).not.toContain(word);
+    expect(out).toContain(lang === 'de' ? 'stammt aus Inhalten, die lynox gelesen hat' : 'comes from content lynox read');
+    // The owner still reads where it came from.
+    expect(originRunNotice('Ablage', { targets: VALUES['1']!, noun, origin }, lang)).toContain(origin.kind === 'readMail' ? origin.sender : origin.host);
+  });
+
   // A target comes from the chat, so it can carry a sentence the notice words away: rewritten inside
   // the quoted list, it would no longer match the list and stay in the text. Built with stand-ins,
   // the notice never holds a target to rewrite.
