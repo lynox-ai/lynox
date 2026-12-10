@@ -356,4 +356,23 @@ describe('the guard lift leaves every other rule in place', () => {
     const plugin = { definition: { name: 'plugin_sheet' }, destructive: { mode: 'external' as const, check: () => 'write' }, handler: async () => '' } as unknown as ToolEntry;
     expect(isDangerousDetailed('plugin_sheet', {}, 'autonomous', plugin, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'plugin_sheet' })).not.toBeNull();
   });
+
+  it('a command after outside content is still asked about under a lift naming its tool', () => {
+    const lifted = isDangerousDetailed('bash', { command: 'cat package.json' }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, true, { destructiveOf: 'bash' });
+    expect(lifted?.afterForeign).toBe(true);
+    // Control: the same command without outside content trips no rule.
+    expect(isDangerousDetailed('bash', { command: 'cat package.json' }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'bash' })).toBeNull();
+  });
+
+  it('a read of a system file stays blocked under a lift naming the reading tool', () => {
+    const lifted = isDangerousDetailed('read_file', { path: 'notes.txt' }, 'autonomous', undefined, undefined, undefined, undefined, 'en', undefined, '/etc/shadow', false, { destructiveOf: 'read_file' });
+    expect(lifted?.warning).toContain('[BLOCKED');
+  });
+
+  it('decides the same in the dialog language as in English', () => {
+    const lift = { destructiveOf: 'google_sheets' };
+    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'de', undefined, undefined, false, lift)).toBeNull();
+    const other = isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'de', undefined, undefined, false, { destructiveOf: 'google_calendar' });
+    expect(other?.warning).toBe(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'google_calendar' })?.warning);
+  });
 });
