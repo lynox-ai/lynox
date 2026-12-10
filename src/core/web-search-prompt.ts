@@ -51,13 +51,21 @@ export function webSearchPromptCase(
   const restartSearxngAllowed = restartUrl !== null && restartRefusal === undefined;
   if (status === 'configured') {
     // Brave first, then its secondary: whichever the settings allow now answers the search.
+    // While Brave's last call failed (a rejected key or parameter), the secondary answers.
     if (provider instanceof FallbackSearchProvider && provider.primary instanceof BraveSearchProvider) {
-      if (bravePolicyRefusal(ctx) === undefined) return null;
+      const braveRefused = bravePolicyRefusal(ctx) !== undefined;
+      if (!braveRefused && !provider.primaryFailing) return null;
       const secondary = provider.secondary;
       if (secondary instanceof SearXNGProvider && searxngPolicyRefusal(secondary.baseUrl, ctx) === undefined) return null;
       if (secondary !== null && !(secondary instanceof SearXNGProvider) && !ddgRefused) return { kind: 'fallback' };
-      // A restart keeps the same chain; it helps only where it would add a SearXNG the settings allow.
-      return { kind: 'policy-blocks-search', restartHelps: restartSearxngAllowed && !(secondary instanceof SearXNGProvider) };
+      // Brave allowed but failing, nothing behind it: the tool reports the failure itself.
+      if (!braveRefused) return null;
+      // A restart re-runs the boot: a SearXNG refused now is left out and the fallback put behind
+      // Brave, and a SearXNG the settings allow now is added where the fallback stood.
+      return {
+        kind: 'policy-blocks-search',
+        restartHelps: (secondary instanceof SearXNGProvider && !ddgRefused) || (restartSearxngAllowed && !(secondary instanceof SearXNGProvider)),
+      };
     }
     // Only SearXNG is registered: a policy that refuses it now leaves no search until a restart
     // registers a provider the settings allow, the SearXNG a restart would use or the fallback.

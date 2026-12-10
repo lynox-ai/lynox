@@ -93,6 +93,42 @@ describe('which web-search suffix a session gets', () => {
     // A SearXNG a restart would add, allowed now, while the fallback stands behind Brave.
     applyNetworkPolicy(c, 'allow-list', ['searxng.example.com']);
     expect(webSearchPromptCase('configured', null, c, withDdg, SEARXNG)).toEqual(blocked(true));
+    // Brave and SearXNG refused, the fallback allowed: a restart puts the fallback behind Brave.
+    applyNetworkPolicy(c, 'allow-list', ['html.duckduckgo.com']);
+    expect(webSearchPromptCase('configured', null, c, withSearxng, SEARXNG)).toEqual(blocked(true));
+  });
+
+  it('follows the secondary while Brave fails, and Brave again once it answers', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let braveFails = true;
+    const brave = new BraveSearchProvider('BSA-test-secret-xyz');
+    vi.spyOn(brave, 'search').mockImplementation(async () => { if (braveFails) throw new Error('Brave Search API error 422'); return []; });
+    const searxng = new SearXNGProvider(SEARXNG);
+    vi.spyOn(searxng, 'search').mockResolvedValue([]);
+    const ddg = new DuckDuckGoProvider();
+    vi.spyOn(ddg, 'search').mockResolvedValue([]);
+    const withDdg = new FallbackSearchProvider(brave, ddg);
+    const withSearxng = new FallbackSearchProvider(brave, searxng);
+    const lone = new FallbackSearchProvider(brave, null);
+    const c = ctx(() => {});
+    try {
+      await withDdg.search('q');
+      await withSearxng.search('q');
+      await lone.search('q').catch(() => undefined);
+      expect(webSearchPromptCase('configured', null, c, withDdg, null)).toEqual({ kind: 'fallback' });
+      expect(webSearchPromptCase('configured', null, c, withSearxng, SEARXNG)).toBeNull();
+      // Nothing behind a failing Brave: the tool reports each failure itself.
+      expect(webSearchPromptCase('configured', null, c, lone, null)).toBeNull();
+      // Failing and refused by the policy as well: the policy is the cause named.
+      applyNetworkPolicy(c, 'deny-all', []);
+      expect(webSearchPromptCase('configured', null, c, withDdg, null)).toEqual(blocked(false));
+      applyNetworkPolicy(c, undefined, undefined);
+      braveFails = false;
+      await withDdg.search('q');
+      expect(webSearchPromptCase('configured', null, c, withDdg, null)).toBeNull();
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('says a SearXNG the boot refused is allowed now, once the rule no longer holds', () => {

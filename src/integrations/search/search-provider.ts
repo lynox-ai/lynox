@@ -640,21 +640,35 @@ export class BraveSearchProvider implements SearchProvider {
  */
 export class FallbackSearchProvider implements SearchProvider {
   readonly name: string;
+  #primaryFailing = false;
 
   constructor(readonly primary: SearchProvider, readonly secondary: SearchProvider | null) {
     this.name = primary.name;
   }
 
+  /**
+   * True while the last primary call threw (a stopped run does not count), false once it
+   * answers again. A key or a country the API rejects fails every call; the prompt reads this
+   * so it describes the provider that actually answers.
+   */
+  get primaryFailing(): boolean { return this.#primaryFailing; }
+
   async search(query: string, opts?: SearchOptions, ctx?: ToolContext | undefined): Promise<SearchResult[]> {
+    let results: SearchResult[];
     try {
-      return await this.primary.search(query, opts, ctx);
+      results = await this.primary.search(query, opts, ctx);
     } catch (err) {
       // A stopped run stops here: the secondary would be aborted by the same signal.
-      if (this.secondary === null || currentCallSignal()?.aborted === true) throw err;
+      if (currentCallSignal()?.aborted === true) throw err;
+      this.#primaryFailing = true;
+      if (this.secondary === null) throw err;
+      // The provider's own message (status and error code); never the query.
       const reason = err instanceof Error ? err.message : String(err);
       process.stderr.write(`[lynox] ${this.primary.name} search failed (${reason.slice(0, 200)}), using ${this.secondary.name}\n`);
       return this.secondary.search(query, opts, ctx);
     }
+    this.#primaryFailing = false;
+    return results;
   }
 }
 

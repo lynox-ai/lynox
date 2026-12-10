@@ -19101,22 +19101,45 @@ describe('LynoxHTTPApi', () => {
       expect(body.count).toBe(1);
     });
 
-    it('GET /api/secrets/status counts a Brave Search key as search set up, from the vault or the env', async () => {
+    it('GET /api/secrets/status counts Brave only when the engine runs it, and says when a restart is pending', async () => {
       repayRateWindow();
+      const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider } = await import('../integrations/search/search-provider.js');
+      const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const origSp = engineRef['getSearchProvider'];
       const prev = process.env['BRAVE_SEARCH_API_KEY'];
+      type StatusBody = { configured: Record<string, boolean>; search_restart_pending: boolean };
+      const status = async (): Promise<{ body: StatusBody; text: string }> => {
+        const text = await (await jsonFetch('/api/secrets/status')).text();
+        return { body: JSON.parse(text) as StatusBody, text };
+      };
       try {
         delete process.env['BRAVE_SEARCH_API_KEY'];
+        // A key stored in the vault, the engine on the fallback: not set up, restart pending.
+        engineRef['getSearchProvider'] = (): unknown => new DuckDuckGoProvider();
         mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
-        let body = await (await jsonFetch('/api/secrets/status')).json() as { configured: Record<string, boolean> };
-        expect(body.configured.search).toBe(true);
+        let { body } = await status();
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(true);
+        // A key in the env the boot rejected: the engine runs the fallback, the same answer.
         mockSecretListNames.mockReturnValue([]);
         process.env['BRAVE_SEARCH_API_KEY'] = 'BSA-test-secret-xyz';
-        const res = await jsonFetch('/api/secrets/status');
-        const text = await res.text();
-        body = JSON.parse(text) as { configured: Record<string, boolean> };
-        expect(body.configured.search).toBe(true);
-        expect(text).not.toContain('BSA-test-secret-xyz');
+        ({ body } = await status());
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(true);
+        // The engine runs Brave: set up, nothing pending, the key never in the answer.
+        engineRef['getSearchProvider'] = (): unknown => new FallbackSearchProvider(new BraveSearchProvider('BSA-test-secret-xyz'), new DuckDuckGoProvider());
+        const live = await status();
+        expect(live.body.configured.search).toBe(true);
+        expect(live.body.search_restart_pending).toBe(false);
+        expect(live.text).not.toContain('BSA-test-secret-xyz');
+        // No key anywhere: nothing pending.
+        delete process.env['BRAVE_SEARCH_API_KEY'];
+        engineRef['getSearchProvider'] = (): unknown => null;
+        ({ body } = await status());
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(false);
       } finally {
+        engineRef['getSearchProvider'] = origSp;
         if (prev === undefined) delete process.env['BRAVE_SEARCH_API_KEY']; else process.env['BRAVE_SEARCH_API_KEY'] = prev;
       }
     });

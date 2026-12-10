@@ -91,6 +91,14 @@ describe('Engine boot — Brave Search', () => {
     expect(engine.getSearchProvider()).toBeInstanceOf(DuckDuckGoProvider);
   });
 
+  it('with a key the provider rejects: the boot falls back and does not run Brave', async () => {
+    const { engine, stderr } = await boot({ brave: 'not a key' });
+    expect(engine.getWebSearchStatus()).toBe('fallback');
+    expect(engine.getSearchProvider()).toBeInstanceOf(DuckDuckGoProvider);
+    expect(stderr).toContain('[lynox] Brave Search init failed: Brave Search API key is empty or contains invalid characters');
+    expect(stderr).not.toContain('not a key');
+  });
+
   it('passes country and language from the environment, and none when unset', async () => {
     const withLocale = await boot({ brave: KEY, country: 'ch', lang: 'de' });
     await withLocale.engine.getSearchProvider()!.search('q');

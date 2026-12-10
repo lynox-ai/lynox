@@ -1201,6 +1201,47 @@ describe('FallbackSearchProvider', () => {
     expect(secondary.search).not.toHaveBeenCalled();
   });
 
+  it('marks the primary failing on a throw and clears it on the next success', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let fail = true;
+    const primary = provider('brave', async () => { if (fail) throw new Error('Brave Search API error 422'); return [result('brave')]; });
+    const chain = new FallbackSearchProvider(primary, provider('duckduckgo-fallback', async () => []));
+    expect(chain.primaryFailing).toBe(false);
+    await chain.search('q');
+    expect(chain.primaryFailing).toBe(true);
+    fail = false;
+    await chain.search('q');
+    expect(chain.primaryFailing).toBe(false);
+  });
+
+  it('marks the primary failing without a secondary too, and rethrows', async () => {
+    const chain = new FallbackSearchProvider(provider('brave', async () => { throw new Error('Brave Search API error 401'); }), null);
+    await expect(chain.search('q')).rejects.toThrow('Brave Search API error 401');
+    expect(chain.primaryFailing).toBe(true);
+  });
+
+  it('leaves the failing mark as it was when the run is stopped', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let mode: 'ok' | 'throw' | 'abort' = 'ok';
+    let stop = new AbortController();
+    const primary = provider('brave', async () => {
+      if (mode === 'abort') { stop.abort(); throw new Error('aborted'); }
+      if (mode === 'throw') throw new Error('Brave Search API error 401');
+      return [result('brave')];
+    });
+    const chain = new FallbackSearchProvider(primary, provider('duckduckgo-fallback', async () => []));
+    mode = 'abort';
+    await expect(runInCallSlot({ abort: stop }, () => chain.search('q'))).rejects.toThrow('aborted');
+    expect(chain.primaryFailing, 'a stop does not mark a healthy primary failing').toBe(false);
+    mode = 'throw';
+    await chain.search('q');
+    expect(chain.primaryFailing).toBe(true);
+    mode = 'abort';
+    stop = new AbortController();
+    await expect(runInCallSlot({ abort: stop }, () => chain.search('q'))).rejects.toThrow('aborted');
+    expect(chain.primaryFailing, 'a stop does not clear the mark either').toBe(true);
+  });
+
   it('with a real Brave primary: a 401 falls back to the secondary, and nothing published or logged carries the key', async () => {
     const KEY = 'BSA-test-secret-xyz';
     const writes: string[] = [];
