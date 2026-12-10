@@ -45,8 +45,12 @@ describe('whether a reminder reached the owner, by reader', () => {
   /** What the push of its last firing did, recorded as the worker records it. */
   const reached = (id: string, outcome: DeliverySummary, escalationCase?: DeliveryCase): void => {
     const at = new Date(Date.UTC(2026, 0, 5, 9, 0, clock++)).toISOString();
+    const stamps = (): unknown[] => { const t = history.getTrigger(id)!; return [t.updated_at, t.mandate_edited_at]; };
+    const before = stamps();
     expect(tm.startEscalation(id, at)).toBe(true);
     expect(tm.recordEscalationOutcome(id, outcome, at, { case: escalationCase })).toBe(true);
+    // Recording the push leaves the edit stamps alone, so leaving them out of view() hides nothing about it.
+    expect(stamps()).toEqual(before);
   };
   /** Everything a reader reads about the trigger on the trigger routes, the task tools and the status filter. */
   const view = async (id: string, reader: RequestPrincipal): Promise<unknown> => {
@@ -101,7 +105,8 @@ describe('whether a reminder reached the owner, by reader', () => {
     }
     expect((ownerSent as { list: string }).list).not.toContain('REMINDER NOT DELIVERED');
     expect((mandateSent as { filtered: string[][] }).filtered).toEqual([['r'], [], []]);
-    // The mandate's own edit stamps the row; the comparison above holds without that stamp.
+    // The mandate's own edit stamps the row, and unstamped() drops that stamp from the mandate's view too.
+    expect(history.getTrigger('r')!.mandate_edited_at).toEqual(expect.any(String));
     expect((mandateSent as { route: string }).route).not.toContain('mandate_edited_at');
   });
 
