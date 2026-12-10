@@ -361,6 +361,9 @@ describe('the markup mark of an emptied run', () => {
     const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>Anders</p>' }, { description: MARKED }]);
     expect(byKey(next, `${LIST}/2`).change).toBe('update');
     expect(byKey(next, `${LIST}/1`).change).toBe('update');
+    // The mark is still kept: the product that held the marked value is refused with it.
+    const again = approvedRun({ description: '<p>Neuer</p>' }, [{ description: MARKED }, { description: '<p>Alt 2</p>' }]);
+    expect(byKey(again, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
   });
 
   it('refuses the marked value laid out otherwise too, as before the emptying', async () => {
