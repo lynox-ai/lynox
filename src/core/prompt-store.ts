@@ -686,7 +686,7 @@ export class PromptStore {
   answerSecret(promptId: string, outcome: SecretOutcome, by: RequestPrincipal): boolean {
     const savedFlag = outcome === 'saved' ? 1 : 0;
     // 'saved' and 'canceled' = real user-driven outcomes → answer_error stays NULL.
-    // 'managed_blocked' and 'vault_error' = server-side rejection → record reason.
+    // 'managed_blocked', 'preset_client_secret' and 'vault_error' = server-side rejection → record reason.
     const errorReason = outcome === 'saved' || outcome === 'canceled' ? null : outcome;
     const result = this._getAnswerSecretStmt().run(savedFlag, errorReason, principalTag(by), mandateIdOf(by) ?? null, promptId);
     const changed = result.changes > 0;
