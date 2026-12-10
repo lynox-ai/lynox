@@ -304,6 +304,7 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		run = makeRun({ unsourced: { targets: 2, of: 3, read: true, seen: 1 } });
 		await render();
 		expect(byId('bulk-unsourced-seen')!.textContent).toBe(tf('bulk.unsourced.seen', { n: '1', x: '2' }));
+		expect(byId('bulk-unsourced-count')!.textContent).toBe(`${tf('bulk.unsourced.count', { x: '2', y: '3' })} ${tf('bulk.unsourced.seen', { n: '1', x: '2' })}`);
 		expect(byId('bulk-unsourced-many')!.textContent).toBe(t('bulk.unsourced.many'));
 	});
 
@@ -335,6 +336,8 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(post?.body).toEqual({ checksum: 'c1' });
 		expect(byId('bulk-unsourced-deselect')).toBeNull();
 		expect(byId('bulk-unsourced-count')).toBeNull();
+		// Nothing marked is written any more: no legend over marks that are not approved.
+		expect(byId('bulk-unsourced-legend')).toBeNull();
 		expect(rows().find((r) => r.dataset['seq'] === '1')!.className).toContain('opacity-60');
 	});
 

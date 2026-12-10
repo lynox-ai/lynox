@@ -999,7 +999,8 @@
 	const hiddenCount = $derived(run ? bulkHiddenCountText(run.hiddenAddsTargets, shopify, view) : null);
 	// Numbers a target states that nothing the run read carries (U-532): the legend under the list once
 	// a shown, not taken back target is marked; the sentence wherever the run is approved.
-	const unsourcedMarked = $derived(run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && !bulkAfterTakenBack(run!, x)));
+	// Not for a target taken out of the write: nothing of it is approved.
+	const unsourcedMarked = $derived(run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && !bulkAfterTakenBack(run!, x) && x.deselected !== true));
 	const unsourcedCount = $derived(run && approving ? bulkUnsourcedCountText(run.unsourced, view) : null);
 	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
 	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
@@ -1740,7 +1741,7 @@
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-hidden-count">{hiddenCount}</p>
 					{/if}
 					{#if unsourcedCount}
-						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-unsourced-count">{unsourcedCount}{#if unsourcedSeen} <span data-testid="bulk-unsourced-seen">{unsourcedSeen}</span>{/if}</p>
+						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-unsourced-count">{unsourcedCount}{unsourcedSeen ? ' ' : ''}{#if unsourcedSeen}<span data-testid="bulk-unsourced-seen">{unsourcedSeen}</span>{/if}</p>
 						{#if unsourcedMany}
 							<p class="text-sm" data-testid="bulk-unsourced-many">{unsourcedMany}</p>
 						{/if}
