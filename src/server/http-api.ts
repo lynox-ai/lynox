@@ -125,6 +125,7 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
+import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
@@ -159,7 +160,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
@@ -580,10 +581,11 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
   // told about the owner's devices as if they were its own, and could act on neither. An absent
   // value leaves the JSON.
-  const chat = escalationChat !== undefined && chatExists?.(escalationChat.threadId) === true ? escalationChat : undefined;
-  const rest = isOwnerPrincipal(principal)
+  const record = escalationRecordFor({ last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat }, principal);
+  const chat = record?.last_escalation_chat !== undefined && chatExists?.(record.last_escalation_chat.threadId) === true ? record.last_escalation_chat : undefined;
+  const rest = record !== undefined
     // Whether it was a question or an alert stays with the notice when its chat is gone.
-    ? { ...stored, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: chat, last_escalation_kind: escalationChat?.kind }
+    ? { ...stored, last_escalation_at: record.last_escalation_at, last_escalation_outcome: record.last_escalation_outcome, last_escalation_case: record.last_escalation_case, last_escalation_chat: chat, last_escalation_kind: record.last_escalation_chat?.kind }
     : { ...withoutForeignMarks(stored, principal), last_escalation_at: undefined, last_escalation_outcome: undefined, last_escalation_case: undefined, last_escalation_chat: undefined, last_escalation_kind: undefined };
   if (!planPauseOn()) return rest;
   const paused = isPaused(trigger);
@@ -1745,6 +1747,9 @@ function requestIsTls(req: IncomingMessage, trustProxy: boolean): boolean {
   return proto === 'https';
 }
 
+/** Why a judged run is not approved or resumed past the first judged run's size on its host and form. */
+export const BULK_FIRST_JUDGED_RUN =
+  `A judged run writes to at most ${String(FIRST_JUDGED_RUN_MAX)} targets of a kind on a host until an earlier judged run there was approved for at most ${String(FIRST_JUDGED_RUN_MAX)}, each of its rows came on screen on the run's page, and the owner confirmed there having looked through its verdicts. Approve this one for at most ${String(FIRST_JUDGED_RUN_MAX)}, or have the owner look through such a run first.`;
 /**
  * Why an external run is not approved or resumed for more than one target, and what to do
  * next. The model reads refusals and takes a rule from them, so the sentence says exactly
@@ -11820,6 +11825,7 @@ export class LynoxHTTPApi {
       external_in_progress: [409, 'Another external dry run is still reading its targets. Start this one when that one is done.'],
       mail_api: [403, 'A bulk run does not write to a mail provider\'s API — not a change, and not the undo of one. Send mail from the chat, where lynox asks before each email, and change a mail setting at the provider itself.'],
       probe_required: [409, BULK_PROBE_REQUIRED],
+      first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
       unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve it with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
@@ -11832,6 +11838,7 @@ export class LynoxHTTPApi {
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
       not_writing: [409, 'lynox does not change this target in this run, so there is nothing to take out. Reload the run to see its current state.'],
       not_taken_out: [409, 'This target is not taken out of the run. Reload the run to see its current state.'],
+      not_all_seen: [409, 'Not every row of this run has come on screen on its page yet. The confirmation is offered once they all have.'],
     };
     // Every response a run is approved from, or whose checksum it carries, says whether
     // that checksum binds — the approver decides with it, not only a later status read.
@@ -11938,10 +11945,15 @@ export class LynoxHTTPApi {
     };
     /** A refusal for want of a probe, with the engine's reason: what each kind of entry lacks and
      *  where the run stands, from the same check that refused it. */
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock }): void => {
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock }): void => {
       if (out.reason === 'probe_required' && out.probe !== undefined) {
         const [code, msg] = BULK_REFUSALS['probe_required']!;
         errorResponse(res, code, msg, 'probe_required', { probe: out.probe });
+        return;
+      }
+      if (out.reason === 'first_judged_run' && out.firstRun !== undefined) {
+        const [code, msg] = BULK_REFUSALS['first_judged_run']!;
+        errorResponse(res, code, msg, 'first_judged_run', { firstRun: out.firstRun });
         return;
       }
       refuse(res, out.reason);
@@ -11995,6 +12007,12 @@ export class LynoxHTTPApi {
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
+        // How many of a judged run's verdict rows came on screen on the owner's page, and whether the
+        // owner confirmed having looked through them: a run above the first-run size on a host and
+        // form needs an earlier one there that the owner confirmed.
+        judgeSeen: status.judge !== null
+          ? { ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
+          : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
         // source with no address to build (a form without a spec, a filter holding a list) shows its
@@ -12324,6 +12342,34 @@ export class LynoxHTTPApi {
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('approve a bulk run')));
+
+    // The owner's page reports the verdict rows that came on screen, and, once they all have, the
+    // owner's confirmation of having looked through them. Owner only: the confirmation opens the way
+    // past the first judged run on a host and form.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      const confirmed = (body as Record<string, unknown> | null)?.['confirmed'];
+      if (confirmed !== undefined) {
+        if (confirmed !== true || (body as Record<string, unknown>)['seqs'] !== undefined) {
+          errorResponse(res, 400, '"confirmed" must be true, and is sent without "seqs".');
+          return;
+        }
+        const done = ledger.confirmSeen(params['id']!);
+        if (!done.ok) { refuse(res, done.reason); return; }
+        jsonResponse(res, 200, { marked: 0, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!) });
+        return;
+      }
+      const raw = (body as Record<string, unknown> | null)?.['seqs'];
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
+        errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');
+        return;
+      }
+      const out = ledger.markSeen(params['id']!, raw as number[]);
+      if (!out.ok) { refuse(res, out.reason); return; }
+      // With whether the run is still held: the page lifts its cap once the run is confirmed.
+      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!) });
+    }, ownerOnly('mark verdicts of a bulk run as seen')));
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A
     // mandate asks the owner (U-324). Nothing was written, so nothing is told: the owner did it.

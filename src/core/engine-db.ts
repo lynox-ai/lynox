@@ -1851,7 +1851,23 @@ const MIGRATIONS: string[] = [
      thread_id  TEXT NOT NULL,
      PRIMARY KEY (kind, row_id, thread_id)
    );`,
-  // v88: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // v88: when a target's verdict row first came on screen on the owner's page (`bulk_targets.seen_at`,
+  // NULL until then), and the cap a run was first approved with
+  // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it), and when the owner
+  // confirmed having looked through a run's verdicts (`bulk_runs.seen_confirmed_at`, offered once each
+  // of its rows came on screen). A judged run above the first-run size on a host and form needs an
+  // earlier one there, approved within it, whose rows all carry the stamp and which the owner
+  // confirmed (`BulkLedger.firstJudgedRunMissing`). A run approved wide
+  // before this step (no cap, or one above the first-run size of 50) is marked -1, which no approval
+  // writes: the rule does not hold it when it writes on, and it is never an earlier run that opens a
+  // host and form for others. A run approved within 50 before this step stays empty: held like a new
+  // one past 50, and no earlier run either.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
+   ALTER TABLE bulk_targets ADD COLUMN seen_at INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN seen_confirmed_at INTEGER;
+   UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
+  // v89: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
   // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
   // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
   // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
@@ -1859,7 +1875,7 @@ const MIGRATIONS: string[] = [
   // `mandate:` prefix compared trimmed and in lower case on both sides. SQLite's trim() takes only
   // spaces and its lower() folds only ASCII, where the erasure's comparison takes all white space
   // and folds every letter: a mark that differs from the writer only there gets no id here.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (89);
    ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
    UPDATE triggers SET text_by_mandate_id = CASE
        WHEN substr(mandate_editor, 1, 8) = 'mandate:' AND lower(trim(substr(mandate_editor, 9))) = lower(trim(substr(text_by, 9))) THEN mandate_editor_id

@@ -58,6 +58,18 @@ let holds: Record<string, Promise<void>>;
 let failIds: Record<string, 'status' | 'throw'>;
 // Who the server says reads the page.
 let viewerOf: 'owner' | 'mandate';
+// The verdicts the engine counts as seen, as the page's reports add them.
+let seenCount: number;
+// The next seen reports the engine refuses.
+let seenFails: number;
+// What the engine answers about the cap after a seen report; null: held while any verdict is unseen.
+let seenCappedReply: boolean | null;
+// The status the engine answers the next seen reports with, before it counts them.
+let seenRefuse: number[];
+/** How the engine refuses the owner's confirmation of having looked through the verdicts, if it does. */
+let seenConfirmRefuse: { status: number; code: string } | null;
+// The server's answer to who reads the page, held back until the test lets it through.
+let configHold: Promise<void> | null;
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -74,6 +86,12 @@ beforeEach(() => {
 	holds = {};
 	failIds = {};
 	viewerOf = 'owner';
+	seenCount = 0;
+	seenFails = 0;
+	seenCappedReply = null;
+	seenRefuse = [];
+	seenConfirmRefuse = null;
+	configHold = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -85,7 +103,21 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
-			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
+			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove, ...(refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : {}) }, 409);
+			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
+			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
+			if (u.endsWith('/seen') && (body as { confirmed?: boolean }).confirmed === true) {
+				if (seenConfirmRefuse !== null && seenConfirmRefuse.status === 0) throw new Error('network');
+				if (seenConfirmRefuse !== null) return reply({ error: 'engine English', code: seenConfirmRefuse.code }, seenConfirmRefuse.status);
+				const judgedAll = run.judgeSeen?.judged ?? 0;
+				return reply({ marked: 0, seen: judgedAll, judged: judgedAll, confirmed: true, confirmable: true, capped: false });
+			}
+			if (u.endsWith('/seen')) {
+				const seqs = (body as { seqs: number[] }).seqs;
+				seenCount += seqs.length;
+				const judgedAll = run.judgeSeen?.judged ?? 0;
+				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, confirmed: false, confirmable: run.judgeSeen?.confirmable ?? true, capped: seenCappedReply ?? run.judgeSeen?.capped ?? true });
+			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
@@ -109,7 +141,7 @@ beforeEach(() => {
 		}
 		gets.push(u);
 		// The owner's session: the page offers its acts only once the server says so.
-		if (u.endsWith('/config')) return reply({ managed: true, viewer: viewerOf });
+		if (u.endsWith('/config')) { if (configHold !== null) await configHold; return reply({ managed: true, viewer: viewerOf }); }
 		// `changed=1`: the page asks for the targets the plan changes first (U-437).
 		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
 		const pageOf = /\/bulk\/runs\/([^/?]+)\/targets\?/.exec(u)?.[1];
@@ -3030,5 +3062,534 @@ describe('approving an undo, per target (U-466)', () => {
 		expect(t('bulk.undo.now_back')).toBe('Jetzt → zurück auf');
 		setLocale('en');
 		expect(t('bulk.undo.now_back')).toBe('Now → back to');
+	});
+});
+
+describe('the verdicts a judged run\'s approval view showed', () => {
+	/** A stand-in for the browser's observer, which watches each row's marks: the test says which marks
+	 *  came on screen. Naming a row stands for all of its marks, as when the whole row was on screen. */
+	type Seen = { target: Element; isIntersecting: boolean };
+	let observed: Element[];
+	let report: ((entries: Seen[]) => void) | null;
+	const marksOf = (row: Element): Element[] => [...row.querySelectorAll('[data-testid="bulk-seen-mark"]')];
+	beforeEach(() => {
+		observed = [];
+		report = null;
+		vi.stubGlobal('IntersectionObserver', class {
+			constructor(cb: (entries: Seen[]) => void) {
+				report = (entries) => cb(entries.flatMap((e) => e.target.getAttribute('data-testid') === 'bulk-target-row' ? marksOf(e.target).map((m) => ({ ...e, target: m })) : [e]));
+			}
+			observe(el: Element): void { observed.push(el); }
+			unobserve(el: Element): void { observed = observed.filter((x) => x !== el); }
+			disconnect(): void { observed = []; }
+		});
+	});
+	/** The rows whose marks are watched, in page order. */
+	const watchedRows = (): Element[] => [...new Set(observed.map((m) => m.closest('[data-testid="bulk-target-row"]')!))];
+	const judged = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData => makeRun({
+		judge: { tier: 'balanced', unjudged: 0, judged: 3 } as BulkRunDetailData['judge'], probeConfirmed: true,
+		changes: { update: 60, create: 0, delete: 0, unchanged: 1, invalid: 1 },
+		judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: true, confirmable: true }, ...o,
+	});
+	const seenLine = (): string | null | undefined => target.querySelector('[data-testid="bulk-judge-seen"]')?.textContent;
+	/** The sentences of a held run: why, and what lifts it — before an approval within the most, or once the run counts. */
+	const heldText = (counts = false): string =>
+		`${tf('bulk.approve.first_run', { max: '50' })} ${tf(counts ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: '50' })}`;
+
+	it('reports each row that came on screen once, counts it, and holds the most at the first run\'s size', async () => {
+		run = judged();
+		await render();
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${heldText()}`);
+		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+		expect(most.max).toBe('50');
+		expect(most.value).toBe('50');
+		const rows = watchedRows();
+		// The unchanged target is folded until the owner unfolds it: a row not on the page is not watched.
+		expect(rows.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
+		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: false }]);
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }]);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '1', m: '3' })} ${heldText()}`);
+		// A row already reported is not sent again.
+		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [3] }]);
+	});
+
+	it('offers every target and no first-run sentence where the engine does not hold the run', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false } });
+		await render();
+		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: '3', m: '3' }));
+		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+		expect(most.max).toBe('60');
+		expect(most.value).toBe('60');
+	});
+
+	it('words the engine\'s first-run refusal in the page\'s language', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false } });
+		refuseApprove = 'first_judged_run';
+		await render();
+		buttonByText(t('bulk.approve.approve'))!.click();
+		await settle();
+		// The most is the engine's (40 here), not the page's 50.
+		expect(target.textContent).toContain(tf('bulk.approve.refused.first_judged_run', { max: '40' }));
+	});
+
+	it('says that confirming lifts the cap of a run that already counts', async () => {
+		run = judged({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, maxTargets: 1,
+			probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false },
+			judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, counts: true } });
+		await render();
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '1', m: '3' })} ${heldText(true)}`);
+	});
+
+	it('sends a failed report again only with the next row that comes on screen', async () => {
+		run = judged();
+		seenFails = 1;
+		await render();
+		const rows = watchedRows();
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		// No report of its own: without a new row nothing goes out.
+		await new Promise((r) => setTimeout(r, 900));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
+		report!([{ target: rows[1]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [1, 3] }]);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '2', m: '3' })} ${heldText()}`);
+	});
+
+	it('shows the count and the first run\'s most at the probe, and reports what the probe page shows', async () => {
+		run = judged({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1,
+			probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } });
+		await render();
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${heldText()}`);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+		const rows = watchedRows();
+		expect(rows.length).toBeGreaterThan(0);
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
+	});
+
+	it('lifts the first run\'s most, and a most at the old cap with it, once the engine says the run is no longer held', async () => {
+		run = judged();
+		seenCappedReply = false;
+		await render();
+		const most = (): string => target.querySelector<HTMLInputElement>('input[type="number"]')!.max;
+		expect(most()).toBe('50');
+		const rows = watchedRows();
+		report!(rows.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: String(rows.length), m: '3' }));
+		expect(most()).toBe('60');
+		// The most stood at the old cap, so it moves to every target.
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe('60');
+	});
+
+	it('sends nothing of a refused report again, and the next row on its own', async () => {
+		run = judged();
+		seenRefuse = [409];
+		await render();
+		const rows = watchedRows();
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		await new Promise((r) => setTimeout(r, 900));
+		await settle();
+		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [3] }]);
+	});
+
+	const confirmBox = (): HTMLInputElement | null => target.querySelector<HTMLInputElement>('[data-testid="bulk-seen-confirm"] input[type="checkbox"]');
+	const pending = (): Element | null => target.querySelector('[data-testid="bulk-seen-confirm-pending"]');
+
+	it('tells the owner where the confirmation comes while rows are still to come on screen, and offers no box', async () => {
+		run = judged({ judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		await render();
+		expect(pending()?.textContent).toBe(t('bulk.approve.seen_confirm_pending'));
+		expect(confirmBox()).toBeNull();
+		// After the counting sentence, in the same block.
+		expect(target.querySelector('[data-testid="bulk-judge-seen"]')!.compareDocumentPosition(pending()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('offers the owner the box once every row came on screen, sends the confirmation, then keeps it set and locked and lifts the cap', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		await render();
+		expect(pending()).toBeNull();
+		const box = confirmBox()!;
+		expect(box.closest('label')!.textContent).toBe(t('bulk.approve.seen_confirm'));
+		expect(box.checked).toBe(false);
+		expect(box.disabled).toBe(false);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+		box.click();
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ confirmed: true }]);
+		expect(confirmBox()!.checked).toBe(true);
+		expect(confirmBox()!.disabled).toBe(true);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('60');
+		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: '3', m: '3' }));
+	});
+
+	it('shows a confirmed run\'s box set and locked, and sends nothing', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false, confirmed: true, confirmable: true } });
+		await render();
+		expect(confirmBox()!.checked).toBe(true);
+		expect(confirmBox()!.disabled).toBe(true);
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
+	});
+
+	const note = (): string | null | undefined => target.querySelector('[data-testid="bulk-seen-confirm-note"]')?.textContent;
+
+	it('clears the box again where the engine refuses the confirmation, and shows the run as it now is without a sentence', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'not_all_seen' };
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ confirmed: true }]);
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+		expect(note()).toBeUndefined();
+		// The run is loaded again.
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(2);
+	});
+
+	it('asks to tick the box again where the confirmation did not reach the engine, and loads nothing', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 500, code: 'internal' };
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(note()).toBe(t('bulk.approve.seen_confirm_failed'));
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(1);
+	});
+
+	it('says that a run which cannot count needs no confirmation, where the engine refuses it so, and offers no box then', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
+		await render();
+		// What the next load answers: the run cannot count.
+		run = { ...run, judgeSeen: { ...run.judgeSeen!, confirmable: false } };
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()).toBeNull();
+		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+	});
+
+	it('says so under the head where the run ended since the page was loaded, and offers no box then', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
+		await render();
+		// What the next load answers: the run wrote through meanwhile.
+		run = { ...run, phase: 'done', judgeSeen: { ...run.judgeSeen!, confirmable: false } };
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()).toBeNull();
+		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+		expect(target.querySelectorAll('[data-testid="bulk-seen-confirm-note"]').length).toBe(1);
+		// Under the head: right after its steps, outside any box.
+		const said = target.querySelector('[data-testid="bulk-seen-confirm-note"]')!;
+		expect(said.closest('label')).toBeNull();
+		expect(said.previousElementSibling?.tagName).toBe('OL');
+	});
+
+	it('keeps the sentence through the quiet load after the refusal, and drops it once the owner leaves the run and opens it again', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		run = { ...run, phase: 'done', judgeSeen: { ...run.judgeSeen!, confirmable: false } };
+		confirmBox()!.click();
+		await settle();
+		// The quiet load ran (the run is shown as done) and the sentence stands.
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(2);
+		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+		runsById['r2'] = judged({ id: 'r2', judgeRuleHash: 'h2' });
+		props.runId = 'r2';
+		await settle();
+		props.runId = 'r1';
+		await settle();
+		expect(note()).toBeUndefined();
+	});
+
+	it('keeps the box set where a load asked before the confirmation answers after it', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'not_all_seen' };
+		await render();
+		// The refusal sets off a quiet load, held here until the confirmation went through.
+		let release!: () => void;
+		holds['r1'] = new Promise<void>((r) => { release = r; });
+		confirmBox()!.click();
+		await settle();
+		seenConfirmRefuse = null;
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(true);
+		release();
+		await settle();
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(2);
+		expect(confirmBox()!.checked).toBe(true);
+		expect(confirmBox()!.disabled).toBe(true);
+	});
+
+	it('forgets a cleared confirmation where the page asks the run anew after taking a target out', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(true);
+		const asked = gets.filter((u) => u.endsWith('/bulk/runs/r1')).length;
+		run = { ...run, judgeSeen: { ...run.judgeSeen!, confirmed: false } };
+		const takeOut = (): HTMLButtonElement[] => [...target.querySelectorAll('button')].filter((b) => b.textContent?.trim() === t('bulk.deselect.off'));
+		takeOut()[0]!.click();
+		await settle();
+		expect(posts.filter((p) => p.url.includes('/bulk/runs/r1/targets/')).length).toBe(1);
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(asked + 1);
+		expect(confirmBox()!.checked).toBe(false);
+	});
+
+	it('forgets a confirmation made on this page once a later load finds it cleared, and offers the box again', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(true);
+		// An undo took the run back and an undo of that put it back: the engine holds no confirmation.
+		runsById['r2'] = judged({ id: 'r2', judgeRuleHash: 'h2' });
+		props.runId = 'r2';
+		await settle();
+		run = { ...run, judgeSeen: { ...run.judgeSeen!, confirmed: false } };
+		props.runId = 'r1';
+		await settle();
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+	});
+
+	it('asks to tick the box again where the confirmation never left the page', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 0, code: '' };
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(false);
+		expect(note()).toBe(t('bulk.approve.seen_confirm_failed'));
+	});
+
+	it('keeps another run\'s box free while one run\'s confirmation is on its way, and gives that answer to no other run', async () => {
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const state = { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true };
+		run = judged({ judgeSeen: { ...state } });
+		runsById['r2'] = judged({ id: 'r2', judgeRuleHash: 'h2', judgeSeen: { ...state } });
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		let release = (): void => {};
+		holds['r1/seen'] = new Promise<void>((r) => { release = r; });
+		confirmBox()!.click();
+		await tick(); flushSync();
+		expect(confirmBox()!.disabled).toBe(true);
+		props.runId = 'r2';
+		await settle();
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(confirmBox()!.checked).toBe(false);
+		delete holds['r1/seen'];
+		release();
+		await settle();
+		// The first run's answer does not land on the second.
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(note()).toBeUndefined();
+	});
+
+	it('offers neither the box nor the sentence about it on a run whose confirmation cannot count', async () => {
+		for (const seen of [1, 3]) {
+			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: false, confirmed: false, confirmable: false } });
+			await render();
+			expect(confirmBox()).toBeNull();
+			expect(pending()).toBeNull();
+			expect(note()).toBeUndefined();
+			if (component) unmount(component);
+			component = undefined;
+		}
+	});
+
+
+	it('offers a reader who is not the owner neither the box nor the sentence about it', async () => {
+		for (const seen of [1, 3]) {
+			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+			viewerOf = 'mandate';
+			await render();
+			expect(confirmBox()).toBeNull();
+			expect(pending()).toBeNull();
+			if (component) unmount(component);
+			component = undefined;
+		}
+	});
+
+	it('reports nothing for a reader who is not the owner', async () => {
+		run = judged();
+		viewerOf = 'mandate';
+		await render();
+		const rows = watchedRows();
+		expect(rows.length).toBeGreaterThan(0);
+		report!(rows.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
+	});
+
+	for (const viewer of ['owner', 'mandate'] as const) {
+		it(`keeps rows on screen before the server names the reader, and sends them once only for the owner (${viewer})`, async () => {
+			run = judged();
+			viewerOf = viewer;
+			resetSettingsViewer();
+			let release!: () => void;
+			configHold = new Promise((r) => { release = r; });
+			await render();
+			const rows = watchedRows();
+			expect(rows.length).toBeGreaterThan(0);
+			report!(rows.map((r) => ({ target: r, isIntersecting: true })));
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+			expect(seen()).toEqual([]);
+			release();
+			await settle();
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			const seqs = rows.map((r) => Number(r.getAttribute('data-seq')));
+			expect(seen()).toEqual(viewer === 'owner' ? [{ seqs }] : []);
+		});
+	}
+
+	it('sends nothing once the page is gone', async () => {
+		run = judged();
+		await render();
+		const rows = watchedRows();
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		unmount(component!);
+		component = undefined;
+		await new Promise((r) => setTimeout(r, 450));
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
+	});
+
+	it('sends nothing more once the page is gone while a report is out, also for a row the observer names late', async () => {
+		run = judged();
+		let release!: () => void;
+		holds['r1/seen'] = new Promise((r) => { release = r; });
+		await render();
+		const rows = watchedRows();
+		const sendLate = report!;
+		sendLate([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+		expect(seen()).toEqual([{ seqs: [1] }]);
+		unmount(component!);
+		component = undefined;
+		sendLate([{ target: rows[1]!, isIntersecting: true }]);
+		release();
+		await new Promise((r) => setTimeout(r, 900));
+		await settle();
+		expect(seen()).toEqual([{ seqs: [1] }]);
+	});
+
+	it('reports a row only once each of its marks came on screen, a tall row on scrolling through it', async () => {
+		run = judged();
+		await render();
+		const rows = watchedRows();
+		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+		const mark = (row: Element, name: string): Element => row.querySelector(`[data-seen-mark="${name}"]`)!;
+		// The top of a row that runs past the screen: its end, with the last values, has not shown.
+		report!([{ target: mark(rows[0]!, 'start'), isIntersecting: true }, { target: mark(rows[0]!, 'name-end'), isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seen(), 'a row whose end never showed').toEqual([]);
+		// Scrolled on: the end comes in while the start has gone off screen.
+		report!([{ target: mark(rows[0]!, 'start'), isIntersecting: false }, { target: mark(rows[0]!, 'values-end'), isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seen()).toEqual([{ seqs: [1] }]);
+	});
+
+	it('marks the start of each row before all of its content and the end of each cell after all of its', async () => {
+		run = judged();
+		await render();
+		const rows = watchedRows();
+		expect(rows.length).toBe(2);
+		for (const row of rows) {
+			const cells = [...row.querySelectorAll(':scope > td')];
+			expect(cells.length).toBe(2);
+			const start = cells[0]!.firstElementChild!;
+			expect(start.getAttribute('data-seen-mark')).toBe('start');
+			expect(cells.map((c) => c.lastElementChild!.getAttribute('data-seen-mark'))).toEqual(['name-end', 'values-end']);
+			for (const [k, cell] of cells.entries()) {
+				const end = cell.lastElementChild!;
+				for (const el of cell.querySelectorAll('*')) {
+					if (el.getAttribute('data-testid') === 'bulk-seen-mark') continue;
+					// In the page's order, not only where the layout draws it.
+					expect(start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, `after the start: ${el.outerHTML.slice(0, 60)}`).not.toBe(0);
+					expect(el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING, `before the end of cell ${String(k)}: ${el.outerHTML.slice(0, 60)}`).not.toBe(0);
+				}
+			}
+			expect(cells[1]!.querySelectorAll(':scope > :not([data-testid="bulk-seen-mark"])').length, 'the values cell holds content between its marks').toBeGreaterThan(0);
+		}
+	});
+
+	it('watches the rows afresh when the page opens another run with the same rows', async () => {
+		run = judged();
+		runsById['r2'] = judged({ id: 'r2' });
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		const rowsOf = (): Element[] => watchedRows();
+		const before = rowsOf();
+		expect(before.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
+		props.runId = 'r2';
+		await settle();
+		const after = rowsOf();
+		expect(after.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
+		expect(after.some((el) => before.includes(el)), 'the new run\'s rows are new rows').toBe(false);
+		// A mark of the old run's row, answered late, says nothing about the new run.
+		report!(before.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r2/seen'))).toEqual([]);
+		report!(after.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r2/seen')).map((p) => p.body)).toEqual([{ seqs: [1, 3] }]);
+	});
+
+	it('reports nothing for a run without a judge', async () => {
+		run = makeRun({ probeConfirmed: true });
+		await render();
+		expect(seenLine()).toBeUndefined();
+		for (const el of observed) report!([{ target: el, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
 	});
 });

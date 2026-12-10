@@ -3486,13 +3486,27 @@ export class WorkerLoop {
     // The title can name a correspondent and a subject: the owner's devices only, as the inbox's
     // pushes. A push skips the access trail and lands on a lock screen. A mandate's mark on the
     // trigger does not say who wrote the title, so it chooses no other reader.
-    await this.#notify({
+    // Whether it reached the owner is recorded as an escalation's is, so the owner's view says
+    // "sent" or why it reached nobody (`deliveryCase`), and the owner's task list says so too
+    // (`escalationRecordFor`). The run itself is recorded done either way: its status and result
+    // are read by everyone the owner let in, and whether the owner's devices were reached is the
+    // owner's to know.
+    const reported = this.#recordEscalation(task.id);
+    const report = await this.#notify({
       title: this.#notices().reminderTitle,
       body: task.title,
       taskId: task.id,
       priority: 'normal',
       audience: 'owner',
     });
+    const delivery = summarizeDelivery(report);
+    const why = deliveryCase(report);
+    // A record that cannot be written must not turn a reminder that was sent into a failed run.
+    try {
+      reported(delivery, { case: why });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] recording a reminder's delivery failed: ${processErrorText(err)}\n`);
+    }
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
       this.#recordRun(taskManager, task.id, 'reminder fired', 'success');
