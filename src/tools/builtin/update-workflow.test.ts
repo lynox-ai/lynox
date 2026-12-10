@@ -103,15 +103,23 @@ describe('update_workflow_steps (Slice C edit-via-chat tool)', () => {
     expect(history.workflowTakenIn('wf-1')).not.toBe('none');
   });
 
-  it('a workflow saved before the mark existed counts as foreign: the chat is marked, and so is the workflow it saves', async () => {
+  it('a workflow saved before the mark existed marks the chat it is echoed into, but its edit does not mark the workflow, so its runs start as before', async () => {
     history.insertPlannedPipeline(makePlanned(), null);
     const owner = chat();
     expect(await edit(owner, 'Write it')).toContain('✓ Updated workflow');
     expect(owner.conversationSawUntrusted).toBe(true);
-    expect(history.workflowTakenIn('wf-1')).toBe('marker');
+    expect(history.workflowTakenIn('wf-1')).toBe('none');
+    expect(history.workflowReadsForeign('wf-1')).toBe(true);
   });
 
-  it('marks the chat also when the edit is refused, since the refusal quotes the stored workflow', async () => {
+  it('a workflow saved before the mark existed, edited from a chat that had read outside content, gets that chat\'s mark', async () => {
+    history.insertPlannedPipeline(makePlanned(), null);
+    expect(await edit(chat({ external: true }), 'Write it')).toContain('✓ Updated workflow');
+    expect(history.workflowTakenIn('wf-1')).toBe('external-tool');
+    expect(history.workflowReadsForeign('wf-1')).toBe(true);
+  });
+
+  it('marks the chat also when the edit is refused, before the refusal is built', async () => {
     history.insertPlannedPipeline(makePlanned(), null);
     const owner = chat();
     expect(await updateWorkflowTool.handler({ workflow_id: 'wf-1', modifications: [{ action: 'remove', step_id: 'nope' }] }, owner)).toMatch(/^Error/);
