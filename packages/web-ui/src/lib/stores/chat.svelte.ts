@@ -5220,8 +5220,11 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 	};
 	// The stream writes by index into the chat open now, so it is only this re-attach's while that
 	// chat is still its thread. A newer resume changes the generation; a new chat does not, it only
-	// clears the session, and a send there takes the same indices.
-	const bound = (): boolean => gen === _resumeGeneration && sessionId === threadId;
+	// clears the session, and a send there takes the same indices. Bound to the session open at
+	// the call, which every caller checked is the run's thread: the server may spell the id
+	// differently from `threadId` (a link's id in capitals comes back in lower case).
+	const boundSid = sessionId;
+	const bound = (): boolean => gen === _resumeGeneration && boundSid !== null && sessionId === boundSid;
 
 	let res: Response;
 	try {
@@ -5234,7 +5237,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 	}
 	// Refused (register 1112): the live part is not this reader's; say so, the transcript stays.
 	const refused = res.ok ? null : await containedReadKey(res);
-	if (refused !== null) { if (gen === _resumeGeneration) threadReadRefusal = refused; drainWhenRunEnds(runId, gen); return 'let-go'; }
+	if (refused !== null) { if (bound()) threadReadRefusal = refused; drainWhenRunEnds(runId, gen); return 'let-go'; }
 	// 404 = the run completed between the transcript read and this re-attach
 	// (benign race) — the transcript already has it; nothing to stream. It may have contained
 	// the chat after the thread was read, so read again.
@@ -5286,7 +5289,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 						// banner raised in the call below report the event either way).
 						// Settling on the event would mark a turn that is still running as
 						// failed and drop its bubble mid-stream.
-						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true, threadId });
+						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true, threadId: boundSid ?? threadId });
 						if (eventSeq > 0) lastAppliedSeq = eventSeq;
 					} catch { /* skip malformed */ }
 					eventType = '';
@@ -5306,8 +5309,9 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 		// fresh send (which does NOT bump _resumeGeneration).
 		// The run may have contained the chat, and this finally runs on done, a stop and an
 		// error alike. After a dropped stream it reads too early: the run may still be going.
-		// Reads the chat open now, so a switch in between is harmless.
-		// After a new chat the index points into that chat: neither its answer nor its to drop.
+		// runEnded reads the chat open now, so a switch in between is harmless there. The answer
+		// is read by index: after a new chat the index points into that chat, so neither the
+		// answer nor the empty placeholder below is this re-attach's then.
 		const owned = bound();
 		const answer = owned && assistantIdx >= 0 ? messages[assistantIdx] ?? null : null;
 		if (streamEpoch === myEpoch) {
@@ -5339,8 +5343,9 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 			// resumed run streamed sat in the queue forever. Mirror the
 			// normal-path drain at the end of `_runTurn`; a changeset the resumed
 			// run left to review holds it (`drainQueueSoon`). A thread opened meanwhile has its
-			// own queue and review: not this re-attach's to drain.
-			if (gen === _resumeGeneration) drainQueueSoon(100);
+			// own queue and review, and so has a new chat started during the reads above: not this
+			// re-attach's to drain.
+			if (bound()) drainQueueSoon(100);
 		} else if (!completedNormally && streamEpoch === myEpoch && owned) {
 			// The stream ended without its `done`: the run may still be going.
 			drainWhenRunEnds(runId, gen);

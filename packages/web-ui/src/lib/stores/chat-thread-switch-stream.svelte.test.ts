@@ -39,19 +39,23 @@ let t2Running: boolean;
 let newSessionId: string;
 /** While set, the re-attach's stream answers only once it settles. */
 let streamHeld: Promise<void> | null;
+/** When set, the re-attach's stream is refused as not the reader's to follow. */
+let streamRefused: boolean;
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		if (url.endsWith('/sessions')) {
 			const body = init?.body ? JSON.parse(String(init.body)) as { threadId?: string } : {};
-			return json({ sessionId: body.threadId ?? newSessionId });
+			// The server keeps a thread id in lower case, as the engine does with a UUID.
+			return json({ sessionId: (body.threadId ?? newSessionId).toLowerCase() });
 		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (/\/pending-prompt$/.test(url)) return json({ pending: false });
 		if (url.includes('/runs/run-a/stream')) {
 			streamGets++;
 			if (streamHeld) await streamHeld;
+			if (streamRefused) return json({ code: 'contained_thread', error: 'not yours to read' }, 403);
 			// The re-attach holds the stream open; the test sends on it.
 			const enc = new TextEncoder();
 			const body = new ReadableStream<Uint8Array>({ start(c) { reattachEmit = (chunk) => { c.enqueue(enc.encode(chunk)); }; } });
@@ -68,7 +72,7 @@ function serve(): void {
 			});
 			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 		}
-		const thread = /\/threads\/([^/]+)\/messages$/.exec(url);
+		const thread = /\/threads\/([^/]+)\/messages$/.exec(url.toLowerCase());
 		if (thread?.[1] === 't2') return json({ messages: t2Transcript, activeRun: t2Running ? { runId: 'run-b', status: 'running', lastPersistedSeq: 0 } : null });
 		if (thread?.[1] === 't3') return json({ messages: [], activeRun: null });
 		if (thread?.[1] === 't1') return json({ messages: t1Transcript, activeRun: t1Running ? { runId: 'run-a', status: 'running', lastPersistedSeq: 0 } : null });
@@ -92,6 +96,7 @@ beforeEach(async () => {
 	t2Running = false;
 	newSessionId = 't1';
 	streamHeld = null;
+	streamRefused = false;
 	streamGets = 0;
 	serve();
 });
@@ -344,5 +349,39 @@ describe('a re-attached run after a new chat was started', () => {
 		await settle();
 		expect(store.getQueueLength(), 'a send in the new chat runs at once instead of waiting').toBe(0);
 		expect(runs.length, 'the send started its run').toBe(1);
+	});
+
+	it('shows no refusal of its stream in the new chat when the refusal arrives after the new chat was started', async () => {
+		let release!: () => void;
+		streamHeld = new Promise<void>((r) => { release = r; });
+		streamRefused = true;
+		t1Running = true;
+		await store.resumeThread('t1');
+		await settle();
+		expect(streamGets, 'positive control: opening t1 asked for the run stream').toBe(1);
+		store.newChat();
+		release();
+		await settle();
+		expect(store.getThreadReadRefusal(), 'no refusal notice in the new chat').toBeNull();
+	});
+
+	it('control: shows the refusal of its stream in its own thread', async () => {
+		streamRefused = true;
+		t1Running = true;
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getThreadReadRefusal(), 'the refusal shows in t1').toBe('contained.thread_read_refused');
+	});
+});
+
+describe('a re-attached run opened from a link with the thread id in capitals', () => {
+	it('still streams into its thread, which the server names in lower case', async () => {
+		t1Running = true;
+		await store.resumeThread('T1');
+		await settle();
+		expect(streamGets, 'positive control: opening the thread re-attached to the run').toBe(1);
+		reattachEmit!(sse('text', { text: ' Still editing.' }));
+		await settle();
+		expect(store.getMessages().at(-1)?.content, 'the re-attach writes into the thread').toContain('Still editing.');
 	});
 });
