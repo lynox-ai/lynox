@@ -490,7 +490,7 @@ const OPENAI_COMPAT_PRESETS: ReadonlyArray<CatalogProviderEntry> = [
   {
     provider: 'openai',
     preset_id: 'fireworks',
-    model_placeholder: 'accounts/fireworks/models/gpt-oss-120b',
+    model_placeholder: 'accounts/fireworks/models/glm-5p3',
     vault_slot: 'FIREWORKS_API_KEY',
     display_name: 'Fireworks AI',
     models: [],
@@ -502,7 +502,9 @@ const OPENAI_COMPAT_PRESETS: ReadonlyArray<CatalogProviderEntry> = [
     // tool_result → answer round-trip through Fireworks on gpt-oss-120b. The wire
     // is proven; the model stays the user's choice. The old placeholder pinned
     // llama-v3p3-70b-instruct, which Fireworks no longer serves (a copy 404s), so
-    // it moved to a currently-served tool-capable model.
+    // it moved to a currently-served tool-capable model. On 2026-12-10 gpt-oss-120b
+    // went the same way (404 "not deployed"), so the placeholder is glm-5p3, a
+    // slot of the balanced preset.
     verification: 'verified',
     notes: 'Model is free-text — pick a tool-capable one.',
     // Per-tier picker options only (`tier_models`, see the interface doc): the

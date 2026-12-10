@@ -118,12 +118,15 @@ export interface BulkJudgeDeps {
  * the context into the verdict on part of the targets, Sonnet held the rule on the same sample.
  * Sonnet is also the `balanced` chat model, so two operator settings now reach the judge: an
  * instance capped at `fast` gets no judge there, and a blocklist entry for Sonnet blocks it too.
+ * Fireworks has no judge for now: the model decided for it is no longer served there, and every
+ * other model it serves is outside the decided set, so a run there halts before its first target
+ * (`judgeModel`) instead of failing at each call.
  */
 export const JUDGE_MODELS = {
   anthropic: 'claude-sonnet-4-6',
   vertex: 'claude-sonnet-4-6',
   mistral: 'mistral-medium-2604',
-  fireworks: 'accounts/fireworks/models/gpt-oss-120b',
+  fireworks: null,
 } as const;
 
 export type JudgeAxis = keyof typeof JUDGE_MODELS;
@@ -136,7 +139,7 @@ export const THINKING_JUDGE_HEADROOM = 4;
  * only answers after thinking, room to think on top of it. Such a model comes back empty at or
  * below its measured bound and the adapter refuses that request, so a small schema's bound alone
  * would halt the run at its first target; and its thinking counts against the same budget, so the
- * room is added, not a floor. Four times the bound is 1024 for `gpt-oss-120b`, a budget it was
+ * room is added, not a floor. Four times the bound was 1024 for the earlier Fireworks judge, a budget it was
  * never empty at. A reply cut off anyway is refused per target (`cut_off`), never recorded.
  */
 export function judgeOutputBudget(modelId: string, schema: ExtractSchema): number {
@@ -238,6 +241,7 @@ function judgeModelPick(
   const reusesAmbient = slot.apiBaseURL === undefined && slot.apiKey === undefined && slot.provider === provider;
   if (providerListApplies() && refusedSnapshotClass(reusesAmbient ? { ...slot, apiBaseURL: uc.api_base_url } : slot) !== null) return null;
   const modelId = JUDGE_MODELS[axis];
+  if (modelId === null) return null;
   try {
     resolveRunModel({
       requested: modelId, defaultTier: resolved, accountTier: uc.account_tier, maxTier: uc.max_tier,

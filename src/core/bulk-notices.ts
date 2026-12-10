@@ -307,7 +307,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   productWriteNotAsked: 'This Shopify connection may not change products. Ask lynox in the chat how to get that permission, then have the run planned again.',
   superseded: 'Another run with judging was started in its place. This one wrote nothing.',
   discarded: 'You discarded this run. lynox wrote nothing.',
-  judgeModel: 'The AI provider of this run has no model for judging, or the operator does not allow it.',
+  judgeModel: 'The AI provider of this run has no model for judging, or the operator does not allow it. Pick a model from Anthropic or Mistral for it.',
 });
 let enHaltByText: ReadonlyMap<string, string> | undefined;
 function enHaltReason(reason: string): string | undefined {
@@ -390,7 +390,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.superseded]: 'An seiner Stelle wurde ein anderer Lauf mit Beurteilung gestartet. Dieser hat nichts geschrieben.',
     // Said to the owner, on whose device a push lands (U-324).
     [BULK_HALT_REASONS.discarded]: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
-    [BULK_HALT_REASONS.judgeModel]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+    [BULK_HALT_REASONS.judgeModel]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht. Wähle dafür ein Modell von Anthropic oder Mistral.',
   });
   return deHaltReasons[reason];
 }

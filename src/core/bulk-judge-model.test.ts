@@ -26,7 +26,7 @@ afterEach(() => { setTierSetResolver({ routingMode: 'standard', tierSet: null })
 
 describe('the judge model per provider', () => {
   it('names models the catalog knows', () => {
-    for (const id of Object.values(JUDGE_MODELS)) expect(modelCapability(id), id).toBeDefined();
+    for (const id of Object.values(JUDGE_MODELS)) if (id !== null) expect(modelCapability(id), id).toBeDefined();
   });
 
   it('pins Sonnet as the judge on Anthropic and Vertex, by its fixed id', () => {
@@ -54,13 +54,16 @@ describe('the judge model per provider', () => {
     expect(m.client).toBe(ambient);
   });
 
-  it.each(['efficient', 'balanced'] as const)('judges on gpt-oss-120b under the %s preset, never on its fast slot', (preset) => {
-    expect(TIER_PRESETS[preset].tier_set.fast!.model_id).not.toBe(JUDGE_MODELS.fireworks);
+  it.each(['efficient', 'balanced'] as const)('gives no judge under the %s preset: Fireworks has none, and no slot stands in for it', (preset) => {
+    // The ids as literals: the model decided for Fireworks is no longer served there (404).
+    expect(JUDGE_MODELS.fireworks).toBeNull();
     hybrid(preset);
     for (const tier of ['fast', 'balanced', 'deep'] as const) {
-      expect(judgeModelId(uc(), tier, 'anthropic'), tier).toBe(JUDGE_MODELS.fireworks);
+      // Positive control: the call is placed on the Fireworks axis, so the null is that axis's.
+      expect(judgeAxisOf({ provider: 'openai', apiBaseURL: TIER_PRESETS[preset].tier_set[tier]!.api_base_url }, undefined), tier).toBe('fireworks');
+      expect(judgeModelId(uc({ max_tier: 'deep' }), tier, 'anthropic'), tier).toBeNull();
+      expect(resolveJudgeModel(uc({ max_tier: 'deep' }), tier, ambient, 'anthropic'), tier).toBeNull();
     }
-    expect(resolveJudgeModel(uc(), 'fast', ambient, 'anthropic')!.modelId).toBe(JUDGE_MODELS.fireworks);
   });
 
   it('judges on the pinned model under the max-quality preset, also from its fast slot', () => {
@@ -91,16 +94,12 @@ describe('the judge model per provider', () => {
   });
 
   it('refuses a judge model above max_tier', () => {
-    // mistral-medium is in the deep band; gpt-oss-120b has no band and counts as deep.
+    // mistral-medium is in the deep band.
     expect(modelCapability(JUDGE_MODELS.mistral)?.tier).toBe('deep');
     for (const max of ['fast', 'balanced'] as const) {
       expect(judgeModelId(uc({ max_tier: max, api_base_url: MISTRAL_BASE }), 'fast', 'openai'), max).toBeNull();
     }
     expect(judgeModelId(uc({ max_tier: 'deep', api_base_url: MISTRAL_BASE }), 'fast', 'openai')).toBe(JUDGE_MODELS.mistral);
-    hybrid('efficient');
-    expect(judgeModelId(uc({ max_tier: 'balanced' }), 'fast', 'anthropic')).toBeNull();
-    expect(judgeModelId(uc({ max_tier: 'deep' }), 'fast', 'anthropic')).toBe(JUDGE_MODELS.fireworks);
-    setTierSetResolver({ routingMode: 'standard', tierSet: null });
     // Sonnet is in the balanced band: a `fast` cap refuses it on both, `balanced` lets it judge.
     for (const provider of ['anthropic', 'vertex'] as const) {
       expect(judgeModelId(uc({ max_tier: 'fast' }), 'deep', provider), provider).toBeNull();
@@ -133,12 +132,14 @@ describe('judgeAxisOf', () => {
 });
 
 describe('judgeOutputBudget', () => {
+  // A thinking-only model, as a decided judge may be (Fireworks has none today).
+  const THINKING = 'accounts/fireworks/models/glm-5p3';
   const small: ExtractSchema = { type: 'object', properties: { label: { type: 'string', enum: ['a', 'b'] } } };
 
   it('lifts a thinking-only judge above the budget it comes back empty at', () => {
-    const silent = modelCapability(JUDGE_MODELS.fireworks)!.thinkingOnly!.emptyAtOrBelow;
+    const silent = modelCapability(THINKING)!.thinkingOnly!.emptyAtOrBelow;
     expect(judgeMaxOutputTokens(small)).toBeLessThanOrEqual(silent);
-    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, small)).toBe(judgeMaxOutputTokens(small) + 1024);
+    expect(judgeOutputBudget(THINKING, small)).toBe(judgeMaxOutputTokens(small) + silent * 4);
   });
 
   it('leaves every other judge on the schema bound', () => {
@@ -151,7 +152,8 @@ describe('judgeOutputBudget', () => {
   it('adds the room to think on top of a large schema bound too', () => {
     // Its thinking counts against the same budget: a large verdict still needs the room.
     const large: ExtractSchema = { type: 'object', properties: { body: { type: 'string', maxLength: 4000 } } };
-    expect(judgeMaxOutputTokens(large)).toBeGreaterThan(1024);
-    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, large)).toBe(judgeMaxOutputTokens(large) + 1024);
+    expect(judgeMaxOutputTokens(large)).toBeGreaterThan(modelCapability(THINKING)!.thinkingOnly!.emptyAtOrBelow);
+    const silent = modelCapability(THINKING)!.thinkingOnly!.emptyAtOrBelow;
+    expect(judgeOutputBudget(THINKING, large)).toBe(judgeMaxOutputTokens(large) + silent * 4);
   });
 });

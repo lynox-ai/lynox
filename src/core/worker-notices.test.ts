@@ -142,7 +142,7 @@ const DE_HALT_REST: Readonly<Partial<Record<keyof typeof BULK_HALT_REASONS, stri
   superseded: 'An seiner Stelle wurde ein anderer Lauf mit Beurteilung gestartet. Dieser hat nichts geschrieben.',
   // To the owner, on whose device the push lands (U-324).
   discarded: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
-  judgeModel: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+  judgeModel: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht. Wähle dafür ein Modell von Anthropic oder Mistral.',
 };
 /** The German of each bulk lead, as ux wrote it (Rest-P), compared whole. */
 const DE_BULK: Readonly<Record<string, string>> = {
