@@ -4,7 +4,7 @@
  * `err.message`, `String(err)`, the whole error object or a response body without going
  * through `errorText` fails here, so none is added silently.
  *
- * The census is by FORM, not by data flow: it sees the shapes listed in `rawText` and nothing
+ * The census is by FORM, not by data flow: it sees the shapes listed in `rawHere` and nothing
  * else, and only in calls `sinkKind` names; a shape not listed there passes. A printed name counts
  * when its declaration, as the name resolves, holds such a shape (`const msg = err.message`); a
  * name declared from another name, or assigned later, is not followed, nor is a name bound by
@@ -95,19 +95,19 @@ function declaredValue(id: ts.Identifier): ts.Expression | null {
 /**
  * A name the sink prints that is not error-like itself but was declared with a raw form: the
  * alias form, one step deep (`const msg = err.message`, later `${msg}`). The value it was given
- * is read with the same rules, without following a further alias. Only a declaration counts: a
- * later assignment (`msg = err.message`) is not followed.
+ * is read with the same rules, without following a further alias, and each raw form in it is one
+ * alias form (`msg = err.message`, `msg = String(err)`). Only a declaration counts: a later
+ * assignment (`msg = err.message`) is not followed. Empty when the name is no alias.
  */
-function aliasHit(node: ts.Expression, kind: 'stderr' | 'console', follow: boolean): string | null {
+function aliasHits(node: ts.Expression, kind: 'stderr' | 'console', follow: boolean): string[] {
   const n = unwrap(node);
-  if (!follow || !ts.isIdentifier(n) || ERRISH.test(n.text)) return null;
+  if (!follow || !ts.isIdentifier(n) || ERRISH.test(n.text)) return [];
   const init = declaredValue(n);
-  if (init === null) return null;
+  if (init === null) return [];
   // A name given the error itself, or its text kept in a property (`const detail = err`,
   // `const failure = f.error`), prints that error wherever the name is printed.
-  if (errish(init)) return `${n.text} = ${init.getText()}`;
-  const hit = rawText(init, kind, true, false);
-  return hit === null ? null : `${n.text} = ${hit}`;
+  if (errish(init)) return [`${n.text} = ${init.getText()}`];
+  return rawForms(init, kind, true, false).map((hit) => `${n.text} = ${hit}`);
 }
 
 /** An identifier that names a property or the function called, not a value. */
@@ -123,55 +123,53 @@ function isFieldRead(id: ts.Identifier): boolean {
   return ts.isPropertyAccessExpression(p) && p.expression === id && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
 }
 
-/** The first raw-error form in `node`, or null. */
-function rawText(node: ts.Node, kind: 'stderr' | 'console', topLevelArg: boolean, follow = false): string | null {
-  return rawForms(node, kind, topLevelArg, follow)[0] ?? null;
-}
-
 /**
  * Every raw-error form in `node`, in source order. A node that is a form itself is not searched
  * further; `errorText(...)` subtrees are the sanctioned form.
  */
 function rawForms(node: ts.Node, kind: 'stderr' | 'console', topLevelArg: boolean, follow = false): string[] {
   const here = rawHere(node, kind, topLevelArg, follow);
-  if (here !== undefined) return here === null ? [] : [here];
+  if (here !== undefined) return here;
   const out: string[] = [];
   node.forEachChild((child) => { out.push(...rawForms(child, kind, false, follow)); });
   return out;
 }
 
-/** `node` itself as a raw-error form; null for a sanctioned subtree; undefined to search its children. */
-function rawHere(node: ts.Node, kind: 'stderr' | 'console', topLevelArg: boolean, follow: boolean): string | null | undefined {
+/**
+ * `node` itself as raw-error forms: one, or for an alias each form of its declaration; empty for a
+ * sanctioned subtree; undefined to search its children.
+ */
+function rawHere(node: ts.Node, kind: 'stderr' | 'console', topLevelArg: boolean, follow: boolean): string[] | undefined {
   if (ts.isCallExpression(node) && /^(errorText|reducedErrorText|processErrorText)$/.test(node.expression.getText())) {
     // `errorText(err, false)` is the full text under another name.
-    if (node.expression.getText() === 'errorText' && node.arguments[1]?.kind === ts.SyntaxKind.FalseKeyword) return node.getText();
-    return null;
+    if (node.expression.getText() === 'errorText' && node.arguments[1]?.kind === ts.SyntaxKind.FalseKeyword) return [node.getText()];
+    return [];
   }
-  if (ts.isPropertyAccessExpression(node) && (node.name.text === 'message' || node.name.text === 'stack')) return node.getText();
+  if (ts.isPropertyAccessExpression(node) && (node.name.text === 'message' || node.name.text === 'stack')) return [node.getText()];
   if (ts.isCallExpression(node)) {
     const callee = node.expression.getText();
     const arg = node.arguments[0];
-    if (callee === 'String' && arg && ts.isIdentifier(arg) && ERRISH.test(arg.text)) return node.getText();
-    if (/(^|\.)getErrorMessage$/.test(callee)) return node.getText();
+    if (callee === 'String' && arg && ts.isIdentifier(arg) && ERRISH.test(arg.text)) return [node.getText()];
+    if (/(^|\.)getErrorMessage$/.test(callee)) return [node.getText()];
   }
   // `JSON.stringify(err)`: a string error, or a response object kept as the error, comes out whole.
-  if (ts.isCallExpression(node) && node.expression.getText() === 'JSON.stringify' && node.arguments[0] && errish(node.arguments[0])) return node.getText();
+  if (ts.isCallExpression(node) && node.expression.getText() === 'JSON.stringify' && node.arguments[0] && errish(node.arguments[0])) return [node.getText()];
   // `${err}`, and the same text kept in a property first: `${f.error}`, `${result.reason}`.
-  if (ts.isTemplateSpan(node) && errish(node.expression)) return `\${${node.expression.getText()}}`;
+  if (ts.isTemplateSpan(node) && errish(node.expression)) return [`\${${node.expression.getText()}}`];
   // `result.body` reads a body; the key of an object literal (`{ body: payload }`) does not.
-  if (ts.isIdentifier(node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) && BODYISH.test(node.text)) return node.text;
+  if (ts.isIdentifier(node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) && BODYISH.test(node.text)) return [node.text];
   // A console call formats a whole error object: message and stack, also inside an object literal.
-  if (kind === 'console' && topLevelArg && ts.isExpression(node) && errish(node)) return node.getText();
+  if (kind === 'console' && topLevelArg && ts.isExpression(node) && errish(node)) return [node.getText()];
   const literal = kind === 'console' && topLevelArg && ts.isExpression(node) ? unwrap(node) : null;
   if (literal && ts.isObjectLiteralExpression(literal)) {
     for (const p of literal.properties) {
-      if (ts.isShorthandPropertyAssignment(p) && ERRISH.test(p.name.text)) return node.getText();
-      if (ts.isPropertyAssignment(p) && errish(p.initializer)) return node.getText();
+      if (ts.isShorthandPropertyAssignment(p) && ERRISH.test(p.name.text)) return [node.getText()];
+      if (ts.isPropertyAssignment(p) && errish(p.initializer)) return [node.getText()];
     }
   }
   // A name in a value position anywhere in the argument, also inside a call (`${mask(detail)}`);
   // not the name of a property or the callee.
-  if (ts.isIdentifier(node) && !isNameOnly(node) && !isFieldRead(node)) { const hit = aliasHit(node, kind, follow); if (hit !== null) return hit; }
+  if (ts.isIdentifier(node) && !isNameOnly(node) && !isFieldRead(node)) { const hits = aliasHits(node, kind, follow); if (hits.length > 0) return hits; }
   return undefined;
 }
 
@@ -266,7 +264,7 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'prune of ${dir} failed', count: 1, forms: ['err.message', 'String(err)'], why: 'fs errno on the env-configured sink dir and lynox-named capture files' },
   ],
   'core/run-history.ts': [
-    { marker: 'History database corrupted', count: 1, forms: ['msg = err.message'], why: 'the open and integrity check of history.db: SQLite names the file state, pages or index entries, never a row value' },
+    { marker: 'History database corrupted', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the open and integrity check of history.db: SQLite names the file state, pages or index entries, never a row value' },
     { marker: 'verb-graph mirror write failed', count: 1, forms: ['err.message', 'String(err)'], why: 'the task mirror upsert and the assignee subject it may create: SQLite, no values in the message' },
   ],
   'core/retrieval-engine.ts': [
@@ -277,7 +275,7 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'profile seed failed', count: 1, forms: ['err.message', 'String(err)'], why: 'the block read and the seed INSERT: SQLite' },
   ],
   'core/managed-hook.ts': [
-    { marker: 'Managed usage report error', count: 1, forms: ['msg = err.message'], why: 'the fetch of the control plane usage endpoint and the parse of its answer: a network errno, a timeout, or the parse error quoting what the control plane answered; the body sent is lynox counts' },
+    { marker: 'Managed usage report error', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the fetch of the control plane usage endpoint and the parse of its answer: a network errno, a timeout, or the parse error quoting what the control plane answered; the body sent is lynox counts' },
     { marker: 'Managed usage DROP', count: 1, forms: ['${reason}'], why: 'reason is one of four lynox literals; the rest are counts' },
   ],
   'core/knowledge-store.ts': [
@@ -308,12 +306,12 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'Import transaction failed', count: 1, forms: ['err.message', 'String(err)'], why: 'the atomic upsert of the parsed rows: SQLite, bound values never quoted' },
   ],
   'scripts/subject-sweep.ts': [
-    { marker: '[subject-sweep] thread-anchor read failed', count: 1, forms: ['msg = err.message'], why: 'an operator CLI; a fixed SELECT of the thread anchors, so SQLite text names no row value' },
+    { marker: '[subject-sweep] thread-anchor read failed', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'an operator CLI; a fixed SELECT of the thread anchors, so SQLite text names no row value' },
     { marker: '[subject-sweep] ROLLBACK-MERGE refused', count: 1, forms: ['${r.reason}'], why: 'an operator CLI; the reason is lynox text with ids, or the error of the local SQLite statements and ledger-file writes that reverse a subject merge (subject-merge-runner.ts), all with bound values; no provider call' },
     { marker: '[subject-sweep] MERGE refused', count: 1, forms: ['${r.reason}'], why: 'the same, for the merge itself; it also runs JSON.parse over a table\'s stored schema, whose error quotes column names and types, not row data' },
   ],
   'core/engine.ts': [
-    { marker: '[engine] LLM client init failed', count: 1, forms: ['msg = err.message'], why: 'the SDK client constructors run offline; their errors are lynox or SDK text about the provider setup' },
+    { marker: '[engine] LLM client init failed', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the SDK client constructors run offline; their errors are lynox or SDK text about the provider setup' },
     { marker: 'could not get its source columns and refuses writes until a restart migrates it', count: 1, forms: ['${f.error}'], why: 'the SQLite text of a failed table-info read or ALTER TABLE ADD COLUMN on the store: it names the table, column or constraint, never a row value; the table name in it is the one the same line already prints' },
     { marker: 'Grant backfill failed', count: 1, forms: ['err.message', 'String(err)'], why: 'backfillGrants and checkFingerprints read the ledger and the vault, no provider' },
     { marker: 'Grant host recompute failed', count: 1, forms: ['err.message', 'String(err)'], why: 'recomputeGrantHosts, the same ledger write as above' },
@@ -345,7 +343,7 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'wire snapshot prune failed', count: 1, forms: ['err.message', 'String(err)'], why: 'a DELETE by capture time' },
   ],
   'server/http-api.ts': [
-    { marker: 'push notifications unavailable', count: 1, forms: ['detail = err.message'], why: 'the push channel constructor: fs on the data dir, the VAPID key read whose parse is guarded, the library check of the key lengths and the subject, the SQLite open' },
+    { marker: 'push notifications unavailable', count: 1, forms: ['detail = err.message', 'detail = String(err)'], why: 'the push channel constructor: fs on the data dir, the VAPID key read whose parse is guarded, the library check of the key lengths and the subject, the SQLite open' },
     { marker: 'are stored, but what this engine learned about them could not be recorded', count: 1, forms: ['${saved.reason}'], why: 'saved.reason is a refusal api-store builds from profile ids, vault names, hosts and file names; no error text enters it' },
     { marker: 'mandate end not recorded', count: 1, forms: ['err.message', 'String(err)'], why: 'an INSERT with bound values; the plan-pause listener reports through processErrorText' },
     { marker: 'withdrawing the questions of deleted thread', count: 1, forms: ['err.message', 'String(err)'], why: 'an UPDATE by thread id' },
@@ -385,22 +383,22 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
   ],
   'core/cp-trail.ts': [
     { marker: 'row not written and not kept (request', count: 1, forms: ['err.message', 'String(err)'], why: 'the audit row INSERT into history.db: SQLite with bound values, or the lynox literal for a missing audit log' },
-    { marker: 'kept in memory until a later row can be', count: 1, forms: ['why = err.message'], why: 'the same INSERT, for a row that is kept' },
+    { marker: 'kept in memory until a later row can be', count: 1, forms: ['why = err.message', 'why = String(err)'], why: 'the same INSERT, for a row that is kept' },
   ],
   'core/engine-db.ts': [
-    { marker: 'Engine database corrupted', count: 1, forms: ['msg = err.message'], why: 'the open and integrity check of engine.db: SQLite names the file state, pages or index entries, never a row value' },
+    { marker: 'Engine database corrupted', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the open and integrity check of engine.db: SQLite names the file state, pages or index entries, never a row value' },
   ],
   'core/escalation.ts': [
-    { marker: '[escalation] recording the delivery failed', count: 1, forms: ['detail = err.message'], why: 'the notify never rejects, and the reporter the engine hands in catches its own and its hooks errors; nothing that reaches here carries run text' },
+    { marker: '[escalation] recording the delivery failed', count: 1, forms: ['detail = err.message', 'detail = String(err)'], why: 'the notify never rejects, and the reporter the engine hands in catches its own and its hooks errors; nothing that reaches here carries run text' },
   ],
   'core/speak/mistral-voxtral-tts.ts': [
     { marker: '[voxtral-tts]', count: 1, forms: ['detail = body'], why: 'the provider body is in the line only while the process holds no exact connection (isErrorTextReducedForProcess)' },
   ],
   'integrations/inbox/bootstrap.ts': [
-    { marker: 'RunHistory bridge failed', count: 2, forms: ['msg = err.message', 'msg = err.message'], why: 'the run insert and update of the classifier\'s usage: SQLite with bound values' },
+    { marker: 'RunHistory bridge failed', count: 2, forms: ['msg = err.message', 'msg = String(err)', 'msg = err.message', 'msg = String(err)'], why: 'the run insert and update of the classifier\'s usage: SQLite with bound values' },
   ],
   'integrations/mail/send-core.ts': [
-    { marker: 'recordSentMail failed', count: 1, forms: ['msg = err.message'], why: 'the sent-mail INSERT into the state db: SQLite with bound values' },
+    { marker: 'recordSentMail failed', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the sent-mail INSERT into the state db: SQLite with bound values' },
   ],
   'shell-sidecar/exec-daemon.ts': [
     { marker: '[exec-daemon] fatal', count: 1, forms: ['err.message', 'String(err)'], why: 'start-up only: uid, pid and env checks in lynox literals, fs errno on fixed paths, a count of left calls; never a name a pool uid chose' },
@@ -447,6 +445,17 @@ it('names a judged call that prints another raw form, though its marker and coun
   expect(staleJudgements(() => rawSinks('p.ts', alias), judged)).toEqual(['p.ts: "deny cred=" prints ["${reason}","d = err.message"], judged for ["${reason}"]']);
   const swapped = 'process.stderr.write(`deny cred=${cred} ${String(err)}\\n`);';
   expect(staleJudgements(() => rawSinks('p.ts', swapped), judged)).toEqual(['p.ts: "deny cred=" prints ["${String(err)}"], judged for ["${reason}"]']);
+});
+
+it('pins every raw form a printed name was declared with, not only its first', () => {
+  const msg = 'const msg = err instanceof Error ? err.message : String(err);';
+  const judged = { 'q.ts': [{ marker: 'sweep failed', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: '' }] };
+  const was = `${msg}\nprocess.stderr.write(\`sweep failed: \${msg}\\n\`);`;
+  expect(staleJudgements(() => rawSinks('q.ts', was), judged)).toEqual([]);
+  // The declaration gains a response body after its first form; the call and its marker stay.
+  const now = 'const msg = `${err instanceof Error ? err.message : String(err)} ${responseText}`;\nprocess.stderr.write(`sweep failed: ${msg}\\n`);';
+  expect(rawSinks('q.ts', now).map((s) => s.form)).toEqual(['msg = err.message']);
+  expect(staleJudgements(() => rawSinks('q.ts', now), judged)).toEqual(['q.ts: "sweep failed" prints ["msg = err.message","msg = String(err)","msg = responseText"], judged for ["msg = err.message","msg = String(err)"]']);
 });
 
 /** Raw sinks per file as of this change. A rise fails (a new sink); a drop asks to lower it here. */
