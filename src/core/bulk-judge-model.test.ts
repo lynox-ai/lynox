@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
-import { JUDGE_MODELS, judgeAxisOf, judgeModelId, judgeOutputBudget, resolveJudgeModel } from './bulk-judge.js';
+import { JUDGE_MODELS, NO_JUDGE_FOR_PROVIDER, judgeAxisOf, judgeModelId, judgeOutputBudget, resolveJudgeModel } from './bulk-judge.js';
 import { judgeMaxOutputTokens } from './bulk-judge-rule.js';
 import type { ExtractSchema } from './llm-helper.js';
 import { setTierSetResolver } from './tier-resolver.js';
@@ -62,7 +62,7 @@ describe('the judge model per provider', () => {
       // Positive control: the call is placed on the Fireworks axis, so the null is that axis's.
       expect(judgeAxisOf({ provider: 'openai', apiBaseURL: TIER_PRESETS[preset].tier_set[tier]!.api_base_url }, undefined), tier).toBe('fireworks');
       expect(judgeModelId(uc({ max_tier: 'deep' }), tier, 'anthropic'), tier).toBeNull();
-      expect(resolveJudgeModel(uc({ max_tier: 'deep' }), tier, ambient, 'anthropic'), tier).toBeNull();
+      expect(resolveJudgeModel(uc({ max_tier: 'deep' }), tier, ambient, 'anthropic'), tier).toBe(NO_JUDGE_FOR_PROVIDER);
     }
   });
 
@@ -77,7 +77,7 @@ describe('the judge model per provider', () => {
     expect(judgeModelId(uc({ api_base_url: 'https://llm.example.invalid/v1' }), 'fast', 'openai')).toBeNull();
     expect(judgeModelId(uc(), 'fast', 'openai')).toBeNull();
     expect(judgeModelId(uc({ api_base_url: 'https://proxy.example.invalid' }), 'fast', 'custom')).toBeNull();
-    expect(resolveJudgeModel(uc(), 'fast', ambient, 'custom')).toBeNull();
+    expect(resolveJudgeModel(uc(), 'fast', ambient, 'custom')).toBe(NO_JUDGE_FOR_PROVIDER);
   });
 
   it('refuses a blocked judge model instead of falling back', () => {

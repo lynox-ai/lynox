@@ -504,7 +504,8 @@ const OPENAI_COMPAT_PRESETS: ReadonlyArray<CatalogProviderEntry> = [
     // llama-v3p3-70b-instruct, which Fireworks no longer serves (a copy 404s), so
     // it moved to a currently-served tool-capable model. On 2026-12-10 gpt-oss-120b
     // went the same way (404 "not deployed"), so the placeholder is glm-5p3, a
-    // slot of the balanced preset.
+    // slot of the balanced preset. It is thinking-only: as a base model it suits a main
+    // slot, and the adapter refuses a call below its silent bound rather than return silence.
     verification: 'verified',
     notes: 'Model is free-text — pick a tool-capable one.',
     // Per-tier picker options only (`tier_models`, see the interface doc): the
@@ -567,22 +568,6 @@ const OPENAI_COMPAT_PRESETS: ReadonlyArray<CatalogProviderEntry> = [
         capabilities: ['vision', 'tool_use'],
         residency: 'US (Fireworks AI) — model provenance CN',
         notes: '1M context; deep slot of the efficient + balanced presets — operator decision on the chat sweep, no deep bench exists. Vision validated on the openai wire 2026-08-14 (fireworks-vision online test).',
-      },
-      {
-        id: 'accounts/fireworks/models/gpt-oss-120b',
-        label: 'GPT-OSS 120B',
-        context_window: 131_072,
-        pricing: { input: 0.15, output: 0.60 },
-        capabilities: ['tool_use'],
-        residency: 'US (Fireworks AI) — model provenance US (OpenAI open weights)',
-        // Measured 2026-08-09/10, kept selectable but no longer recommended: on an
-        // open-ended chat turn it plans a reply in `reasoning_content` and then emits
-        // an EMPTY `content` with only the tool call, so the user sees no answer — and
-        // it sometimes prints the tool JSON into the visible text as well. Both are
-        // model behaviour, not our wire handling: the same adapter serves eight other
-        // openai-wire models cleanly. Its compaction recall also came in at 66% against
-        // a 90% reference. Fine for a scripted tool round-trip, poor as a chat model.
-        notes: '131k context; tool_use wire proven by the reachability suite. Text-only. NOT recommended as a chat model: measured empty-text turns and tool-JSON leaking into the visible answer (model behaviour), plus weak recall when summarizing.',
       },
       {
         id: 'accounts/fireworks/models/minimax-m3',

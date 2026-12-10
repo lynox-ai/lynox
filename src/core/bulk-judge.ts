@@ -72,6 +72,11 @@ export interface JudgeModel {
   client: Anthropic;
 }
 
+/** No judge because the provider or endpoint that serves the run has no decided judge model, or
+ *  an instance's provider list refuses it — not because the operator blocked the model. */
+export const NO_JUDGE_FOR_PROVIDER = 'no-judge-for-provider' as const;
+export type NoJudgeForProvider = typeof NO_JUDGE_FOR_PROVIDER;
+
 export interface BulkJudgeDeps {
   ledger: BulkLedger;
   /** Reads an external run's unread targets (the preview's read); asked while any are unread. */
@@ -79,8 +84,9 @@ export interface BulkJudgeDeps {
   /** Runs a halt's write under the trigger's run lease; false when the loop no longer holds it,
    *  and the write does not happen. Without it a halt is written as it comes. */
   underLease?: ((write: () => void) => boolean) | undefined;
-  /** The run's tier to a model the operator allows, or null when there is none. */
-  resolveModel: (tier: ModelTier) => JudgeModel | null;
+  /** The run's tier to a model the operator allows; {@link NO_JUDGE_FOR_PROVIDER} when the
+   *  provider has none, null when the operator allows none. */
+  resolveModel: (tier: ModelTier) => JudgeModel | NoJudgeForProvider | null;
   /** The managed gate, per call (`fireBeforeRunGate`), told the call's worst case in cents
    *  (undefined when it is no finite amount: the gate's default then holds). */
   gate: (tier: ModelTier, maxCostCents: number | undefined) => Promise<MeteredGateResult>;
@@ -119,8 +125,8 @@ export interface BulkJudgeDeps {
  * Sonnet is also the `balanced` chat model, so two operator settings now reach the judge: an
  * instance capped at `fast` gets no judge there, and a blocklist entry for Sonnet blocks it too.
  * Fireworks has no judge for now: the model decided for it is no longer served there, and every
- * other model it serves is outside the decided set, so a run there halts before its first target
- * (`judgeModel`) instead of failing at each call.
+ * other model it serves is outside the decided set, so a run there halts before its first model
+ * call (`judgeProvider`) instead of failing at each call.
  */
 export const JUDGE_MODELS = {
   anthropic: 'claude-sonnet-4-6',
@@ -199,9 +205,9 @@ export function resolveJudgeModel(
   tier: ModelTier,
   ambient: Anthropic,
   provider: LLMProvider,
-): JudgeModel | null {
+): JudgeModel | NoJudgeForProvider | null {
   const pick = judgeModelPick(uc, tier, provider);
-  if (pick === null) return null;
+  if (pick === null || pick === NO_JUDGE_FOR_PROVIDER) return pick;
   return { tier: pick.tier, modelId: pick.snap.modelId, client: clientForTierSnapshot(pick.snap, ambient, provider) };
 }
 
@@ -212,14 +218,15 @@ export function judgeModelId(
   tier: ModelTier,
   provider: LLMProvider,
 ): string | null {
-  return judgeModelPick(uc, tier, provider)?.snap.modelId ?? null;
+  const pick = judgeModelPick(uc, tier, provider);
+  return pick === null || pick === NO_JUDGE_FOR_PROVIDER ? null : pick.snap.modelId;
 }
 
 function judgeModelPick(
   uc: JudgeUserConfig,
   tier: ModelTier,
   provider: LLMProvider,
-): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel> } | null {
+): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel> } | NoJudgeForProvider | null {
   let resolved: ModelTier;
   try {
     // The tier only places the call — no blocklist here, whose fallback to `fast` would move it
@@ -233,15 +240,15 @@ function judgeModelPick(
   }
   const slot = resolveTierModel(resolved, provider);
   const axis = judgeAxisOf(slot, uc.api_base_url);
-  if (axis === null) return null;
+  if (axis === null) return NO_JUDGE_FOR_PROVIDER;
   // On an instance connected to a Shopify store the judge runs only at a provider on the list
   // (`contained-providers.ts`): otherwise no model can judge, and the run says so before it starts.
   // The base URL is the one the judge's client uses (`clientForTierSnapshot`): the instance's own
   // only where the slot reuses the instance's client, the slot's own everywhere else.
   const reusesAmbient = slot.apiBaseURL === undefined && slot.apiKey === undefined && slot.provider === provider;
-  if (providerListApplies() && refusedSnapshotClass(reusesAmbient ? { ...slot, apiBaseURL: uc.api_base_url } : slot) !== null) return null;
+  if (providerListApplies() && refusedSnapshotClass(reusesAmbient ? { ...slot, apiBaseURL: uc.api_base_url } : slot) !== null) return NO_JUDGE_FOR_PROVIDER;
   const modelId = JUDGE_MODELS[axis];
-  if (modelId === null) return null;
+  if (modelId === null) return NO_JUDGE_FOR_PROVIDER;
   try {
     resolveRunModel({
       requested: modelId, defaultTier: resolved, accountTier: uc.account_tier, maxTier: uc.max_tier,
@@ -696,6 +703,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
 
   const model = deps.resolveModel(run.rule.tier);
   if (model === null) return halt(BULK_HALT_REASONS.judgeModel);
+  if (model === NO_JUDGE_FOR_PROVIDER) return halt(BULK_HALT_REASONS.judgeProvider);
   const fields = judgeFields(run.rule);
   const contextFields = run.rule.context ?? [];
   const system = judgeSystemPrompt(run.rule);

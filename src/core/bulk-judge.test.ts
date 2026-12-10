@@ -958,7 +958,7 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModel);
   });
 
-  it('a run on the Fireworks axis halts judgeModel at its start: no target judged, no call', async () => {
+  it('a run on the Fireworks axis halts judgeProvider before its first model call: nothing judged, nothing booked', async () => {
     const id = await plan(['A', 'B']);
     expect(start(id).ok).toBe(true);
     const set = Object.fromEntries(Object.entries(TIER_PRESETS.efficient.tier_set).map(([t, s]) => [t, { ...s, api_key: 'k' }])) as TierSet;
@@ -968,7 +968,7 @@ describe('runBulkJudge over data-store rows', () => {
         resolveModel: (tier) => resolveJudgeModel({ account_tier: undefined, max_tier: 'deep', blocked_model_ids: undefined, api_base_url: undefined }, tier, {} as Anthropic, 'anthropic'),
       });
       await runBulkJudge(id, h.deps);
-      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModel);
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeProvider);
       expect(h.calls).toHaveLength(0);
       expect(h.booked).toHaveLength(0);
     } finally {
