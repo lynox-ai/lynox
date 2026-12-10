@@ -426,6 +426,51 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       });
     }, 60_000);
 
+    it('the claim path waits for the revoke too, and gets a credential without the revoked token', async () => {
+      process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'inst_revoke_wait';
+      try {
+        await withUntakenToken(async ({ release }) => {
+          const engine = engineOf() as unknown as Slots;
+          const revoking = call('POST', '/api/google/revoke');
+          await revokeInFlight();
+          let claimed = false;
+          const claiming = engineOf().ensureGoogleAuth().then((g) => { claimed = true; return g; });
+          for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+          expect(claimed, 'the claim waits for the revoke').toBe(false);
+          expect(engine._googleAuth, 'and builds nothing meanwhile').toBeNull();
+
+          release();
+          expect((await revoking).status).toBe(200);
+          const google = await claiming;
+          expect(google, 'the claim gets a credential after the revoke').not.toBeNull();
+          expect(google!.holdsGrant, 'without the revoked token').toBe(false);
+          expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+        });
+      } finally {
+        delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+      }
+    }, 60_000);
+
+    it('a revoke on its own credential still removes the Google connection row', async () => {
+      // The revoke's credential has no hooks, so the engine announces the disconnect itself: it is
+      // the only thing on this path that removes the row the earlier credential wrote.
+      const internals = engineOf() as unknown as {
+        _connectionStore: { get: (id: string) => { kind: string } | undefined } | null;
+        _onGoogleTokenChange: (event: { reason: 'grant'; tokenData: { scopes: string[]; expires_at: number } }) => void;
+      };
+      const store = internals._connectionStore;
+      if (store === null) throw new Error('fixture: the engine opened no connection store');
+      await withUntakenToken(async ({ release }) => {
+        internals._onGoogleTokenChange({ reason: 'grant', tokenData: { scopes: [], expires_at: Date.now() + 3_600_000 } });
+        expect(store.get('google')?.kind, 'fixture: the row an earlier credential wrote').toBe('google');
+        const revoking = call('POST', '/api/google/revoke');
+        await revokeInFlight();
+        release();
+        expect((await revoking).status).toBe(200);
+        expect(store.get('google')).toBeUndefined();
+      });
+    }, 60_000);
+
     it('a creation that waits too long fails with a sentence to retry, and builds nothing beside the revoke', async () => {
       const wait = Engine.GOOGLE_REVOKE_WAIT_MS;
       Engine.GOOGLE_REVOKE_WAIT_MS = 50;
