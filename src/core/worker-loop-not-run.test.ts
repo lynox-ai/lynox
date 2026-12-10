@@ -152,7 +152,7 @@ describe('a run the admission refused', () => {
     const calls = vi.mocked(tm.recordTaskRun).mock.calls;
     expect(calls, 'recorded when told, not at every tick').toHaveLength(1);
     expect(calls[0]![2]).toBe('not_run');
-    expect(calls[0]![3], 'the trigger stays due').toEqual({ keepSchedule: true });
+    expect(calls[0]![3], 'the trigger stays due, its cause stored for the list').toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'cap', cap: 'daily', limitUSD: 100, spentUSD: 100, own: false, resetAtMs: expect.any(Number) } }) });
     expect(calls[0]![1]).toContain('The daily budget of $100.00 is reached (today $100.00). A new day starts tomorrow at');
     expect(calls[0]![1]).toContain(EN.capNextSelf);
     expect(calls[0]![1]).toContain(EN.notRunWaits);
@@ -192,7 +192,7 @@ describe('a run the admission refused', () => {
     const router = makeRouter();
     await ticks(tm, router, 2);
     expect(notRunCalls(tm)).toHaveLength(1);
-    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true });
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'too_small', cap: 'daily', limitUSD: 100, spentUSD: 99 }) }) });
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.body).toContain('Only $1.00 of the daily budget of $100.00 is left today, too little for a run of this kind (up to $50.00). A new day starts tomorrow at');
   });
@@ -231,6 +231,8 @@ describe('a run the admission refused', () => {
       restore();
     }
     expect(notRunCalls(tm)).toHaveLength(1);
+    // Stored with the moment the wait began, which the list says in the reader's zone.
+    expect(notRunCalls(tm)[0]![3]).toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'waiting', sinceMs: expect.any(Number) } }) });
     expect(router.sent).toHaveLength(1);
     const body = router.sent[0]!.body;
     expect(body).toMatch(/^Waiting since today at .+ for other runs, which hold the rest of the budget\. Runs once the other runs end\.$/);
@@ -355,7 +357,7 @@ describe('a run the admission refused', () => {
     await ticks(tm, router, 1);
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.body).toContain('The daily budget of $100.00 is reached (today $100.00).');
-    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true });
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'cap', cap: 'daily', limitUSD: 100, spentUSD: 100 }) }) });
   });
 
   it('a new period brings a new notice', async () => {
@@ -457,7 +459,7 @@ describe('a run the cap or a hook stopped inside the session', () => {
     const call = notRunCalls(tm)[0];
     expect(call, 'recorded as not run').toBeDefined();
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success'), 'never as a success').toBe(false);
-    expect(call![3], 'a cron moves on as after any run').toBeUndefined();
+    expect(call![3], 'a cron moves on as after any run; its cause stored for the list').toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'cap', cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: false, resetAtMs: expect.any(Number) } }) });
     expect(call![1]).toContain('The daily budget of $5.00 is reached (today $5.12). A new day starts tomorrow at');
     expect(call![1]).toContain(EN.capNextSelf);
     expect(call![1], 'a cron is told its time was skipped').toContain(EN.notRunSkipped);
@@ -529,6 +531,7 @@ describe('a run the cap or a hook stopped inside the session', () => {
     const { tm, router } = await runBlocked(session);
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success'), 'never as a success').toBe(false);
     expect(notRunCalls(tm)[0]![1]).toBe(`${EN.holdExhausted} ${EN.notRunSkipped}`);
+    expect(notRunCalls(tm)[0]![3]).toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'hold' } }) });
     expect(router.sent[0]!.body).not.toContain(EN.hookBlocked(false));
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
   });
@@ -820,7 +823,7 @@ describe('a task the content check refused', () => {
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success')).toBe(false);
     const call = notRunCalls(tm)[0]!;
     expect(call[1]).toBe(`${EN.contentRefused} ${EN.contentNextTask} ${EN.logNamesReason} ${EN.notRunSkipped}`);
-    expect(call[3]).toBeUndefined();
+    expect(call[3]).toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'content', watch: false } }) });
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
     expect(router.sent[0]!.title).not.toContain('✓');
@@ -843,7 +846,7 @@ describe('the edges', () => {
       restore();
     }
     const call = notRunCalls(tm)[0]!;
-    expect(call[3]).toBeUndefined();
+    expect(call[3]).toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'hook' } }) });
     expect(call[1], 'its event has ended: not run again, never "stays due"').toBe(`${EN.hookBlocked(false)} ${EN.notRunEventNotAgain}`);
   });
 
