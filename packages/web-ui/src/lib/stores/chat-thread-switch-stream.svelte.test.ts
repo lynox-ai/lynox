@@ -399,13 +399,13 @@ describe('a re-attached run opened from a link with the thread id in capitals', 
 		await store.resumeThread('T1');
 		await settle();
 		expect(streamGets, 'positive control: opening the thread re-attached to the run').toBe(1);
-		reattachEmit!(sse('text', { text: ' Still editing.' }));
+		emitIfOpen(sse('text', { text: ' Still editing.' }));
 		await settle();
 		expect(store.getMessages().at(-1)?.content, 'the re-attach writes into the thread').toContain('Still editing.');
 		const allowedCount = (): number => { const policy = store.getLinkPolicy(); return 'allowed' in policy ? policy.allowed.size : -1; };
 		const before = allowedCount();
 		expect(before, 'positive control: the thread checks its links').toBeGreaterThanOrEqual(0);
-		reattachEmit!(sse('allowed_target', { address: 'https://example.org/notes' }));
+		emitIfOpen(sse('allowed_target', { address: 'https://example.org/notes' }));
 		await settle();
 		expect(allowedCount(), 'a target the run read becomes a link in its thread').toBe(before + 1);
 	});
