@@ -534,7 +534,8 @@ function secondNameRefusal(path: string): string {
 }
 
 /**
- * The refusal for reading a workspace file with a second name. The way out goes through the user:
+ * The refusal for reading a file with a second name, in the workspace or, with a workspace active,
+ * outside it. The way out goes through the user:
  * a file they upload again is stored under a new name of its own, with one name. For a file
  * outside the workspace (with a workspace active) the other name may be any file the process can
  * read, one the check would refuse, and the user never uploaded this one.

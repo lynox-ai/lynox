@@ -305,7 +305,8 @@ function stableStringify(value: unknown): string {
  * on Linux), so a file or a folder on the way swapped for a link after that resolution shows
  * nothing rather than another file's text. With isolation, a file in the context workspace is
  * read through its open directory, one component at a time without following a link. A file with
- * a second name shows nothing anywhere: the write refuses it, and the other name may be any file.
+ * a second name shows nothing anywhere: the other name may be any file, and the write refuses it
+ * (except on a platform without O_NOFOLLOW, where a write by name does not look at the names).
  *
  * A file over {@link FILE_TOOL_READ_CAP_BYTES} is not read whole: that throws the `LIMIT`
  * error, so the caller can say why there is no preview instead of showing the file as new.
