@@ -79,7 +79,7 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     }
     if (input.goal !== undefined && (typeof input.goal !== 'string' || input.goal.trim() === '')) return 'Error: "goal" must be non-empty text.';
 
-    const planned = getPipeline(input.workflow_id, runHistory);
+    const planned = getPipeline(input.workflow_id, runHistory, agent.principal);
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
     }

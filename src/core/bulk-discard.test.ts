@@ -97,7 +97,8 @@ describe('discarding a bulk run before its approval (discardRun)', () => {
   it('lets a later plan drop a discarded run, as it drops a superseded one, so the list does not keep it', () => {
     const id = previewed();
     expect(ledger.discardRun(id)).toBe(true);
-    // The owner's plannings keep the newest runs up to the cap; the discarded one is the oldest.
+    // A planning the owner does not watch drops runs already given up; the discarded one is one,
+    // and the oldest.
     for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) previewed();
     expect(row(id)).toBeUndefined();
   });

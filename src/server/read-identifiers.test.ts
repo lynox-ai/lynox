@@ -28,6 +28,9 @@ const NOT_IDENTIFYING = new Set([
   'limit', 'offset', 'before', 'since', 'fromSeq', 'days', 'dateFrom', 'dateTo', 'tzOffsetMin', 'window',
   // Filters over a list: what kind, not which one.
   'status', 'type', 'stage', 'bucket', 'model', 'includeArchived', 'snoozedOnly', 'hidden', 'reveal', 'view',
+  // A bulk run's spread line: which line and which of its two groups, and the digest of the
+  // result the page is bound to (a hash over the hosts, naming no object).
+  'kind', 'group', 'digest',
   // A bulk run's targets: only the ones its plan changes, a flag.
   'changed',
   // How much of each listed item to send: the backup list's per-file entries.
@@ -88,6 +91,30 @@ describe('the query identifiers of a read row, held to the handlers', () => {
     const names = new Set([...SOURCE.matchAll(/searchParams\.get\('([^']+)'\)/g)].map((x) => x[1]!));
     expect(names.size).toBeGreaterThan(20);
     expect([...names].filter((n) => !IDENTIFYING.has(n) && !NOT_IDENTIFYING.has(n))).toEqual([]);
+  });
+
+  it('reads the names of a spread line\'s page on its own route only, whatever the method or scope', () => {
+    // `kind`, `group` and `digest` name no object there; on another route they could. Every
+    // literal `get` or `has` of them in the file must sit inside that one registration.
+    const bounds = (src: string): [number, number] => {
+      const at = src.indexOf("parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/spread-hosts'");
+      expect(at).toBeGreaterThan(-1);
+      const next = /addStatic\(|parseDynamicRoute\(/g;
+      next.lastIndex = at + 1;
+      return [at, next.exec(src)?.index ?? src.length];
+    };
+    const outside = (src: string): string[] => {
+      const [at, end] = bounds(src);
+      return [...src.matchAll(/searchParams\.(get|has)\('(kind|group|digest)'\)/g)]
+        .filter((m) => m.index < at || m.index >= end).map((m) => m[0]);
+    };
+    const [at, end] = bounds(SOURCE);
+    const inside = [...SOURCE.slice(at, end).matchAll(/searchParams\.get\('([^']+)'\)/g)].map((m) => m[1]!);
+    expect(new Set(inside)).toEqual(new Set(['kind', 'group', 'offset', 'limit', 'digest']));
+    expect(outside(SOURCE)).toEqual([]);
+    // The controls: a read before the route and one after it, by either method, are found.
+    expect(outside(`u.searchParams.get('digest')\n${SOURCE}`)).toEqual(["searchParams.get('digest')"]);
+    expect(outside(`${SOURCE}\nu.searchParams.has('kind')`)).toEqual(["searchParams.has('kind')"]);
   });
 
   it('reads the query in no form it cannot check', () => {

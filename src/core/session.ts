@@ -62,10 +62,6 @@ import {
   DATASTORE_PROMPT_SUFFIX,
   CRM_PROMPT_SUFFIX,
   DEVELOPER_PROMPT_SUFFIX,
-  NO_WEB_SEARCH_PROMPT_SUFFIX,
-  WEB_SEARCH_FALLBACK_PROMPT_SUFFIX,
-  policyBlocksSearchPromptSuffix,
-  webSearchFallbackSearxngRefusedPromptSuffix,
   DURABLE_MEMORY_PROMPT_SUFFIX,
   currentDateContext,
   modelIdentityContext,
@@ -109,7 +105,7 @@ import { CreatedDocuments } from './created-documents.js';
 import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
-import { webSearchPromptCase } from './web-search-prompt.js';
+import { webSearchPromptSuffixFor } from './web-search-prompt.js';
 import { isProvisionedInstance } from './wire-capture.js';
 
 /** Context-usage % at which auto-compaction fires as a LAST-RESORT safety net.
@@ -406,6 +402,10 @@ export interface SessionOptions {
    *  (a task created untrusted). Its grants are not carried over, so this conversation's set
    *  starts with `unknown`: a row it writes is found by every erasure, never by none. */
   seedUnknownGrant?: boolean | undefined;
+  /** The same input, as the taint the conversation starts with: it was written where outside
+   *  content had been read, so the gates that read the taint (durable writes, secrets, the shell's
+   *  question) hold as they did there. */
+  seedTaint?: boolean | undefined;
 }
 
 /**
@@ -650,6 +650,7 @@ export class Session {
   private _promptSecret: PromptSecretFn | null = null;
   private _promptMailConnect: PromptMailConnectFn | null = null;
   private _approvalFiling: import('./approval-filing.js').ApprovalFilingContext | null = null;
+  private _ownerWatching = false;
   private _tenantId: string | null = null;
   private _skipMemoryExtractionOverride: boolean | null = null;
   /**
@@ -905,6 +906,8 @@ export class Session {
     }
     // After the thread row exists, so the member is recorded for it. The agent holds this set.
     if (opts?.seedUnknownGrant === true) this._grantSet().add(UNKNOWN_GRANT);
+    // Before any history loads, which keeps it: a rebuild re-arms what the agent held.
+    if (opts?.seedTaint === true) this.agent?.restoreConversationTaint();
 
     if (opts?.messages) {
       this.loadMessages(opts.messages);
@@ -974,6 +977,18 @@ export class Session {
   set approvalFiling(ctx: import('./approval-filing.js').ApprovalFilingContext | null) {
     this._approvalFiling = ctx;
     if (this.agent) this.agent.approvalFiling = ctx ?? undefined;
+  }
+
+  /** Whether the owner's own chat, signed in by cookie, started this session's last run: set by the
+   *  chat route for each run it starts (`IAgent.ownerWatching`), kept until the next run and across a
+   *  later rebuild of the agent. */
+  get ownerWatching(): boolean {
+    return this._ownerWatching;
+  }
+
+  set ownerWatching(on: boolean) {
+    this._ownerWatching = on;
+    if (this.agent) this.agent.ownerWatching = on;
   }
 
   /** The conversation clean-latch (`agent.conversationSawUntrusted`): TRUE once this
@@ -3354,19 +3369,10 @@ export class Session {
     //                  with explicit "how to enable" guidance.
     //  - 'fallback'  → DDG HTML-scrape registered. Tool works but is
     //                  best-effort; warn the agent to caveat findings.
-    //  - 'configured'→ SearXNG wired. No suffix needed.
-    //  Under network settings that refuse the fallback, or a SearXNG the boot refused by an egress
-    //  rule, the suffix names those settings instead of SearXNG.
-    const searchCase = webSearchPromptCase(engine.getWebSearchStatus(), engine.getSearxngBootRefusal(), engine.getToolContext());
-    if (searchCase?.kind === 'none') {
-      basePrompt += NO_WEB_SEARCH_PROMPT_SUFFIX;
-    } else if (searchCase?.kind === 'policy-blocks-search') {
-      basePrompt += policyBlocksSearchPromptSuffix(isProvisionedInstance());
-    } else if (searchCase?.kind === 'fallback-searxng-refused') {
-      basePrompt += webSearchFallbackSearxngRefusedPromptSuffix(searchCase.rule, isProvisionedInstance());
-    } else if (searchCase?.kind === 'fallback') {
-      basePrompt += WEB_SEARCH_FALLBACK_PROMPT_SUFFIX;
-    }
+    //  - 'configured'→ SearXNG wired. No suffix needed while the network settings allow it.
+    //  Under network settings that refuse the registered provider, or a SearXNG the boot refused by
+    //  an egress rule, the suffix names those settings instead of SearXNG (`web-search-prompt.ts`).
+    basePrompt += webSearchPromptSuffixFor(engine, isProvisionedInstance());
     // DK.1: re-point the capture/recall duty onto remember/recall/memory_block_edit when the
     // durable substrate is on. Additive suffix → flag-OFF is byte-identical.
     if (userConfig.durable_memory_enabled === true) {
@@ -3549,6 +3555,8 @@ export class Session {
     });
     this._agentChangeset = this._changesetManager;
     this.agent.deferUntilBalanceFree = (retry) => { this._whenBalanceFree(retry); };
+    // Kept across a rebuild: the chat route sets it for each run it starts (`ownerWatching`).
+    this.agent.ownerWatching = this._ownerWatching;
 
     // Respect memory_extraction config (default: true)
     if (userConfig.memory_extraction === false) {
@@ -3673,10 +3681,12 @@ export function generateThreadTitle(taskText: string): string {
   // there is no preamble.
   let title = stripLoadedContext(taskText).replace(/^\[ONBOARDING \d+\/\d+\][\s\S]*?\n\n/i, '');
 
-  // Strip markdown, trim, and take first meaningful line
+  // Strip markdown, trim, and take first meaningful line. Only the start is read: the title is
+  // one line of at most 80 characters.
   title = title
+    .slice(0, 2000)
     .replace(/^#+\s*/gm, '')
-    .replace(/\[.*?\]\(.*?\)/g, '')
+    .replace(/\[[^\]\n]*\]\([^)\n]*\)/g, '')
     .replace(/[*_`~]/g, '')
     .trim();
 
