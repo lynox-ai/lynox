@@ -332,7 +332,7 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     }
   }, 60_000);
 
-  it('a token no credential took after a restart without a pair blocks the erasure, and the revoke reaches Google', async () => {
+  it('a token no credential took after a restart without a pair blocks the erasure, the revoke reaches Google, and leaves no credential behind', async () => {
     // As after a restart without a client pair: the boot built no credential, so neither the
     // engine nor the mail context holds one, and the vault still holds the grant's token.
     const engine = engineOf() as unknown as { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
@@ -345,6 +345,9 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: refreshToken }));
     googleFetchMock.mockClear();
     googleFetchMock.mockImplementationOnce(async () => new Response('{}', { status: 200 }));
+    // A service account configured in the env, which the revoke's credential must not carry: a
+    // disconnect must never leave the agent's Google tools with a credential they lacked.
+    vi.stubEnv('GOOGLE_SERVICE_ACCOUNT_KEY', '/nonexistent/service-account.json');
     try {
       expect(engineOf().getGoogleAuth(), 'fixture: no credential holds it').toBeNull();
       await expectRefused('google_connected');
@@ -356,7 +359,12 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       expect(url).toBe('https://oauth2.googleapis.com/revoke');
       expect(init.body.get('token')).toBe(refreshToken);
       expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+      // The revoke's credential was never installed: no slot field changed, nothing to resolve.
+      expect(engine._googleAuth).toBeNull();
+      expect(engine._googleAuthHeld).toBe(false);
+      expect(engineOf().getGoogleAuth()).toBeNull();
     } finally {
+      vi.unstubAllEnvs();
       vaultOf().delete('GOOGLE_OAUTH_TOKENS');
       engine._googleAuth = saved.instance;
       engine._googleAuthHeld = saved.held;

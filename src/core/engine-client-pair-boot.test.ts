@@ -351,11 +351,20 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     const src = strip(readFileSync(fileURLToPath(new URL('./engine.ts', import.meta.url)), 'utf8'));
     expect(src.match(/\bcreateGoogleAuth\s*\(/g) ?? [], 'the factory is called from `_createGoogleAuth` only').toHaveLength(1);
     const creates = [...src.matchAll(/\bthis\._createGoogleAuth\s*\(/g)];
-    expect(creates, '`_createGoogleAuth` is called from one place').toHaveLength(1);
-    const slot = src.indexOf('private async _googleAuthSlot(');
-    const slotEnd = src.indexOf('\n  }\n', slot);
+    expect(creates, '`_createGoogleAuth` is called from two places').toHaveLength(2);
+    const body = (head: string): [number, number] => {
+      const at = src.indexOf(head);
+      return [at, src.indexOf('\n  }\n', at)];
+    };
+    const [slot, slotEnd] = body('private async _googleAuthSlot(');
+    const [revoke, revokeEnd] = body('async googleAuthToRevoke(');
     expect(slot, 'the creation slot exists').toBeGreaterThan(-1);
-    expect(creates[0]!.index > slot && creates[0]!.index < slotEnd, 'and that place is the creation slot').toBe(true);
+    expect(revoke, 'the revoke helper exists').toBeGreaterThan(-1);
+    const within = (i: number, [a, b]: [number, number]): boolean => i > a && i < b;
+    expect(creates.filter((c) => within(c.index, [slot, slotEnd])), 'one is the creation slot').toHaveLength(1);
+    expect(creates.filter((c) => within(c.index, [revoke, revokeEnd])), 'the other the revoke helper').toHaveLength(1);
+    // The revoke helper's credential is never installed: it touches no field of the slot.
+    expect(src.slice(revoke, revokeEnd)).not.toMatch(/this\._googleAuth(?:Held|Creating)?\s*=(?!=)/);
     const assigns = [...src.matchAll(/\bthis\._googleAuth\s*=(?!=)/g)];
     expect(assigns, '`_googleAuth` has one assignment').toHaveLength(1);
     const line = src.slice(src.lastIndexOf('\n', assigns[0]!.index), assigns[0]!.index);
