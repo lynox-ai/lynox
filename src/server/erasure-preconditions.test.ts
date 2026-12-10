@@ -377,14 +377,17 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     // As after a restart without a client pair: the boot built no credential, so neither the
     // engine nor the mail context holds one, and the vault still holds the grant's token. The
     // client pair is in the env again, so a reload now builds a credential that would take it.
-    async function withUntakenToken(body: (revokeAnswer: { release: () => void }) => Promise<void>): Promise<void> {
+    async function withUntakenToken(
+      body: (revokeAnswer: { release: () => void }) => Promise<void>,
+      extra: Record<string, string> = {},
+    ): Promise<void> {
       const engine = engineOf() as unknown as Slots;
       const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
       const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
       engine._googleAuth = null;
       engine._googleAuthHeld = false;
       ctx.googleAuth = null;
-      vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-held-back-xxxxxxxx' }));
+      vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-held-back-xxxxxxxx', ...extra }));
       let release!: () => void;
       const answered = new Promise<Response>((resolve) => { release = () => { resolve(new Response('{}', { status: 200 })); }; });
       googleFetchMock.mockClear();
@@ -427,6 +430,8 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     }, 60_000);
 
     it('the claim path waits for the revoke too, and gets a credential without the revoked token', async () => {
+      // A token with the control plane's refresh handle: a credential the claim built without a
+      // pair would take it, so only the wait keeps it out of the claim's credential.
       process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'inst_revoke_wait';
       try {
         await withUntakenToken(async ({ release }) => {
@@ -445,7 +450,7 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
           expect(google, 'the claim gets a credential after the revoke').not.toBeNull();
           expect(google!.holdsGrant, 'without the revoked token').toBe(false);
           expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
-        });
+        }, { refresh_handle: 'handle-held-back-xxxxxxxx' });
       } finally {
         delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
       }
