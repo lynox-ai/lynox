@@ -130,6 +130,8 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       // new artifact, and the model must not report it as an update (ux U-138). The first line
       // ends in "(id: …, vN)." and starts as isSuccessfulSaveResult expects: the chat reads the
       // id from that line end, and the eviction its start.
+      // Unless a file already stood under that id: the store kept it as a version and replaced
+      // it, and that is reported as the update it is.
       const path = store.pathFor(artifact.id);
       const lines = artifact.overwrite
         ? [`Updated artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`]
