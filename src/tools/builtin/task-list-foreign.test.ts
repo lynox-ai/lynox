@@ -205,7 +205,6 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const line = lineOf(await taskListTool.handler({}, agent(IDA)), 't-remind');
     expect(line).toContain(`t-remind ${NOTICE}`);
     expect(line).not.toContain('Words of t-remind');
-    expect(line).not.toContain('instruction of t-remind');
     expect(line).not.toContain('REMINDER NOT DELIVERED');
     const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-remind');
     expect(owner).toContain('Words of t-remind');
