@@ -693,6 +693,7 @@ const PROFILE_FIELDS = {
   provenance: 'inert',
   custom_endpoint_ack: 'inert',
   owner_clean_host: 'inert', // the engine's, rewritten on every save; decides which reads are asked, not where a secret goes
+  endpoint_from_mandate: 'inert', // the engine's; decides whether a refusal starts an erasure, not where a secret goes
   oauth_grant: 'inert',
 } as const satisfies Record<keyof ApiProfile, FieldBearing>;
 

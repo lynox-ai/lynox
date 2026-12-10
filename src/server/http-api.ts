@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
+import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -121,7 +121,7 @@ import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './bill
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, shownTextBy, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -160,6 +160,7 @@ import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
 import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
+import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
@@ -527,11 +528,16 @@ export const WORKFLOW_TAKEOVER_REFUSALS: Record<WorkflowTakeoverRefusal | 'chang
  * `chatExists` decides whether the escalation's chat still stands and has something in it;
  * without it, once the chat is deleted, or while it is empty, the trigger links to no chat.
  */
-/** A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its prefix. */
+/**
+ * A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its
+ * prefix. Who wrote the text (`text_by`) keeps the bare mark too, so its heading can say a deleted
+ * person wrote it ({@link shownTextBy}).
+ */
 const MARK_COLUMNS = ['created_by', 'edited_by', 'mandate_editor', 'covered_created_by', 'covered_edited_by'] as const;
 function shownMarks<T extends object>(row: T): T {
   const out = { ...row } as Record<string, unknown>;
   for (const col of MARK_COLUMNS) if (typeof out[col] === 'string') out[col] = shownMandateTag(out[col] as string);
+  if (typeof out['text_by'] === 'string') out['text_by'] = shownTextBy(out['text_by']);
   return out as T;
 }
 
@@ -1079,12 +1085,12 @@ function blockedForAgentPrompt(name: string): boolean {
 
 /**
  * Config fields a managed-tier user can change via PUT /api/config. Everything
- * else (cost caps, OAuth client ids, search/embedding/backup config, etc.) is
+ * else (HTTP and mail limits, OAuth client ids, search/embedding/backup config, etc.) is
  * CP-managed — letting a customer flip those would allow billing-drain,
  * search/OAuth hijacking, and so on. Allowlist (not blocklist) so future
  * config fields fail closed.
  */
-const MANAGED_USER_WRITABLE_CONFIG = new Set([
+export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'display_name',
   'experience',
   'thinking_mode',
@@ -1160,6 +1166,12 @@ const MANAGED_USER_WRITABLE_CONFIG = new Set([
   // (`LYNOX_FEATURE_BULK_RUNS`, `core/bulk-switch.ts`); the owner's `true` opens nothing
   // without it, so the field can only take bulk runs AWAY from the owner's own instance.
   'bulk_runs_enabled',
+  // The owner's own spending caps. They can only LOWER the plan's caps: the engine applies the
+  // lower of the plan's ceiling and the own value (`costCapState`), and the PUT handler refuses a
+  // value above the ceiling (400) before it is stored. Raising a cap stays the plan's.
+  'max_session_cost_usd',
+  'max_daily_cost_usd',
+  'max_monthly_cost_usd',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
   // worker routing covers a tenant's own choice. Self-host and BYOK are not behind this
@@ -3323,6 +3335,13 @@ export class LynoxHTTPApi {
     return { ...shown, ended: shown.ended || endedOn !== null, ended_on: endedOn };
   }
 
+  /** Whether this request's run counts as the owner's own chat (`IAgent.ownerWatching`): only the owner
+   *  signed in through the web UI's session cookie. A bearer token may be a script or another
+   *  automation, and an instance without a secret cannot tell a browser from one. */
+  private _ownerWatches(req: IncomingMessage): boolean {
+    return isOwnerPrincipal(this._principalOf(req)) && (this._authOrigin.get(req) ?? '').startsWith('cookie:');
+  }
+
   private _principalOf(req: IncomingMessage): RequestPrincipal {
     return this._principalResolver(req);
   }
@@ -3639,10 +3658,19 @@ export class LynoxHTTPApi {
     let threadId: string | undefined;
     if ('thread' in named) threadId = named.thread;
     else if ('pipelineRun' in named) {
-      // As the handlers read it: `/:id` by prefix (`getPipelineRun`), `/:id/steps` by the exact id.
+      // As the handlers read it: `/:id` by prefix for the owner and whole for anyone else
+      // (`getPipelineRun`), `/:id/steps` by the exact id.
       const history = engine?.getRunHistory();
       const exact = history?.getPipelineRunOrigin(named.pipelineRun);
-      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun)?.id ?? named.pipelineRun);
+      const runId = exact !== undefined ? named.pipelineRun : (history?.getPipelineRun(named.pipelineRun, principal)?.id ?? named.pipelineRun);
+      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(runId);
+      // A run of a workflow that ran from a chat the reader may not read carries that chat's words,
+      // whatever started this run (a schedule names none), and so does a run a step of it started:
+      // judged by every workflow above the run, refused as a run of that chat is. A run whose top
+      // cannot be found is refused too, before a run no chat started is let through below.
+      if (origin !== undefined && this._runWorkflowsUnreadable(principal, history?.getPipelineRunWorkflows([runId]).get(runId))) {
+        return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
+      }
       // No such run is the handler's 404; a run no chat started holds no chat's text.
       if (origin === undefined || origin === null) return null;
       threadId = origin;
@@ -3650,10 +3678,17 @@ export class LynoxHTTPApi {
       threadId = engine?.getRunRegistry()?.getByRunId(named.liveRun)?.thread_id || undefined;
       if (threadId === undefined) return { status: 403, error: RUN_CHAT_UNKNOWN_REFUSAL, code: RUN_CHAT_UNKNOWN_CODE };
     } else {
-      threadId = engine?.getRunHistory()?.getRun(named.historyRun)?.session_id || undefined;
+      // As the handler reads it: by the start of its id for the owner only.
+      threadId = engine?.getRunHistory()?.getRun(named.historyRun, principal)?.session_id || undefined;
       if (threadId === undefined) return { status: 404, error: 'Run not found' };
     }
-    // A workflow step's run names its workflow run, not a chat: the chat is the one that started it.
+    // A workflow step's run names its workflow run, not a chat: the workflows above that run, if one
+    // ran from a chat the reader may not read, refuse it as that chat would, whatever started the
+    // run. A run whose top cannot be found is refused.
+    if (this._runWorkflowsUnreadable(principal, engine?.getRunHistory()?.getPipelineRunWorkflows([threadId]).get(threadId))) {
+      return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
+    }
+    // The chat is the one that started it.
     threadId = this._chatsOf([threadId]).get(threadId) ?? threadId;
     if (ownedBy(engine?.getThreadStore()?.getThread(threadId) ?? undefined, principal)) return null;
     if (!threadIsContained(engine?.getToolContext().containment ?? null, threadId)) return null;
@@ -3682,7 +3717,59 @@ export class LynoxHTTPApi {
     // A run that names no chat (`session_id` empty: a batch or inbox run, or a sub-agent recorded
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
     // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
+    const out = this._unreadableChatsOnly(principal, threadIds);
+    // An id that names a workflow run (a run's own id, or the chat its step rows name) carries the
+    // words of every workflow above it: one that ran from a chat the reader may not read is left
+    // out as that chat is, whatever started this run (a schedule names no chat). A run whose top
+    // cannot be found is left out too.
+    const judged = new Map<string, boolean>();
+    for (const [id, workflowIds] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, readonly string[] | null>()) {
+      if (out.has(id)) continue;
+      if (workflowIds === null) { out.add(id); continue; }
+      for (const workflowId of workflowIds) {
+        if (!judged.has(workflowId)) judged.set(workflowId, this._runWorkflowUnreadable(principal, workflowId));
+        if (judged.get(workflowId) === true) { out.add(id); break; }
+      }
+    }
+    return out;
+  }
+
+  /** {@link _unreadableChats} by the chats alone: contained and not the reader's. */
+  private _unreadableChatsOnly(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
+    if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
+    const engine = this.engine;
     return chatsReaderCannotRead(principal, engine?.getRunHistory(), engine?.getToolContext().containment ?? null, engine?.getThreadStore(), threadIds);
+  }
+
+  /**
+   * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
+   * workflow is not saved and ran from such a chat (`planChatUnreadable`, the rule a plan on it is
+   * hidden by). Judged by the workflow, not by the run: a run a schedule started names no chat.
+   * Fail-closed. False for the owner and for a run of no workflow.
+   */
+  private _runWorkflowUnreadable(principal: RequestPrincipal, workflowId: string | null | undefined): boolean {
+    if (isOwnerPrincipal(principal) || typeof workflowId !== 'string' || workflowId === '') return false;
+    return this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: workflowId });
+  }
+
+  /**
+   * {@link _runWorkflowUnreadable} for the workflows above a run (`getPipelineRunWorkflows`): one
+   * that `principal` may not read is enough. `null`, a run whose top cannot be found, is one no one
+   * but the owner may read; no entry is a run under no workflow.
+   */
+  private _runWorkflowsUnreadable(principal: RequestPrincipal, workflowIds: readonly string[] | null | undefined): boolean {
+    if (isOwnerPrincipal(principal) || workflowIds === undefined) return false;
+    if (workflowIds === null) return true;
+    return workflowIds.some((id) => this._runWorkflowUnreadable(principal, id));
+  }
+
+  /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one
+   *  that ran from a chat can be one. Empty for the owner; throws what the read throws. */
+  private _unreadableWorkflows(principal: RequestPrincipal): string[] {
+    if (isOwnerPrincipal(principal)) return [];
+    // A read that fails fails the route, as the chat half beside it does: never an empty list.
+    const ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? [];
+    return ids.filter((id) => this._runWorkflowUnreadable(principal, id));
   }
 
   /**
@@ -3694,11 +3781,11 @@ export class LynoxHTTPApi {
    * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
-  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: { workflow: PlannedPipeline | undefined }): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
-    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
+    return planChatUnreadable(trigger, history, (chats) => this._unreadableChatsOnly(principal, chats), known);
   }
 
   /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
@@ -5883,9 +5970,11 @@ export class LynoxHTTPApi {
             {
               threadId: sessionId, containment: engine.getToolContext().containment, threadStore: engine.getThreadStore(),
               wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine) : undefined,
+              // A run loads for a person with access only where they may read its chats.
+              principal: this._principalOf(req),
             },
             // An approval entry loads for the owner, or for a mandate only when its own grant
-            // filed it — unlike the other kinds, which are the tenant's whoever reads them.
+            // filed it. A run only where the reader may read its chats (`runUnreadableFor`).
             ref.kind === 'approval' ? approvalChatReaderOf(engine.getApprovalStore(), this._principalOf(req), engine.getMailContext()) : null,
           );
           // Close the loaded-context block with an explicit boundary sentinel
@@ -6828,6 +6917,11 @@ export class LynoxHTTPApi {
         // The grant was live at the door; this request has awaited since, and the sweep that
         // ends a mandate's runs only finds a run once it is registered just above (§3.13 B8).
         if (principalHasEnded(askStamp.principal, (id) => this._mandateLive(id))) throw new RunAbortedError();
+        // Whether the owner's own chat starts this run, signed in by cookie: only then may a
+        // planning clear older previews to stay under the cap (`_ownerWatches`). Set for every run, here where it starts, so a request the route turned away changes
+        // nothing; a mandate or a token runs here too, and the session keeps the flag until the
+        // next run. Nothing a run spawns or starts inherits it.
+        session.ownerWatching = this._ownerWatches(req);
         const result = await session.run(task, runOptions);
         if (!aborted) {
           // Notify client if changeset has pending file changes for review
@@ -9142,8 +9236,8 @@ export class LynoxHTTPApi {
           : limitsMod.getHardLimits(),
       };
       // The spending caps' ceilings and who sets them, so the limits page can say that an own
-      // value holds only below them. Not on a managed plan, whose page does not offer the caps.
-      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
+      // value holds only below them. On a managed plan too: its owner can lower the plan's caps.
+      redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
       // Whose session asks, as in `/api/approvals`. `PUT /api/config` is the owner's, so the
       // settings pages show a mandate the values as text instead of fields it cannot save.
       redacted['viewer'] = approvalScopeOf(this._principalOf(req))?.viewer ?? 'none';
@@ -9505,25 +9599,25 @@ export class LynoxHTTPApi {
         delete bodyObj['confirm_custom_endpoint'];
       }
       // An own spending cap sent as null is cleared, so the ceiling applies again: the schema
-      // takes numbers only, so the null is held here and applied at the merge below. Not on a
-      // managed plan, whose caps the lock gate keeps.
+      // takes numbers only, so the null is held here and applied at the merge below. On every
+      // tier, a managed plan included: there the plan's ceiling applies again.
       const tierForCaps = readEnvAlias('LYNOX_BILLING_TIER');
       const clearedCostCaps: string[] = [];
-      if (!cpSuppliesLLMKey(tierForCaps)) {
-        for (const cap of COST_CAP_NAMES) {
-          const field = COST_CAP_FIELDS[cap];
-          if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
-        }
+      for (const cap of COST_CAP_NAMES) {
+        const field = COST_CAP_FIELDS[cap];
+        if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
       }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
         errorResponse(res, 400, `Invalid config: ${parsed.error.issues.map(i => i.message).join(', ')}`);
         return;
       }
-      // An own spending cap: at most the ceiling the environment sets, and above 0. Only a CHANGE
-      // is checked, like the fields above: a stored value above a ceiling set later does not
-      // hold anyway (the lower one does) and must not block saving everything else.
-      if (!cpSuppliesLLMKey(tierForCaps)) {
+      // An own spending cap: at most the ceiling the environment (on a managed plan, the plan) sets,
+      // and above 0. Only a CHANGE is checked, like the fields above: a stored value above a
+      // ceiling set later does not hold anyway (the lower one does) and must not block saving
+      // everything else. Before the managed lock gate, so a value it refuses is a 400 naming the
+      // ceiling, not a 403.
+      {
         const stored = readUserConfig();
         for (const cap of COST_CAP_NAMES) {
           const field = COST_CAP_FIELDS[cap];
@@ -9595,7 +9689,7 @@ export class LynoxHTTPApi {
         }
       }
       // Managed-pool tiers (cpSuppliesLLMKey): CP locks provider +
-      // cost-caps + integrations. Starter BYOK is NOT gated here — customer
+      // HTTP/mail limits + integrations (own spending caps only lower the plan's). Starter BYOK is NOT gated here — customer
       // owns their LLM, owns their config. The Web UI re-sends every field on
       // every save (PRD-SETTINGS-REFACTOR Principle 6), so we can't reject
       // non-allowlist fields outright — compare each against the *effective*
@@ -9868,7 +9962,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/history/runs/:id', async (_req, res, params) => {
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
-      const run = history.getRun(params['id']!);
+      // A person with access names a run whole, as the read guard resolves it.
+      const run = history.getRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
       // A run of a chat reads its links from that chat's thread, as before. A run naming no chat
       // (a sub-agent of a step of a run with no chat) reads them from the run it ran in, found in
@@ -9941,6 +10036,7 @@ export class LynoxHTTPApi {
       const fieldsOf = runContainedFields(engine.getToolContext().containment, history.getPipelineRunOrigins(runs.map((r) => r.id)));
       // A run's plan carries what its chat wrote into it: another person's contained chat's runs
       // are left out (register 1112).
+      // So are the runs of a workflow that ran from such a chat, whatever started them.
       const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.id));
       jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.id)).map((r) => ({ ...r, ...fieldsOf(r.id) })) });
     }, readsThread(() => null));
@@ -9953,7 +10049,7 @@ export class LynoxHTTPApi {
       // Names and step ids are the starting chat's words: another person's contained chat's runs
       // are left out (register 1118).
       const unreadable = this._unreadableChats(this._principalOf(req), history.getPipelineOriginChats());
-      const stats = history.getPipelineStepStats(days, [...unreadable]);
+      const stats = history.getPipelineStepStats(days, [...unreadable], this._unreadableWorkflows(this._principalOf(req)));
       jsonResponse(res, 200, { stats });
     }, readsThread(() => null));
 
@@ -9963,14 +10059,15 @@ export class LynoxHTTPApi {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const days = Math.min(Math.max(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 1), 365);
       const unreadable = this._unreadableChats(this._principalOf(req), history.getPipelineOriginChats());
-      const stats = history.getPipelineCostStats(days, [...unreadable]);
+      const stats = history.getPipelineCostStats(days, [...unreadable], this._unreadableWorkflows(this._principalOf(req)));
       jsonResponse(res, 200, { stats });
     }, readsThread(() => null));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/workflows/:id', async (_req, res, params) => {
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
-      const run = history.getPipelineRun(params['id']!);
+      // A person with access names a run whole, as the read guard above resolves it.
+      const run = history.getPipelineRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Pipeline run not found'); return; }
       const fieldsOf = runContainedFields(engine.getToolContext().containment, history.getPipelineRunOrigins([run.id]));
       jsonResponse(res, 200, { ...run, ...fieldsOf(run.id) });
@@ -10172,7 +10269,7 @@ export class LynoxHTTPApi {
       // getPipeline so a prefix id + the post-confirm cache eviction are handled;
       // a not-found id falls through to runGuardedSavedWorkflow's 404.)
       const { getPipeline, workflowRunTrail, WORKFLOW_RUN_UNRECORDED_RESULT } = await import('../tools/builtin/pipeline.js');
-      const plannedForRun = getPipeline(params['id']!, history);
+      const plannedForRun = getPipeline(params['id']!, history, this._principalOf(_req));
       // A workflow that asks its owner runs only on its schedule (PRD 3b-2 §4.3): this route has
       // no question channel, so a run started here would reach a question step with nobody to ask.
       // Refused before the confirmation check, because such a workflow is confirmed once it is
@@ -10548,7 +10645,7 @@ export class LynoxHTTPApi {
       const { isValidCron } = await import('../core/cron-parser.js');
       if (!isValidCron(scheduleCron)) { errorResponse(res, 400, `Invalid cron expression: ${scheduleCron}`); return; }
       const { getPipeline } = await import('../tools/builtin/pipeline.js');
-      const planned = getPipeline(params['id']!, history);
+      const planned = getPipeline(params['id']!, history, this._principalOf(_req));
       if (!planned || planned.template !== true) { errorResponse(res, 404, 'Workflow not found'); return; }
       // The preview answers what a schedule would bind, so it is refused where the schedule is
       // (`POST /api/tasks`): a mandate does not get another mandate's workflow bound for it.
@@ -10839,7 +10936,12 @@ export class LynoxHTTPApi {
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
-      const viewer = approvalScopeOf(principal)?.viewer ?? 'none';
+      const scope = approvalScopeOf(principal);
+      const viewer = scope?.viewer ?? 'none';
+      // The reader's own tag, so the page can tell a text the reader wrote ("entered by you") from
+      // one someone else wrote. Their own address is no leak. A reader the page shows as `none`
+      // (a control-plane admin, a mandate without a grant id) gets null: no text names them.
+      const viewerTag = scope === null ? null : scope.viewer === 'owner' ? principalTag(OWNER_PRINCIPAL) : scope.tag;
       const shown = viewer === 'owner'
         ? await Promise.all(triggers.map(async (t, i) => {
           // One row that cannot be read must not cost the owner the whole list. The list is display
@@ -10855,7 +10957,7 @@ export class LynoxHTTPApi {
         : triggers;
       // `viewer` as in `/api/approvals`: the page offers the owner's controls (the takeover) only
       // to the owner's session. The routes check it again; this is what the page shows.
-      jsonResponse(res, 200, { triggers: shown, viewer });
+      jsonResponse(res, 200, { triggers: shown, viewer, viewer_tag: viewerTag });
     }, READS);
 
     // How many plans wait for the owner's takeover, for the dot at "Automation": the pause is told
@@ -10912,7 +11014,7 @@ export class LynoxHTTPApi {
           errorResponse(res, 400, 'Invalid "params" — expected an object of name to value.'); return;
         }
         const { getPipeline, forgetPipeline } = await import('../tools/builtin/pipeline.js');
-        const planned = getPipeline(pipelineId, history);
+        const planned = getPipeline(pipelineId, history, this._principalOf(_req));
         if (!planned || planned.template !== true) { errorResponse(res, 404, `Workflow "${pipelineId}" not found.`, 'missing_workflow'); return; }
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
@@ -11008,6 +11110,11 @@ export class LynoxHTTPApi {
             pipelineParams: JSON.stringify(bound.params),
             createdBy,
             createdMandateId,
+            // A title sent here is the requester's own words. Without one the plan carries the
+            // workflow's name, which this request did not write, so no writer is recorded. Nor is
+            // one for the owner's token without the browser session: its client passes on text the
+            // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
+            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11036,6 +11143,10 @@ export class LynoxHTTPApi {
         const tokenWords = this._ownerTokenWords(_req);
         const baseParams = {
           title, description, assignee, dueDate, createdBy, createdMandateId,
+          // The title and description are the requester's own words, entered here. Not so for the
+          // owner's token without the browser session: the engine takes its text as an outside
+          // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
+          ...(tokenWords === undefined ? { textBy: createdBy } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };
@@ -11116,10 +11227,18 @@ export class LynoxHTTPApi {
         // only adds it: a schedule change marks nothing, and the owner's browser session clears none.
         // A workflow's schedule is not marked, as at its creation: its instruction is the stamped
         // steps, not its title, and a mark would start every run of it as after outside content.
-        const { untrusted: _fromClient, ...edit } = body as Record<string, unknown>;
+        // Who wrote a new title or description is the requester, never what the body claims: a
+        // sent `textBy` is dropped like `untrusted`. That drop is the block, because the route
+        // names no writer for the owner's token without the browser session: its client passes on
+        // text the owner did not type (`_ownerTokenWords`), and the engine takes it as an outside
+        // tool's. A text change without a writer then clears the recorded one (`updateFields`),
+        // which is meant: the old writer is no longer the writer of the text. The manager records
+        // the requester's tag only with a title or description change.
+        const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
+        const byToken = this._ownerTokenWords(_req) !== undefined;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);
-        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
+        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), ...(byToken ? {} : { textBy: principalTag(this._principalOf(_req)) }) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
@@ -11323,6 +11442,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         expect: stampExpect(trigger, listed?.wf ?? null, entries, asks),
         subject,
+        // Who wrote the title and description, for the heading above them. A field of its own beside
+        // `subject`, never inside it: `subject` is the digest's input field for field, and the writer
+        // is not what the owner stamps, so a later note of who wrote the text cannot refuse a confirm.
+        // The route is the owner's only: no mark is hidden from them, but a pseudonym a person
+        // erasure wrote leaves as the bare mark, as on the schedule list (`shownMarks`).
+        text_by: typeof trigger.text_by === 'string' ? shownTextBy(trigger.text_by) : null,
         by,
         workflow,
         asks,
@@ -11771,7 +11896,9 @@ export class LynoxHTTPApi {
       // A list still to be read is started against what the owner sees here: the address its
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
-      const judgeOutliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      // Each spread line's hosts cut to what the view shows before its button: the rest comes a page at a time.
+      const outliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      const judgeOutliers = outliers === null ? null : outlierView(outliers);
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -11866,6 +11993,39 @@ export class LynoxHTTPApi {
       };
       // `changed=1`: only the targets the plan changes, for a page that names what a run wrote, then what failed in it, first.
       jsonResponse(res, 200, { targets: ledger.getPreview(params['id']!, { offset: num('offset'), limit: num('limit'), changed: url.searchParams.get('changed') === '1' }) });
+    }, READS));
+
+    // A page of the hosts behind a spread line of the run view, past those the answer carries: the same
+    // door and the same phase as the answer, read from the result the view was given and bound to its
+    // digest. Nothing is computed here: where that result is gone or no longer the run's, 409 and the view
+    // loads the run again.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/spread-hosts', async (req, res, params) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      const status = ledger.getStatus(params['id']!);
+      if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const whole = (raw: string | null, fallback: number): number | null => {
+        if (raw === null) return fallback;
+        const v = Number(raw);
+        return /^\d+$/u.test(raw) && Number.isSafeInteger(v) ? v : null;
+      };
+      const kind = url.searchParams.get('kind');
+      const group = url.searchParams.get('group');
+      const offset = whole(url.searchParams.get('offset'), 0);
+      const limit = whole(url.searchParams.get('limit'), SPREAD_PAGE);
+      const digest = url.searchParams.get('digest');
+      if ((kind !== 'link' && kind !== 'email') || (group !== 'marked' && group !== 'others')
+        || offset === null || limit === null || limit < 1 || limit > SPREAD_PAGE || digest === null || digest === '') {
+        errorResponse(res, 400, 'Invalid request.'); return;
+      }
+      if (status.phase !== 'previewed') { errorResponse(res, 409, 'The run is not awaiting approval.'); return; }
+      const held = ledger.heldJudgeOutliersOf(params['id']!);
+      const result = held === null ? null : await held.catch(() => null);
+      if (result === null || spreadDigest(result) !== digest) { errorResponse(res, 409, 'The preview changed. Reload the run.'); return; }
+      const page = spreadHostPage(result, kind, group, offset, limit);
+      if (page === null) { errorResponse(res, 404, 'No such line.'); return; }
+      jsonResponse(res, 200, { digest, kind, group, ...page });
     }, READS));
 
     // The owner's view of what people with delegated access did on this instance (the actor
@@ -12235,11 +12395,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
     }, ownerOnly('confirm the probe of a bulk run')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (req, res, params) => {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      const out = ledger.planUndo(params['id']!);
+      // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
+      const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
       // A previewed undo run: approving it is the second approval (§3.5).
       jsonResponse(res, 201, { ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id) });

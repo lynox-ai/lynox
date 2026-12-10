@@ -573,7 +573,7 @@ describe('Google epochs', () => {
 
   it('api records written by the unchanged writers read NULL in principal, epoch, named grant and closed_it', () => {
     writeConnectionRecord(raw, 'shop', 'closing', new Date());
-    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false });
+    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false, trustedEndpoint: true });
     const rows = raw.prepare('SELECT cause, connection_kind, principal, epoch_id, named_grant, closed_it FROM connection_records ORDER BY id').all();
     expect(rows).toEqual([
       { cause: 'owner_delete', connection_kind: 'api', principal: null, epoch_id: null, named_grant: null, closed_it: null },
@@ -763,7 +763,7 @@ describe('Google epochs', () => {
       };
       const cols = Object.keys(old);
       raw.prepare(`INSERT INTO connection_records (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...Object.values(old));
-      raw.prepare('DELETE FROM schema_version WHERE version = 85').run();
+      raw.exec('DELETE FROM schema_version WHERE version >= 85; ALTER TABLE triggers DROP COLUMN text_by;');
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();
@@ -775,7 +775,7 @@ describe('Google epochs', () => {
     it('carries every record over and allows one open epoch per connection', () => {
       raw.prepare(`INSERT INTO connection_records (id, kind, connection_id, history_state, created_at, deadline, cause, hold_until, revoked_grant)
         VALUES (7, 'erasure', 'shop', 'pending', 'c', 'd', 'provider_revoked', 'h', 'g')`).run();
-      raw.prepare('DELETE FROM schema_version WHERE version = 85').run();
+      raw.exec('DELETE FROM schema_version WHERE version >= 85; ALTER TABLE triggers DROP COLUMN text_by;');
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();

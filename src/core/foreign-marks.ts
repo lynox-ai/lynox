@@ -8,6 +8,9 @@ const TRIGGER_MARKS = [
   ['mandate_editor', 'mandate_editor_id'],
   ['covered_created_by', 'covered_created_id'],
   ['covered_edited_by', 'covered_edited_id'],
+  // Who wrote the title and description (`lynox`, `owner` or a mandate's tag): another mandate's
+  // tag is hidden like the others, and no grant id is stored beside it.
+  ['text_by', null],
 ] as const satisfies readonly (readonly [keyof TriggerRecord, keyof TriggerRecord | null])[];
 
 /**

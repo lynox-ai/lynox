@@ -922,9 +922,9 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
   it('names a workflow by its name', () => {
     expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w-1'))).toBe('Wochenbericht');
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w-1/steps'))).toBe('Wochenbericht');
-    // The run route takes the start of an id and reads the run it finds: named so. The steps route
-    // reads by the exact id only, so a run whose id merely starts so was not read: no name.
-    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBe('Wochenbericht');
+    // Both routes read a person with access's run by the exact id only, so a run whose id merely
+    // starts so was not read: no name.
+    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBeUndefined();
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w/steps'))).toBeUndefined();
   });
 

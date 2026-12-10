@@ -4534,12 +4534,12 @@ describe('spawn_agent tool', () => {
 
     // A child the policy keeps off the web is told so (SUBAGENT_NO_WEB_PROMPT_BLOCK): measured
     // without it, such a child named a guessed address as a business's "official website".
-    const childPrompt = async (parentCtx: import('../../core/tool-context.js').ToolContext, tools: string[]): Promise<string> => {
+    const childPrompt = async (parentCtx: import('../../core/tool-context.js').ToolContext, tools: string[], parentTools?: string[]): Promise<string> => {
       const { Agent: MockAgent } = await import('../../core/agent.js');
       vi.mocked(MockAgent).mockClear();
       await spawnAgentTool.handler(
         { agents: [{ name: 'narrow', task: 'Look something up', tools }] },
-        makeAgent({ toolContext: parentCtx }),
+        makeAgent({ toolContext: parentCtx, ...(parentTools === undefined ? {} : { tools: parentTools.map((n) => makeTool(n)) }) }),
       );
       return String((vi.mocked(MockAgent).mock.calls[0]![0] as { systemPrompt: string }).systemPrompt);
     };
@@ -4584,6 +4584,24 @@ describe('spawn_agent tool', () => {
       tc.applyNetworkPolicy(guarded, 'guarded', []);
       expect(subAgentLacksWebSearch([tool('read_file')], guarded)).toBe(false);
       expect(subAgentLacksWebSearch([tool('read_file')], undefined)).toBe(false);
+    });
+
+    it('counts a tool the engine does not own as a way to the web, under allow-list and deny-all', async () => {
+      const { tc } = await actual();
+      const { subAgentLacksWebSearch } = await vi.importActual<typeof import('./spawn.js')>('./spawn.js');
+      const { SUBAGENT_NO_WEB_PROMPT_BLOCK } = await import('../../core/prompts.js');
+      const tool = (name: string) => ({ definition: { name } }) as unknown as import('../../types/index.js').ToolEntry;
+      // A plugin's tool runs its own code, which the network policy does not govern.
+      const plugin = 'shop_price_lookup';
+      for (const policy of ['allow-list', 'deny-all'] as const) {
+        const ctx = tc.createToolContext({});
+        tc.applyNetworkPolicy(ctx, policy, ['api.example.com']);
+        expect(subAgentLacksWebSearch([tool('read_file'), tool(plugin)], ctx), policy).toBe(false);
+        expect(await childPrompt(ctx, ['read_file', plugin], ['read_file', plugin, 'spawn_agent']), policy).not.toContain(SUBAGENT_NO_WEB_PROMPT_BLOCK);
+        // CONTROL: the engine's own tools that do not reach the web leave the child cut off.
+        expect(subAgentLacksWebSearch([tool('read_file'), tool('memory_store')], ctx), policy).toBe(true);
+        expect(await childPrompt(ctx, ['read_file']), policy).toContain(SUBAGENT_NO_WEB_PROMPT_BLOCK);
+      }
     });
 
     it('keeps the child of a parent with no policy of its own withheld, and the child of an open one offered', async () => {
