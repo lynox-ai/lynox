@@ -285,6 +285,7 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
         scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-owner-closed',
       });
     }
+    const before = { inject: tm.getTrigger('t-inject'), clean: tm.getTrigger('t-clean') };
     const injected = await taskUpdateTool.handler({ task_id: 't-inject', title: 'New title' }, agent(IDA));
     const clean = await taskUpdateTool.handler({ task_id: 't-clean', title: 'New title' }, agent(IDA));
     expect(injected).toBe(clean);
@@ -292,8 +293,9 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     expect(injected).not.toContain('prompt-injection');
     // A description the person sends is refused the same way, and neither plan's words changed.
     expect(await taskUpdateTool.handler({ task_id: 't-clean', description: 'Other words.' }, agent(IDA))).toBe(clean);
-    expect(tm.getTrigger('t-inject')?.title).toBe('Words of t-inject');
-    expect(tm.getTrigger('t-clean')?.title).toBe('Words of t-clean');
+    // Neither row changed in any field, the editor's mark included.
+    expect(tm.getTrigger('t-inject')).toEqual(before.inject);
+    expect(tm.getTrigger('t-clean')).toEqual(before.clean);
     expect(tm.getTrigger('t-clean')?.description).toBe('Send the weekly report.');
   });
 
