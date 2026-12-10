@@ -174,7 +174,8 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
   if (!wellFormed(cause)) return '';
   const step = selfHosted ? ` ${t('triggers.not_run.next_self')}` : '';
   const ifStays = selfHosted ? t('triggers.not_run.restart') : t('triggers.not_run.support');
-  // An own cap changes on the limits page, on every tier, a managed plan included (as the engine says).
+  // An own cap changes on the limits page, on every tier, a managed plan included; the parity test
+  // in not-run-reason.svelte.test.ts holds this sentence to the engine's notice.
   const ownStep = ` ${t('triggers.not_run.own_next')}`;
   const passed = (resetAtMs: number): boolean => resetAtMs <= clock.now.getTime();
   const starts = (cap: 'daily' | 'monthly', resetAtMs: number): string =>
