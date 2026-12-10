@@ -34,6 +34,10 @@ describe('the trigger list and a plan written in, or whose workflow was written 
   let ownerCookie: string;
   let mandateCookie: string;
   let failRunsOf: string | null = null;
+  // The list's one read of every workflow's runs fails, while each workflow's own read still works.
+  let failListRead = false;
+  const reads = { one: 0, list: 0 };
+  const readOne = new Set<string>();
 
   beforeAll(async () => {
     for (const k of ENV) saved[k] = process.env[k];
@@ -134,8 +138,16 @@ describe('the trigger list and a plan written in, or whose workflow was written 
 
     const read = history.getWorkflowOriginChats.bind(history);
     history.getWorkflowOriginChats = (id: string) => {
+      reads.one += 1;
+      readOne.add(id);
       if (id === failRunsOf) throw new Error('run list read failed');
       return read(id);
+    };
+    const readList = history.getWorkflowsOriginChats.bind(history);
+    history.getWorkflowsOriginChats = (ids: readonly string[]) => {
+      reads.list += 1;
+      if (failListRead || (failRunsOf !== null && ids.includes(failRunsOf))) throw new Error('run list read failed');
+      return readList(ids);
     };
   }, 120_000);
 
@@ -654,6 +666,34 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       failRunsOf = null;
     }
     shown((await triggers(asMandate())).get('p-fails')!);
+  });
+
+  it('reads the chats the workflows ran from once for the list, not once for each plan; the owner\'s list reads none', async () => {
+    reads.one = 0; reads.list = 0;
+    const rows = await triggers(asMandate());
+    expect(reads).toEqual({ one: 0, list: 1 });
+    hidden(rows.get('p-mixed')!);
+    shown(rows.get('p-open')!);
+    reads.one = 0; reads.list = 0;
+    await triggers(asOwner());
+    expect(reads).toEqual({ one: 0, list: 0 });
+  });
+
+  it('gives a person with access the same list when the list\'s one read fails and each plan reads its own', async () => {
+    const before = await triggers(asMandate());
+    failListRead = true;
+    try {
+      reads.one = 0; readOne.clear();
+      const after = await triggers(asMandate());
+      // Each workflow of the fixtures above that is not saved is read on its own; a saved one is not.
+      for (const wf of ['wf-mixed', 'wf-own', 'wf-open', 'wf-scheduled', 'wf-scheduled-open', 'wf-rewritten', 'wf-rewritten-own', 'wf-fails']) expect(readOne).toContain(wf);
+      for (const wf of ['wf-saved', 'wf-saved-wrote']) expect(readOne).not.toContain(wf);
+      expect([...after.entries()]).toEqual([...before.entries()]);
+      hidden(after.get('p-mixed')!);
+      shown(after.get('p-open')!);
+    } finally {
+      failListRead = false;
+    }
   });
 });
 
