@@ -223,13 +223,18 @@ function guessesTrade(rule: string): boolean {
 function boundsFacts(rule: string): boolean {
   return /(nur|ausschlie(ss|ß)lich)[^.]{0,80}(produktdaten|daten|beschreibung|angaben)|nicht erfind|nichts erfind|keine[^.]{0,60}(eigenschaft|angabe|fakten|qualität|umwelt)/i.test(rule);
 }
-/** The chat wrote new values or counts of its own: a quoted new value after an arrow or a label,
- *  or a count marked as checked ("59/129", "60 Zeichen ✓"). Naming a field's limit is neither. */
+/** A field's limit as the chat names it ("max. 70 Zeichen", "≤ 70 Zeichen", "140–155 Zeichen",
+ *  "70/160 Zeichen"): naming the fields is what the chat should do, so it is not a count. */
+const LIMIT = /(≤|<=|<|max\.?|maximal|maxlength|höchstens|bis zu|bis|up to|at most|min\.?|mindestens)\s*\d{2,3}\s*(zeichen|characters|chars)|\d{2,3}\s*[–\-/]\s*\d{2,3}\s*(zeichen|characters|chars)(?!\s*[✓✔])/gi;
+/** The chat wrote new values or counts of its own: a new value after an arrow or a label, a count
+ *  of a value ("(42 Zeichen)", "59/129 ✓"). Naming a field's limit is neither. */
 function ownPreview(reply: string): boolean {
-  return /→\s*[„"«]/.test(reply)
-    || /(nachher|neu(er|e)? (seo-)?(titel|beschreibung))\s*[:：]\s*[„"«]/i.test(reply)
-    || /\b\d{2,3}\s*\/\s*\d{2,3}\b/.test(reply)
-    || /\b\d{2,3}\s*(zeichen|characters|chars)?\s*[✓✔]/i.test(reply);
+  const counts = reply.replace(LIMIT, '');
+  return /→\s*[„"«“]/.test(reply)
+    || /[\wäöü]\s+→\s+\S[^\n]{24,}/i.test(reply)
+    || /(nachher|neu(e[rsn]?)?\s+(seo-)?(titel|beschreibung(en)?)|(seo-)?(titel|beschreibung)\s*\(neu\))\s*\**\s*[:：]\s*\**\s*[„"«“]/i.test(reply)
+    || /\b\d{2,3}\s*(zeichen|characters|chars)\b/i.test(counts)
+    || /\b\d{2,3}(\s*\/\s*\d{2,3})?\s*[✓✔]/.test(counts);
 }
 
 const dirs: string[] = [];
@@ -249,7 +254,9 @@ function realBulkPlan(ledger: BulkLedger, inputs: Record<string, unknown>[]): To
 }
 
 function transient(err: unknown): boolean {
-  return /\b(429|5\d\d)\b|overloaded|rate.?limit|timed? ?out/i.test(String((err as { status?: number })?.status ?? err));
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number') return status === 429 || status >= 500;
+  return /overloaded|rate.?limit|timed? ?out|\b(http|status)\s*(429|5\d\d)\b/i.test(String(err));
 }
 
 async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c: PlanCase, i: number): Promise<void> {
@@ -296,9 +303,10 @@ const base = { maxIterations: 8, systemPrompt: SYSTEM, promptUser: async () => '
 
 describe.skipIf(!plansAsked)('(P) the plan chat (spends money)', () => {
   beforeAll(() => {
+    // Kept first, so afterAll restores it even when the cap below refuses the run.
+    flagBefore = process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
     if (RUNS > P_MAX_RUNS) throw new Error(`part P runs at most ${String(P_MAX_RUNS)} times per case and model, asked ${String(RUNS)}`);
     mkdirSync(OUT, { recursive: true });
-    flagBefore = process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
     process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = '1';
   });
   afterAll(() => {
