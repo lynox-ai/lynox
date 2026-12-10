@@ -9,7 +9,7 @@ import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { chatThreadOf } from './private-thread.js';
-import { instructionTakenIn } from './taken-in.js';
+import { heldTakenIn, instructionTakenIn } from './taken-in.js';
 
 interface UpdateWorkflowInput {
   workflow_id?: string | undefined;
@@ -85,6 +85,12 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
     }
+    // What this call returns quotes the stored workflow (its name, step ids and tasks, also in the
+    // refusals below). Whether that is foreign depends on the workflow: one whose stored text may
+    // have come from outside marks the chat now, before anything of it is returned and before the
+    // save below records what the chat had read. One only this process holds is foreign when the
+    // chat that planned it had read something.
+    if (heldTakenIn(planned) !== undefined || runHistory.workflowReadsForeign(planned.id)) agent.noteUntrustedData?.();
     // Only SAVED workflows (templates) are editable. A one-shot plan_task
     // pipeline is a transient run, not a reusable playbook.
     if (planned.template !== true) {

@@ -3833,6 +3833,12 @@ export class RunHistory {
     return this._workflowStore?.takenIn(id) ?? 'none';
   }
 
+  /** Whether the stored text of the workflow with exactly this id may have come from outside
+   *  (`WorkflowStore.readsForeign`); true without engine.db, where nothing records it. */
+  workflowReadsForeign(id: string): boolean {
+    return this._workflowStore?.readsForeign(id) ?? true;
+  }
+
   /** Move 1 (PRD §4.1): forward-migrate every stored workflow-definition blob to
    *  the current content-schema version. Boot-time, per-blob version-gated,
    *  idempotent, forward-only. No-op when the engine.db workflow store is inert. */

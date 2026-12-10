@@ -68,6 +68,56 @@ describe('update_workflow_steps (Slice C edit-via-chat tool)', () => {
     expect(history.workflowTakenIn('wf-1')).toBe('conversation');
   });
 
+  // A chat as the agent keeps it: what it read this turn, and the conversation's sticky mark,
+  // which `noteUntrustedData` sets as the agent's own does.
+  const chat = (read: { external?: boolean } = {}): IAgent & { conversationSawUntrusted: boolean } => {
+    const a = { ...makeAgent(history), sawUntrustedData: false, sawExternalContentTool: read.external === true, conversationSawUntrusted: false } as unknown as IAgent & { sawUntrustedData: boolean; conversationSawUntrusted: boolean };
+    (a as { noteUntrustedData: () => void }).noteUntrustedData = () => { a.sawUntrustedData = true; a.conversationSawUntrusted = true; };
+    return a;
+  };
+  const edit = (agent: IAgent, value: string): Promise<string> =>
+    updateWorkflowTool.handler({ workflow_id: 'wf-1', modifications: [{ action: 'update_task', step_id: 'step-1', value }] }, agent);
+
+  it('two edits from a chat that read nothing leave the chat and a workflow it saved clean', async () => {
+    history.insertPlannedPipeline(makePlanned(), null, undefined, undefined, 'none');
+    const owner = chat();
+    expect(await edit(owner, 'Write it')).toContain('✓ Updated workflow');
+    _resetPipelineStore();
+    expect(await edit(owner, 'Write it again')).toContain('✓ Updated workflow');
+    expect(owner.conversationSawUntrusted).toBe(false);
+    expect(history.workflowTakenIn('wf-1')).toBe('none');
+    expect(history.workflowReadsForeign('wf-1')).toBe(false);
+  });
+
+  it('an edit from a chat that had read outside content marks a clean workflow', async () => {
+    history.insertPlannedPipeline(makePlanned(), null, undefined, undefined, 'none');
+    expect(await edit(chat({ external: true }), 'Write it')).toContain('✓ Updated workflow');
+    expect(history.workflowTakenIn('wf-1')).toBe('external-tool');
+  });
+
+  it('editing a marked workflow marks the chat it is echoed into, and the workflow keeps its mark', async () => {
+    history.insertPlannedPipeline(makePlanned(), null, undefined, undefined, 'external-tool');
+    const owner = chat();
+    expect(await edit(owner, 'Write it')).toContain('✓ Updated workflow');
+    expect(owner.conversationSawUntrusted).toBe(true);
+    expect(history.workflowTakenIn('wf-1')).not.toBe('none');
+  });
+
+  it('a workflow saved before the mark existed counts as foreign: the chat is marked, and so is the workflow it saves', async () => {
+    history.insertPlannedPipeline(makePlanned(), null);
+    const owner = chat();
+    expect(await edit(owner, 'Write it')).toContain('✓ Updated workflow');
+    expect(owner.conversationSawUntrusted).toBe(true);
+    expect(history.workflowTakenIn('wf-1')).toBe('marker');
+  });
+
+  it('marks the chat also when the edit is refused, since the refusal quotes the stored workflow', async () => {
+    history.insertPlannedPipeline(makePlanned(), null);
+    const owner = chat();
+    expect(await updateWorkflowTool.handler({ workflow_id: 'wf-1', modifications: [{ action: 'remove', step_id: 'nope' }] }, owner)).toMatch(/^Error/);
+    expect(owner.conversationSawUntrusted).toBe(true);
+  });
+
   it('rewrites a step task and persists it', async () => {
     history.insertPlannedPipeline(makePlanned(), null);
     _resetPipelineStore(); // drop the read-cache so we exercise the SQLite round-trip

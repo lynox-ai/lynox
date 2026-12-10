@@ -1854,7 +1854,10 @@ const MIGRATIONS: string[] = [
   // v88: what the chat that wrote or edited a saved workflow had read (`UntrustedCause`), as
   // triggers keep it in `created_untrusted` (v19). A run of the workflow has no conversation of
   // its own to take that from, so every start seeds its run from this mark. Once set it stays
-  // (a later clean save does not clear it). NULL on every existing row: read as 'none', as before.
+  // (a later clean save does not clear it). A save records 'none' when the chat had read nothing;
+  // NULL is left on every row saved before this version. A run reads NULL as 'none', as before;
+  // an edit that echoes the row's stored text back into a chat reads it as foreign
+  // (`WorkflowStore.readsForeign`), since nothing says where that text came from.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
    ALTER TABLE workflows ADD COLUMN created_untrusted TEXT;`,
 ];

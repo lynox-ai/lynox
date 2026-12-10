@@ -178,7 +178,9 @@ export class WorkflowStore {
    *
    * `takenIn` is what the chat that saves had read (`instructionTakenIn`). Once a save brings
    * anything other than 'none' the row keeps it: a later clean save does not clear it, as a
-   * trigger keeps its `created_untrusted`.
+   * trigger keeps its `created_untrusted`. A clean save stores 'none', so a row whose column is
+   * NULL was saved before the mark existed (or by a write that knows no chat) and stays NULL
+   * until a save brings a mark ({@link readsForeign}).
    */
   upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
@@ -192,9 +194,10 @@ export class WorkflowStore {
     this.db.prepare(`
       INSERT INTO workflows (id, name, description, definition_json, is_template, source_run_id, status, created_at, updated_at,
                              created_by, created_mandate_id, created_untrusted)
-      VALUES (?, ?, ?, ?, ?, ?, 'active', COALESCE(?, datetime('now')), COALESCE(?, datetime('now')), ?, ?, NULLIF(?, 'none'))
+      VALUES (?, ?, ?, ?, ?, ?, 'active', COALESCE(?, datetime('now')), COALESCE(?, datetime('now')), ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        created_untrusted = COALESCE(excluded.created_untrusted, workflows.created_untrusted),
+        created_untrusted = CASE WHEN COALESCE(excluded.created_untrusted, 'none') <> 'none'
+          THEN excluded.created_untrusted ELSE workflows.created_untrusted END,
         name = excluded.name,
         description = excluded.description,
         definition_json = excluded.definition_json,
@@ -218,7 +221,7 @@ export class WorkflowStore {
       ts?.updatedAt ?? null,
       by.tag,
       by.mandateId,
-      takenIn ?? 'none',
+      takenIn ?? null,
       by.mandate,
       by.mandate, by.mandateId,
       by.mandate,
@@ -249,9 +252,13 @@ export class WorkflowStore {
   upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
       this.upsert(row, author, undefined, contentChat, takenIn);
-      // The copy holds the source's steps, so it keeps what the chat that wrote them had read.
-      this.db.prepare('UPDATE workflows SET created_untrusted = COALESCE(created_untrusted, (SELECT created_untrusted FROM workflows WHERE id = ?)) WHERE id = ?')
-        .run(sourceId, row.id);
+      // The copy holds the source's steps, so it keeps what the chat that wrote them had read: a
+      // source's mark, and a source saved before the mark existed (NULL) as such.
+      const source = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(sourceId) as { created_untrusted: string | null } | undefined;
+      if (source !== undefined && source.created_untrusted !== 'none') {
+        this.db.prepare("UPDATE workflows SET created_untrusted = ? WHERE id = ? AND COALESCE(created_untrusted, 'none') = 'none'")
+          .run(source.created_untrusted, row.id);
+      }
       const src = this.authorship(sourceId);
       if (src === undefined) return;
       const mark = src.mandateEditor !== null
@@ -330,6 +337,17 @@ export class WorkflowStore {
   takenIn(id: string): UntrustedCause {
     const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
     return storedUntrustedCause(r?.created_untrusted);
+  }
+
+  /**
+   * Whether the stored text of the workflow with exactly this id may have come from outside, for
+   * a tool that echoes it back into a chat: a row with a mark, and a row saved before the mark
+   * existed (NULL), whose origin nothing records. Only a row a save marked 'none' is the chat's
+   * own; without the row there is nothing stored to echo.
+   */
+  readsForeign(id: string): boolean {
+    const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
+    return r !== undefined && r.created_untrusted !== 'none';
   }
 
   authorship(id: string): WorkflowAuthorship | undefined {
