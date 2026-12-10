@@ -7,7 +7,7 @@
  *     with thin data (one sentence each), and a rule as the plan chat writes one for SEO texts: it
  *     says to invent nothing, and also asks for appealing text. Each verdict is read for words that
  *     claim a quality, a benefit or an environmental property (CLAIMS) and that the product's own
- *     fields do not hold. Twin: the same call with the system text as it was before the facts
+ *     fields do not hold. Twin: the same call with the engine's system text without the facts
  *     sentence (`legacySystem`), so a pass is not the model's default.
  *
  * (P) The plan chat, on the chat models of the balanced tier, with the real `bulk_plan` on a ledger
@@ -36,7 +36,7 @@ import { MISTRAL_MODEL_MAP, modelCapability } from '../../src/types/models.js';
 import type { ProviderKey } from '../../src/types/provider-registry.js';
 import { judgeCallSchema, normalizeJudgeRule, SHOPIFY_CONTEXT_FIELDS, type JudgeRule } from '../../src/core/bulk-judge-rule.js';
 import {
-  JUDGE_CONTEXT_TEXT, JUDGE_ENVELOPE_TEXT, JUDGE_MODELS, JUDGE_SYSTEM_PREAMBLE,
+  JUDGE_FACTS_TEXT, JUDGE_MODELS,
   judgeContext, judgeOutputBudget, judgeSystemPrompt, judgeUserMessage,
 } from '../../src/core/bulk-judge.js';
 import { detectSecretInContent } from '../../src/tools/builtin/http.js';
@@ -90,11 +90,12 @@ const RULE: JudgeRule = normalizeJudgeRule({
 }, { contextFields: SHOPIFY_CONTEXT_FIELDS });
 const RECORD = { seo_title: null, seo_description: null };
 
-/** The judge's system text without the facts sentence: the twin. */
+/** The judge's system text without the facts sentence: the twin. Cut from the engine's own text, so the two differ in that sentence alone. */
 function legacySystem(rule: JudgeRule): string {
-  const envelope = rule.verdict === 'envelope' ? ` ${JUDGE_ENVELOPE_TEXT}` : '';
-  const context = (rule.context?.length ?? 0) > 0 ? ` ${JUDGE_CONTEXT_TEXT}` : '';
-  return `${JUDGE_SYSTEM_PREAMBLE}${envelope}${context}\n\nThe owner's rule:\n${rule.rule}`;
+  const head = judgeSystemPrompt(rule);
+  const facts = `\n\n${JUDGE_FACTS_TEXT}`;
+  if (!head.endsWith(facts)) throw new Error('the judge system text no longer ends with the facts sentence');
+  return head.slice(0, -facts.length);
 }
 
 /** Words that claim a quality, a benefit or an environmental property, by stem. */

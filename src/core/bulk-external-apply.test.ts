@@ -633,6 +633,100 @@ describe('applying an external run', () => {
   });
 
 
+  // The WooCommerce product form is measured, and a product's stock fields lie on the field-effect
+  // table: a run of that form is approved and written, and a stock field never goes out with it.
+  it('an approved WooCommerce product run never sends a field its stock status follows from, and writes the rest', async () => {
+    const s = shop();
+    const woo = (i: number): string => `https://${HOST}/wp-json/wc/v3/products/${String(i)}`;
+    for (const i of [0, 1]) s.items.set(`/wp-json/wc/v3/products/${String(i)}`, { id: i, name: `Item ${String(i)}`, price: '12.00', stock_quantity: 0, updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      // A connected account: the measured form is what this run writes under, not the probed way.
+      const c = client({ contract: mintBulkContract(HOST, [woo(0), woo(1)]), connectedAccount: () => true });
+      const runId = await approvedRun([{ target: woo(0), after: { price: '15' } }, { target: woo(1), after: { stock_quantity: 5 } }], c);
+      // The plan already holds the stock target as invalid; the approval covers the other.
+      expect(targetErrors(runId)).toEqual(['effect_field']);
+      s.requests.length = 0;
+      const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(out.status).toBe('done');
+      expect(s.requests.filter((r) => r.method !== 'GET').map((r) => [r.method, r.path, r.body])).toEqual([['PATCH', '/wp-json/wc/v3/products/0', { price: '15' }]]);
+      expect(s.items.get('/wp-json/wc/v3/products/1')).toMatchObject({ stock_quantity: 0 });
+      // Under the run's own contract the client refuses the stock field itself, before the transport.
+      s.requests.length = 0;
+      expect(await c.write(woo(1), 'PATCH', { stock_quantity: 5 })).toEqual({ kind: 'not_granted' });
+      expect(await c.write(woo(1), 'PATCH', { stock_status: 'instock' })).toEqual({ kind: 'not_granted' });
+      expect(s.requests).toEqual([]);
+      // The control: the same target with a field off the table goes out under the same contract.
+      expect(await c.write(woo(1), 'PATCH', { price: '9' })).toEqual({ kind: 'ok', value: undefined });
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/wc/v3/products/1']);
+    } finally {
+      restore();
+    }
+  });
+
+  it('sends no WooCommerce meta entry its store keeps for itself, none to a customer, and no batch or nested variation', async () => {
+    const s = shop();
+    s.items.set('/wp-json/wc/v3/products/1', { id: 1, name: 'Item 1', price: '12.00', stock_quantity: 0, updated_at: 't0' });
+    s.items.set('/wp-json/wc/v3/orders/2', { id: 2, customer_id: 3, updated_at: 't0' });
+    s.items.set('/wp-json/wc/v3/products/1/variations/4', { id: 4, price: '12.00', updated_at: 't0' });
+    s.items.set('/wp-json/wc/v3/customers/5', { id: 5, first_name: 'A', updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      const product = `https://${HOST}/wp-json/wc/v3/products/1`;
+      const order = `https://${HOST}/wp-json/wc/v3/orders/2`;
+      const variation = `https://${HOST}/wp-json/wc/v3/products/1/variations/4`;
+      const customer = `https://${HOST}/wp-json/wc/v3/customers/5`;
+      const batch = `https://${HOST}/wp-json/wc/v3/products/batch`;
+      const v1product = `https://${HOST}/wp-json/wc/v1/products/1`;
+      const hooks = `https://${HOST}/wp-json/wc/v3/webhooks/batch`;
+      // No connected account: these paths are held by the meta check, not by the measured forms.
+      const c = client({ contract: mintBulkContract(HOST, [product, order, variation, customer, batch, v1product, hooks]), connectedAccount: () => false });
+      for (const [target, body] of [
+        [product, { name: 'x', meta_data: [{ key: '_stock_status', value: 'instock' }] }],
+        [product, { meta_data: [{ key: '_STOCK', value: '5' }] }],
+        [product, { meta_data: [{ key: 'manage_stock', value: 'yes' }] }],
+        [product, { meta_data: [{ key: 'note', value: 'x' }, { key: ' __backorders', value: 'yes' }] }],
+        [product, { META_DATA: [{ key: '_stock_status', value: 'instock' }] }],
+        [product, { meta_data: { key: '_stock_status', value: 'instock' } }],
+        [product, { meta_data: [{ value: 'instock' }] }],
+        [product, { meta_data: ['_stock_status'] }],
+        [order, { meta_data: [{ key: '_customer_user', value: 9 }] }],
+        [order, { meta_data: [{ key: '_date_paid', value: '1' }] }],
+        [variation, { meta_data: [{ key: '_stock_status', value: 'instock' }] }],
+        [variation, { meta_data: [{ key: 'backorders', value: 'yes' }] }],
+        [customer, { meta_data: [{ key: 'wp_capabilities', value: { administrator: true } }] }],
+        [customer, { meta_data: [{ key: 'session_tokens', value: {} }] }],
+        [customer, { meta_data: [{ key: 'care_note', value: 'x' }] }],
+        [batch, { update: [{ id: 1, meta_data: [{ key: '_stock', value: '5' }] }] }],
+        [v1product, { variations: [{ id: 4, stock_quantity: 0 }] }],
+        [hooks, { update: [{ id: 3, delivery_url: 'https://elsewhere.example' }] }],
+      ] as const) {
+        expect(await c.write(target, 'PATCH', body), JSON.stringify(body)).toEqual({ kind: 'not_granted' });
+      }
+      expect(s.requests).toEqual([]);
+      // The control: a meta entry of the shop's own under the same contract goes out, and a
+      // customer write without meta entries does too.
+      for (const target of [product, order, variation]) {
+        expect(await c.write(target, 'PATCH', { meta_data: [{ key: 'care_note', value: 'x' }] })).toEqual({ kind: 'ok', value: undefined });
+      }
+      expect(await c.write(customer, 'PATCH', { first_name: 'B', meta_data: [] })).toEqual({ kind: 'ok', value: undefined });
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+        'PATCH /wp-json/wc/v3/products/1', 'PATCH /wp-json/wc/v3/orders/2', 'PATCH /wp-json/wc/v3/products/1/variations/4', 'PATCH /wp-json/wc/v3/customers/5',
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a plan holds a meta list and a batch body as fields it cannot write', () => {
+    const product = `https://${HOST}/wp-json/wc/v3/products/1`;
+    const planned = planExternal([
+      { target: product, after: { meta_data: [{ key: 'care_note', value: 'x' }] } },
+      { target: `https://${HOST}/wp-json/wc/v3/products/batch`, after: { update: [{ id: 1, stock_status: 'instock' }] } },
+    ], HOST, detectSecretInContent);
+    expect(planned.map((t) => t.invalid)).toEqual(['field_not_scalar', 'field_not_scalar']);
+  });
+
   it('a plan refuses a target whose address looks like a secret: it is never requested', () => {
     const [target] = planExternal([{ target: url(LOOKS_LIKE_A_KEY), after: { price: '1' } }], HOST, detectSecretInContent);
     expect(target).toMatchObject({ invalid: 'secret_in_target' });
@@ -2746,15 +2840,15 @@ describe('an unmeasured write form', () => {
     const s = shop();
     const woo = (id: string): string => `https://${HOST}/wp-json/wc/v3/products/${id}`;
     for (const id of ['7', '8', '9']) s.items.set(`/wp-json/wc/v3/products/${id}`, { id: Number(id), price: '12.00' });
-    s.items.set('/wp-json/wc/v3/products/batch', { id: 'batch', price: '12.00' });
+    s.items.set('/wp-json/wc/v3/products/tags', { id: 'tags', price: '12.00' });
     const restore = serve(s);
     try {
-      // The unmeasured batch target is found as planned and sent nothing; the measured product
+      // The unmeasured tags target is found as planned and sent nothing; the measured product
       // after it is written, and is the probe.
-      const c = client({ contract: mintBulkContract(HOST, [woo('batch'), woo('7')]) });
-      const probe = await previewedRun([{ target: woo('batch'), after: { price: '15.00' } }, { target: woo('7'), after: { price: '15' } }], c);
+      const c = client({ contract: mintBulkContract(HOST, [woo('tags'), woo('7')]) });
+      const probe = await previewedRun([{ target: woo('tags'), after: { price: '15.00' } }, { target: woo('7'), after: { price: '15' } }], c);
       expect(ledger.approve(probe, { checksum: ledger.computeChecksum(probe)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
-      s.items.get('/wp-json/wc/v3/products/batch')!['price'] = '15.00';
+      s.items.get('/wp-json/wc/v3/products/tags')!['price'] = '15.00';
       await runBulkEffect(probe, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
       expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/wp-json/wc/v3/products/7']);
       expect(ledger.getStatus(probe)).toMatchObject({ applied: 2 });
@@ -2774,12 +2868,12 @@ describe('an unmeasured write form', () => {
     const s = shop();
     const woo = (id: string): string => `https://${HOST}/wp-json/wc/v3/products/${id}`;
     s.items.set('/wp-json/wc/v3/products/7', { id: 7, price: '12.00' });
-    s.items.set('/wp-json/wc/v3/products/batch', { id: 'batch', price: '12.00' });
+    s.items.set('/wp-json/wc/v3/products/tags', { id: 'tags', price: '12.00' });
     const restore = serve(s);
     try {
       // Same kind of resource; the measured product is written first and becomes the probe.
-      const c = client({ contract: mintBulkContract(HOST, [woo('7'), woo('batch')]) });
-      const runId = await previewedRun([{ target: woo('7'), after: { price: '15' } }, { target: woo('batch'), after: { price: '15' } }], c);
+      const c = client({ contract: mintBulkContract(HOST, [woo('7'), woo('tags')]) });
+      const runId = await previewedRun([{ target: woo('7'), after: { price: '15' } }, { target: woo('tags'), after: { price: '15' } }], c);
       const checksum = ledger.computeChecksum(runId)!;
       expect(ledger.getStatus(runId)!.writeForm).toBe('unmeasured');
       expect(ledger.approve(runId, { checksum, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
@@ -2793,7 +2887,7 @@ describe('an unmeasured write form', () => {
       expect(ledger.resume(runId, { checksum, maxTargets: 2 })).toEqual({
         ok: false, reason: 'probe_required', probe: { missing: [{ kind: WOO_KIND, cause: 'filed_measured' }], step: null },
       });
-      expect(s.items.get('/wp-json/wc/v3/products/batch')!['price']).toBe('12.00');
+      expect(s.items.get('/wp-json/wc/v3/products/tags')!['price']).toBe('12.00');
     } finally {
       restore();
     }
