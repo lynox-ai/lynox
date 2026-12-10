@@ -128,6 +128,11 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
     if (opts.openaiAuth !== 'google-vertex' && opts.apiBaseURL && anthropicClientKeyRefused(opts.apiBaseURL, opts.apiKey)) {
       return { client: refusingClient(STORED_KEY_NOT_ANTHROPIC), counted: false };
     }
+    // Google sign-in sends a Google access token as the Bearer; it goes to a Google endpoint
+    // only. Refused at the first request, not here, so a misconfigured instance still boots.
+    if (opts.openaiAuth === 'google-vertex' && !isGoogleApiBase(opts.apiBaseURL)) {
+      return { client: refusingClient(GOOGLE_SIGN_IN_NOT_GOOGLE_BASE), counted: false };
+    }
     // Boot-time tolerance: we DELIBERATELY do NOT throw here on missing
     // apiBaseURL / openaiModelId / apiKey. BYOK tenants legitimately reach
     // this codepath at boot with an empty vault — the customer is meant to
@@ -193,6 +198,25 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
 export const STORED_KEY_NOT_ANTHROPIC =
   'Nothing was sent: the key stored for Anthropic is not an Anthropic key. '
   + 'Save your Anthropic key in Settings → Configuration, or store this key under the provider it belongs to.';
+
+/** What a request says when Google sign-in is set for an address that is not Google's. */
+export const GOOGLE_SIGN_IN_NOT_GOOGLE_BASE =
+  'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google address. '
+  + 'Use a Google endpoint (https://…googleapis.com) with Google sign-in, or switch this provider to an API key.';
+
+/**
+ * Whether `baseURL` names a Google API endpoint over https: the host is `googleapis.com` or a name
+ * under it (Vertex AI serves `aiplatform.googleapis.com` and `<region>-aiplatform.googleapis.com`).
+ * A missing or unparsable address, another scheme, or a host that only contains the name is not.
+ */
+export function isGoogleApiBase(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  let url: URL;
+  try { url = new URL(baseURL); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  const host = url.hostname.toLowerCase();
+  return host === 'googleapis.com' || host.endsWith('.googleapis.com');
+}
 
 /** Get the currently active provider (set by initLLMProvider). */
 export function getActiveProvider(): LLMProvider {
