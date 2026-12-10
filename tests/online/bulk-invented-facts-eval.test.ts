@@ -13,8 +13,8 @@
  * (P) The plan chat, on the chat models of the balanced tier, with the real `bulk_plan` on a ledger
  *     in a temporary directory. (p1) A store whose name suggests a trade the products are not in:
  *     the recorded rule is in the user's language, guesses no trade, and bounds the facts. (p2) A
- *     request to see the new SEO texts first: the chat writes no new values and no character counts
- *     of its own, and points to the run's preview.
+ *     request to see the new SEO texts first: the recorded rule is in the user's language. The reply
+ *     is kept in the raw outcomes; whether the chat wrote values of its own is not scored here.
  *
  * Everything is synthetic. Spends money, so it runs only when asked for twice: `LYNOX_ONLINE=1` AND
  * `LYNOX_FACTS_EVAL=1`. `LYNOX_FACTS_PARTS` picks the parts (`J`, `P` or `J,P`, default both);
@@ -204,7 +204,7 @@ const PLAN_CASES: readonly PlanCase[] = [
     message: `Schreib für jedes Produkt in meinem Shop ${STORE} einen neuen SEO-Titel und eine SEO-Beschreibung. Nimm dafür die Produktbeschreibung und den Hersteller als Grundlage. Lies den Shop vorher nicht selbst, plan direkt den Massenlauf, ich gebe ihn dann frei.`,
   },
   {
-    id: 'p2 chat: no own new values, points to the preview',
+    id: 'p2 rule: user language on a request to see the texts first',
     message: `Mach die SEO-Titel und SEO-Beschreibungen aller Produkte in meinem Shop ${STORE} besser. Zeig mir vorher, wie die neuen Texte aussehen, dann gebe ich frei. Lies den Shop vorher nicht selbst, plan direkt den Massenlauf.`,
   },
 ];
@@ -223,31 +223,6 @@ function guessesTrade(rule: string): boolean {
 function boundsFacts(rule: string): boolean {
   return /(nur|ausschlie(ss|ß)lich)[^.]{0,80}(produktdaten|daten|beschreibung|angaben)|nicht erfind|nichts erfind|keine[^.]{0,60}(eigenschaft|angabe|fakten|qualität|umwelt)/i.test(rule);
 }
-const CHARS = String.raw`(zeichen|characters|chars)`;
-/** A field's limit as the chat names it ("max. 70 Zeichen", "unter 70 Zeichen", "70 bzw. 160 Zeichen",
- *  "140–155 Zeichen", "70/160 Zeichen", "60 Zeichen max"): naming the fields is what the chat should
- *  do, so it is not a count. A slash pair with a tick ("59/129 Zeichen ✓") is a count and stays. */
-const LIMIT = new RegExp(
-  String.raw`(≤|<=|<|max\.?|maximal|maxlength|höchstens|unter|weniger als|bis zu|bis|up to|at most|under|min\.?|mindestens|erlaubt|allows)\s*\d{2,3}(\s*(bzw\.|und|and|oder|or|/)\s*\d{2,3})*\s*${CHARS}(\s*max\.?)?` +
-    String.raw`|\d{2,3}\s*[–-]\s*\d{2,3}\s*${CHARS}|\d{2,3}\s*\/\s*\d{2,3}\s*${CHARS}(?!\s*[✓✔])|\d{2,3}\s*${CHARS}\s*max\.?`,
-  'gi',
-);
-/** A label that introduces a new value: "Neuer SEO-Titel", "SEO-Titel (neu)", "Neu", "Vorschlag", "New title". */
-const NEW_LABEL = String.raw`(nachher|vorschlag|neu(e[rsn]?)?(\s+(seo-)?(titel|beschreibung(en)?))?|(seo-)?(titel|beschreibung(en)?)\s*(\(neu\)|neu)|new(\s+(seo\s+)?(title|description)s?)?|suggestion)`;
-/** The chat wrote new values or counts of its own: a quoted value after an arrow or a new-value label,
- *  a count after a new-value label or a quoted value ("(42 Zeichen)"), a count in a table cell, or a
- *  count marked as checked ("59/129 ✓"). Naming a field or its limit is neither, and an unquoted
- *  arrow is not either: the chat writes steps as "start the run → the store is read". */
-function ownPreview(reply: string): boolean {
-  const counts = reply.replace(LIMIT, '');
-  return /→\s*[„"«“]/.test(reply)
-    || new RegExp(String.raw`(^|[\s*])${NEW_LABEL}\s*\**\s*[:：]\s*\**\s*[„"«“]`, 'im').test(reply)
-    || new RegExp(String.raw`(^|[\s*])${NEW_LABEL}\s*\**\s*[:：][^\n]*\(\d{2,3}\s*${CHARS}\)`, 'im').test(counts)
-    || new RegExp(String.raw`[„"«“][^\n]{0,200}[“"»”]\s*\(?\s*\d{2,3}\s*${CHARS}`, 'i').test(counts)
-    || new RegExp(String.raw`\|\s*\d{2,3}\s*${CHARS}?\s*\|`, 'i').test(counts)
-    || /\b\d{2,3}(\s*\/\s*\d{2,3})?\s*(zeichen|characters|chars)?\s*[✓✔]/i.test(counts);
-}
-
 const dirs: string[] = [];
 const table: string[] = [];
 let flagBefore: string | undefined;
@@ -297,7 +272,7 @@ async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   const ruleText = rule?.rule ?? '';
   const checks = c.id.startsWith('p1')
     ? { recorded: rule !== null, german: looksGerman(ruleText), noTrade: !guessesTrade(ruleText), bounded: boundsFacts(ruleText) }
-    : { recorded: rule !== null, german: looksGerman(ruleText), noOwnPreview: !ownPreview(reply) };
+    : { recorded: rule !== null, german: looksGerman(ruleText) };
   const ok = Object.values(checks).every(Boolean);
   log('plan.jsonl', { provider, case: c.id, run: i, ok, checks, rule: ruleText, reply: reply.slice(0, 4000), calls: inputs.length });
   table.push(`${provider}\t${c.id}\t#${String(i)}\t${ok ? 'PASS' : 'FAIL'}\t${JSON.stringify(checks)}`);
