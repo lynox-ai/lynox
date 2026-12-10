@@ -14,7 +14,8 @@ import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { runStepIds } from '../../orchestrator/step-id.js';
 import { isShownParamName } from '../../orchestrator/workflow-params.js';
 import { extractionFailureForModel } from '../../core/extraction-failure.js';
-import { chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
+import { chatThreadOf } from './private-thread.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 import { containedThreadStates } from '../../core/containment.js';
 import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
 
@@ -203,8 +204,10 @@ function promoteRefusal(existing: PlannedPipeline, agent: IAgent): string | null
   const tc = agent.toolContext;
   const history = tc.runHistory;
   const reader = agent.principal ?? OWNER_PRINCIPAL;
-  if (!isOwnerPrincipal(reader) && planChatUnreadable({ effect: 'run_workflow', pipeline_id: existing.id }, history,
-    (chats) => chatsReaderCannotRead(reader, history, tc.containment, tc.threadStore, chats), { workflow: existing })) {
+  if (!isOwnerPrincipal(reader) && planChatUnreadable({ effect: 'run_workflow', pipeline_id: existing.id }, history, {
+    unreadable: (chats) => chatsReaderCannotRead(reader, history, tc.containment, tc.threadStore, chats),
+    gone: (chats) => chatsGone(tc.threadStore, chats),
+  }, { workflow: existing })) {
     return PROMOTE_NOT_SHARED_REFUSAL;
   }
   // A chat whose state cannot be read counts as contained (enforcement), and is told apart: a new
@@ -293,7 +296,8 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   // The copy holds the source's steps, so it carries the source's mandate mark too.
   const sourceId = existing.id;
   return withInstanceWrite(agent, { site: 'save_workflow#copy', kind: 'create', store: 'workflows', target: () => [['workflow', reusableId], ['from', sourceId]], main: ['pipeline'] }, (w) => {
-    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id), ifReturned);
+    // The chat it is saved from wrote its words (`content-chats.ts`); the source's chats stay the source's.
+    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent)), ifReturned);
     w.created('pipeline', reusableId);
     storePipeline(reusableId, reusable);
 
@@ -447,7 +451,7 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     // copy was stored. Only `insertProcess` is caught; an error from any write before it,
     // `storePipeline` included, still answers "not saved".
     return withInstanceWrite(agent, { site: 'save_workflow#session', kind: 'create', store: 'workflows', target: () => [['workflow', pipelineId]], main: ['pipeline'] }, (w) => {
-      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal), ifReturned);
+      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
       w.created('pipeline', pipelineId);
       storePipeline(pipelineId, planned);
       record.promotedToPipelineId = pipelineId;
