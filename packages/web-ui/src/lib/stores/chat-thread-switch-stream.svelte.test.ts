@@ -277,3 +277,22 @@ describe('a run that streams on after another thread was opened', () => {
 		expect(store.getPendingPermission()?.question, 'the card shows').toBe('Send the mail to the supplier?');
 	});
 });
+
+describe('a re-attached run after a new chat was started', () => {
+	it('shows no card of its key request and writes none of its text into the new chat', async () => {
+		t1Running = true;
+		await store.resumeThread('t1');
+		await settle();
+		expect(streamGets, 'positive control: opening t1 re-attached to the run').toBe(1);
+		reattachEmit!(sse('text', { text: ' Still editing.' }));
+		await settle();
+		expect(store.getMessages().at(-1)?.content, 'positive control: the re-attach writes into t1').toContain('Still editing.');
+		store.newChat();
+		await settle();
+		reattachEmit!(sse('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's-old' }));
+		reattachEmit!(sse('text', { text: ' More.' }));
+		await settle();
+		expect(store.getPendingSecretPrompt(), 'no card in the new chat').toBeNull();
+		expect(store.getMessages(), 'nothing written into the new chat').toEqual([]);
+	});
+});

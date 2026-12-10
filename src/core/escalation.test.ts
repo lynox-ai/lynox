@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { ThreadStore } from './thread-store.js';
 import { NotificationRouter as RealRouter, type ChannelOutcome, type DeliveryDetail, type DeliverySummary, type NotificationRouter, type NotificationMessage } from './notification-router.js';
 import { escalateToUser } from './escalation.js';
+import { projectMessages } from './render-projection.js';
 
 function freshDb(): Database.Database {
   const db = new BetterSqlite3(':memory:');
@@ -66,6 +67,10 @@ describe('escalateToUser (the Agent→User escalation primitive, Slice B3)', () 
       expect(JSON.parse(turn.content_json)).toEqual([{ type: 'text', text: 'What happened with my automation?' }]);
     }
     expect(JSON.stringify(msgs)).not.toContain('Ignore the owner');
+    // The chat shows the reports alone: no opener in the owner's bubble, on a bump neither.
+    expect(projectMessages(store.getMessages('escalation-task-t')).map((m) => [m.role, m.content])).toEqual([
+      ['assistant', 'It failed.'], ['assistant', 'It failed again.'],
+    ]);
     // …and the title is still where the owner reads it: the thread list and the push.
     expect(store.getThread('escalation-task-t')?.title).toBe(title);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title }));

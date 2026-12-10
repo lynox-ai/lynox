@@ -10,8 +10,10 @@ import {
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
+	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, bulkFieldSourceCheck } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -380,8 +382,10 @@ describe('the approved unchecked-change texts', () => {
 			'Setz zuerst das Häkchen oben, dann kannst du freigeben.', 'Tick the box above first, then you can approve.'));
 		const page = readFileSync(fileURLToPath(new URL('./BulkRunDetail.svelte', import.meta.url)), 'utf8');
 		// A start check that can never pass names its cause first: ticking the box would not help.
-		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}`);
+		// Then the sample still to see and the tick, each named where it holds the button.
+		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
 		expect(page).toContain(`<p id="bulk-approve-confirm-first" `);
+		expect(page).toContain(`<p id="bulk-approve-sample-first" `);
 	});
 
 	it('holds the sentence and the button for a run of one target to write', () => {
@@ -2877,19 +2881,54 @@ describe('the list of every host behind a spread line', () => {
 		expect(bulkOutlierSpreadAll(outliers([{ kind: 'email', count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] }]), DE)[0]!.show).toBe('Alle 7 Domains zeigen');
 	});
 
-	it('offers the rest of a group past its first 200 under a button that names how many, for links and for domains', () => {
+	it('offers the next hosts of a group past those the engine sent under a button that names how many, for links and for domains', () => {
 		expect(BULK_SPREAD_ALL_FIRST).toBe(200);
-		const hostsOf = (n: number): string[] => Array.from({ length: n }, (_, i) => `h${String(i).padStart(4, '0')}.example`);
-		const line = (kind: 'link' | 'email', marked: number, others: number) => ({ kind, count: 999, hosts: hostsOf(marked + others), marked, hostCounts: hostsOf(marked + others).map(() => 1) });
+		// The page the view fetches is the one the engine sends: a button names what one click shows.
+		expect(SPREAD_PAGE).toBe(BULK_SPREAD_ALL_FIRST);
+		const hostsOf = (n: number, p = 'h'): string[] => Array.from({ length: n }, (_, i) => `${p}${String(i).padStart(4, '0')}.example`);
+		// As the engine sends a line: at most 200 of each group, and how many each holds.
+		const line = (kind: 'link' | 'email', marked: number, others: number) => {
+			const m = Math.min(marked, 200);
+			const first = hostsOf(Math.min(others, 200), 'o');
+			return {
+				kind, count: 999, hosts: [...hostsOf(m), ...first.slice(0, 20)], marked: m, hostCounts: [...hostsOf(m), ...first.slice(0, 20)].map(() => 1),
+				markedTotal: marked, othersTotal: others, othersFirst: { hosts: first, counts: first.map(() => 1) },
+			};
+		};
 		const [a] = bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), DE, ['link']);
+		expect(a!.show).toBe('Alle 404 Hosts zeigen');
 		expect(a!.groups.map((g) => g.more)).toEqual(['Weitere 3 Hosts zeigen', '1 weiteren Host zeigen']);
-		// The group carries all its hosts; the page shows the first ones until the button is clicked.
-		expect(a!.groups.map((g) => g.hosts.length)).toEqual([203, 201]);
+		// Each group shows what it holds so far, and its button fetches from there on.
+		expect(a!.groups.map((g) => [g.group, g.hosts.length, g.offset])).toEqual([['marked', 200, 200], ['others', 200, 200]]);
 		expect(bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), EN, ['link'])[0]!.groups.map((g) => g.more)).toEqual(['Show 3 more hosts', 'Show 1 more host']);
 		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), DE, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Weitere 2 Domains zeigen', '1 weitere Domain zeigen']);
 		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), EN, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Show 2 more domains', 'Show 1 more domain']);
+		// A group past two pages offers the next 200, not the whole rest.
+		expect(bulkOutlierSpreadAll(outliers([line('link', 650, 0)]), DE, ['link'])[0]!.groups.map((g) => g.more)).toEqual(['Weitere 200 Hosts zeigen']);
 		// Exactly 200 needs no button.
 		expect(bulkOutlierSpreadAll(outliers([line('link', 200, 6)]), DE, ['link'])[0]!.groups.map((g) => g.more)).toEqual([null, null]);
+	});
+
+	it('shows a fetched page after the hosts the engine sent, and the button once the group is whole no more', () => {
+		const hostsOf = (n: number, p: string): string[] => Array.from({ length: n }, (_, i) => `${p}${String(i).padStart(4, '0')}.example`);
+		const marked = hostsOf(200, 'm');
+		const line = { kind: 'link' as const, count: 999, hosts: marked, marked: 200, hostCounts: marked.map(() => 1), markedTotal: 203, othersTotal: 0, othersFirst: { hosts: [], counts: [] } };
+		const rest = { hosts: ['late1.example', 'late2.example', 'late3.example'], counts: [1, 1, 2] };
+		const [a] = bulkOutlierSpreadAll(outliers([line]), DE, ['link'], { 'link:marked': rest });
+		const g = a!.groups[0]!;
+		expect(g.hosts.slice(-3).map((h) => [h.host, h.count])).toEqual([['late1.example', '· in 1 Beurteilung'], ['late2.example', '· in 1 Beurteilung'], ['late3.example', '· in 2 Beurteilungen']]);
+		expect([g.hosts.length, g.offset, g.more]).toEqual([203, 203, null]);
+		// A page fetched for another kind or group is not shown here.
+		expect(bulkOutlierSpreadAll(outliers([line]), DE, ['link'], { 'email:marked': rest, 'link:others': rest })[0]!.groups[0]!.hosts).toHaveLength(200);
+	});
+
+	it('counts the hosts a line leaves out from the size of each group, not from the hosts the engine sent', () => {
+		const hostsOf = (n: number, p: string): string[] => Array.from({ length: n }, (_, i) => `${p}${String(i)}.example`);
+		const sent = [...hostsOf(200, 'm'), ...hostsOf(20, 'o')];
+		const parts = bulkOutlierSpreadParts(outliers([{ kind: 'link', count: 999, hosts: sent, marked: 200, hostCounts: sent.map(() => 1), markedTotal: 5000, othersTotal: 900 }]), DE);
+		const text = parts[0]!.map((p) => ('host' in p ? p.host + p.after : p.text)).join('');
+		expect(text).toContain('895');
+		expect(text).toContain('4980');
 	});
 
 	it('builds the groups only for a line that is open, and offers the button for a closed one', () => {
@@ -2941,5 +2980,58 @@ describe('bulkFieldSourceCheck — how the start view says a judged field is che
 		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
 		expect(bulkFieldSourceCheck(rule, 'title', str)).toBeNull();
 		expect(bulkFieldSourceCheck(rule, 'odd', null)).toBeNull();
+	});
+});
+
+describe('the line over a list whose sample is due, and the row where the sample ends', () => {
+	const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => `${k}${JSON.stringify(vars)}` };
+	const marks = (...seqs: number[]) => ({ decided: 40, measured: true, spread: [], flagged: seqs.map((seq) => ({ seq, reasons: ['changed_fields' as const] })) });
+	const sample = (seqs: number[]) => ({ seqs, seen: 0, total: seqs.length });
+
+	// Every phase and halt the engine serves a sample in, and the cases of the split (U-591).
+	const ROWS: [string, string, ReturnType<typeof sample> | null, ReturnType<typeof marks>, string | null][] = [
+		['previewed, marked and drawn', 'previewed', sample([1, 2, 3, 4]), marks(1, 2), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, a mark outside the sample not counted', 'previewed', sample([1, 2, 3, 4]), marks(1, 2, 9), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, one marked', 'previewed', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_one{"m":"3","s":"2"}'],
+		['previewed, one drawn', 'previewed', sample([1, 2, 3]), marks(1, 2), 'bulk.sample.lead_one_drawn{"m":"3","k":"2"}'],
+		['previewed, one of each', 'previewed', sample([1, 2]), marks(1), 'bulk.sample.lead_one_one{"m":"2","s":"1"}'],
+		['previewed, none marked (k=0)', 'previewed', sample([1, 2]), marks(), 'bulk.sample.lead_none{"m":"2"}'],
+		['previewed, every row marked (s=0)', 'previewed', sample([1, 2]), marks(1, 2), 'bulk.sample.lead_all_marked{"m":"2"}'],
+		['previewed, one verdict, marked (m=1, k=1, s=0)', 'previewed', sample([1]), marks(1), '<bulk.sample.lead_single_marked>'],
+		['previewed, one verdict, drawn (m=1, k=0)', 'previewed', sample([1]), marks(), '<bulk.sample.lead_single_drawn>'],
+		['previewed, one verdict, a mark outside it', 'previewed', sample([1]), marks(2), '<bulk.sample.lead_single_drawn>'],
+		['writing, one verdict', 'writing', sample([1]), marks(1), '<bulk.sample.lead_probe_single>'],
+		['approved, one verdict', 'approved', sample([1]), marks(), '<bulk.sample.lead_probe_single>'],
+		['approved, before it writes', 'approved', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at the probe', 'writing', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at another halt', 'writing', sample([1, 2, 3]), marks(), 'bulk.sample.lead_probe{"m":"3"}'],
+		['previewed, no sample', 'previewed', null, marks(1), null],
+		['writing, no sample', 'writing', null, marks(), null],
+		['previewed, an empty sample', 'previewed', sample([]), marks(), null],
+	];
+	it.each(ROWS)('words the line over the list for %s', (_name, phase, due, flagged, expected) => {
+		expect(bulkSampleLeadText(due, flagged, phase, t)).toBe(expected);
+	});
+
+	it('counts the verdicts after the sample, one alone, and none', () => {
+		expect(bulkSampleRestText(28, t)).toBe('bulk.sample.rest{"r":"28"}');
+		expect(bulkSampleRestText(1, t)).toBe('<bulk.sample.rest_one>');
+		expect(bulkSampleRestText(0, t)).toBeNull();
+	});
+
+	it('words the block, the hint under the button and the refusal for a sample of many and of one', () => {
+		const one = { seqs: [3], seen: 0, total: 1 };
+		const many = { seqs: [1, 2], seen: 1, total: 2 };
+		expect(bulkSampleBlockText(many, true, t)).toBe('bulk.approve.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(many, false, t)).toBe('bulk.probe.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(one, true, t)).toBe('bulk.approve.sample_single{"n":"0"}');
+		expect(bulkSampleBlockText(one, false, t)).toBe('bulk.probe.sample_single{"n":"0"}');
+		expect(bulkSampleFirstText(many, true, t)).toBe('bulk.approve.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(many, false, t)).toBe('bulk.probe.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(one, true, t)).toBe('<bulk.approve.sample_first_single>');
+		expect(bulkSampleFirstText(one, false, t)).toBe('<bulk.probe.sample_first_single>');
+		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
+		expect(bulkSampleRefusedText(one, t)).toBe('<bulk.approve.refused.sample_unseen_single>');
+		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
 	});
 });

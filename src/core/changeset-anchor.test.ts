@@ -382,8 +382,30 @@ describe('the diff preview with isolation', () => {
     expect(diffPreviewText(join(outside, 'd', 'f.txt'))).toBe('');
   });
 
-  it('reads a file outside the workspace by name, as before', () => {
+  it('reads a file outside the workspace, as before', () => {
     writeFileSync(join(outside, 'o.txt'), 'other root', 'utf-8');
     expect(readForDiffPreview(join(outside, 'o.txt'))).toBe('other root');
+  });
+
+  // The path the write resolved has no link on it; a folder on the way swapped for one afterwards
+  // would put another file's text in the preview, were the path opened by name.
+  it.runIf(process.platform === 'linux')('outside the workspace, a folder on the way swapped for a link shows nothing of the other file', () => {
+    mkdirSync(join(outside, 'judged'));
+    writeFileSync(join(outside, 'judged', 'f.txt'), 'judged', 'utf-8');
+    mkdirSync(join(outside, 'other'));
+    writeFileSync(join(outside, 'other', 'f.txt'), 'private other', 'utf-8');
+    const path = join(outside, 'judged', 'f.txt');
+    expect(readForDiffPreview(path), 'positive control: before the swap the file is shown').toBe('judged');
+    renameSync(join(outside, 'judged'), join(outside, 'judged.old'));
+    symlinkSync(join(outside, 'other'), join(outside, 'judged'));
+    expect(readForDiffPreview(path)).toBe('');
+  });
+
+  it('outside the workspace, shows nothing for a file with a second name', () => {
+    writeFileSync(join(outside, 'vault.txt'), 'private other', 'utf-8');
+    writeFileSync(join(outside, 'one.txt'), 'one name', 'utf-8');
+    linkSync(join(outside, 'vault.txt'), join(outside, 'f.txt'));
+    expect(readForDiffPreview(join(outside, 'one.txt')), 'positive control: a file with one name is shown').toBe('one name');
+    expect(readForDiffPreview(join(outside, 'f.txt'))).toBe('');
   });
 });

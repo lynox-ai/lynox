@@ -87,6 +87,21 @@ describe('generateThreadTitle', () => {
     expect(generateThreadTitle('Wie ist der Umsatz im Q3?')).toBe('Wie ist der Umsatz im Q3?');
   });
 
+  it('leaves out a link', () => {
+    expect(generateThreadTitle('[Angebot](https://example.com/a) Bitte prüfen')).toBe('Bitte prüfen');
+    expect(generateThreadTitle('[Angebot](https://example.com/a)\nBitte prüfen')).toBe('Bitte prüfen');
+  });
+
+  it('answers within 100 ms for a line of 2000 brackets, and within a second for a far longer one', () => {
+    const title = `Frage ${'[]('.repeat(23)}[]...`;
+    let started = Date.now();
+    expect(generateThreadTitle('Frage ' + '[]('.repeat(665))).toBe(title);
+    expect(Date.now() - started).toBeLessThan(100);
+    started = Date.now();
+    expect(generateThreadTitle('Frage ' + '[]('.repeat(40_000))).toBe(title);
+    expect(Date.now() - started).toBeLessThan(1000);
+  }, 60_000);
+
   it('#6: does NOT title a context-chat from the [Loaded …] preamble', () => {
     // A "💬 Im Chat beantworten" chat: the first message carries a loaded-context
     // preamble closed by the sentinel, then the user's own words. The nav title

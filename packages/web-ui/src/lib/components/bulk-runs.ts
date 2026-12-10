@@ -156,6 +156,17 @@ export interface BulkRunDetailData extends BulkRun {
 	/** A judged run's verdicts that differ from the rest of it, where the preview can be approved;
 	 *  null elsewhere. A reading order, never a check. */
 	judgeOutliers?: BulkJudgeOutliers | null | undefined;
+	/** How many of a judged run's verdict rows came on screen on the owner's page, of how many; `capped`
+	 *  where the approval goes to at most `firstRunMax` targets until an earlier judged run on the host
+	 *  and form was confirmed; `confirmed`: the owner confirmed having looked through this run's
+	 *  verdicts; `confirmable`: that confirmation can count, so the page offers it. Null for a run
+	 *  without a judge. */
+	/** `counts`: the run was first approved within `firstRunMax`, so its confirmation lifts its own cap. */
+	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean; counts?: boolean; confirmed?: boolean; confirmable?: boolean } | null | undefined;
+	/** The verdicts the page must show before a later judged run on its host is approved: the sample
+	 *  the engine drew and the ones it marked as different, with how many the page showed. Null where
+	 *  the run needs none, and on an engine without it. */
+	judgeSample?: BulkSampleBlock | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
@@ -1567,6 +1578,13 @@ export function bulkWriting(run: Pick<BulkRun, 'changes'>): number {
 	return run.changes.update + run.changes.create + run.changes.delete;
 }
 
+/** The most this approval may let the run write: all its targets, or the first judged run's
+ *  size where the engine holds it there ({@link BulkRunDetailData} `judgeSeen.capped`). */
+export function bulkApproveMost(run: Pick<BulkRunDetailData, 'changes' | 'judgeSeen'>): number {
+	const all = bulkWriting(run);
+	return run.judgeSeen?.capped === true ? Math.min(all, run.judgeSeen.firstRunMax) : all;
+}
+
 /** Whether the run stands at its probe: an external run that wrote one target and halted.
  *  The server names a probe only where confirming it can succeed. A run that finished is not
  *  at its probe: it has nothing left to write. */
@@ -2440,15 +2458,103 @@ export interface BulkJudgeOutliers {
 	/** `marked`: how many of `hosts`, at its start, mark a row; absent counts as none. `seqs`: the
 	 *  verdicts that add the kind, in plan order; absent, the line offers no way to show them.
 	 *  `hostCounts`: how many verdicts add each of `hosts`, in its order; absent, the view offers no list
-	 *  of all hosts, since without the counts the one a single verdict adds does not stand out. */
-	spread: { kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[] }[];
+	 *  of all hosts, since without the counts the one a single verdict adds does not stand out.
+	 *  `markedTotal`, `othersTotal`: how many hosts each group holds, where `hosts` carries only the first
+	 *  of them; `othersFirst`: the others' first page in the list's order. The rest of a group comes a page
+	 *  at a time ({@link BulkSpreadPage}), bound to `digest`. */
+	spread: {
+		kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[];
+		markedTotal?: number; othersTotal?: number; othersFirst?: BulkSpreadPage;
+	}[];
+	/** What every page of hosts the view fetches is bound to: a page with another is not shown. */
+	digest?: string;
 }
+
+/** The two groups of a line's hosts: those that mark a row, then the others. */
+export type BulkSpreadGroup = 'marked' | 'others';
+/** A part of a group's hosts in the list's order, with how many verdicts add each. */
+export interface BulkSpreadPage { hosts: string[]; counts: number[] }
 
 /** How many flagged verdicts the view lists first; the count line names the rest (U-387). */
 export const BULK_OUTLIERS_FIRST = 50;
 
 /** The targets in the order the approval view lists them: the first {@link BULK_OUTLIERS_FIRST}
  *  flagged ones in their own order, then every other in its own order (U-387). */
+/** A judged run's sample as the engine serves it ({@link BulkRunDetailData} `judgeSample`). */
+export interface BulkSampleBlock { seqs: number[]; seen: number; total: number }
+
+/** The sample block of an engine answer, where it is one; anything else is none. */
+export function bulkSampleOf(raw: unknown): BulkSampleBlock | null {
+	if (typeof raw !== 'object' || raw === null) return null;
+	const { seqs, seen, total } = raw as { seqs?: unknown; seen?: unknown; total?: unknown };
+	if (!Array.isArray(seqs) || !seqs.every((x) => Number.isSafeInteger(x)) || !Number.isSafeInteger(seen) || !Number.isSafeInteger(total)) return null;
+	return { seqs: seqs as number[], seen: seen as number, total: total as number };
+}
+
+/** The verdicts the approval waits for first, in the order the list had them, then the rest. */
+export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[], sample: BulkSampleBlock | null | undefined): T[] {
+	if (!sample || sample.seqs.length === 0) return [...targets];
+	const due = new Set(sample.seqs);
+	return [...targets.filter((t) => due.has(t.seq)), ...targets.filter((t) => !due.has(t.seq))];
+}
+
+/**
+ * The line over the list while a sample is due (U-591): how many of the first rows differ and how many
+ * lynox drew, and that they are read before the approval. Once the run is approved it is read before
+ * the run writes on, at a probe or any other halt; the marks' reasons are not served then, so the line
+ * does not split them. Null without a sample: the line on the marks alone stands.
+ */
+export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, phase: string, i18n: BulkI18n): string | null {
+	if (!sample || sample.total === 0) return null;
+	const m = String(sample.total);
+	const due = new Set(sample.seqs);
+	const k = (outliers?.flagged ?? []).filter((f) => due.has(f.seq)).length;
+	// One verdict alone: named in the singular, marked or drawn.
+	if (sample.total === 1) return phase !== 'previewed' ? i18n.t('bulk.sample.lead_probe_single') : i18n.t(k === 1 ? 'bulk.sample.lead_single_marked' : 'bulk.sample.lead_single_drawn');
+	if (phase !== 'previewed') return i18n.tf('bulk.sample.lead_probe', { m });
+	const s = sample.total - k;
+	if (k === 0) return i18n.tf('bulk.sample.lead_none', { m });
+	if (s === 0) return i18n.tf('bulk.sample.lead_all_marked', { m });
+	if (k === 1) return i18n.tf(s === 1 ? 'bulk.sample.lead_one_one' : 'bulk.sample.lead_one', { m, s: String(s) });
+	if (s === 1) return i18n.tf('bulk.sample.lead_one_drawn', { m, k: String(k) });
+	return i18n.tf('bulk.sample.lead', { m, k: String(k), s: String(s) });
+}
+
+/**
+ * The block over the button that holds for the sample, with the count seen so far: before the
+ * approval, or before the run writes on (at the probe and at a resume past the approval). One
+ * verdict alone is named in the singular.
+ */
+export function bulkSampleBlockText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	const n = String(sample.seen);
+	return sample.total === 1 ? i18n.tf(`bulk.${at}.sample_single`, { n }) : i18n.tf(`bulk.${at}.sample`, { n, m: String(sample.total) });
+}
+
+/** The hint under the button the sample holds: what frees it. One verdict alone in the singular. */
+export function bulkSampleFirstText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	return sample.total === 1 ? i18n.t(`bulk.${at}.sample_first_single`) : i18n.tf(`bulk.${at}.sample_first`, { m: String(sample.total) });
+}
+
+/** The refusal of an act for its sample, with the engine's count; one verdict alone in the singular, without a count. */
+export function bulkSampleRefusedText(sample: BulkSampleBlock | null, i18n: BulkI18n): string {
+	const n = String(sample?.seen ?? 0);
+	// One verdict alone is unseen whenever this is refused: no count to give.
+	return sample?.total === 1 ? i18n.t('bulk.approve.refused.sample_unseen_single') : i18n.tf('bulk.approve.refused.sample_unseen', { n, m: String(sample?.total ?? 0) });
+}
+
+/** The thin row after the sample: how many verdicts follow it. Null when none do. */
+export function bulkSampleRestText(rest: number, i18n: BulkI18n): string | null {
+	if (rest <= 0) return null;
+	return rest === 1 ? i18n.t('bulk.sample.rest_one') : i18n.tf('bulk.sample.rest', { r: String(rest) });
+}
+
+/** Whether the approval still waits for the page to show verdicts of the sample. */
+export function bulkSampleOpen(sample: BulkSampleBlock | null | undefined): boolean {
+	return sample !== null && sample !== undefined && sample.seen < sample.total;
+}
+
 export function bulkOutlierOrder<T extends { seq: number }>(targets: readonly T[], outliers: BulkJudgeOutliers | null | undefined): T[] {
 	if (!outliers || outliers.flagged.length === 0) return [...targets];
 	const first = new Set(outliers.flagged.slice(0, BULK_OUTLIERS_FIRST).map((f) => f.seq));
@@ -2499,10 +2605,12 @@ export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | unde
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
 		const others = s.hosts.slice(marked);
 		const shownMarked = Math.min(marked, BULK_SPREAD_MARKED_SHOWN);
-		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, BULK_SPREAD_UNMARKED_SHOWN)].map((h) => visibleText(h, { inPlace: false }));
+		const shownOthers = Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
+		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, shownOthers)].map((h) => visibleText(h, { inPlace: false }));
 		const listed = shown.map((_, i) => SPREAD_HOST(i));
-		const rest = others.length - Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
-		const markedRest = marked - shownMarked;
+		// The engine sends the first hosts of each group only; the counts are of the whole group.
+		const rest = Math.max(s.othersTotal ?? others.length, others.length) - shownOthers;
+		const markedRest = Math.max(s.markedTotal ?? marked, marked) - shownMarked;
 		const hosts = s.kind === 'link' || s.kind === 'email'
 			? (rest > 0
 				? i18n.tf(`bulk.outliers.spread.${s.kind}_hosts_more`, { hosts: listed.join(', '), k: String(rest) })
@@ -2533,41 +2641,62 @@ export interface BulkSpreadHost { host: string; count: string }
 export interface BulkSpreadAll {
 	show: string;
 	hide: string;
-	/** `more`: the button under the first {@link BULK_SPREAD_ALL_FIRST} hosts of a longer group, which
-	 *  shows the whole rest of it; null for a group no longer than that. */
-	groups: { title: string; hosts: BulkSpreadHost[]; more: string | null }[];
+	/** `more`: the button under the hosts of a group shown so far, which fetches the next
+	 *  {@link BULK_SPREAD_ALL_FIRST} of it from `offset` on; null once the group is shown whole. */
+	groups: { group: BulkSpreadGroup; title: string; hosts: BulkSpreadHost[]; more: string | null; offset: number }[];
 }
 
-/** How many hosts a group of {@link bulkOutlierSpreadAll} shows before its button for the rest: a run can
- *  carry tens of thousands, and the page stays usable. The button names how many and shows them all. */
+/** How many hosts of a group the engine sends at once, and the view shows before its button for the
+ *  next ones: a run can carry tens of thousands, and the answer and the page stay bounded. */
 export const BULK_SPREAD_ALL_FIRST = 200;
 
 /** The list of all hosts for each line of {@link bulkOutlierSpreadParts}, in the same order, or null for a
  *  line that names every host it has already, has no hosts, or comes without the count of each. The
  *  groups are built only for the kinds in `open`: a run may carry many hosts, and a line nobody opened
- *  costs the page nothing but its button. */
-export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = []): (BulkSpreadAll | null)[] {
+ *  costs the page nothing but its button. `fetched`: the pages fetched since, by `kind:group`, shown
+ *  after the hosts the engine sent. */
+export function bulkOutlierSpreadAll(
+	outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = [],
+	fetched: Readonly<Record<string, BulkSpreadPage>> = {},
+): (BulkSpreadAll | null)[] {
 	if (!outliers) return [];
 	return outliers.spread.map((s) => {
 		if (s.kind !== 'link' && s.kind !== 'email') return null;
 		const counts = s.hostCounts;
 		if (counts === undefined || counts.length !== s.hosts.length) return null;
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
-		const others = s.hosts.length - marked;
+		// What the engine sent of each group, in the list's order, and how many the group holds.
+		const sent: Record<BulkSpreadGroup, { page: BulkSpreadPage; total: number }> = {
+			marked: { page: { hosts: s.hosts.slice(0, marked), counts: counts.slice(0, marked) }, total: Math.max(s.markedTotal ?? marked, marked) },
+			others: s.othersFirst !== undefined
+				? { page: s.othersFirst, total: Math.max(s.othersTotal ?? 0, s.othersFirst.hosts.length) }
+				: { page: { hosts: s.hosts.slice(marked), counts: counts.slice(marked) }, total: s.hosts.length - marked },
+		};
 		// The same test as the line: it names up to so many of each, and counts the rest.
-		if (marked <= BULK_SPREAD_MARKED_SHOWN && others <= BULK_SPREAD_UNMARKED_SHOWN) return null;
-		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(s.hosts.length) });
+		if (sent.marked.total <= BULK_SPREAD_MARKED_SHOWN && sent.others.total <= BULK_SPREAD_UNMARKED_SHOWN) return null;
+		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(sent.marked.total + sent.others.total) });
 		const hide = i18n.t(`bulk.outliers.spread.all_hide_${s.kind}`);
 		if (!open.includes(s.kind)) return { show, hide, groups: [] };
-		const entries = s.hosts.map((host, i) => ({ host: visibleText(host, { inPlace: false }), n: counts[i] ?? 0, i }));
-		// The rarest first in each group; hosts added as often keep the engine's order.
-		const rarest = (list: typeof entries): BulkSpreadHost[] => [...list].sort((a, b) => a.n - b.n || a.i - b.i)
-			.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
-		const more = (n: number): string | null => n <= BULK_SPREAD_ALL_FIRST ? null
-			: i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, n - BULK_SPREAD_ALL_FIRST), { n: String(n - BULK_SPREAD_ALL_FIRST) });
 		const groups: BulkSpreadAll['groups'] = [];
-		if (marked > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_marked', { m: String(marked) }), hosts: rarest(entries.slice(0, marked)), more: more(marked) });
-		if (others > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_others', { k: String(others) }), hosts: rarest(entries.slice(marked)), more: more(others) });
+		for (const group of ['marked', 'others'] as const) {
+			const { page, total } = sent[group];
+			if (total === 0) continue;
+			const more = fetched[`${s.kind}:${group}`];
+			const entries = [...page.hosts, ...(more?.hosts ?? [])].map((host, i) => ({
+				host: visibleText(host, { inPlace: false }), n: (i < page.hosts.length ? page.counts[i] : more?.counts[i - page.hosts.length]) ?? 0, i,
+			}));
+			// The rarest first; hosts added as often keep the engine's order.
+			const hosts = entries.sort((a, b) => a.n - b.n || a.i - b.i)
+				.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
+			const next = Math.min(total - hosts.length, BULK_SPREAD_ALL_FIRST);
+			groups.push({
+				group,
+				title: group === 'marked' ? i18n.tf('bulk.outliers.spread.all_marked', { m: String(total) }) : i18n.tf('bulk.outliers.spread.all_others', { k: String(total) }),
+				hosts,
+				more: next > 0 ? i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, next), { n: String(next) }) : null,
+				offset: hosts.length,
+			});
+		}
 		return { show, hide, groups };
 	});
 }

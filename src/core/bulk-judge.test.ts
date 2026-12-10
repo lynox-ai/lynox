@@ -44,7 +44,7 @@ let ledger: BulkLedger;
 let store: DataStore;
 
 function agent(): IAgent {
-  return { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+  return { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL, ownerWatching: true } as unknown as IAgent;
 }
 
 function runIdOf(result: string): string {
@@ -328,6 +328,46 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
     expect(await ledger.judgeOutliersOf(id)).toMatchObject({ decided: 30 });
   });
 
+  it('holds the marks it computed for a page of hosts, never computes them for one, and drops them once a verdict changes', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    // Nothing computed yet: a page has nothing to come from, and asking computes nothing.
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    const computed = ledger.judgeOutliersOf(id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBe(computed);
+    await computed;
+    // One verdict fewer: the held marks are not the run's any more.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)').run(id, id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf('no-such-run')).toBeNull();
+    // Another rule since: the held marks are not the run's either.
+    const again = ledger.judgeOutliersOf(id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBe(again);
+    await again;
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule_hash = ? WHERE id = ?').run('another-rule', id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+  });
+
+  it('holds the marks of the eight runs looked at last, a page read counting as a look', async () => {
+    seed();
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) ids.push(await plan(skus));
+    for (const id of ids.slice(0, 8)) await ledger.judgeOutliersOf(id);
+    // The first run is looked at again by the view, and below the third by a page read: neither is the one that goes.
+    await ledger.judgeOutliersOf(ids[0]!);
+    await ledger.judgeOutliersOf(ids[8]!);
+    expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[1]!)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[2]!)).not.toBeNull();
+    await ledger.judgeOutliersOf(ids[9]!);
+    expect(ledger.heldJudgeOutliersOf(ids[3]!)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
+  });
+
   it('reads a run whose markup costs more than its length in parts by time, letting other work run', async () => {
     const many = Array.from({ length: 30 }, (_, i) => `N${String(i + 1).padStart(3, '0')}`);
     // Short titles of deeply nested markup: far below one part in characters, slow for the parser.
@@ -432,7 +472,10 @@ describe('runBulkJudge over data-store rows', () => {
     const s = ledger.getStatus(id)!;
     expect(s.phase).toBe('previewed');
     const checksum = ledger.computeChecksum(id)!;
-    expect(ledger.approve(id, { checksum, approvedBy: 'test' }).ok).toBe(true);
+    // Off any host, a judged run is approved once its page showed its sample.
+    expect(ledger.approve(id, { checksum, approvedBy: 'test', marked: [] })).toMatchObject({ ok: false, reason: 'sample_unseen' });
+    expect(ledger.markSeen(id, ledger.sampleOf(id, []).seqs).ok).toBe(true);
+    expect(ledger.approve(id, { checksum, approvedBy: 'test', marked: [] }).ok).toBe(true);
   });
 
   it('calls the resolved judge model, with a budget a thinking-only model answers within', async () => {
@@ -1326,7 +1369,8 @@ describe('keeping and ending judged runs', () => {
     expect(ledger.resumePreview(id, started, { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }));
     expect((await runBulkJudge(id, h.deps)).status).toBe('done');
-    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, approvedBy: 'test' }).ok).toBe(true);
+    expect(ledger.markSeen(id, ledger.sampleOf(id, []).seqs).ok).toBe(true);
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, approvedBy: 'test', marked: [] }).ok).toBe(true);
     expect(ledger.expireStaleJudgedRuns()).toBe(0);
     expect(ledger.getStatus(id)!.phase).toBe('approved');
   });
