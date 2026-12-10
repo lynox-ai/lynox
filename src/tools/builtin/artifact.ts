@@ -126,6 +126,8 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       // Only an id the store chose: one passed in is the model's.
       if (!input.id && !artifact.overwrite) w.created('save', artifact.id);
 
+      // A file that already stood under an id the index did not hold is an update: the store kept
+      // it as a version and replaced it.
       // Said by what the store did, not by what was asked: an id the index did not hold makes a
       // new artifact, and the model must not report it as an update (ux U-138). The first line
       // ends in "(id: …, vN)." and starts as isSuccessfulSaveResult expects: the chat reads the

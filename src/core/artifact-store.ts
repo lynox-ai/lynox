@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { getLynoxDir } from './config.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
-  closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
+  closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
   WorkspaceAccessError, type WorkspaceAnchor,
 } from './workspace-fd.js';
 import { creatingUmask } from './workspace-rel.js';
@@ -145,24 +145,37 @@ export class ArtifactStore {
   /** The held handle; null where the platform has none. */
   private anchor: WorkspaceAnchor | null;
   /** A handle on the folder the directory is in, held to make the directory again after a
-   *  deletion; null where the platform has none. */
+   *  deletion; null where the platform has none, or where that folder cannot be opened (off
+   *  Linux a folder opens only with read permission): a deleted directory is then refused. */
   private readonly parent: WorkspaceAnchor | null;
 
   constructor(dir?: string) {
     this.dir = dir ?? join(getLynoxDir(), 'artifacts');
     mkdirSync(this.dir, { recursive: true });
     this.anchorDir = realpathSync(this.dir);
-    this.parent = this.openStoreAnchor(dirname(this.anchorDir));
-    this.anchor = this.parent === null ? null : this.openStoreAnchor(this.anchorDir);
+    ({ parent: this.parent, anchor: this.anchor } = this.openStoreAnchors());
     this.indexPath = join(this.dir, 'index.json');
     this.loadIndex();
   }
 
-  private openStoreAnchor(dir: string): WorkspaceAnchor | null {
+  /**
+   * The folder handle, and the directory opened below it, so the two are the same folder and its
+   * child: a folder on the way swapped between two opens by name would part them. Where the
+   * folder cannot be opened, the directory is opened by its resolved name, without a folder handle.
+   */
+  private openStoreAnchors(): { parent: WorkspaceAnchor | null; anchor: WorkspaceAnchor | null } {
+    let parent: WorkspaceAnchor;
     try {
-      return openAnchor(dir);
+      parent = openAnchor(dirname(this.anchorDir));
     } catch (err) {
-      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') return null;
+      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') return { parent: null, anchor: null };
+      if ((err as NodeJS.ErrnoException).code !== 'EACCES') throw err;
+      return { parent: null, anchor: openAnchor(this.anchorDir) };
+    }
+    try {
+      return { parent, anchor: openSubAnchor(parent, basename(this.anchorDir)) };
+    } catch (err) {
+      closeAnchor(parent);
       throw err;
     }
   }
@@ -199,8 +212,16 @@ export class ArtifactStore {
    * closed descriptor that may have been handed out again.
    */
   private reopen(old: WorkspaceAnchor): void {
-    if (this.parent === null) throw new Error(`${this.anchorDir}: no folder handle to open it again from`);
-    const next = ensureSubAnchor(this.parent, basename(this.anchorDir), 0o777 & ~creatingUmask());
+    if (this.parent === null) throw new Error(`${this.anchorDir} is gone, and there is no handle on its folder to make it again from`);
+    let next: WorkspaceAnchor;
+    try {
+      next = ensureSubAnchor(this.parent, basename(this.anchorDir), 0o777 & ~creatingUmask());
+    } catch (err) {
+      // A kernel error is said by the directory's path, not by the process handle path it went through.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!(err instanceof WorkspaceAccessError) && typeof code === 'string') throw errnoError(code, this.anchorDir, err);
+      throw err;
+    }
     this.anchor = next;
     closeAnchor(old);
   }
@@ -558,7 +579,12 @@ export class ArtifactStore {
     // A file already stood under this name, one the index does not hold (written by the file
     // tools after the index was read, say): it is taken in as version 1 and replaced like any
     // update, so its content is kept as a version and the save says it replaced something.
-    if (!opened.created) return this.update(meta, opened, opts, now, true);
+    if (!opened.created) {
+      // Made when the file was last written, as reconcile() dates a file it adopts.
+      const st = opened.fd !== null ? fstatSync(opened.fd) : this.statRel(`${id}.html`);
+      if (st !== null) meta.createdAt = new Date(st.mtimeMs).toISOString();
+      return this.update(meta, opened, opts, now, true);
+    }
     this.fillContent(opened.fd, `${id}.html`, opts.content);
     this.index.push(meta);
     this.saveIndex();
@@ -630,8 +656,9 @@ export class ArtifactStore {
 
   /** An artifact's title, without reading its content: what the owner's access log names a read
    *  of it by (`nameReads`). Undefined for an id that is not an artifact id, that the index has
-   *  not, or whose file is missing. (A read also refuses a link or a file with a second name;
-   *  this does not, and names such an artifact by its own title.) No `reconcile()`: a page of the log
+   *  not, or with nothing under its file's name. (A read also refuses a link, even one that leads
+   *  nowhere, or a file with a second name; this does not, and names such an artifact by its own
+   *  title.) No `reconcile()`: a page of the log
    *  can ask this for hundreds of rows, and opening the log must not write the index. */
   titleOf(id: string): string | undefined {
     try { this.contentPath(id); } catch { return undefined; }

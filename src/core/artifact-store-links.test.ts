@@ -327,6 +327,17 @@ describe('a deleted store directory, opened again', () => {
     expect(() => store.save({ title: 'after', content: 'y' })).toThrow(/removed while held open/);
     expect(existsSync(join(dir, 'data'))).toBe(false);
   });
+
+  it.skipIf(process.getuid?.() === 0)('is refused by its own path, not by the process handle, when it cannot be made', () => {
+    const store = new ArtifactStore(join(dir, 'data', 'artifacts'));
+    store.save({ title: 'before', content: 'x' });
+    rmSync(join(dir, 'data', 'artifacts'), { recursive: true, force: true });
+    chmodSync(join(dir, 'data'), 0o500);
+    let err: (Error & { code?: string }) | undefined;
+    try { store.save({ title: 'after', content: 'y' }); } catch (e) { err = e as Error & { code?: string }; } finally { chmodSync(join(dir, 'data'), 0o700); }
+    expect(err?.message).toBe(`EACCES: ${join(dir, 'data', 'artifacts')}`);
+    expect(err?.code).toBe('EACCES');
+  });
 });
 
 describe('sizes and times', () => {
@@ -373,14 +384,37 @@ describe('sizes and times', () => {
     writeFileSync(join(outside, 'artifacts', 'abcdef12.html'), 'elsewhere');
     expect(store.list()).toEqual([]);
   });
+
+  it('mark a stored placeholder as lost by its own size, not by a larger file reached through a folder above swapped for a link', () => {
+    let id = '';
+    const store = storeWithFolderAboveSwapped(s => {
+      id = s.save({ title: 't', content: 'x' }).id;
+      writeFileSync(join(dir, 'data', 'artifacts', `${id}.html`), PLACEHOLDER);
+    });
+    mkdirSync(join(outside, 'artifacts'));
+    writeFileSync(join(outside, 'artifacts', `${id}.html`), 'x'.repeat(4096));
+    expect(store.list().map(m => m.lostOnSave)).toEqual([true]);
+  });
+
+  it('name an artifact in the log by its file in the store, not by what a folder above swapped for a link holds', () => {
+    let id = '';
+    const store = storeWithFolderAboveSwapped(s => { id = s.save({ title: 'kept', content: 'x' }).id; });
+    expect(store.titleOf(id)).toBe('kept');
+  });
 });
 
+/** The in-field placeholder form older threads carry: a stored file holding only it lost its document. */
+const PLACEHOLDER = '[evicted after successful save — 5251 chars. The artifact is persisted; its id and file path are in the tool result below. read_file that path if you need the content again.]';
+
 describe('a save under an id the index does not hold, over a file that stands there', () => {
-  it('keeps that file as version 1 and says it replaced it', () => {
+  it('keeps that file as version 1, dated when it was written, and says it replaced it', () => {
     const store = new ArtifactStore(dir);
     // Written after the index was read, as the file tools may: the store has not seen it.
     writeFileSync(join(dir, 'abcdef12.html'), 'written by hand');
+    const written = new Date('2026-01-02T03:04:05.000Z');
+    utimesSync(join(dir, 'abcdef12.html'), written, written);
     const a = store.save({ id: 'abcdef12', title: 't', content: 'saved' });
+    expect(a.createdAt).toBe(written.toISOString());
     expect(a.overwrite?.previousVersion).toBe(1);
     expect(readFileSync(a.overwrite!.backupPath, 'utf-8')).toBe('written by hand');
     expect(a.version).toBe(2);
