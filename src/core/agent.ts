@@ -303,9 +303,9 @@ function stableStringify(value: unknown): string {
  * `path` is the path the write tool resolved; outside the workspace it is opened the way the
  * write opens it (`openResolvedRead`: from the root, every component without following a link,
  * on Linux), so a file or a folder on the way swapped for a link after that resolution shows
- * nothing rather than another file's text. With isolation, a file in the context workspace is read through its open
- * directory, one component at a time without following a link, and a file with a second name
- * shows nothing, as read_file reads neither.
+ * nothing rather than another file's text. With isolation, a file in the context workspace is
+ * read through its open directory, one component at a time without following a link. A file with
+ * a second name shows nothing anywhere: the write refuses it, and the other name may be any file.
  *
  * A file over {@link FILE_TOOL_READ_CAP_BYTES} is not read whole: that throws the `LIMIT`
  * error, so the caller can say why there is no preview instead of showing the file as new.
@@ -322,7 +322,8 @@ export function readForDiffPreview(path: string): string {
       // Walked from the root as the write walks it, so a folder on the way swapped for a link
       // after the path was resolved shows nothing rather than another file's text.
       fd = openResolvedRead(path, { link: () => 'link', notFile: () => 'not a file' });
-      if (!fstatSync(fd).isFile()) return '';
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink > 1) return '';
     }
     return readFdCapped(fd, FILE_TOOL_READ_CAP_BYTES, path).toString('utf-8');
   } catch (err) {

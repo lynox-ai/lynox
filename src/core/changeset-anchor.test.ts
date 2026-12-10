@@ -400,4 +400,12 @@ describe('the diff preview with isolation', () => {
     symlinkSync(join(outside, 'other'), join(outside, 'judged'));
     expect(readForDiffPreview(path)).toBe('');
   });
+
+  it('outside the workspace, shows nothing for a file with a second name', () => {
+    writeFileSync(join(outside, 'vault.txt'), 'private other', 'utf-8');
+    writeFileSync(join(outside, 'one.txt'), 'one name', 'utf-8');
+    linkSync(join(outside, 'vault.txt'), join(outside, 'f.txt'));
+    expect(readForDiffPreview(join(outside, 'one.txt')), 'positive control: a file with one name is shown').toBe('one name');
+    expect(readForDiffPreview(join(outside, 'f.txt'))).toBe('');
+  });
 });

@@ -535,14 +535,16 @@ function secondNameRefusal(path: string): string {
 
 /**
  * The refusal for reading a workspace file with a second name. The way out goes through the user:
- * a file they upload again is stored under a new name of its own, with one name. Outside the
- * workspace the other name may be any file the process can read, one the check would refuse.
+ * a file they upload again is stored under a new name of its own, with one name. For a file
+ * outside the workspace (with a workspace active) the other name may be any file the process can
+ * read, one the check would refuse, and the user never uploaded this one.
  */
 function readSecondNameRefusal(path: string, inWorkspace: boolean): string {
-  const other = inWorkspace ? 'a file outside the workspace' : 'a file you may not read';
+  const other = inWorkspace ? 'a file outside the workspace' : 'a file you are not allowed to read';
+  const upload = inWorkspace ? 'uploading it again' : 'uploading it';
   return `${path} has more than one name (a hard link); the file tools do not read such a file, because its other name may be ${other}. ` +
     'Nothing was read. Do not read it with bash either, for the same reason. ' +
-    'Tell the user that this file could not be read, and ask them to give you its content another way, for example by uploading it again.';
+    `Tell the user that this file could not be read, and ask them to give you its content another way, for example by ${upload}.`;
 }
 
 /**
@@ -777,8 +779,10 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
           link: () => resolvedReadLinkRefusal(resolvedPath),
           notFile: () => `${resolvedPath} is not a regular file; read_file reads only regular files.`,
         });
-        // The check judged this name; another name of the same file it never saw.
-        if (fstatSync(fd).nlink > 1) {
+        // With a workspace, a file outside it is one the check judged by this name; another name
+        // of the same file it never saw. Without one (the CLI on the user's own machine) a second
+        // name is common (a pnpm store, Nix, git objects) and the file is read as before.
+        if (isWorkspaceActive() && fstatSync(fd).nlink > 1) {
           closeSync(fd);
           throw new Error(readSecondNameRefusal(resolvedPath, false));
         }
