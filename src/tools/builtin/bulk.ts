@@ -501,7 +501,7 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
   }
   const source = parseListSource(host, listInput, input.write_method ?? 'PATCH', detectSecretInContent);
   const out = ledger.recordExternalListPlan({
-    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, source, readContract: listReadContract(host, source), judge,
+    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, source, readContract: listReadContract(host, source), judge,
   });
   if (!out.ok) {
     throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -765,7 +765,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const method = input.write_method ?? 'PATCH';
         if (!(BULK_WRITE_METHODS as readonly string[]).includes(method)) throw new BulkSourceError('write_method must be PATCH, PUT or POST.');
         const out = ledger.recordExternalPlan({
-          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
+          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
         });
         if (!out.ok) {
           throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -788,7 +788,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       }
 
       const status = ledger.recordDryRun({
-        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, targetSystem: input.target_system, scope, targets,
+        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets,
         targetCollection: input.target_system === 'data_store' ? input.target_collection ?? null : null,
         atomic: input.atomic === true,
         judge,
@@ -819,7 +819,8 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;
       if (err instanceof BulkSourceError) throw new BulkPlanRefusal(`Error: ${err.message}${shopifyHostHint(input, agent)}`);
-      // The cap refuses a planner who is not the owner; its text is ux's and names no run.
+      // The cap refuses a planner who is not the owner, or a planning the owner does not watch; its
+      // text is fixed and names no run.
       if (err instanceof BulkPreviewCapError) throw new BulkPlanRefusal(`Error: ${err.message}`);
       // Data-store errors name the collection or filter column the caller passed —
       // the caller's own strings, not a target's content. A failure no branch above foresaw may

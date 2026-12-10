@@ -110,25 +110,25 @@ import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, t
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf, headlessRunTargets, targetsNamedIn } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets, targetsNamedIn, workflowRunOfSpawnChild } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
 import { sweepStaleExports } from '../core/export-archive.js';
-import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
+import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, shownTextBy, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -527,11 +527,16 @@ export const WORKFLOW_TAKEOVER_REFUSALS: Record<WorkflowTakeoverRefusal | 'chang
  * `chatExists` decides whether the escalation's chat still stands and has something in it;
  * without it, once the chat is deleted, or while it is empty, the trigger links to no chat.
  */
-/** A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its prefix. */
+/**
+ * A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its
+ * prefix. Who wrote the text (`text_by`) keeps the bare mark too, so its heading can say a deleted
+ * person wrote it ({@link shownTextBy}).
+ */
 const MARK_COLUMNS = ['created_by', 'edited_by', 'mandate_editor', 'covered_created_by', 'covered_edited_by'] as const;
 function shownMarks<T extends object>(row: T): T {
   const out = { ...row } as Record<string, unknown>;
   for (const col of MARK_COLUMNS) if (typeof out[col] === 'string') out[col] = shownMandateTag(out[col] as string);
+  if (typeof out['text_by'] === 'string') out['text_by'] = shownTextBy(out['text_by']);
   return out as T;
 }
 
@@ -1082,12 +1087,12 @@ function blockedForAgentPrompt(name: string): boolean {
 
 /**
  * Config fields a managed-tier user can change via PUT /api/config. Everything
- * else (cost caps, OAuth client ids, search/embedding/backup config, etc.) is
+ * else (HTTP and mail limits, OAuth client ids, search/embedding/backup config, etc.) is
  * CP-managed — letting a customer flip those would allow billing-drain,
  * search/OAuth hijacking, and so on. Allowlist (not blocklist) so future
  * config fields fail closed.
  */
-const MANAGED_USER_WRITABLE_CONFIG = new Set([
+export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'display_name',
   'experience',
   'thinking_mode',
@@ -1163,6 +1168,12 @@ const MANAGED_USER_WRITABLE_CONFIG = new Set([
   // (`LYNOX_FEATURE_BULK_RUNS`, `core/bulk-switch.ts`); the owner's `true` opens nothing
   // without it, so the field can only take bulk runs AWAY from the owner's own instance.
   'bulk_runs_enabled',
+  // The owner's own spending caps. They can only LOWER the plan's caps: the engine applies the
+  // lower of the plan's ceiling and the own value (`costCapState`), and the PUT handler refuses a
+  // value above the ceiling (400) before it is stored. Raising a cap stays the plan's.
+  'max_session_cost_usd',
+  'max_daily_cost_usd',
+  'max_monthly_cost_usd',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
   // worker routing covers a tenant's own choice. Self-host and BYOK are not behind this
@@ -3324,6 +3335,13 @@ export class LynoxHTTPApi {
     const wf = plan.workflowMember;
     const endedOn = !anyEnded ? null : wf === undefined ? 'plan' : this._workflowAuthorEnded(wf) ? 'workflow' : 'workflow_other';
     return { ...shown, ended: shown.ended || endedOn !== null, ended_on: endedOn };
+  }
+
+  /** Whether this request's run counts as the owner's own chat (`IAgent.ownerWatching`): only the owner
+   *  signed in through the web UI's session cookie. A bearer token may be a script or another
+   *  automation, and an instance without a secret cannot tell a browser from one. */
+  private _ownerWatches(req: IncomingMessage): boolean {
+    return isOwnerPrincipal(this._principalOf(req)) && (this._authOrigin.get(req) ?? '').startsWith('cookie:');
   }
 
   private _principalOf(req: IncomingMessage): RequestPrincipal {
@@ -6529,6 +6547,23 @@ export class LynoxHTTPApi {
       session.promptSecret = async (name: string, prompt: string, keyType?: string, meta?: PromptMeta): Promise<SecretOutcome> => {
         if (!promptStore) return 'vault_error';
 
+        // A built-in provider's client secret is refused by the vault PUT on every tier: only the
+        // profile's connection form writes it. Answer before a dialog opens, here and not only in
+        // the tool, so no caller of promptSecret puts the owner in front of a dialog for it.
+        if (isPresetClientSecretName(name)) {
+          try {
+            engine.getSecurityAudit()?.record({
+              event_type: 'secret_blocked',
+              decision: 'blocked',
+              source: 'preset_client_secret',
+              detail: JSON.stringify({ slot: name, tool: 'ask_secret' }),
+            });
+          } catch {
+            // Audit failure must not block the agent's tool result.
+          }
+          return 'preset_client_secret';
+        }
+
         // Predict managed-tier rejection BEFORE opening the UI prompt.
         // On managed mode, names matching INFRA_ADMIN_ONLY_PATTERNS will be
         // 403'd by the vault PUT (engine-internal + channel-managed creds
@@ -6594,6 +6629,7 @@ export class LynoxHTTPApi {
         // answer_error wins over answer_saved when set — see SecretOutcome contract
         // (server-side rejection must not be mistranslated as a user cancel).
         if (row?.answer_error === 'managed_blocked') return 'managed_blocked';
+        if (row?.answer_error === 'preset_client_secret') return 'preset_client_secret';
         if (row?.answer_error === 'vault_error') return 'vault_error';
         if (row?.answer_saved === 1) return 'saved';
         // No row means the prompt expired or the session aborted before the
@@ -6817,6 +6853,11 @@ export class LynoxHTTPApi {
         // The grant was live at the door; this request has awaited since, and the sweep that
         // ends a mandate's runs only finds a run once it is registered just above (§3.13 B8).
         if (principalHasEnded(askStamp.principal, (id) => this._mandateLive(id))) throw new RunAbortedError();
+        // Whether the owner's own chat starts this run, signed in by cookie: only then may a
+        // planning clear older previews to stay under the cap (`_ownerWatches`). Set for every run, here where it starts, so a request the route turned away changes
+        // nothing; a mandate or a token runs here too, and the session keeps the flag until the
+        // next run. Nothing a run spawns or starts inherits it.
+        session.ownerWatching = this._ownerWatches(req);
         const result = await session.run(task, runOptions);
         if (!aborted) {
           // Notify client if changeset has pending file changes for review
@@ -7301,7 +7342,7 @@ export class LynoxHTTPApi {
       const rawStatus = b && typeof b['status'] === 'string' ? b['status'] : undefined;
       const legacySaved = b && typeof b['saved'] === 'boolean' ? b['saved'] : undefined;
       let outcome: SecretOutcome;
-      if (rawStatus === 'saved' || rawStatus === 'canceled' || rawStatus === 'managed_blocked' || rawStatus === 'vault_error') {
+      if (rawStatus === 'saved' || rawStatus === 'canceled' || rawStatus === 'managed_blocked' || rawStatus === 'preset_client_secret' || rawStatus === 'vault_error') {
         outcome = rawStatus;
       } else if (legacySaved === true) {
         outcome = 'saved';
@@ -9131,8 +9172,8 @@ export class LynoxHTTPApi {
           : limitsMod.getHardLimits(),
       };
       // The spending caps' ceilings and who sets them, so the limits page can say that an own
-      // value holds only below them. Not on a managed plan, whose page does not offer the caps.
-      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
+      // value holds only below them. On a managed plan too: its owner can lower the plan's caps.
+      redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
       // Whose session asks, as in `/api/approvals`. `PUT /api/config` is the owner's, so the
       // settings pages show a mandate the values as text instead of fields it cannot save.
       redacted['viewer'] = approvalScopeOf(this._principalOf(req))?.viewer ?? 'none';
@@ -9494,25 +9535,25 @@ export class LynoxHTTPApi {
         delete bodyObj['confirm_custom_endpoint'];
       }
       // An own spending cap sent as null is cleared, so the ceiling applies again: the schema
-      // takes numbers only, so the null is held here and applied at the merge below. Not on a
-      // managed plan, whose caps the lock gate keeps.
+      // takes numbers only, so the null is held here and applied at the merge below. On every
+      // tier, a managed plan included: there the plan's ceiling applies again.
       const tierForCaps = readEnvAlias('LYNOX_BILLING_TIER');
       const clearedCostCaps: string[] = [];
-      if (!cpSuppliesLLMKey(tierForCaps)) {
-        for (const cap of COST_CAP_NAMES) {
-          const field = COST_CAP_FIELDS[cap];
-          if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
-        }
+      for (const cap of COST_CAP_NAMES) {
+        const field = COST_CAP_FIELDS[cap];
+        if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
       }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
         errorResponse(res, 400, `Invalid config: ${parsed.error.issues.map(i => i.message).join(', ')}`);
         return;
       }
-      // An own spending cap: at most the ceiling the environment sets, and above 0. Only a CHANGE
-      // is checked, like the fields above: a stored value above a ceiling set later does not
-      // hold anyway (the lower one does) and must not block saving everything else.
-      if (!cpSuppliesLLMKey(tierForCaps)) {
+      // An own spending cap: at most the ceiling the environment (on a managed plan, the plan) sets,
+      // and above 0. Only a CHANGE is checked, like the fields above: a stored value above a
+      // ceiling set later does not hold anyway (the lower one does) and must not block saving
+      // everything else. Before the managed lock gate, so a value it refuses is a 400 naming the
+      // ceiling, not a 403.
+      {
         const stored = readUserConfig();
         for (const cap of COST_CAP_NAMES) {
           const field = COST_CAP_FIELDS[cap];
@@ -9584,7 +9625,7 @@ export class LynoxHTTPApi {
         }
       }
       // Managed-pool tiers (cpSuppliesLLMKey): CP locks provider +
-      // cost-caps + integrations. Starter BYOK is NOT gated here — customer
+      // HTTP/mail limits + integrations (own spending caps only lower the plan's). Starter BYOK is NOT gated here — customer
       // owns their LLM, owns their config. The Web UI re-sends every field on
       // every save (PRD-SETTINGS-REFACTOR Principle 6), so we can't reject
       // non-allowlist fields outright — compare each against the *effective*
@@ -9731,12 +9772,15 @@ export class LynoxHTTPApi {
       }
       // On an instance connected to a Shopify store Mistral is off the provider list
       // (`contained-providers.ts`); the page locks its tile, and this refuses the same pick sent
-      // another way. Only a request that names the provider or its endpoint: a stored Mistral pick
-      // goes back to Anthropic at the next boot and does not block saving the rest.
-      if ('provider' in update || 'api_base_url' in update) {
+      // another way: as the provider, or in a tier slot or a preset that pins one
+      // (`configPicksMistral`). Only a request that names one of those: a stored Mistral pick goes
+      // back at the next boot and does not block saving other settings. A request that names the
+      // provider, its endpoint, a tier set or a preset is read against the result it would store, so
+      // it is refused while a Mistral slot or preset stays in it, and passes once it clears them.
+      if ('provider' in update || 'api_base_url' in update || 'tier_set' in update || 'tier_preset' in update) {
         const { providerListApplies } = await import('../core/contained-providers.js');
-        const base = merged['api_base_url'];
-        if (providerListApplies() && merged['provider'] === 'openai' && typeof base === 'string' && isMistralHost(base)) {
+        const { configPicksMistral } = await import('../core/exchange-provider-reset.js');
+        if (providerListApplies() && configPicksMistral(merged)) {
           errorResponse(res, 400, 'Mistral is not available on this instance. Choose Anthropic.');
           return;
         }
@@ -9856,7 +9900,23 @@ export class LynoxHTTPApi {
       if (!requireService(res, history, 'History')) return;
       const run = history.getRun(params['id']!);
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
-      jsonResponse(res, 200, run);
+      // A run of a chat reads its links from that chat's thread, as before. A run naming no chat
+      // (a sub-agent of a step of a run with no chat) reads them from the run it ran in, found in
+      // the run history from its own row up to its step and that step's outermost run
+      // (`workflowRunOfSpawnChild`), and only those its answer names, as an artifact does.
+      // Anything that run is not: none.
+      if (run.session_id) { jsonResponse(res, 200, run); return; }
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        const threads = engine.getThreadStore();
+        const workflowRun = workflowRunOfSpawnChild(run, (id) => history.getSpawnLink(id), (id) => history.getPipelineRunParent(id));
+        if (threads && workflowRun !== undefined) {
+          allowedTargets = targetsNamedIn(run.response_text ?? '', allowedTargetsOf([], headlessRunTargets(workflowRun, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { ...run, allowedTargets });
     }, readsThread((p) => ({ historyRun: p['id'] ?? '' }))));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/history/runs/:id/tool-calls', async (_req, res, params) => {
@@ -10809,7 +10869,12 @@ export class LynoxHTTPApi {
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
-      const viewer = approvalScopeOf(principal)?.viewer ?? 'none';
+      const scope = approvalScopeOf(principal);
+      const viewer = scope?.viewer ?? 'none';
+      // The reader's own tag, so the page can tell a text the reader wrote ("entered by you") from
+      // one someone else wrote. Their own address is no leak. A reader the page shows as `none`
+      // (a control-plane admin, a mandate without a grant id) gets null: no text names them.
+      const viewerTag = scope === null ? null : scope.viewer === 'owner' ? principalTag(OWNER_PRINCIPAL) : scope.tag;
       const shown = viewer === 'owner'
         ? await Promise.all(triggers.map(async (t, i) => {
           // One row that cannot be read must not cost the owner the whole list. The list is display
@@ -10825,7 +10890,7 @@ export class LynoxHTTPApi {
         : triggers;
       // `viewer` as in `/api/approvals`: the page offers the owner's controls (the takeover) only
       // to the owner's session. The routes check it again; this is what the page shows.
-      jsonResponse(res, 200, { triggers: shown, viewer });
+      jsonResponse(res, 200, { triggers: shown, viewer, viewer_tag: viewerTag });
     }, READS);
 
     // How many plans wait for the owner's takeover, for the dot at "Automation": the pause is told
@@ -10978,6 +11043,11 @@ export class LynoxHTTPApi {
             pipelineParams: JSON.stringify(bound.params),
             createdBy,
             createdMandateId,
+            // A title sent here is the requester's own words. Without one the plan carries the
+            // workflow's name, which this request did not write, so no writer is recorded. Nor is
+            // one for the owner's token without the browser session: its client passes on text the
+            // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
+            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11006,6 +11076,10 @@ export class LynoxHTTPApi {
         const tokenWords = this._ownerTokenWords(_req);
         const baseParams = {
           title, description, assignee, dueDate, createdBy, createdMandateId,
+          // The title and description are the requester's own words, entered here. Not so for the
+          // owner's token without the browser session: the engine takes its text as an outside
+          // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
+          ...(tokenWords === undefined ? { textBy: createdBy } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };
@@ -11086,10 +11160,18 @@ export class LynoxHTTPApi {
         // only adds it: a schedule change marks nothing, and the owner's browser session clears none.
         // A workflow's schedule is not marked, as at its creation: its instruction is the stamped
         // steps, not its title, and a mark would start every run of it as after outside content.
-        const { untrusted: _fromClient, ...edit } = body as Record<string, unknown>;
+        // Who wrote a new title or description is the requester, never what the body claims: a
+        // sent `textBy` is dropped like `untrusted`. That drop is the block, because the route
+        // names no writer for the owner's token without the browser session: its client passes on
+        // text the owner did not type (`_ownerTokenWords`), and the engine takes it as an outside
+        // tool's. A text change without a writer then clears the recorded one (`updateFields`),
+        // which is meant: the old writer is no longer the writer of the text. The manager records
+        // the requester's tag only with a title or description change.
+        const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
+        const byToken = this._ownerTokenWords(_req) !== undefined;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);
-        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
+        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), ...(byToken ? {} : { textBy: principalTag(this._principalOf(_req)) }) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
@@ -11293,6 +11375,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         expect: stampExpect(trigger, listed?.wf ?? null, entries, asks),
         subject,
+        // Who wrote the title and description, for the heading above them. A field of its own beside
+        // `subject`, never inside it: `subject` is the digest's input field for field, and the writer
+        // is not what the owner stamps, so a later note of who wrote the text cannot refuse a confirm.
+        // The route is the owner's only: no mark is hidden from them, but a pseudonym a person
+        // erasure wrote leaves as the bare mark, as on the schedule list (`shownMarks`).
+        text_by: typeof trigger.text_by === 'string' ? shownTextBy(trigger.text_by) : null,
         by,
         workflow,
         asks,
@@ -11863,6 +11951,12 @@ export class LynoxHTTPApi {
       const contactKnown = new Map<string, boolean>();
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
+      // A bulk run's titles, read once per run for this answer and only for the products this
+      // page's reads name (a run holds thousands of targets, each title encrypted).
+      const bulkKeys = bulkReadKeys(entries);
+      const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
+      // While bulk runs are off the ledger still holds its titles: the owner may be reviewing exactly then.
+      const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         artifact: (id) => {
           if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
@@ -11883,6 +11977,16 @@ export class LynoxHTTPApi {
         workflow: (id) => {
           const run = history?.getPipelineRun(id);
           return run === undefined ? undefined : { id: run.id, name: run.manifest_name };
+        },
+        bulkTarget: (runId, key) => {
+          if (bulkLedger === null) return undefined;
+          const keys = bulkKeys.get(runId);
+          // A key the page's reads did not name names nothing: both read the rows alike, so there is
+          // none, and a walk per such key would undo the bound.
+          if (keys === undefined || !keys.has(key)) return undefined;
+          let titles = bulkTitles.get(runId);
+          if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId, keys); bulkTitles.set(runId, titles); }
+          return titles.get(key);
         },
       });
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.
@@ -12189,11 +12293,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
     }, ownerOnly('confirm the probe of a bulk run')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (req, res, params) => {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      const out = ledger.planUndo(params['id']!);
+      // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
+      const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
       // A previewed undo run: approving it is the second approval (§3.5).
       jsonResponse(res, 201, { ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id) });
@@ -12351,6 +12456,8 @@ export class LynoxHTTPApi {
         errorResponse(res, 422, 'This is only the assistant\'s placeholder, not a document. Nothing was saved.', 'artifact_placeholder');
         return;
       }
+      // No run saved this version: clear any note for its number.
+      try { engine.getRunHistory()?.recordArtifactRun(artifact.id, artifact.version, undefined, artifact.content); } catch { /* the hash still binds an old note to the text that run saved */ }
       jsonResponse(res, 201, artifact);
     }, ownerOnly('save an artifact'));
 
@@ -12359,15 +12466,18 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      // An artifact no chat made reads its links from the run with no chat that saved it
-      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
-      // chat's thread, as before.
+      // An artifact no chat made reads its links from the run with no chat that saved its current
+      // version with its current text, as run history noted it (`recordArtifactRun`), only those its
+      // text names; one a chat made reads them from that chat's thread, as before.
       if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
         const history = engine.getRunHistory();
         const threads = engine.getThreadStore();
-        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        if (history && threads) {
+          const runId = history.getArtifactRun(artifact.id, artifact.version, artifact.content);
+          allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
       } catch {
         allowedTargets = [];
       }
@@ -12379,6 +12489,8 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const deleted = store.delete(params['id']!);
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
+      // The notes of which run saved which version go with the artifact.
+      try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }
       jsonResponse(res, 200, { deleted: true });
     }, ownerOnly('delete an artifact')));
 

@@ -5122,6 +5122,29 @@ describe('fetch_token — only a revocation verdict writes a provider record (T2
     expect(records().map((r) => r.kind)).toEqual(['erasure']);
   });
 
+  it('the reply names the scheduled erasure with both dates of its record', async () => {
+    const { store, records } = await setup();
+    tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
+    const reply = await fetchToken(makeAgent(store, vaultWithRefresh()));
+    const rec = records()[0] as { holdUntil?: string | null; deadline?: string };
+    const holdDay = rec.holdUntil!.slice(0, 10);
+    const deadlineDay = rec.deadline!.slice(0, 10);
+    expect(reply).toContain(`no earlier than ${holdDay} and no later than ${deadlineDay}`);
+    expect(reply).toContain('lynox will delete part of what it exchanged with the provider over this connection from the history of the runs');
+    // The owner's run: the owner may cancel, so the reply says the user can stop it.
+    expect(reply).toContain(`The user can stop this before ${holdDay} by connecting the profile again and signing in to the provider.`);
+    expect(reply).not.toContain('The owner of this instance can stop this');
+    expect(reply).not.toMatch(/will delete[^.]*revoked/);
+  });
+
+  it('a refusal that writes a closing record names no erasure in the reply', async () => {
+    const { store, records } = await setup();
+    tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
+    const reply = await fetchToken(makeAgent(store, vaultWithRefresh('rt-typed-in-later')));
+    expect(records().map((r) => r.kind)).toEqual(['closing']);
+    expect(reply).not.toMatch(/will delete|stop this/);
+  });
+
   it('a working exchange after the refusal cancels the held erasure, and the audit row names the run\'s principal', async () => {
     const { store, db, records } = await setup();
     const { AuditLog } = await import('../../core/audit-log.js');

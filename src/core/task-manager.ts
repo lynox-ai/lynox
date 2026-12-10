@@ -243,6 +243,10 @@ export interface TaskCreateParams {
   /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
   contentChat?: string | undefined;
+  /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
+   *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
+   *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
+  textBy?: string | undefined;
 }
 
 export interface TaskUpdateParams {
@@ -270,6 +274,10 @@ export interface TaskUpdateParams {
   /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
    *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
   contentChat?: string | undefined;
+  /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
+   *  with a title or description change on a trigger; a change without it leaves the writer
+   *  unknown. */
+  textBy?: string | undefined;
 }
 
 /** Whether a trigger with this effect starts an agent session, the only kind of run a
@@ -445,6 +453,7 @@ export class TaskManager {
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
         contentChat: params.contentChat,
+        textBy: params.textBy,
       });
 
       return this.history.getTrigger(id)!;
@@ -679,6 +688,7 @@ export class TaskManager {
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
         contentChat?: string | undefined;
+        textBy?: string | undefined;
       } = {};
       if (params.title !== undefined) triggerUpdate.title = params.title;
       if (params.contentChat !== undefined) triggerUpdate.contentChat = params.contentChat;
@@ -691,6 +701,10 @@ export class TaskManager {
       if (params.description !== undefined) triggerUpdate.description = params.description;
       if (params.status !== undefined) triggerUpdate.status = params.status;
       if (params.assignee !== undefined) triggerUpdate.assignee = params.assignee;
+      // The writer goes with the text only: a change that leaves both alone keeps the one recorded.
+      if ((params.title !== undefined || params.description !== undefined) && params.textBy !== undefined) {
+        triggerUpdate.textBy = params.textBy;
+      }
 
       // Schedule fields move as a pair: both nextRunAt and scheduleCron
       // are kept consistent so the worker-loop ("next_run_at <= now") and

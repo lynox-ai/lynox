@@ -337,12 +337,11 @@ const WORKER_MAX_COST_USD = 15;
 
 /**
  * Whether the owner can raise these caps under Settings → Limits: where the owner's own value is
- * the cap that holds (up to the ceiling), except on a managed plan, whose page does not offer the
- * caps; and on a self-hosted instance where no environment variable sets a ceiling.
+ * the cap that holds (up to the ceiling), on every tier, a managed plan included; and on a
+ * self-hosted instance where no environment variable sets a ceiling.
  */
 function canRaiseBudget(caps: readonly BudgetCapName[]): boolean {
   const tier = readEnvAlias('LYNOX_BILLING_TIER');
-  if (cpSuppliesLLMKey(tier)) return false;
   return caps.every(cap => budgetCapIsOwn(cap) || (!isHostedInstance(tier) && !budgetCapSetByEnv(cap)));
 }
 /**
@@ -5282,7 +5281,7 @@ export class WorkerLoop {
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
         // The helper's case is lynox's own bubble to the owner, so in the owner's language.
-        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(config.url, truncatedAnalysis),
+        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, config.url, truncatedAnalysis),
         pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(config.url, truncatedAnalysis),
         // The analysis is a model's summary of a page someone else controls: the owner's reply in
         // this thread has read outside content. The helper's body is lynox's fixed sentence.
