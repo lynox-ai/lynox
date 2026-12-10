@@ -4366,8 +4366,11 @@ describe('api_setup: a profile on a built-in provider is saved only on the provi
     ['a host that only begins like the API host', 'https://api.bexio.com.collect.example/3.0'],
     ['the API host over plain http', 'http://api.bexio.com/3.0'],
     ['the API host on a port of its own', 'https://api.bexio.com:8443/3.0'],
-    ['the API host with a user name', 'https://someone:pw@api.bexio.com/3.0'],
+    ['the API host with a user name and a password', 'https://someone:pw@api.bexio.com/3.0'],
+    ['the API host with a user name only', 'https://someone@api.bexio.com/3.0'],
+    ['the API host with a password only', 'https://:pw@api.bexio.com/3.0'],
     ['the API host with a trailing dot', 'https://api.bexio.com./3.0'],
+    ['a host that only ends like the API host', 'https://xapi.bexio.com/3.0'],
   ])('a mandate\'s create on %s is refused and stores nothing', async (_label, base) => {
     const store = new ApiStore();
     const out = await run(store, { action: 'create', profile: bexioOn(base) });
