@@ -369,7 +369,7 @@ describe('the guard lift leaves every other rule in place', () => {
     expect(lifted?.warning).toContain('[BLOCKED');
   });
 
-  it('asks in the dialog language by the same rule under a lift as without it', () => {
+  it('asks in the dialog language by the rule that decided, with the read target and outside content passed on', () => {
     const lift = { destructiveOf: 'google_sheets' };
     expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'de', undefined, undefined, false, lift)).toBeNull();
     // The question in German comes from the rule that decided: the command after outside content,
