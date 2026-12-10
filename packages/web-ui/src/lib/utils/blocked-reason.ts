@@ -174,8 +174,8 @@ export function notRunReason(reason: { readonly cause: NotRunCause; readonly man
   if (!wellFormed(cause)) return '';
   const step = selfHosted ? ` ${t('triggers.not_run.next_self')}` : '';
   const ifStays = selfHosted ? t('triggers.not_run.restart') : t('triggers.not_run.support');
-  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
-  const ownStep = managed ? '' : ` ${t('triggers.not_run.own_next')}`;
+  // An own cap changes on the limits page, on every tier, a managed plan included (as the engine says).
+  const ownStep = ` ${t('triggers.not_run.own_next')}`;
   const passed = (resetAtMs: number): boolean => resetAtMs <= clock.now.getTime();
   const starts = (cap: 'daily' | 'monthly', resetAtMs: number): string =>
     ` ${fill(t(`triggers.not_run.starts_${cap}`), { at: moment(new Date(resetAtMs), clock.now, clock.lang, clock.timeZone, t, 'lead') })}`;
