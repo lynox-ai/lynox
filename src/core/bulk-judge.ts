@@ -124,15 +124,16 @@ export interface BulkJudgeDeps {
  * the context into the verdict on part of the targets, Sonnet held the rule on the same sample.
  * Sonnet is also the `balanced` chat model, so two operator settings now reach the judge: an
  * instance capped at `fast` gets no judge there, and a blocklist entry for Sonnet blocks it too.
- * Fireworks has no judge for now: the model decided for it is no longer served there, and every
- * other model it serves is outside the decided set, so a run there halts before its first model
- * call (`judgeProvider`) instead of failing at each call.
+ * On Fireworks the judge is Nemotron 3 Ultra (decided 2026-12-10, after the earlier one stopped
+ * being served): measured as a judge it held the rules about as well as Sonnet, and its weights
+ * do not come from China, which ruled out the other candidate. A provider or endpoint without a
+ * judge halts before its first model call (`judgeProvider`) instead of failing at each call.
  */
 export const JUDGE_MODELS = {
   anthropic: 'claude-sonnet-4-6',
   vertex: 'claude-sonnet-4-6',
   mistral: 'mistral-medium-2604',
-  fireworks: null,
+  fireworks: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4',
 } as const;
 
 export type JudgeAxis = keyof typeof JUDGE_MODELS;
@@ -250,7 +251,6 @@ function judgeModelPick(
   const reusesAmbient = slot.apiBaseURL === undefined && slot.apiKey === undefined && slot.provider === provider;
   if (providerListApplies() && refusedSnapshotClass(reusesAmbient ? { ...slot, apiBaseURL: uc.api_base_url } : slot) !== null) return NO_JUDGE_FOR_PROVIDER;
   const modelId = JUDGE_MODELS[axis];
-  if (modelId === null) return NO_JUDGE_FOR_PROVIDER;
   try {
     resolveRunModel({
       requested: modelId, defaultTier: resolved, accountTier: uc.account_tier, maxTier: uc.max_tier,

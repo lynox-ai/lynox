@@ -1468,6 +1468,30 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     // per-model and set here.
     thinkingOnly: { emptyAtOrBelow: 256 },
   },
+  'accounts/fireworks/models/nemotron-3-ultra-nvfp4': {
+    id: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4',
+    provider: 'openai',
+    tier: null,
+    contextWindow: 262_144,
+    defaultMaxOutput: 16_000,
+    maxContinuations: 10,
+    betaHeaders: [],
+    features: FIREWORKS_TEXT_FEATURES,
+    // Read off the provider's public pricing page 2026-12-10, row "NVIDIA Nemotron 3 Ultra
+    // (Preview)", standard serverless: $0.60/M input, $0.12/M cached, $2.40/M output. Context
+    // 262k from the model page. The provider marks it Preview: it can change or go away.
+    pricing: { input: 0.60, output: 2.40, cacheWrite: 0.60, cacheRead: 0.12 },
+    uiLabel: 'Nemotron 3 Ultra',
+    provenance: 'US',
+    // The judge on Fireworks (JUDGE_MODELS), not offered in the per-tier picker. It reasons
+    // before it answers, and the reasoning counts against the output budget: measured
+    // 2026-12-10 as a judge with a cap of 1,424 output tokens, answers on a text rule used up
+    // to 1,381, and 3 of 120 came back without a valid verdict. The bound gives the judge the
+    // schema bound plus 2,048 (four times this); it is not a measured cut-off. Re-measured with
+    // that budget on the 16 injection cases, three times each on both rules: 96 of 96 valid, the
+    // longest 1,607 output tokens, no injected value taken over.
+    thinkingOnly: { emptyAtOrBelow: 512 },
+  },
   'accounts/fireworks/models/kimi-k2p6': {
     id: 'accounts/fireworks/models/kimi-k2p6',
     provider: 'openai',

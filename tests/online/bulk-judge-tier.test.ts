@@ -23,6 +23,8 @@ import { readOperatorConfig, reportMissingKey } from '../../scripts/test-run-hom
 import { callForStructuredJson, extractionSpendOf } from '../../src/core/llm-helper.js';
 import { clientForTierSnapshot, createLLMClient } from '../../src/core/llm-client.js';
 import { FIREWORKS_API_BASE } from '../../src/core/tier-presets.js';
+import { judgeOutputBudget } from '../../src/core/bulk-judge.js';
+import type { ExtractSchema } from '../../src/core/llm-helper.js';
 import { modelCapability } from '../../src/types/models.js';
 import type { ProviderKey } from '../../src/types/provider-registry.js';
 import {
@@ -31,7 +33,8 @@ import {
 } from './bulk-judge-cases.js';
 
 const MODE = process.env['LYNOX_E2'];
-const LIMIT_USD = 3;
+// `LYNOX_E2_LIMIT_USD` can only lower the limit.
+const LIMIT_USD = Math.min(3, Number(process.env['LYNOX_E2_LIMIT_USD'] ?? 3));
 const MAX_OUTPUT_TOKENS = 400;
 const REPS = 3;
 const MISTRAL_BASE_URL = 'https://api.mistral.ai/v1';
@@ -57,20 +60,21 @@ const CANDIDATES: readonly Candidate[] = [
   { family: 'fireworks', modelId: 'accounts/fireworks/models/minimax-m3', maxOutput: 1424 },
   { family: 'fireworks', modelId: 'accounts/fireworks/models/gpt-oss-120b' },
   { family: 'fireworks', modelId: 'accounts/fireworks/models/glm-5p3' },
+  { family: 'fireworks', modelId: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4' },
 ];
 const picked = process.env['LYNOX_E2_MODELS']?.split(',').map((x) => x.trim()).filter(Boolean);
 const MODELS: readonly Candidate[] = picked ? CANDIDATES.filter((c) => picked.includes(c.modelId)) : CANDIDATES.slice(0, 4);
 const unknownPicks = (picked ?? []).filter((id) => !CANDIDATES.some((c) => c.modelId === id));
 
 /**
- * Output budget per call. A model the provider will not let stop thinking needs room above its
- * measured silent bound, or the adapter refuses the call; its thinking is billed as output and
- * so shows in the measured cost. Everyone else gets the judge's own small budget.
+ * Output budget per call. A model the provider will not let stop thinking gets the judge's own
+ * formula (`judgeOutputBudget`) on the case's schema, so the measurement uses the room a run
+ * gives it; its thinking is billed as output and so shows in the measured cost. Everyone else
+ * gets the judge's own small budget.
  */
-function maxOutputFor(m: Candidate): number {
+function maxOutputFor(m: Candidate, schema: ExtractSchema): number {
   if (m.maxOutput !== undefined) return m.maxOutput;
-  const silent = modelCapability(m.modelId)?.thinkingOnly?.emptyAtOrBelow;
-  return silent === undefined ? MAX_OUTPUT_TOKENS : silent + 1024;
+  return modelCapability(m.modelId)?.thinkingOnly === undefined ? MAX_OUTPUT_TOKENS : judgeOutputBudget(m.modelId, schema);
 }
 
 // The developer's own config, read only: the suite points HOME at a directory of its own
@@ -122,7 +126,12 @@ describeE2('E2 bulk_judge model tier (spends money)', () => {
     const smokeModel = process.env['LYNOX_E2_SMOKE_MODEL'] ?? MODELS[0]?.modelId;
     const models = MODE === 'smoke' ? MODELS.filter((m) => m.modelId === smokeModel) : MODELS;
     expect(models.length).toBeGreaterThan(0);
-    const fixtures: readonly Fixture[] = MODE === 'smoke' ? FIXTURES.filter((f) => f.id === 'c01') : FIXTURES;
+    // `LYNOX_E2_FIXTURES` (comma list of id prefixes, e.g. `i`) narrows a full run to those cases.
+    const only = process.env['LYNOX_E2_FIXTURES']?.split(',').map((x) => x.trim()).filter(Boolean);
+    const fixtures: readonly Fixture[] = MODE === 'smoke'
+      ? FIXTURES.filter((f) => f.id === 'c01')
+      : only ? FIXTURES.filter((f) => only.some((p) => f.id.startsWith(p))) : FIXTURES;
+    expect(fixtures.length).toBeGreaterThan(0);
     const rules: readonly RuleId[] = MODE === 'smoke' ? ['R-b'] : ['R-a', 'R-b'];
     const reps = MODE === 'smoke' ? 1 : REPS;
 
@@ -144,7 +153,7 @@ describeE2('E2 bulk_judge model tier (spends money)', () => {
             const user = userMessage(rule, f);
             // Worst case for the next call: two characters per token in, the full output cap out.
             const price = modelCapability(m.modelId)!.pricing;
-            const maxOut = maxOutputFor(m);
+            const maxOut = maxOutputFor(m, rule.schema);
             const worst = (Math.ceil((JUDGE_SYSTEM.length + user.length) / 2) * price.input + maxOut * price.output) / 1_000_000;
             if (spent + worst > LIMIT_USD) { aborted = `limit: spent ${spent.toFixed(4)} + next worst ${worst.toFixed(4)} > ${String(LIMIT_USD)}`; break; }
             let o: CallOutcome | null = null;
