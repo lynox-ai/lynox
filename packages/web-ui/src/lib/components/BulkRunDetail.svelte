@@ -454,6 +454,11 @@
 	// long as it is what the page says: any other error that replaces it stands where errors stand.
 	let sampleRefusalText = $state('');
 	const sampleRefusal = $derived(sampleRefusalText !== '' && actionError === sampleRefusalText);
+	// Refused for a marked target not on screen (U-638): the refusal stands under the button row too,
+	// where the owner clicked; any other error stands where errors stand.
+	let unsourcedRefused = false;
+	let unsourcedRefusalText = $state('');
+	const unsourcedRefusal = $derived(unsourcedRefusalText !== '' && actionError === unsourcedRefusalText);
 	async function act(fn: (id: string) => Promise<string | null>): Promise<void> {
 		// While another run loads, the page still shows the one before: nothing it shows is sent
 		// for the run it opens. Each act is bound to the run it began on: every request names that
@@ -464,10 +469,13 @@
 		actionError = '';
 		sampleRefused = false;
 		sampleRefusalText = '';
+		unsourcedRefused = false;
+		unsourcedRefusalText = '';
 		try {
 			const refusal = await fn(id);
 			if (runId === id) {
 				sampleRefusalText = refusal !== null && sampleRefused ? refusal : '';
+				unsourcedRefusalText = refusal !== null && unsourcedRefused ? refusal : '';
 				if (refusal !== null) actionError = refusal;
 				else await load();
 				// Refused for its sample: the run is loaded again, whole, with the sample the engine
@@ -529,6 +537,7 @@
 		if (code === 'unsourced_unseen') {
 			const block = (r.body as { unsourced?: { seen?: unknown } }).unsourced;
 			if (run?.unsourced && typeof block?.seen === 'number') run = { ...run, unsourced: { ...run.unsourced, seen: block.seen } };
+			unsourcedRefused = true;
 			return bulkUnsourcedRefusedText(block, view);
 		}
 		// The engine's count of the sample, and the page shows it from here on.
@@ -1792,6 +1801,9 @@
 						</button>
 						<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 					</div>
+					{#if unsourcedRefusal && actionError}
+						<p class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
+					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
 					{:else}
@@ -1902,7 +1914,7 @@
 					{/if}
 				</div>
 			{/if}
-			{#if actionError && !sampleRefusal}
+			{#if actionError && !sampleRefusal && !unsourcedRefusal}
 				<p class="text-sm text-danger" data-testid="bulk-action-error">{#if actionError.includes(VALUE_OPEN)}<MarkedLine text={actionError} mono={false} />{:else}{actionError}{/if}</p>
 			{/if}
 		</section>

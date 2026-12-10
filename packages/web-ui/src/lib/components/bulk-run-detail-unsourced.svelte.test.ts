@@ -341,6 +341,38 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(rows().find((r) => r.dataset['seq'] === '1')!.className).toContain('opacity-60');
 	});
 
+	it('says a refused approval under the button row, where the owner clicked, with the engine\'s counts', async () => {
+		run = makeRun({ unsourced: { targets: 2, of: 3, read: true, seen: 0 } });
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/approve')) return reply({ error: 'Refused.', code: 'unsourced_unseen', unsourced: { seen: 1, targets: 2 } }, 409);
+			if (init?.method === 'POST') return reply({});
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: TARGETS() });
+			return reply(run);
+		}));
+		await render();
+		const approve = [...target.querySelectorAll<HTMLButtonElement>('button')].find((x) => x.textContent!.trim() === t('bulk.approve.write_one'))!;
+		approve.click();
+		await settle();
+		const errors = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-action-error"]')];
+		expect(errors.map((e) => e.textContent)).toEqual([tf('bulk.approve.refused.unsourced_unseen', { n: '1', x: '2' })]);
+		// Right under the row of that button, not at the page's error place below.
+		expect(errors[0]!.previousElementSibling).toBe(approve.parentElement);
+		expect(byId('bulk-unsourced-seen')!.textContent).toBe(tf('bulk.unsourced.seen', { n: '1', x: '2' }));
+	});
+
+	it('words the refusal as U-638 set it', () => {
+		const before = getLocale();
+		setLocale('de');
+		onTestFinished(() => setLocale(before));
+		expect(bulkUnsourcedRefusedText({ seen: 1, targets: 3 }, i18n)).toBe('Freigeben geht erst, wenn jedes markierte Ziel im Bild war oder nicht geschrieben wird. Im Bild bisher: 1 von 3. Sie stehen oben in der Liste.');
+		expect(bulkUnsourcedRefusedText({ seen: 0, targets: 1 }, i18n)).toBe('Freigeben geht erst, wenn das markierte Ziel im Bild war oder nicht geschrieben wird. Es steht oben in der Liste.');
+		setLocale('en');
+		expect(bulkUnsourcedRefusedText({ seen: 1, targets: 3 }, i18n)).toBe('You can approve once every marked target has been on screen or is not written. On screen so far: 1 of 3. They are at the top of the list.');
+	});
+
 	it('counter: offers the button to the owner only', async () => {
 		viewerOf = 'mandate';
 		await render();
