@@ -642,6 +642,8 @@
 					if (!r.ok && code !== undefined && BULK_DESELECT_REFUSALS.includes(code)) actionError = t(`bulk.deselect.refused.${code}`);
 					// Nothing left marked: another tab took them out; the run as it now is says so.
 					else if (!r.ok && code !== 'none_marked') actionError = refusalOf(r) ?? loadFailedText();
+					// Nothing marked is left to write: a filter on the marked ones would show only rows taken out.
+					if (r.ok || code === 'none_marked') unsourcedOnlyFor = null;
 					unmeasuredOk = false;
 					probeOk = false;
 					await load();

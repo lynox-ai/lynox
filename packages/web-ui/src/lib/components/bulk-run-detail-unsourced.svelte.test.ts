@@ -343,6 +343,29 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(rows().find((r) => r.dataset['seq'] === '1')!.className).toContain('opacity-60');
 	});
 
+	it('turns the filter off once every marked target is taken out, so the targets still written show', async () => {
+		let taken = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (init?.method === 'POST' && u.endsWith('/deselect-unsourced')) { taken = true; return reply({ checksum: 'c2', taken: 1 }); }
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: TARGETS().map((x) => (taken && x.seq === 1 ? { ...x, deselected: true } : x)) });
+			return reply(taken ? { ...run, checksum: 'c2', deselected: 1, unsourced: { targets: 0, of: 1, read: true, seen: 0 } } : run);
+		}));
+		await render();
+		byId('bulk-unsourced-filter')!.querySelector('input')!.click();
+		await settle();
+		expect(rows()).toHaveLength(1);
+		byId('bulk-unsourced-deselect')!.click();
+		await settle();
+		// Both rows again: the one still written and the one taken out, greyed; no filter left on.
+		expect(rows()).toHaveLength(2);
+		expect(rows().filter((r) => !r.className.includes('opacity-60'))).toHaveLength(1);
+		expect(byId('bulk-unsourced-filter')).toBeNull();
+		expect(byId('bulk-unsourced-filtered')).toBeNull();
+	});
+
 	it('says a refused approval under the button row, where the owner clicked, with the engine\'s counts', async () => {
 		run = makeRun({ unsourced: { targets: 2, of: 3, read: true, seen: 0 } });
 		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {

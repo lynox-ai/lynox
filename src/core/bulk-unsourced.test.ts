@@ -76,9 +76,11 @@ describe('a number without a unit stands behind a measure only from a field that
     expect(looksLikeAddress('kanne-300x300.jpg')).toBe(true);
     expect(looksLikeAddress('/products/kanne-300')).toBe(true);
     expect(looksLikeAddress('Kanne 300 g')).toBe(false);
-    // A number and a unit on two lines are two places: a line is shown on its own.
-    expect(keys('Fasst 250\nml')).toEqual(['250|']);
+    // A number and its unit stay one claim across a line break: HTML shows them as one.
+    expect(keys('Fasst 250\nml')).toEqual(['250|ml']);
     expect(keys('Fasst 250 \t ml')).toEqual(['250|ml']);
+    // Counter: a bare 500 read elsewhere does not carry "500<newline>ml" written in HTML.
+    expect(targetUnsourced({ d: '<p>Kanne</p>' }, { d: '<p>Kanne 500\nml</p>' }, ['500|g'])[0]!.claims).toEqual(['500|ml']);
     // A text that holds an address is text: its numbers outside the tag count.
     const html = '<p>Kanne, 300 g</p><img src="https://shop.example.com/kanne.jpg?v=2">';
     expect(looksLikeAddress(html)).toBe(false);
