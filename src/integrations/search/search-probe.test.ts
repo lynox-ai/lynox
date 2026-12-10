@@ -66,6 +66,13 @@ describe('the search probe verdict', () => {
 		expect(judgeSearchProbe({ results: answer, engineHits: { ...engines, web0: 0 } }).status).toBe('degraded');
 	});
 
+	it('does not count a hit on the expected site that only a non-web engine of the backend brought', () => {
+		const fromWikidata = { ...hit('https://www.stadt-zuerich.ch/'), engines: ['wikidata'] };
+		const fromWeb = { ...hit('https://www.stadt-zuerich.ch/de.html'), engines: ['wikidata', 'bing'] };
+		expect(judgeSearchProbe({ results: [fromWikidata] }).reasons).toEqual(['no-matching-hit']);
+		expect(judgeSearchProbe({ results: [fromWikidata, fromWeb] }).matching).toBe(1);
+	});
+
 	it('does not apply the engine rule to a backend that names no engines, as Brave', () => {
 		const v = judgeSearchProbe({ results: answer, engineHits: undefined });
 		expect(v.status).toBe('ok');
@@ -237,6 +244,29 @@ describe('the probe on a SearXNG sidecar', () => {
 		const runner = sidecar(
 			[{ url: 'https://www.stadt-zuerich.ch/', engine: 'bing' }, { url: 'https://de.wikipedia.org/wiki/Z%C3%BCrich', engine: 'wikipedia' }],
 			[['brave', 'Suspended: too many requests'], ['duckduckgo', 'Suspended: CAPTCHA'], ['mojeek', 'Suspended: access denied']],
+		);
+		expect(await runner.runOnce()).toBe('degraded');
+	});
+
+	it('stays ok when its web engines bring the same pages, merged into hits that name the first engine only', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => ({
+			ok: true,
+			json: async () => ({
+				results: [
+					{ title: 't', content: 's', url: 'https://www.stadt-zuerich.ch/', engine: 'google', engines: ['google', 'bing', 'brave'] },
+					{ title: 't', content: 's', url: 'https://www.stadt-zuerich.ch/de.html', engine: 'google', engines: ['google', 'bing'] },
+				],
+				unresponsive_engines: [],
+			}),
+		})));
+		const runner = new SearchProbeRunner({ provider: new SearXNGProvider('http://localhost:8888'), observeEngines: observeProbeEngines(channels.webSearch), log: () => {} });
+		expect(await runner.runOnce()).toBe('ok');
+	});
+
+	it('turns degraded when only its wikidata engine brings the site, though two web engines bring other pages', async () => {
+		const runner = sidecar(
+			[{ url: 'https://www.stadt-zuerich.ch/', engine: 'wikidata' }, { url: 'https://unrelated.example.test/a', engine: 'bing' }, { url: 'https://unrelated.example.test/b', engine: 'qwant' }],
+			[],
 		);
 		expect(await runner.runOnce()).toBe('degraded');
 	});

@@ -17,8 +17,9 @@ import type { SearchProbeState } from '../../contract/http.js';
 
 /**
  * The fixed probe query and the hosts an answer to it must reach. Constants, never caller input.
- * The expected site is one no engine of the search sidecar serves on its own (it runs wikipedia
- * and wikidata engines next to the web engines), so only a working web engine can reach it.
+ * The expected site is not a wikipedia page, and a hit on it counts only when a web engine
+ * brought it (see `judgeSearchProbe`): the sidecar runs wikipedia and wikidata engines next to
+ * its web engines, and those answer whether web search works or not.
  */
 export const SEARCH_PROBE_QUERY = 'Stadt Zürich offizielle Website';
 export const SEARCH_PROBE_EXPECTED_HOSTS: readonly string[] = ['stadt-zuerich.ch'];
@@ -92,6 +93,9 @@ export function judgeSearchProbe(input: SearchProbeInput): SearchProbeVerdict {
     if (hasEmptyHost(r.url)) { emptyHost++; continue; }
     const host = hostOf(r.url);
     if (host === undefined || PROVIDER_HOSTS.some((d) => under(host, d))) continue;
+    // A hit a backend names engines for counts only when a web engine brought it: the sidecar's
+    // wikidata engine can hand back a city's official website on its own.
+    if (r.engines !== undefined && !r.engines.some((e) => !NON_WEB_ENGINES.has(e))) continue;
     if (SEARCH_PROBE_EXPECTED_HOSTS.some((d) => under(host, d))) matching++;
   }
   const webEngines = input.engineHits === undefined

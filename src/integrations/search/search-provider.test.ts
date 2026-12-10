@@ -88,6 +88,7 @@ describe('SearXNGProvider', () => {
       snippet: 'A snippet from SearXNG',
       publishedDate: '2026-01-15',
       source: 'searxng',
+      engines: ['google'],
     });
   });
 
@@ -273,6 +274,7 @@ describe('SearXNGProvider', () => {
       snippet: 'Just a snippet',
       publishedDate: undefined,
       source: 'searxng',
+      engines: ['<unattributed>'],
     });
   });
 
