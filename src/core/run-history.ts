@@ -3631,7 +3631,8 @@ export class RunHistory {
 
   /**
    * {@link getWorkflowOriginChats} for several workflows in one read, for a list of plans: an entry
-   * for every one of `workflowIds`, empty where no chat started a run of it. Throws what the read
+   * for every one of `workflowIds` this read can match (see below), empty where no chat started a
+   * run of it. Throws what the read
    * throws, and throws on a row for a workflow it was not asked for, so that no entry stays empty
    * for a workflow whose runs it could not place. An id the JSON list may not carry byte for byte
    * (a lone surrogate, a NUL) gets no entry, so the caller reads it on its own

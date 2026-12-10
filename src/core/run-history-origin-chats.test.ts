@@ -45,5 +45,8 @@ describe('the origin chats of several workflows in one read', () => {
     expect(list.has(lone)).toBe(false);
     expect(list.has(nul)).toBe(false);
     expect(list.get('wf-a')).toEqual(['c-1']);
+    // Read on its own, as its caller then reads it, each still finds the chat its run started from.
+    expect(history.getWorkflowOriginChats(lone)).toEqual(['c-lone']);
+    expect(history.getWorkflowOriginChats(nul)).toEqual(['c-nul']);
   });
 });
