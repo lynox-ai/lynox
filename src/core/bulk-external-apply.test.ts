@@ -664,6 +664,46 @@ describe('applying an external run', () => {
     }
   });
 
+  it('sends no WooCommerce meta entry its store keeps for itself, and a plan never carries one', async () => {
+    const s = shop();
+    s.items.set('/wp-json/wc/v3/products/1', { id: 1, name: 'Item 1', price: '12.00', stock_quantity: 0, updated_at: 't0' });
+    s.items.set('/wp-json/wc/v3/orders/2', { id: 2, customer_id: 3, updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      const product = `https://${HOST}/wp-json/wc/v3/products/1`;
+      const order = `https://${HOST}/wp-json/wc/v3/orders/2`;
+      // No connected account: the orders path is held by the meta check, not by the measured forms.
+      const c = client({ contract: mintBulkContract(HOST, [product, order]), connectedAccount: () => false });
+      for (const [target, body] of [
+        [product, { name: 'x', meta_data: [{ key: '_stock_status', value: 'instock' }] }],
+        [product, { meta_data: [{ key: '_STOCK', value: '5' }] }],
+        [product, { meta_data: [{ key: 'manage_stock', value: 'yes' }] }],
+        [product, { meta_data: [{ key: 'note', value: 'x' }, { key: ' __backorders', value: 'yes' }] }],
+        [product, { META_DATA: [{ key: '_stock_status', value: 'instock' }] }],
+        [product, { meta_data: { key: '_stock_status', value: 'instock' } }],
+        [product, { meta_data: [{ value: 'instock' }] }],
+        [product, { meta_data: ['_stock_status'] }],
+        [order, { meta_data: [{ key: '_customer_user', value: 9 }] }],
+        [order, { meta_data: [{ key: 'status', value: 'completed' }] }],
+      ] as const) {
+        expect(await c.write(target, 'PATCH', body), JSON.stringify(body)).toEqual({ kind: 'not_granted' });
+      }
+      expect(s.requests).toEqual([]);
+      // The control: a meta entry of the shop's own under the same contract goes out, to both paths.
+      expect(await c.write(product, 'PATCH', { meta_data: [{ key: 'care_note', value: 'x' }] })).toEqual({ kind: 'ok', value: undefined });
+      expect(await c.write(order, 'PATCH', { meta_data: [{ key: 'care_note', value: 'x' }] })).toEqual({ kind: 'ok', value: undefined });
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/wc/v3/products/1', 'PATCH /wp-json/wc/v3/orders/2']);
+      // A plan holds a meta list, and a batch body, before any of this: a planned field is one value.
+      const planned = planExternal([
+        { target: product, after: { meta_data: [{ key: 'care_note', value: 'x' }] } },
+        { target: `https://${HOST}/wp-json/wc/v3/products/batch`, after: { update: [{ id: 1, stock_status: 'instock' }] } },
+      ], HOST, detectSecretInContent);
+      expect(planned.map((t) => t.invalid)).toEqual(['field_not_scalar', 'field_not_scalar']);
+    } finally {
+      restore();
+    }
+  });
+
   it('a plan refuses a target whose address looks like a secret: it is never requested', () => {
     const [target] = planExternal([{ target: url(LOOKS_LIKE_A_KEY), after: { price: '1' } }], HOST, detectSecretInContent);
     expect(target).toMatchObject({ invalid: 'secret_in_target' });

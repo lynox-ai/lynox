@@ -897,6 +897,13 @@ interface OutboundEffectField {
   readonly path: RegExp;
   /** The top-level body fields that set it off, lower-case, or `any` for every write. */
   readonly fields: readonly string[] | 'any';
+  /**
+   * WooCommerce also reads the body's `meta_data` entries: a key its data store keeps for itself
+   * reaches the object's own setter or is stored as the object's own field (`WC_Data::update_meta_data`,
+   * the order store's `_customer_user`). Such a key, or one that names a field above, counts as that
+   * field; an entry or a `meta_data` the check cannot read counts too.
+   */
+  readonly meta?: true;
   readonly effect: OutboundEffectClass;
   /** What it does, in the refusal. A fixed text: it reaches the model. */
   readonly says: string;
@@ -921,18 +928,18 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  * says so. A bulk run never writes one; there is no one to ask.
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
-  { path: WOO('orders'), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders'), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
-  { path: WOO('orders'), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
-  { path: WOO('customers'), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  { path: WOO('orders'), fields: ['status'], meta: true, effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
+  { path: WOO('orders'), fields: ['set_paid'], meta: true, effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  { path: WOO('orders'), fields: ['customer_id'], meta: true, effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
+  { path: WOO('customers'), fields: ['password', 'email'], meta: true, effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
   { path: WOO('webhooks'), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices
   // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
   // name; `in_stock` sets the status in the older API versions; `type` sets it for external and
   // grouped products. A variation is saved the same way and runs its own hook.
-  { path: WOO('products'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
-  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  { path: WOO('products'), fields: WOO_STOCK_FIELDS, meta: true, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, meta: true, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or
@@ -961,6 +968,36 @@ export function outboundEffectField(url: string, body: unknown): { field: string
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
     const field = fields.find((f) => keys.some((k) => k.toLowerCase() === f));
     if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
+    if (entry.meta === true) {
+      const metaField = keys.filter((k) => k.toLowerCase() === 'meta_data')
+        .map((k) => metaDataField((body as Record<string, unknown>)[k], fields))
+        .find((f) => f !== null);
+      if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
+    }
+  }
+  return null;
+}
+
+/**
+ * The field a WooCommerce `meta_data` value sets, as {@link OutboundEffectField.meta} reads it, or
+ * null. A key with a leading `_` is one the data store may keep for itself (the order store reads
+ * `_customer_user` as the order's customer, and `_stock` is the product's quantity), so every such
+ * key counts, as `meta_data`; a key that names one of `fields` counts as that field. What the check
+ * cannot read counts as `meta_data` too: a value that is not a list, an entry that is not an
+ * object, a key that is not text.
+ */
+function metaDataField(value: unknown, fields: readonly string[]): string | null {
+  if (!Array.isArray(value)) return 'meta_data';
+  for (const item of value as unknown[]) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'meta_data';
+    const key = (item as Record<string, unknown>)['key'];
+    if (typeof key !== 'string') return 'meta_data';
+    const name = key.trim().toLowerCase();
+    const bare = name.replace(/^_+/, '');
+    // The table's own name where the key names one of its fields, never the caller's text.
+    const named = fields.find((f) => f === bare);
+    if (named !== undefined) return named;
+    if (bare !== name) return 'meta_data';
   }
   return null;
 }
