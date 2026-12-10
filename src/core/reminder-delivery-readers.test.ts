@@ -45,12 +45,14 @@ describe('whether a reminder reached the owner, by reader', () => {
   /** What the push of its last firing did, recorded as the worker records it. */
   const reached = (id: string, outcome: DeliverySummary, escalationCase?: DeliveryCase): void => {
     const at = new Date(Date.UTC(2026, 0, 5, 9, 0, clock++)).toISOString();
-    const stamps = (): unknown[] => { const t = history.getTrigger(id)!; return [t.updated_at, t.mandate_edited_at]; };
-    const before = stamps();
+    // A stamp no clock writes, so a write of either stamp while the push is recorded shows, in any second.
+    const sentinel = '2000-01-01 00:00:00';
+    engine.getDb().prepare('UPDATE triggers SET updated_at = ?, mandate_edited_at = ? WHERE id = ?').run(sentinel, sentinel, id);
     expect(tm.startEscalation(id, at)).toBe(true);
     expect(tm.recordEscalationOutcome(id, outcome, at, { case: escalationCase })).toBe(true);
     // Recording the push leaves the edit stamps alone, so leaving them out of view() hides nothing about it.
-    expect(stamps()).toEqual(before);
+    const t = history.getTrigger(id)!;
+    expect([t.updated_at, t.mandate_edited_at]).toEqual([sentinel, sentinel]);
   };
   /** Everything a reader reads about the trigger on the trigger routes, the task tools and the status filter. */
   const view = async (id: string, reader: RequestPrincipal): Promise<unknown> => {
