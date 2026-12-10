@@ -438,7 +438,7 @@ export const planTaskTool: ToolEntry<PlanTaskInput> = {
       includeEstimatedCost: boolean,
     ): string => {
       const workflowId = converted.id;
-      const planned = workflowId ? getPipeline(workflowId) : undefined;
+      const planned = workflowId ? getPipeline(workflowId, undefined, agent.principal) : undefined;
       const userSteps = userPhaseNames.length > 0 ? userPhaseNames : undefined;
 
       return JSON.stringify({

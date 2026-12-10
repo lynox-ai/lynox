@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
 	import { t, getLocale } from '../i18n.svelte.js';
-	import { keepSettingsItem, cpSuppliesLLMKey } from '../utils/billing-tier.js';
+	import { keepSettingsItem } from '../utils/billing-tier.js';
 	import { isMandateSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 
 	interface SettingsItem {
@@ -14,7 +14,6 @@
 		// while we don't yet know the tier. Used e.g. for the Billing tile
 		// (Managed-only — no subscription on Self-Host) without an async race.
 		managedOnly?: boolean;
-		ownKeyOnly?: boolean;
 		hideOnMobile?: boolean;
 		/**
 		 * An API path the item's page reads, asked once: the item shows only once it answers ok.
@@ -39,8 +38,6 @@
 	// managed instance. The filter below hides self-host-only items until we
 	// have a confirmed answer (reported via support).
 	let managed = $state<boolean | null>(null);
-	// Whether the control plane supplies the LLM key (a managed plan); null until /api/config answers.
-	let poolKey = $state<boolean | null>(null);
 
 	// Same default-null pattern for mobile/PWA detection — on first paint we
 	// don't yet know if we're in a standalone PWA or a narrow viewport, and
@@ -62,8 +59,8 @@
 		const noteViewer = viewerNote();
 		fetch(`${getApiBase()}/config`)
 			.then(r => r.json())
-			.then((data: Record<string, unknown>) => { managed = !!data['managed']; poolKey = cpSuppliesLLMKey(typeof data['managed'] === 'string' ? data['managed'] : null); noteViewer(data); })
-			.catch(() => { managed = false; poolKey = false; });
+			.then((data: Record<string, unknown>) => { managed = !!data['managed']; noteViewer(data); })
+			.catch(() => { managed = false; });
 	});
 
 	$effect(() => {
@@ -124,7 +121,7 @@
 			items: [
 				{ href: '/app/settings/workspace/backups', titleKey: 'settings.workspace.backups', descKey: 'settings.workspace.backups_desc', selfHostOnly: true },
 				{ href: '/app/settings/workspace/security', titleKey: 'settings.workspace.security', descKey: 'settings.workspace.security_desc', selfHostOnly: true, ownerOnly: true },
-				{ href: '/app/settings/workspace/limits', titleKey: 'settings.workspace.limits', descKey: 'settings.workspace.limits_desc', ownKeyOnly: true },
+				{ href: '/app/settings/workspace/limits', titleKey: 'settings.workspace.limits', descKey: 'settings.workspace.limits_desc' },
 				{ href: '/app/settings/workspace/updates', titleKey: 'settings.workspace.updates', descKey: 'settings.workspace.updates_desc', selfHostOnly: true },
 			],
 		},
@@ -175,7 +172,7 @@
 	});
 
 	function keepItem(i: SettingsItem): boolean {
-		if (!keepSettingsItem(i, managed, poolKey)) return false;
+		if (!keepSettingsItem(i, managed)) return false;
 		if (i.probe !== undefined && !probesShown.has(i.probe)) return false;
 		if (i.hideOnMobile && hideMobileOnly) return false;
 		if (i.ownerOnly && isMandateSession()) return false;

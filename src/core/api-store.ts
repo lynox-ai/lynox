@@ -267,6 +267,14 @@ export interface ApiProfile {
    * chose this host, so a read from it after foreign content is not asked about.
    */
   owner_clean_host?: string | undefined;
+  /**
+   * Set when the owner adopted a connection on a profile a mandate wrote: its token endpoint is
+   * still the one the mandate chose, so a provider's refusal through it starts no erasure, as on
+   * the mandate's own profile. Written by the engine only. Every save keeps it while the token
+   * endpoint stays the same (`auth.oauth.token_url`, `preset_id`, `preset_params`), whatever the
+   * input says; a save that changes the token endpoint, which the owner accepts, removes it.
+   */
+  endpoint_from_mandate?: true | undefined;
   auth?: ApiAuth | undefined;
   rate_limit?: ApiRateLimit | undefined;
   description: string;
@@ -641,14 +649,15 @@ export function collectVaultKeys(profile: ApiProfile): string[] {
     }
   }
   // Every name the attach can read: the basic pair as well, or a purge would
-  // count a profile that reads a name as one that does not.
-  for (const k of [profile.auth?.username_key, profile.auth?.password_key]) {
-    if (k) keys.add(k);
+  // count a profile that reads a name as one that does not. Only a string is a
+  // name: a stored row is not re-checked, and a strip sorts what this returns.
+  for (const k of [profile.auth?.username_key, profile.auth?.password_key] as unknown[]) {
+    if (typeof k === 'string' && k !== '') keys.add(k);
   }
   const oauth = profile.auth?.oauth;
   if (oauth) {
-    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key]) {
-      if (k) keys.add(k);
+    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key] as unknown[]) {
+      if (typeof k === 'string' && k !== '') keys.add(k);
     }
   }
   // The names a token exchange uses at RUNTIME. They come into being after the
@@ -662,6 +671,34 @@ export function collectVaultKeys(profile: ApiProfile): string[] {
   }
   for (const name of writtenNames(profile)) keys.add(name);
   return [...keys];
+}
+
+/** The fields that decide where a token exchange goes: a change to any of them is a new endpoint. */
+function tokenEndpointOf(profile: ApiProfile): string {
+  const o = profile.auth?.oauth;
+  return JSON.stringify([o?.token_url ?? null, o?.preset_id ?? null, o?.preset_params ?? null]);
+}
+
+/**
+ * The profile as a save stores it: {@link ApiProfile.endpoint_from_mandate} is set by an adopting
+ * save and kept by any later one, both only while the token endpoint is the stored one; a save
+ * with another endpoint stores the owner's choice and drops it. The value in the passed profile
+ * is never read, so no input sets or drops it.
+ */
+function withEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): ApiProfile {
+  const { endpoint_from_mandate: _input, ...rest } = profile;
+  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+  const marked = adopting || stored?.endpoint_from_mandate === true;
+  return marked && sameEndpoint ? { ...rest, endpoint_from_mandate: true } : rest;
+}
+
+/**
+ * Whether a mandate chose this profile's token endpoint: it wrote the profile, or wrote it before
+ * the owner adopted its connection and the endpoint has not changed since. A provider's refusal
+ * through such an endpoint starts no erasure.
+ */
+export function endpointFromMandate(profile: ApiProfile): boolean {
+  return isMandateAuthored(profile) || profile.endpoint_from_mandate === true;
 }
 
 /** Whether a mandate wrote this profile (see {@link ApiProfile.created_by}). */
@@ -1214,10 +1251,12 @@ export function watchedNames(profile: ApiProfile): string[] {
   return [...names].sort();
 }
 
-/** `profile` without its grant's credential record, for what the engine hands out. */
+/** `profile` without its grant's credential record, for what the engine hands out. A grant that is not an object is handed out as it is. */
 export function withoutFingerprints(profile: ApiProfile): ApiProfile {
-  const g = profile.oauth_grant;
-  if (g === undefined || (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined)) return profile;
+  const raw: unknown = profile.oauth_grant;
+  if (raw === null || typeof raw !== 'object') return profile;
+  const g = raw as NonNullable<ApiProfile['oauth_grant']>;
+  if (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined) return profile;
   const { fingerprints: _f, foreign: _x, fingerprint_check: _c, ...rest } = g;
   return { ...profile, oauth_grant: rest };
 }
@@ -1342,6 +1381,12 @@ export interface SaveOptions {
    * has none yet. A row that has one keeps it. Never read from the profile, which the model writes.
    */
   trailId?: string | undefined;
+  /**
+   * The owner adopts a connection on a profile a mandate wrote: the save sets
+   * {@link ApiProfile.endpoint_from_mandate}. The only way it is set; the profile's own value is
+   * never read.
+   */
+  endpointFromMandate?: boolean | undefined;
 }
 
 /**
@@ -2870,7 +2915,7 @@ export class ApiStore {
       return ledger.transaction(() => {
         const saved = this.save(next, apisDir);
         if (!saved.ok) throw new SaveRefused(saved.reason);
-        return writeConnectionRecord(conn.recordDb(), id, 'erasure', revokedAt, { revokedGrant, stamped });
+        return writeConnectionRecord(conn.recordDb(), id, 'erasure', revokedAt, { revokedGrant, stamped, trustedEndpoint: !endpointFromMandate(prev) });
       });
     } catch (err: unknown) {
       if (!(err instanceof SaveRefused)) this._restoreAfterThrow(id, prev, heldBefore);
@@ -2899,6 +2944,7 @@ export class ApiStore {
     // a save that brings it back keeps it, or mints for the same reasons a registered one would —
     // and a new consent then ends a provider's erasure still held on it, as it does there.
     const stored = prev ?? this._heldBackGrantKept(heldBefore);
+    profile = withEndpointMark(stored, profile, options?.endpointFromMandate === true);
     const ledger = this.grantLedger;
     const exchange = options?.exchange;
     // The grant is the engine's, never the caller's: a save mints when it creates the

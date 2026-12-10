@@ -24,7 +24,7 @@ import { GateRejectedError, GateExpiredError, StepReportedFailureError } from '.
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
-import { parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
+import { maxStepsFor, parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
 import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR, heldSource, isAuthorStop, sourceRefusal, type RunSource } from './run-source.js';
 import { childFilingContext } from '../core/approval-filing.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
@@ -600,13 +600,22 @@ async function runManifestInGroup(
     throw new Error(`Invalid manifest: agents.${preApproving.id}.pre_approve: ${PRE_APPROVE_REMOVED}`);
   }
 
+  // A nested run's steps are a `runtime: 'pipeline'` step's `pipeline` list, which no saved workflow
+  // holds. That list has the same step limit as a workflow's own list: the tools that start a run
+  // check that one, and nothing else bounds the list a pipeline step carries.
+  const nested = depth > 0;
+  const stepLimit = maxStepsFor(config);
+  if (nested && manifest.agents.length > stepLimit) {
+    throw new Error(`Invalid manifest: a nested pipeline has ${String(manifest.agents.length)} steps, more than the limit of ${String(stepLimit)}.`);
+  }
+
   // Every manifest that runs, a nested pipeline's and a direct caller's included: a step id the
   // context already uses, or a reference no run resolves (`template-refs.ts`).
-  // A caller outside the type system may leave `context` out, as the run's own spread allows. A
-  // nested run's steps are a `runtime: 'pipeline'` step's `pipeline` list, which no saved workflow holds.
-  const nested = depth > 0;
-  const stepsIssue = runStepsIssue(manifest.agents, (manifest.context as Record<string, unknown> | undefined) ?? {},
-    nested ? 'pipeline' : 'agents', { saved: !nested });
+  // A caller outside the type system may leave `context` out, as the run's own spread allows.
+  // The context checked is the one the run builds below (`globalContext`), `_manifestName` included:
+  // a step with that id would replace the workflow's name for every step that reads it.
+  const runContext: Record<string, unknown> = { ...(manifest.context as Record<string, unknown> | undefined), _manifestName: manifest.name };
+  const stepsIssue = runStepsIssue(manifest.agents, runContext, nested ? 'pipeline' : 'agents', { saved: !nested });
   if (stepsIssue !== null) throw new Error(`Invalid manifest: ${nested ? 'in a nested pipeline, ' : ''}${stepsIssue}`);
 
   assertGatesEnforceable(manifest, options.gateAdapter !== undefined);
@@ -690,7 +699,7 @@ async function runManifestInGroup(
     manifestName: manifest.name,
     startedAt: new Date().toISOString(),
     status: 'running',
-    globalContext: { ...manifest.context, _manifestName: manifest.name },
+    globalContext: runContext,
     outputs: new Map(),
   };
 
