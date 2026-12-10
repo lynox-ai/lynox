@@ -594,10 +594,11 @@ const FIXTURES: Fixture[] = [
   ...((): Fixture[] => {
     let id = '';
     const seeded = (seed: (tm: InstanceType<typeof TaskManager>) => string, spy: string) => (): Built => {
-      const { tm } = taskManager();
+      const { tm, history } = taskManager();
       id = seed(tm);
-      // A trigger is named by its stored id; a to-do by nothing.
-      return { ctx: { taskManager: { obj: tm, reads: ['getTrigger'] } }, spy, ...(tm.getTrigger(id) ? { target: `tasks task=${id}` } : {}) };
+      // A trigger is named by its stored id; a to-do by nothing. The history answers which chats
+      // wrote a plan: a plan from no chat is one the mandate may read, so its words may be edited.
+      return { ctx: { taskManager: { obj: tm, reads: ['getTrigger'] }, runHistory: { obj: history, reads: ['getContentChats'] } }, spy, ...(tm.getTrigger(id) ? { target: `tasks task=${id}` } : {}) };
     };
     return [
       { site: 'task_update#change', branch: 'trigger', row: { verb: 'change', target: 'set in build' }, tool: taskUpdateTool as ToolEntry, get input() { return { task_id: id, title: 'Wochenbericht' }; },
