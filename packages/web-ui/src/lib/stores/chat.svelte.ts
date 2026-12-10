@@ -5223,7 +5223,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 	// clears the session, and a send there takes the same indices. Bound to the session open at
 	// the call, and only if that is the run's thread: a caller may have awaited since it checked,
 	// and a new chat with a send in that window has a session of its own. Compared without case,
-	// as the server keeps a link's id in lower case.
+	// as the server keeps the id of a UUID link in lower case.
 	const boundSid = sessionId !== null && sessionId.toLowerCase() === threadId.toLowerCase() ? sessionId : null;
 	const bound = (): boolean => gen === _resumeGeneration && boundSid !== null && sessionId === boundSid;
 

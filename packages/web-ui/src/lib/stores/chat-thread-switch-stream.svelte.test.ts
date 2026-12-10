@@ -450,6 +450,7 @@ describe('a re-attach called after a new chat with a send took the window before
 		runs[0]!.drop();
 		await settle();
 		activeHeld = null;
+		expect(streamGets, 'positive control: the dropped turn waits before its re-attach').toBe(0);
 		newSessionId = 't3';
 		store.newChat();
 		void store.sendMessage('plan the trip');
@@ -463,8 +464,9 @@ describe('a re-attach called after a new chat with a send took the window before
 		emitIfOpen(sse('text', { text: ' From the old run.' }));
 		emitIfOpen(sse('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's-old' }));
 		await settle();
-		expect(store.getMessages()[1]?.content, 'none of the old run\'s text in the new chat').not.toContain('From the old run.');
+		expect(store.getMessages().map((m) => m.content).join(' '), 'none of the old run\'s text in the new chat').not.toContain('From the old run.');
 		expect(store.getPendingSecretPrompt(), 'no card of the old run in the new chat').toBeNull();
+		expect(store.getIsStreaming(), 'the new chat\'s run is still streaming').toBe(true);
 		runs[1]!.emit(sse('text', { text: ' More of the trip.' }));
 		await settle();
 		expect(store.getMessages()[1]?.content, 'the new chat\'s run still writes into it').toContain('More of the trip.');
