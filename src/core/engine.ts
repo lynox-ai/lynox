@@ -436,6 +436,15 @@ export class Engine {
    */
   private _connectionStore: import('./connection-store.js').ConnectionStore | null = null;
   private _googleAuth: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+  /**
+   * The one creation of `_googleAuth` under way. The process holds ONE Google credential: the
+   * engine's tools, the mail context and the routes all read the same object, and a later
+   * configuration change reaches it through `reconfigure` instead of a second instance. Two
+   * callers that both find none share this creation instead of building two.
+   */
+  private _googleAuthCreating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | null = null;
+  /** Set when the claim path asked for the credential (`ensureGoogleAuth`), cleared by a reload; see `getGoogleAuth`. */
+  private _googleAuthForClaim = false;
   /** Which source supplied the Google client pair — the UI routes the card on it. */
   private _googleClientSource: ClientPairSource | null = null;
 
@@ -2446,16 +2455,9 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    if (googlePair) {
-      try {
-        this._googleAuth = await this._createGoogleAuth(googlePair);
-      } catch {
-        // Google Workspace init failed — non-critical, continue without it
-      }
-    } else {
-      // Before the mail context below, which takes the credential as a value.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-    }
+    // Before the mail context below, which takes the credential as a value.
+    if (googlePair) await this._googleAuthSlot(googlePair, 'any');
+    else await this._brokeredGoogleAuthFromVault();
     // The Google epochs, after the credential is built and before the mail context's init, which
     // can refresh the token: a refresh before this could drop the token's grant, or be refused
     // with no grant to name.
@@ -3229,14 +3231,51 @@ export class Engine {
    * is correct: there is nothing for it to claim.
    */
   async ensureGoogleAuth(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
-    if (this._googleAuth) return this._googleAuth;
-    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
-    try {
-      this._googleAuth = await this._createGoogleAuth(null);
+    if (this._googleAuth) {
+      if (process.env['LYNOX_MANAGED_INSTANCE_ID']) this._googleAuthForClaim = true;
       return this._googleAuth;
-    } catch {
-      return null;
     }
+    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
+    this._googleAuthForClaim = true;
+    return this._googleAuthSlot(null, 'any');
+  }
+
+  /**
+   * The process's one Google credential: created only when there is none and no creation is under
+   * way, otherwise the existing one or the one being created. The only caller of
+   * `_createGoogleAuth`, and the only place `_googleAuth` is assigned, from null only, so no caller
+   * replaces an instance another holder still uses.
+   *
+   * `keep` says what a new credential must hold to be kept: `'any'` keeps it as built (a pair, or
+   * the claim path that fills it), `'broker-handle'` only when it loaded a token with the control
+   * plane's refresh handle — without a pair, a token without one cannot be refreshed. A failed
+   * build leaves the slot empty, and the next call creates.
+   */
+  private async _googleAuthSlot(
+    pair: { clientId: string; clientSecret: string } | null,
+    keep: 'any' | 'broker-handle',
+  ): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
+    if (this._googleAuth) return this._googleAuth;
+    if (this._googleAuthCreating) return this._googleAuthCreating;
+    let creating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | undefined;
+    creating = (async () => {
+      try {
+        let built: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+        try {
+          built = await this._createGoogleAuth(pair);
+        } catch {
+          // Google Workspace init failed — non-critical, continue without it
+        }
+        if (built !== null && keep === 'broker-handle' && !built.hasBrokerRefreshHandle()) built = null;
+        if (this._googleAuth === null && built !== null) this._googleAuth = built;
+        return this._googleAuth;
+      } finally {
+        // Only this creation's own entry: a caller that started a new one after it keeps its own.
+        if (this._googleAuthCreating === creating) this._googleAuthCreating = null;
+      }
+    })();
+    this._googleAuthCreating = creating;
+    return creating;
   }
 
   /**
@@ -3269,10 +3308,8 @@ export class Engine {
   ): Promise<import('../integrations/google/google-auth.js').GoogleAuth> {
     const { createGoogleAuth } = await import('../integrations/google/index.js');
     return createGoogleAuth({
-      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
-      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
+      ...this._googleAuthConfig(pair),
       vault: this.secretVault ?? undefined,
-      scopes: this.userConfig.google_oauth_scopes,
       // The live host-policy view (§3.8). `_toolContext` is created once in the
       // constructor and mutated in place, so this reference keeps seeing the
       // CURRENT policy — a snapshot would freeze the value this credential was
@@ -3374,7 +3411,16 @@ export class Engine {
     });
   }
 
-  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null { return this._googleAuth; }
+  /**
+   * The Google credential, or null when there is none to use. The process keeps one object across
+   * configuration changes (`reloadGoogle`); one left with no pair, no token and no key reads as
+   * absent here, as it did when a reload dropped it — unless the claim path asked for it
+   * (`ensureGoogleAuth`), which installs it for the claim that fills it.
+   */
+  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null {
+    const google = this._googleAuth;
+    return google !== null && (google.isConfigured || this._googleAuthForClaim) ? google : null;
+  }
   getMailContext(): import('../integrations/mail/context.js').MailContext | null { return this._mailContext; }
   /** The mail-state.db handle, for the Art. 17 erasure; `null` when mail never initialised. */
   getMailStateDb(): import('../integrations/mail/state.js').MailStateDb | null { return this._mailStateDb; }
@@ -3444,7 +3490,7 @@ export class Engine {
   private async registerGoogleTools(): Promise<void> {
     try {
       const { createGoogleTools } = await import('../integrations/google/index.js');
-      const { tools } = createGoogleTools(() => this._googleAuth);
+      const { tools } = createGoogleTools(() => this.getGoogleAuth());
       for (const tool of tools) {
         this.registry.register(tool);
       }
@@ -3464,38 +3510,48 @@ export class Engine {
    */
   private async _brokeredGoogleAuthFromVault(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (!process.env['LYNOX_MANAGED_INSTANCE_ID'] || !this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY)) return null;
-    try {
-      const auth = await this._createGoogleAuth(null);
-      return auth.hasBrokerRefreshHandle() ? auth : null;
-    } catch {
-      // Google Workspace init failed — non-critical, continue without it
-      return null;
-    }
+    return this._googleAuthSlot(null, 'broker-handle');
   }
 
   /**
-   * Re-build the Google credential after a credential change.
+   * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It no longer touches the registry: the tools are registered from boot and
-   * read `this._googleAuth` through a resolver, so swapping the instance here
-   * is the whole of the change. That is also why the resolver must not memoise
-   * — see `google/index.ts`.
+   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
+   * route mid-request all see it. Only when none exists yet is one created, through the one
+   * creation slot.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = pair?.source ?? null;
-    if (!pair) {
-      // No pair is also the normal state of a brokered tenant, whose connection lives in the
-      // vault — the same rebuild the boot does, or a reload would drop that connection.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-      return this._googleAuth !== null;
+    // The credential that exists, or the one being created, takes the new configuration in place:
+    // every holder of it — the tools, the mail context, a route mid-request — sees the change.
+    const existing = this._googleAuth ?? (this._googleAuthCreating ? await this._googleAuthCreating : null);
+    // A reload re-reads the vault: a credential the claim path asked for reads as absent again
+    // until it holds something, as it did when the reload rebuilt it from the vault.
+    this._googleAuthForClaim = false;
+    if (existing) {
+      existing.reconfigure(this._googleAuthConfig(pair));
+      return existing.isAuthenticated();
     }
-    try {
-      this._googleAuth = await this._createGoogleAuth(pair);
-      return true;
-    } catch {
-      return false;
-    }
+    // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
+    // the vault — the same build the boot does, or a reload would not find that connection.
+    const created = pair ? await this._googleAuthSlot(pair, 'any') : await this._brokeredGoogleAuthFromVault();
+    if (created === null) return false;
+    // A creation that another caller started may have been built under another configuration.
+    created.reconfigure(this._googleAuthConfig(pair));
+    return created.isAuthenticated();
+  }
+
+  /** The configuration a Google credential is built and reconfigured with, from one place. */
+  private _googleAuthConfig(
+    pair: { clientId: string; clientSecret: string } | null,
+  ): import('../integrations/google/google-auth.js').GoogleAuthConfig {
+    return {
+      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
+      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
+      scopes: this.userConfig.google_oauth_scopes,
+    };
   }
   getTaskManager(): import('./task-manager.js').TaskManager | null { return this._taskManager; }
   getDataStore(): DataStore | null { return this._dataStore; }

@@ -253,6 +253,8 @@ const mockGoogleAuth = {
   hasUserScope: mockGoogleHasUserScope,
   getAccessToken: mockGoogleGetAccessToken,
   hostPolicy: undefined,
+  foreignGrant: false,
+  consentSeq: 7,
 };
 
 /**
@@ -20937,6 +20939,19 @@ describe('LynoxHTTPApi', () => {
       expect(body['broker_available']).toBe(true);
     });
 
+    it('reports a token minted by another client as foreign_grant', async () => {
+      override('getGoogleClientSource', () => 'vault');
+      mockGoogleAuth.foreignGrant = true;
+      try {
+        const body = await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>;
+        expect(body['foreign_grant']).toBe(true);
+      } finally {
+        mockGoogleAuth.foreignGrant = false;
+      }
+      const body = await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>;
+      expect(body['foreign_grant']).toBe(false);
+    });
+
     it('treats an EMPTY instance marker as not provisioned', async () => {
       vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', '');
       override('getGoogleClientSource', () => null);
@@ -21224,6 +21239,8 @@ describe('LynoxHTTPApi', () => {
         isUploading: () => boolean,
       ) => {
         order.push('drive');
+        // A new consent lands during the deletion: the revoke must still name the earlier one.
+        mockGoogleAuth.consentSeq = 8;
         // The shim asks for a USER scope: a service account's Drive is its own,
         // not where this user's backups were uploaded.
         shim.hasScope('https://www.googleapis.com/auth/drive.file');
@@ -21237,6 +21254,9 @@ describe('LynoxHTTPApi', () => {
         method: 'POST', body: JSON.stringify({ delete_drive_backups: true }),
       });
       expect(order).toEqual(['record', 'pause', 'drive', 'revoke', 'release']);
+      // The revoke is asked for the consent held when the removal was recorded, before any await.
+      expect(mockGoogleRevoke).toHaveBeenLastCalledWith(7);
+      mockGoogleAuth.consentSeq = 7;
       expect(mockGoogleHasUserScope).toHaveBeenCalledWith('https://www.googleapis.com/auth/drive.file');
       // A throw is reported as degraded with its reason, never as nothing to delete,
       // and the disconnect the user asked for still happens.

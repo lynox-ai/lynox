@@ -13838,6 +13838,9 @@ export class LynoxHTTPApi {
           ? computeScopeMode(info.scopes, engine.getUserConfig().google_oauth_scopes ?? STANDARD_SCOPES)
           : null,
         ...info,
+        // The token belongs to another Google client than the one configured: the connection is
+        // intact, and the remedy is to connect again under the current client.
+        foreign_grant: google.foreignGrant,
       });
     }, READS);
 
@@ -14015,6 +14018,9 @@ export class LynoxHTTPApi {
       // that lands during an await below opens an epoch of its own, which this record must not
       // close. The control plane's alias runs this same handler and is named as such.
       engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
+      // The consent this removal is about, read in the same synchronous step: the revoke below
+      // runs after awaits, and a consent that lands meanwhile is not the one the owner removed.
+      const consentSeq = google.consentSeq;
       // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
       // needs the token the revoke gives up. Here and not in `disconnect()`,
       // which is also the D12 switch-back — a tenant changing brokers must not
@@ -14056,7 +14062,7 @@ export class LynoxHTTPApi {
         // `ok` is the local disconnect, which always happens; `revoked_at_google`
         // says whether Google confirmed the revocation, so the page does not
         // report one that did not take place.
-        const { revokedAtGoogle } = await google.revoke();
+        const { revokedAtGoogle } = await google.revoke(consentSeq);
         jsonResponse(res, 200, {
           ok: true,
           revoked_at_google: revokedAtGoogle,

@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -41,6 +42,8 @@ const PROBE_TOOL = 'google_probe_tool';
  */
 const captured = vi.hoisted(() => ({
   calls: [] as Record<string, unknown>[],
+  /** Every configuration a reload handed the existing credential, in order. */
+  reconfigs: [] as Record<string, unknown>[],
   /** Set by the one test that needs createGoogleTools to blow up. */
   explode: false,
 }));
@@ -51,7 +54,16 @@ vi.mock('../integrations/google/index.js', () => ({
   createGoogleAuth: (opts: Record<string, unknown>) => {
     captured.calls.push({ ...opts });
     if (captured.explode) throw new Error('createGoogleAuth failed');
-    return { isAuthenticated: () => false };
+    // Connected while it has a client pair: enough for the engine's answer to follow the pair.
+    let paired = typeof opts['clientId'] === 'string';
+    return {
+      isAuthenticated: () => paired,
+      get isConfigured() { return paired; },
+      reconfigure: (cfg: Record<string, unknown>) => {
+        captured.reconfigs.push({ ...cfg });
+        paired = typeof cfg['clientId'] === 'string';
+      },
+    };
   },
 }));
 
@@ -80,6 +92,7 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     dirs.length = 0;
     captured.calls.length = 0;
     captured.explode = false;
+    captured.reconfigs.length = 0;
     reloadConfig();
   });
 
@@ -326,18 +339,38 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     expect(rowAfterLastHook(brokered), 'claim site').toBeDefined();
   });
 
-  it('the engine builds a Google credential in exactly ONE place', () => {
-    // The behavioural test above covers the three sites that exist TODAY. This
-    // is the membership half: a fourth site would pass it silently, because a
-    // test can only drive paths somebody wrote it for. Comments are stripped so
-    // the sentence above cannot satisfy the count.
-    const src = readFileSync(fileURLToPath(new URL('./engine.ts', import.meta.url)), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    const direct = src.match(/\bcreateGoogleAuth\s*\(/g) ?? [];
-    expect(direct, 'every site must go through `_createGoogleAuth`').toHaveLength(1);
-    // Positive control: the scan reads real source, not an empty string.
-    expect(src).toContain('_createGoogleAuth');
-    expect((src.match(/\bthis\._createGoogleAuth\s*\(/g) ?? []).length).toBeGreaterThanOrEqual(3);
+  it('the engine builds a Google credential in exactly ONE place, and assigns it only from null', () => {
+    // The process holds one Google credential for its lifetime. The behavioural tests cover the
+    // sites that exist TODAY; this is the membership half: a second construction site, or an
+    // assignment that replaces the credential, would pass them silently. Comments and string
+    // contents are stripped so a sentence cannot satisfy a count.
+    const strip = (src: string): string => src
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+      .replace(/'(?:[^'\\\n]|\\.)*'/g, "''");
+    const src = strip(readFileSync(fileURLToPath(new URL('./engine.ts', import.meta.url)), 'utf8'));
+    expect(src.match(/\bcreateGoogleAuth\s*\(/g) ?? [], 'the factory is called from `_createGoogleAuth` only').toHaveLength(1);
+    const creates = [...src.matchAll(/\bthis\._createGoogleAuth\s*\(/g)];
+    expect(creates, '`_createGoogleAuth` is called from one place').toHaveLength(1);
+    const slot = src.indexOf('private async _googleAuthSlot(');
+    const slotEnd = src.indexOf('\n  }\n', slot);
+    expect(slot, 'the creation slot exists').toBeGreaterThan(-1);
+    expect(creates[0]!.index > slot && creates[0]!.index < slotEnd, 'and that place is the creation slot').toBe(true);
+    const assigns = [...src.matchAll(/\bthis\._googleAuth\s*=(?!=)/g)];
+    expect(assigns, '`_googleAuth` has one assignment').toHaveLength(1);
+    const line = src.slice(src.lastIndexOf('\n', assigns[0]!.index), assigns[0]!.index);
+    expect(line, 'guarded by null').toMatch(/this\._googleAuth === null &&/);
+
+    // No other construction of the credential: only the factory builds a `GoogleAuth` of this
+    // module. (The Vertex provider builds google-auth-library's class of the same name.)
+    const root = fileURLToPath(new URL('..', import.meta.url));
+    const constructions = execFileSync('git', ['grep', '-l', 'new GoogleAuth(', '--', '*.ts', ':!*.test.ts'], { cwd: root, encoding: 'utf8' })
+      .split('\n').filter(Boolean)
+      .filter((f) => /from '[^']*google-auth\.js'/.test(readFileSync(join(root, f), 'utf8')));
+    expect(constructions).toEqual(['integrations/google/index.ts']);
+    // The exported factory has no caller outside the engine's helper.
+    const callers = execFileSync('git', ['grep', '-l', 'createGoogleAuth(', '--', '*.ts', ':!*.test.ts'], { cwd: root, encoding: 'utf8' })
+      .split('\n').filter(Boolean).sort();
+    expect(callers).toEqual(['core/engine.ts', 'integrations/google/index.ts']);
   });
 
   it('an env pair on a provisioned instance is the managed broker', async () => {
@@ -463,17 +496,18 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     }, null, 2) + '\n');
 
     const engine = await boot();
-    captured.calls.length = 0;
+    const built = captured.calls.at(-1);
+    captured.reconfigs.length = 0;
     await engine.reloadGoogle();
 
-    const reloaded = captured.calls.at(-1);
-    expect(reloaded, 'reloadGoogle must rebuild from the config tier').toBeDefined();
+    const reloaded = captured.reconfigs.at(-1);
+    expect(reloaded, 'reloadGoogle must reconfigure from the config tier').toBeDefined();
     expect(reloaded).toMatchObject({ clientId: 'PROJECT-B-id', clientSecret: 'PROJECT-B-secret' });
     expect(engine.getGoogleClientSource()).toBe('config');
     // The vault handle itself, asserted where one actually exists: nulling this
     // argument would leave the tools unable to read a stored token, and until
-    // now nothing looked at it.
-    expect(reloaded?.['vault'], 'the vault must reach createGoogleAuth').toBeDefined();
+    // now nothing looked at it. It is handed in at the one construction.
+    expect(built?.['vault'], 'the vault must reach createGoogleAuth').toBeDefined();
   });
 
   it('reloadGoogle drives the whole reported state, in both directions', async () => {
@@ -544,42 +578,49 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     // ── and back to nothing.
     setEnv('GOOGLE_CLIENT_ID', undefined);
     setEnv('GOOGLE_CLIENT_SECRET', undefined);
-    expect(await engine.reloadGoogle(), 'a reload that builds nothing must report failure').toBe(false);
+    const handle = engine.getGoogleAuth();
+    expect(await engine.reloadGoogle(), 'a reload that leaves no pair must report not connected').toBe(false);
     expect(engine.getGoogleClientSource(), 'the source must clear').toBeNull();
     expect(engine.isGoogleManagedBroker(), 'and the broker verdict with it').toBe(false);
-    expect(engine.getGoogleAuth(), 'the auth handle must go with the credentials').toBeNull();
+    // The object stays: the one credential takes the configuration without a pair in place, so
+    // every holder of it sees the change. With nothing left to use it reads as absent.
+    expect((engine as unknown as { _googleAuth: unknown })._googleAuth, 'the one credential stays').toBe(handle);
+    expect(captured.reconfigs.at(-1), 'the credentials go from its configuration').not.toHaveProperty('clientId', expect.anything());
+    expect(engine.getGoogleAuth(), 'the auth handle reads as absent with the credentials gone').toBeNull();
   });
 
-  it('reloadGoogle reports failure when building the tools throws', async () => {
-    // The try/catch has two ways to answer false and only one was asserted.
-    // A throwing createGoogleAuth with `catch { return true }` would have
-    // POST /api/google/reload answer ok while the engine kept whatever handle it
-    // had — the same lie as the early-return branch, through the other door.
+  it('reloadGoogle reconfigures the one credential and never builds a second one', async () => {
+    // The process holds ONE Google credential: the tools, the mail context and the routes read the
+    // same object. A reload that built a new one left the mail context on the old one, whose
+    // refresh then wrote the vault under a configuration that was no longer in force.
+    freshDataDir('cp-reload-one');
+    setEnv('GOOGLE_CLIENT_ID', 'first-id');
+    setEnv('GOOGLE_CLIENT_SECRET', 'first-secret');
+    const engine = await boot();
+    const handleBefore = engine.getGoogleAuth();
+    expect(handleBefore, 'the boot must have built the credential').not.toBeNull();
+    const builds = captured.calls.length;
+
+    setEnv('GOOGLE_CLIENT_ID', 'second-id');
+    setEnv('GOOGLE_CLIENT_SECRET', 'second-secret');
+    // A build that would throw is never reached: nothing is built.
+    captured.explode = true;
+    expect(await engine.reloadGoogle()).toBe(true);
+    expect(captured.calls, 'a reload builds nothing when a credential exists').toHaveLength(builds);
+    expect(engine.getGoogleAuth(), 'the same object, reconfigured').toBe(handleBefore);
+    expect(captured.reconfigs.at(-1)).toMatchObject({ clientId: 'second-id', clientSecret: 'second-secret' });
+  });
+
+  it('reloadGoogle reports failure when building the first credential throws', async () => {
+    // No pair at boot, so nothing exists; the reload is the first build, and it throws.
     freshDataDir('cp-reload-throw');
+    const engine = await boot();
+    expect(engine.getGoogleAuth()).toBeNull();
     setEnv('GOOGLE_CLIENT_ID', 'boom-id');
     setEnv('GOOGLE_CLIENT_SECRET', 'boom-secret');
-    const engine = await boot();
-    expect(engine.getGoogleAuth(), 'the boot must have built something to lose').not.toBeNull();
-
-    const handleBefore = engine.getGoogleAuth();
     captured.explode = true;
     expect(await engine.reloadGoogle(), 'a reload that throws must report failure').toBe(false);
-
-    // What the throw leaves behind, asserted rather than left to chance — two
-    // killable mutants lived in here (dropping the handle, and setting the source
-    // only on success). The registry line below is NOT one of them and is kept as
-    // documentation: ToolRegistry has no unregister method, so no mutation can
-    // make that assertion fail. Counting it as coverage was the error. Two of these are deliberate and one is a question:
-    //  · the handle stays the OLD one. Deliberate: the previous integration is
-    //    still working, and tearing it down because a rebuild failed would turn
-    //    a failed reload into an outage.
-    //  · the registry keeps the old tools, for the same reason.
-    //  · the SOURCE was already updated before the throw, so it now describes
-    //    the pair the failed build was for while the handle is from the previous
-    //    one. Harmless while both resolve to the same tier and not obviously
-    //    right otherwise.
-    expect(engine.getGoogleAuth(), 'a failed rebuild must not drop a working handle').toBe(handleBefore);
-    expect(engine.registry.find(PROBE_TOOL), 'the tools stay — there is no unregister path at all').toBeDefined();
+    expect(engine.getGoogleAuth()).toBeNull();
     expect(engine.getGoogleClientSource(), 'the source reflects the attempted pair').toBe('env');
   });
 
@@ -597,14 +638,69 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
       google_client_secret: 'cfg-secret',
     }, null, 2) + '\n');
     const engine = await boot();
-    captured.calls.length = 0;
+    captured.reconfigs.length = 0;
 
     await engine.reloadGoogle();
 
-    const rebuilt = captured.calls.at(-1);
-    expect(rebuilt, 'reloadGoogle must rebuild the pair').toBeDefined();
+    const rebuilt = captured.reconfigs.at(-1);
+    expect(rebuilt, 'reloadGoogle must hand the pair on').toBeDefined();
     expect(rebuilt).toMatchObject({ clientId: 'cfg-id', clientSecret: 'cfg-secret' });
     expect(engine.getGoogleClientSource()).toBe('vault');
+  });
+
+  it('two first calls of ensureGoogleAuth at once (claim and preview) get one object, built once', async () => {
+    freshDataDir('cp-slot-ensure');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst_slot');
+    const engine = await boot();
+    expect(captured.calls).toHaveLength(0);
+    const [a, b] = await Promise.all([engine.ensureGoogleAuth(), engine.ensureGoogleAuth()]);
+    expect(a).not.toBeNull();
+    expect(b).toBe(a);
+    expect(captured.calls, 'the creation is shared, not repeated').toHaveLength(1);
+  });
+
+  it('ensureGoogleAuth and reloadGoogle at once, and two reloads at once, end with one object', async () => {
+    freshDataDir('cp-slot-mixed');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst_slot');
+    const engine = await boot();
+    setEnv('GOOGLE_CLIENT_ID', 'late-id');
+    setEnv('GOOGLE_CLIENT_SECRET', 'late-secret');
+    const [claimed] = await Promise.all([engine.ensureGoogleAuth(), engine.reloadGoogle()]);
+    await Promise.all([engine.reloadGoogle(), engine.reloadGoogle()]);
+    expect(captured.calls).toHaveLength(1);
+    expect((engine as unknown as { _googleAuth: unknown })._googleAuth).toBe(claimed);
+    // The pair reached the one object, whichever call created it.
+    expect(captured.reconfigs.at(-1)).toMatchObject({ clientId: 'late-id' });
+  });
+
+  it('a first creation that fails leaves the slot empty, and the next call creates', async () => {
+    freshDataDir('cp-slot-fail');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst_slot');
+    const engine = await boot();
+    captured.explode = true;
+    const [a, b] = await Promise.all([engine.ensureGoogleAuth(), engine.ensureGoogleAuth()]);
+    expect(a).toBeNull();
+    expect(b).toBeNull();
+    captured.explode = false;
+    expect(await engine.ensureGoogleAuth()).not.toBeNull();
+  });
+
+  it('boot, claim, two reloads and a pair change keep the same object throughout', async () => {
+    freshDataDir('cp-slot-life');
+    setEnv('GOOGLE_CLIENT_ID', 'first-id');
+    setEnv('GOOGLE_CLIENT_SECRET', 'first-secret');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst_slot');
+    const engine = await boot();
+    const one = (engine as unknown as { _googleAuth: unknown })._googleAuth;
+    expect(one).not.toBeNull();
+    expect(await engine.ensureGoogleAuth()).toBe(one);
+    await engine.reloadGoogle();
+    await engine.reloadGoogle();
+    setEnv('GOOGLE_CLIENT_ID', 'second-id');
+    setEnv('GOOGLE_CLIENT_SECRET', 'second-secret');
+    await engine.reloadGoogle();
+    expect(engine.getGoogleAuth()).toBe(one);
+    expect(captured.calls).toHaveLength(1);
   });
 
   it('no pair anywhere → nothing built, no source', async () => {
