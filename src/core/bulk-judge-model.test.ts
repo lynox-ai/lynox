@@ -82,6 +82,8 @@ describe('the judge model per provider', () => {
 
   it('refuses a blocked judge model instead of falling back', () => {
     expect(judgeModelId(uc({ blocked_model_ids: [JUDGE_MODELS.anthropic] }), 'balanced', 'anthropic')).toBeNull();
+    // The operator's refusal, not the provider's: the run halts as `judgeModel` (null), not `judgeProvider`.
+    expect(resolveJudgeModel(uc({ blocked_model_ids: [JUDGE_MODELS.anthropic] }), 'balanced', ambient, 'anthropic')).toBeNull();
     expect(judgeModelId(uc({ blocked_model_ids: [JUDGE_MODELS.mistral], api_base_url: MISTRAL_BASE }), 'fast', 'openai')).toBeNull();
     expect(judgeModelId(uc({ blocked_model_ids: [JUDGE_MODELS.vertex] }), 'fast', 'vertex')).toBeNull();
     // The judge is the balanced chat model: blocking that model for chat blocks the judge too.
@@ -103,6 +105,7 @@ describe('the judge model per provider', () => {
     // Sonnet is in the balanced band: a `fast` cap refuses it on both, `balanced` lets it judge.
     for (const provider of ['anthropic', 'vertex'] as const) {
       expect(judgeModelId(uc({ max_tier: 'fast' }), 'deep', provider), provider).toBeNull();
+      expect(resolveJudgeModel(uc({ max_tier: 'fast' }), 'deep', ambient, provider), provider).toBeNull();
       expect(judgeModelId(uc({ max_tier: 'balanced' }), 'deep', provider), provider).toBe(JUDGE_MODELS[provider]);
     }
   });

@@ -197,7 +197,9 @@ export function judgeAxisOf(
  * the tenant's `max_tier`); the model is that provider's judge model ({@link JUDGE_MODELS}), with
  * the snapshot's credentials and endpoint. The judge model then goes through `resolveRunModel` as
  * a specific id: over `max_tier` or on the operator's blocklist it is refused, never swapped for
- * a cheaper one. Null when no allowed model is left.
+ * a cheaper one. Null when the operator allows no model (the run halts as `judgeModel`);
+ * {@link NO_JUDGE_FOR_PROVIDER} when the provider or endpoint has no judge, or the instance's
+ * provider list refuses it (`judgeProvider`).
  * Not the helper's own fallback: that is an Anthropic id whatever the provider, unchecked.
  */
 export function resolveJudgeModel(
