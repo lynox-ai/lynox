@@ -3722,9 +3722,9 @@ export class LynoxHTTPApi {
     // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
     const out = this._unreadableChatsOnly(principal, threadIds);
     // An id that names a workflow run (a run's own id, or the chat its step rows name) carries the
-    // words of every workflow above it: one that ran from a chat the reader may not read is left
-    // out as that chat is, whatever started this run (a schedule names no chat). A run whose top
-    // cannot be found is left out too.
+    // words of every workflow above it: one that ran from a chat the reader may not read, was
+    // written in one, or one a chat that wrote it is gone, is left out as that chat is, whatever
+    // started this run (a schedule names no chat). A run whose top cannot be found is left out too.
     const judged = new Map<string, boolean>();
     for (const [id, workflowIds] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, readonly string[] | null>()) {
       if (out.has(id)) continue;

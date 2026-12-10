@@ -133,6 +133,9 @@ export interface ContentMigrationCounts {
 /** The chats the runs of the workflow `workflowId` started from, as the run history reads them. Throws what the read throws. */
 export type WorkflowOriginChats = (workflowId: string) => readonly string[];
 
+/** Whether the run history holds a run of the workflow `workflowId`. Throws what the read throws. */
+export type WorkflowHasRuns = (workflowId: string) => boolean;
+
 export class WorkflowStore {
   private readonly db: Database.Database;
   /** The keyed hash the workflow stamp's digest is taken with. */
@@ -456,18 +459,22 @@ export class WorkflowStore {
 
   /**
    * Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}).
-   * `originChats` reads the chats the workflow's runs started from (they live in the run history,
-   * not here; {@link _delete}).
+   * `originChats` reads the chats the workflow's runs started from and `hasRuns` whether it has
+   * runs (both live in the run history, not here; {@link _delete}).
    */
-  remove(id: string, originChats: WorkflowOriginChats): boolean {
+  remove(id: string, originChats: WorkflowOriginChats, hasRuns: WorkflowHasRuns): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
-    return this._delete(target, originChats);
+    return this._delete(target, originChats, hasRuns);
   }
 
   /**
    * Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
-   * under the same id starts without them.
+   * under the same id starts without them. Unless the workflow has runs: its runs keep its words
+   * (the name, the steps' results) after the row is gone, and they are judged by the chats that
+   * wrote it as before (`planChatUnreadable` reads them by the id, the row or not). So its chats
+   * stay while a run of it is recorded, and a later workflow under the same id is judged by them
+   * too: stricter, never looser. A read of the runs that fails fails the delete.
    *
    * A plan on the workflow keeps its words after it: the title it was given from the workflow's
    * name, its instruction. Once the row is gone its plans name no workflow any more (the foreign
@@ -484,10 +491,10 @@ export class WorkflowStore {
    * delete, a run's chat that is gone did not hide them. This widening is on purpose: after the
    * delete nothing tells the two kinds apart any more, and the stricter rule holds for both.
    */
-  private _delete(id: string, originChats: WorkflowOriginChats): boolean {
+  private _delete(id: string, originChats: WorkflowOriginChats, hasRuns: WorkflowHasRuns): boolean {
     return this.db.transaction(() => {
       this._keepChatsOnPlans(id, originChats);
-      dropContentChats(this.db, 'workflow', id);
+      if (!hasRuns(id)) dropContentChats(this.db, 'workflow', id);
       return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
     })();
   }
@@ -537,8 +544,8 @@ export class WorkflowStore {
    * history.db). Templates never reach this path (`markPipelineExecuted` fires
    * only for `!isTemplate`), so this never removes a library template.
    */
-  dropExecuted(id: string, originChats: WorkflowOriginChats): boolean {
-    return this._delete(id, originChats);
+  dropExecuted(id: string, originChats: WorkflowOriginChats, hasRuns: WorkflowHasRuns): boolean {
+    return this._delete(id, originChats, hasRuns);
   }
 
   /**

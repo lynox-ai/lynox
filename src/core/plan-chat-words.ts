@@ -84,7 +84,8 @@ export interface ReaderReads {
 
 /**
  * Whether `reader` may not read the words of `trigger`, by {@link planChatUnreadable} with the chats
- * {@link chatsReaderCannotRead} names for them. The owner reads every plan.
+ * {@link chatsReaderCannotRead} names for them and the chats {@link chatsGone} names as gone. The
+ * owner reads every plan.
  */
 export function planHiddenFromReader(reader: RequestPrincipal, reads: ReaderReads, trigger: PlanEffect): boolean {
   if (isOwnerPrincipal(reader)) return false;
@@ -107,7 +108,8 @@ export interface RunReaderReads extends ReaderReads {
 
 /**
  * Whether `reader` may not read workflow run `runId`: the chat it started from is one they may not
- * read (contained and not theirs), or a workflow above it ran from one (`planHiddenFromReader`), by
+ * read (contained and not theirs), or a workflow above it ran from one, was written in one, or a
+ * chat that wrote it is gone (`planHiddenFromReader`), by
  * the rule `GET /api/workflows/:id` refuses such a run by. A run a step of another run started is
  * judged by every workflow above it, up to the run that started them all; a run whose top cannot
  * be found counts as one they may not read. The owner reads every run. A read that fails, or no

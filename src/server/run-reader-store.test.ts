@@ -215,4 +215,20 @@ describe('workflow runs and their records, read by a person with access (real st
     expect(history.getRun(short, OWNER_PRINCIPAL)?.id).toBe(short);
     expect(history.getRun(openStep.slice(0, 6))?.id).toMatch(new RegExp(`^${openStep.slice(0, 6)}`));
   });
+
+  it('a workflow written in another person\'s contained chat keeps its run from a person with access after the owner deletes it, though it ran from an open chat', async () => {
+    const history = engine().getRunHistory()!;
+    const WRITTEN_RUN = 'b0718293-0000-4000-8000-000000000007';
+    history.insertPlannedPipeline({ id: 'flow-written', name: 'Quote for Jane', goal: '', steps: [{ id: 'quote', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-12-01T00:00:00.000Z' }, null, undefined, 't-shop');
+    history.insertPipelineRun({ id: WRITTEN_RUN, manifestName: 'Quote for Jane', status: 'completed', manifestJson: '{}', workflowId: 'flow-written', originThreadId: 't-open' });
+    const seen = async (p: RequestPrincipal): Promise<[number, boolean]> => as(p, async () => [
+      (await get(`/api/workflows/${WRITTEN_RUN}`)).status,
+      ((await get('/api/workflows')).body['runs'] as Array<{ id: string }>).some((r) => r.id === WRITTEN_RUN),
+    ]);
+    expect(await seen(EVA)).toEqual([403, false]);
+    expect(history.deletePlannedPipeline('flow-written')).toBe(true);
+    expect(history.getWorkflowExact('flow-written')).toBeUndefined();
+    expect(await seen(EVA)).toEqual([403, false]);
+    expect(await seen(OWNER_PRINCIPAL)).toEqual([200, true]);
+  }, 60_000);
 });

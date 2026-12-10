@@ -3613,6 +3613,11 @@ export class RunHistory {
       .all() as Array<{ id: string }>).map((r) => r.id);
   }
 
+  /** Whether a run of the workflow `workflowId` is recorded, from a chat or not. Throws what the read throws. */
+  hasWorkflowRuns(workflowId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM pipeline_runs WHERE workflow_id = ? LIMIT 1').get(workflowId) !== undefined;
+  }
+
   /**
    * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
    * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
@@ -3948,9 +3953,9 @@ export class RunHistory {
 
 
   /** Delete a planned pipeline. Returns false if no row matched. Its plans keep the chats that
-   *  wrote it and the chats it ran from (`WorkflowStore._delete`). */
+   *  wrote it and the chats it ran from, and its runs the chats that wrote it (`WorkflowStore._delete`). */
   deletePlannedPipeline(id: string): boolean {
-    return this._requireWorkflowStore().remove(id, (workflowId) => this.getWorkflowOriginChats(workflowId));
+    return this._requireWorkflowStore().remove(id, (workflowId) => this.getWorkflowOriginChats(workflowId), (workflowId) => this.hasWorkflowRuns(workflowId));
   }
 
   /** Whether the definition was removed: its run row says so (660b). */
@@ -3958,7 +3963,7 @@ export class RunHistory {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
     // markPipelineExecuted). Drop its engine.db def row so the library no longer
     // lists it. The Run itself is a separate pipeline_runs SPINE row (D6).
-    return this._requireWorkflowStore().dropExecuted(id, (workflowId) => this.getWorkflowOriginChats(workflowId));
+    return this._requireWorkflowStore().dropExecuted(id, (workflowId) => this.getWorkflowOriginChats(workflowId), (workflowId) => this.hasWorkflowRuns(workflowId));
   }
 
   insertTask(params: {
