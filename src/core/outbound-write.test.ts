@@ -742,6 +742,10 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v3/customers/9`, { password: 'x' }, 'password', 'credential'],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { email: 'a@example.test' }, 'email', 'credential'],
     [`${SHOP}/wp-json/wc/v3/webhooks/3`, { name: 'x' }, null, 'data_to_third_party'],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v2/products/5/variations/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v1/customers/batch`, { update: [] }, null, 'third_party_mail'],
     ['https://api.bexio.com/4.0/banking/payments/4', { message: 'x' }, null, 'money'],
     // bexio's payment ids are uuids.
     ['https://api.bexio.com/4.0/banking/payments/0b3e5f2a-1c4d-4e8f-9a7b-2c6d8e0f1a3b', { message: 'x' }, null, 'money'],
@@ -755,7 +759,7 @@ describe('outboundEffectField', () => {
 
   // WooCommerce sets a product's stock status from each of these on save, and a change of status
   // can mail customers who signed up for a back-in-stock notice; a variation the same way.
-  const STOCK = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'] as const;
+  const STOCK = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'] as const;
   it.each(STOCK.flatMap((field) => [
     [`${SHOP}/wp-json/wc/v3/products/5`, field],
     [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, field],
@@ -763,6 +767,17 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v1/products/5`, field],
   ] as const))('%s with %s sets off a customer mail', (url, field) => {
     expect(outboundEffectField(url, { name: 'x', [field]: field === 'manage_stock' || field === 'in_stock' ? true : '5' })).toMatchObject({ field, effect: 'third_party_mail' });
+  });
+
+  it('names the effect of the field a body sets, then the effect of a meta entry the store keeps', () => {
+    // A field of the body names its own effect, whichever entry of the path comes first.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: '_customer_user', value: 9 }] })).toMatchObject({ field: 'meta_data', effect: 'data_to_third_party' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { set_paid: true, meta_data: [{ key: '_x', value: 1 }] })).toMatchObject({ field: 'set_paid', effect: 'money' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { meta_data: [{ key: 'wp_capabilities', value: 'x' }] })).toMatchObject({ field: 'meta_data', effect: 'credential' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: '_stock', value: 5 }] })).toMatchObject({ field: 'meta_data', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: 'Stock_Status', value: 'instock' }] })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x', meta_data: [] })).toBeNull();
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: 'care_note', value: 'x' }] })).toBeNull();
   });
 
   it('holds a stock field written in another letter case, and says what it sets off', () => {

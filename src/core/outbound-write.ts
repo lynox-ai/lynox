@@ -898,12 +898,14 @@ interface OutboundEffectField {
   /** The top-level body fields that set it off, lower-case, or `any` for every write. */
   readonly fields: readonly string[] | 'any';
   /**
-   * WooCommerce also reads the body's `meta_data` entries: a key its data store keeps for itself
+   * WooCommerce also reads the body's `meta_data` entries, and a key its data store keeps for itself
    * reaches the object's own setter or is stored as the object's own field (`WC_Data::update_meta_data`,
-   * the order store's `_customer_user`). Such a key, or one that names a field above, counts as that
-   * field; an entry or a `meta_data` the check cannot read counts too.
+   * the order store's `_customer_user`). `reserved`: such a key (a leading `_`), or one that names a
+   * field above, counts; `any`: every entry counts, where the store's own keys carry no mark (a
+   * customer's role and sign-in sessions). An entry or a `meta_data` the check cannot read counts too.
+   * Read only after every entry's fields, so a field of the body names its own effect.
    */
-  readonly meta?: true;
+  readonly meta?: 'reserved' | 'any';
   readonly effect: OutboundEffectClass;
   /** What it does, in the refusal. A fixed text: it reaches the model. */
   readonly says: string;
@@ -917,7 +919,7 @@ interface OutboundEffectField {
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
 const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/\\d+$`);
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
-const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
+const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
 
 /**
@@ -928,18 +930,26 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  * says so. A bulk run never writes one; there is no one to ask.
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
-  { path: WOO('orders'), fields: ['status'], meta: true, effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders'), fields: ['set_paid'], meta: true, effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
-  { path: WOO('orders'), fields: ['customer_id'], meta: true, effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
-  { path: WOO('customers'), fields: ['password', 'email'], meta: true, effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  { path: WOO('orders'), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
+  { path: WOO('orders'), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  { path: WOO('orders'), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
+  { path: WOO('customers'), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  // The order store keeps the order's customer, key and payment date under `_` keys of its own,
+  // and the customer store keeps a user's role and sign-in sessions under keys with no mark at all.
+  { path: WOO('orders'), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
+  { path: WOO('customers'), fields: [], meta: 'any', effect: 'credential', says: 'WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included' },
+  // A batch write saves each object in it as a single write would; a bulk run writes one target
+  // per request, so none is read entry by entry.
+  { path: /\/wc(?:-[a-z0-9]+)?(?:\/v\d+)?\/(?:products(?:\/\d+\/variations)?|orders|customers)\/batch$/, fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status and sign-in fields included' },
   { path: WOO('webhooks'), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices
   // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
   // name; `in_stock` sets the status in the older API versions; `type` sets it for external and
-  // grouped products. A variation is saved the same way and runs its own hook.
-  { path: WOO('products'), fields: WOO_STOCK_FIELDS, meta: true, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
-  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, meta: true, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  // grouped products. A variation is saved the same way and runs its own hook; the oldest API also
+  // saves a product's `variations` list, each with its own stock fields.
+  { path: WOO('products'), fields: WOO_STOCK_FIELDS, meta: 'reserved', effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, meta: 'reserved', effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or
@@ -961,19 +971,21 @@ export function outboundEffectField(url: string, body: unknown): { field: string
   const host = normalizeApprovalHost(parsed.hostname);
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   const keys = body !== null && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
-  for (const entry of OUTBOUND_EFFECT_FIELDS) {
-    if (entry.host !== undefined && entry.host !== host) continue;
-    if (!entry.path.test(path) && !(ambiguous && entry.host !== undefined)) continue;
+  const onPath = OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === host)
+    && (entry.path.test(path) || (ambiguous && entry.host !== undefined)));
+  for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
     const field = fields.find((f) => keys.some((k) => k.toLowerCase() === f));
     if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
-    if (entry.meta === true) {
-      const metaField = keys.filter((k) => k.toLowerCase() === 'meta_data')
-        .map((k) => metaDataField((body as Record<string, unknown>)[k], fields))
-        .find((f) => f !== null);
-      if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
-    }
+  }
+  const metaKeys = keys.filter((k) => k.toLowerCase() === 'meta_data');
+  for (const entry of onPath) {
+    const meta = entry.meta;
+    if (meta === undefined || entry.fields === 'any') continue;
+    const fields = entry.fields;
+    const metaField = metaKeys.map((k) => metaDataField((body as Record<string, unknown>)[k], fields, meta)).find((f) => f !== null);
+    if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
   }
   return null;
 }
@@ -986,8 +998,9 @@ export function outboundEffectField(url: string, body: unknown): { field: string
  * cannot read counts as `meta_data` too: a value that is not a list, an entry that is not an
  * object, a key that is not text.
  */
-function metaDataField(value: unknown, fields: readonly string[]): string | null {
+function metaDataField(value: unknown, fields: readonly string[], meta: 'reserved' | 'any'): string | null {
   if (!Array.isArray(value)) return 'meta_data';
+  if (meta === 'any' && value.length > 0) return 'meta_data';
   for (const item of value as unknown[]) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'meta_data';
     const key = (item as Record<string, unknown>)['key'];
