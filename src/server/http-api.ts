@@ -12430,6 +12430,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      // An emptied run shows no verdict rows, so none can come on screen and none can be confirmed.
+      if (refusePurged(res, ledger, params['id']!)) return;
       const confirmed = (body as Record<string, unknown> | null)?.['confirmed'];
       if (confirmed !== undefined) {
         if (confirmed !== true || (body as Record<string, unknown>)['seqs'] !== undefined) {

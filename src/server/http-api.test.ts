@@ -15993,6 +15993,26 @@ describe('LynoxHTTPApi', () => {
         expect(await res.json()).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
       });
 
+      it('refuses marking rows of an emptied run as seen and confirming them with the sentence, before the ledger stamps anything', async () => {
+        repayRateWindow();
+        const id = planRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const mark = vi.spyOn(bulkLedger, 'markSeen');
+        const confirm = vi.spyOn(bulkLedger, 'confirmSeen');
+        try {
+          for (const body of [{ seqs: [0] }, { confirmed: true }]) {
+            const res = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
+            expect(res.status, JSON.stringify(body)).toBe(409);
+            expect(await res.json(), JSON.stringify(body)).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+          }
+          expect(mark).not.toHaveBeenCalled();
+          expect(confirm).not.toHaveBeenCalled();
+        } finally {
+          mark.mockRestore();
+          confirm.mockRestore();
+        }
+      });
+
       it('refuses an undo of an emptied run from the owner\'s web UI session too, before any undo is planned', async () => {
         repayRateWindow();
         const id = writtenRun();
