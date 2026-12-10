@@ -37,6 +37,8 @@ let t2Transcript: Array<{ role: string; content: string }>;
 let t2Running: boolean;
 /** The id the server gives a chat that has none yet. */
 let newSessionId: string;
+/** While set, the re-attach's stream answers only once it settles. */
+let streamHeld: Promise<void> | null;
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -49,6 +51,7 @@ function serve(): void {
 		if (/\/pending-prompt$/.test(url)) return json({ pending: false });
 		if (url.includes('/runs/run-a/stream')) {
 			streamGets++;
+			if (streamHeld) await streamHeld;
 			// The re-attach holds the stream open; the test sends on it.
 			const enc = new TextEncoder();
 			const body = new ReadableStream<Uint8Array>({ start(c) { reattachEmit = (chunk) => { c.enqueue(enc.encode(chunk)); }; } });
@@ -88,6 +91,7 @@ beforeEach(async () => {
 	t2Transcript = T2;
 	t2Running = false;
 	newSessionId = 't1';
+	streamHeld = null;
 	streamGets = 0;
 	serve();
 });
@@ -323,5 +327,22 @@ describe('a re-attached run after a new chat was started', () => {
 		runs[0]!.end();
 		await settle();
 		expect(store.getMessages().map((m) => m.role), 'the new chat keeps its answer after its run ended').toEqual(['user', 'assistant']);
+	});
+
+	it('does not take over the new chat when its stream answers only after the new chat was started', async () => {
+		let release!: () => void;
+		streamHeld = new Promise<void>((r) => { release = r; });
+		t1Running = true;
+		await store.resumeThread('t1');
+		await settle();
+		expect(streamGets, 'positive control: opening t1 asked for the run stream').toBe(1);
+		store.newChat();
+		release();
+		await settle();
+		expect(store.getIsStreaming(), 'the new chat is not streaming').toBe(false);
+		void store.sendMessage('plan the trip');
+		await settle();
+		expect(store.getQueueLength(), 'a send in the new chat runs at once instead of waiting').toBe(0);
+		expect(runs.length, 'the send started its run').toBe(1);
 	});
 });
