@@ -1059,16 +1059,16 @@ export type NotRunCause =
 
 /**
  * Why a background run did not start, and what the owner can do: the budget with its amount, the
- * spend, when its period starts anew and, on a self-hosted instance, where to change it — or
- * lynox's own sentence for a check before the run or the content check, without their text,
- * which may be a third party's.
+ * spend, when its period starts anew and, on a self-hosted instance or for a cap the owner set,
+ * where to change it — or lynox's own sentence for a check before the run or the content check,
+ * without their text, which may be a third party's.
  */
 export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotRunContext): string {
   const n = WORKER_NOTICES[lang];
   const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
-  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
-  const ownStep = ctx.managed ? '' : ` ${n.ownCapNext}`;
+  // An own cap changes on the limits page, on every tier, a managed plan included.
+  const ownStep = ` ${n.ownCapNext}`;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
