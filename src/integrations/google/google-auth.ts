@@ -933,17 +933,17 @@ export class GoogleAuth {
    */
   get holdsGrant(): boolean { return this.tokenData !== null; }
 
+  /** Whether the vault holds a Google token, taken by this configuration or not: a live grant at Google either way. */
+  get tokenStored(): boolean {
+    return loadTokenData(this.vault) !== null;
+  }
+
   /**
    * Whether there is anything to use or to remove: a client pair, a held token, a service-account
    * key, or a token in the vault that this configuration did not take (it stays revocable). A
    * credential with none of them stays the process's one object but is reported as absent, as it
    * was when a reload dropped the instance.
    */
-  /** Whether the vault holds a Google token, taken by this configuration or not: a live grant at Google either way. */
-  get tokenStored(): boolean {
-    return loadTokenData(this.vault) !== null;
-  }
-
   get isConfigured(): boolean {
     return hasPair(this.cfg) || this.tokenData !== null || !!this.cfg.serviceAccountKeyPath || this.tokenStored;
   }
@@ -1348,17 +1348,20 @@ export class GoogleAuth {
     if (seq !== undefined && seq !== this.consent.seq) return { revokedAtGoogle: false };
     const asked = this.consent.seq;
     let target = this._revokeTarget();
+    // Whether Google confirmed any pass: revoking one token of a grant ends the whole grant, so a
+    // later pass's refusal of the rotated token does not undo the first pass's confirmation.
+    let confirmed = false;
     // At most two passes. A refresh may rotate this consent's token while the first pass waits
     // for its answer; the rotated token is the same consent and is revoked in a second pass. A
     // second rotation during that pass ends the loop: the consent is still dropped here, and the
     // answer says Google was not told about its latest token.
     for (let pass = 0; ; pass++) {
       const revokedId = target === null ? null : tokenIdentity(target);
-      const revokedAtGoogle = await this._revokeAtGoogle(target);
+      confirmed = await this._revokeAtGoogle(target) || confirmed;
       const rotated = this._rotatedSince(asked, revokedId);
       if (rotated === null) {
         this._dropRevoked(asked, revokedId);
-        return { revokedAtGoogle };
+        return { revokedAtGoogle: confirmed };
       }
       if (pass >= 1) {
         this._dropRevoked(asked, revokedId);

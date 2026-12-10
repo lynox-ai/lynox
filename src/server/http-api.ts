@@ -2618,7 +2618,7 @@ export class LynoxHTTPApi {
     }
     // A token the credential did not take (no pair, no handle) is still a live grant at Google:
     // the vault holds it until a revoke removes it.
-    if (google.some(g => g.holdsGrant || g.tokenStored)) {
+    if (google.some(g => g.holdsGrant || g.tokenStored) || engine.googleTokenStored()) {
       return {
         code: 'google_connected',
         error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.'
@@ -14014,7 +14014,7 @@ export class LynoxHTTPApi {
     }, free('a GET is answered before the dispatcher, where no stance applies; a HEAD reaches the dispatcher and this stance. Either way it completes only the connect its signed state cookie names. This server sets that cookie only from POST /api/google/auth, which is owner-only; the cookie is HMAC-signed with the instance secret'));
 
     this.addStatic('user', 'POST /api/google/revoke', async (req, res, _params, body) => {
-      const google = engine.getGoogleAuth();
+      const google = await engine.googleAuthToRevoke();
       if (!requireService(res, google, 'Google auth')) return;
       // The record of this removal, by the grant held now, before anything is awaited: a consent
       // that lands during an await below opens an epoch of its own, which this record must not

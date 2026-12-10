@@ -3517,6 +3517,22 @@ export class Engine {
    * not parse) cannot be refreshed, so the user is shown "not connected" and can connect again.
    * Nothing is constructed when no token is stored. Used by the boot and by `reloadGoogle`.
    */
+  /** Whether the vault holds a Google token, whether or not a credential took it: a live grant at Google either way. */
+  googleTokenStored(): boolean {
+    return (this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY) ?? null) !== null;
+  }
+
+  /**
+   * The credential a revoke acts on. The one in use when there is one; otherwise, while the vault
+   * still holds a token no credential took (a restart without a client pair, a brokered token
+   * without a handle), one built for it through the creation slot, so the grant stays revocable.
+   */
+  async googleAuthToRevoke(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
+    const google = this.getGoogleAuth();
+    if (google !== null || !this.googleTokenStored()) return google;
+    return this._googleAuthSlot(null, 'any');
+  }
+
   private async _brokeredGoogleAuthFromVault(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (!process.env['LYNOX_MANAGED_INSTANCE_ID'] || !this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY)) return null;
     return this._googleAuthSlot(null, 'broker-handle');

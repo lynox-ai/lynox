@@ -35,10 +35,13 @@ vi.mock('imapflow', () => {
 });
 // The claim's control-plane call, held open by the test so it can be overtaken by an erasure.
 const cpFetchMock = vi.hoisted(() => vi.fn());
-vi.mock('../core/connector-egress.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../core/connector-egress.js')>()),
-  cpFetch: cpFetchMock,
-}));
+// Google's own endpoints, passed through unless a test answers them itself.
+const googleFetchMock = vi.hoisted(() => vi.fn());
+vi.mock('../core/connector-egress.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../core/connector-egress.js')>();
+  googleFetchMock.mockImplementation(original.googleFetch);
+  return { ...original, cpFetch: cpFetchMock, googleFetch: googleFetchMock };
+});
 vi.mock('nodemailer', () => ({
   default: { createTransport: vi.fn().mockImplementation(() => ({ sendMail: vi.fn(), close: vi.fn(), verify: vi.fn() })) },
 }));
@@ -326,6 +329,38 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       await expectRefused('google_connected');
     } finally {
       vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+    }
+  }, 60_000);
+
+  it('a token no credential took after a restart without a pair blocks the erasure, and the revoke reaches Google', async () => {
+    // As after a restart without a client pair: the boot built no credential, so neither the
+    // engine nor the mail context holds one, and the vault still holds the grant's token.
+    const engine = engineOf() as unknown as { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
+    const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
+    const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
+    engine._googleAuth = null;
+    engine._googleAuthHeld = false;
+    ctx.googleAuth = null;
+    const refreshToken = 'refresh-after-restart-xxxxxxxx';
+    vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: refreshToken }));
+    googleFetchMock.mockClear();
+    googleFetchMock.mockImplementationOnce(async () => new Response('{}', { status: 200 }));
+    try {
+      expect(engineOf().getGoogleAuth(), 'fixture: no credential holds it').toBeNull();
+      await expectRefused('google_connected');
+
+      const revoked = await call('POST', '/api/google/revoke');
+      expect(revoked.status).toBe(200);
+      expect(revoked.body['revoked_at_google']).toBe(true);
+      const [url, init] = googleFetchMock.mock.calls[0] as [string, { body: URLSearchParams }];
+      expect(url).toBe('https://oauth2.googleapis.com/revoke');
+      expect(init.body.get('token')).toBe(refreshToken);
+      expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+    } finally {
+      vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+      engine._googleAuth = saved.instance;
+      engine._googleAuthHeld = saved.held;
+      ctx.googleAuth = saved.mail;
     }
   }, 60_000);
 

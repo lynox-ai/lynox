@@ -537,6 +537,24 @@ describe('a revoke and the consent it was asked for (P9)', () => {
     expect(changes.at(-1)).toBe('disconnect');
   });
 
+  it('Google confirming the first pass counts, though the rotated token is refused after it', async () => {
+    // A revoke of one token ends the whole grant: the rotated token is then refused as unknown.
+    const v = makeVault();
+    v.write(token('t1'));
+    const { auth } = build(v, PAIR_A);
+    const first = deferred();
+    answer(() => first.promise);
+    const revoking = auth.revoke(auth.consentSeq);
+    await settle();
+    answer(granted('access-rotated', { refresh_token: 'refresh-rotated-xxxxxxxx' }));
+    await auth.getAccessToken();
+    answer(json(400, { error: 'invalid_token' }));
+    first.resolve(json(200, {}));
+    await expect(revoking).resolves.toEqual({ revokedAtGoogle: true });
+    expect(seen.filter((r) => r.url.includes('revoke'))).toHaveLength(2);
+    expect(v.store.has(KEY)).toBe(false);
+  });
+
   it('a second rotation during the extra pass ends the revoke: no third pass, dropped here, and Google is reported as not told', async () => {
     const v = makeVault();
     v.write(token('t1'));
