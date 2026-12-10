@@ -70,6 +70,9 @@ let seenRefuse: number[];
 let seenConfirmRefuse: { status: number; code: string } | null;
 // The server's answer to who reads the page, held back until the test lets it through.
 let configHold: Promise<void> | null;
+// The sample the engine counts the seen reports against, and the verdicts of it seen so far; null: none.
+let sampleOf: number[] | null;
+const sampleSeen = new Set<number>();
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -92,6 +95,8 @@ beforeEach(() => {
 	seenRefuse = [];
 	seenConfirmRefuse = null;
 	configHold = null;
+	sampleOf = null;
+	sampleSeen.clear();
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -103,7 +108,11 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
-			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove, ...(refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : {}) }, 409);
+			const sampleNow = sampleOf === null ? null : { seqs: sampleOf, seen: sampleOf.filter((x) => sampleSeen.has(x)).length, total: sampleOf.length };
+			if (u.endsWith('/approve') && refuseApprove !== null) {
+				const extra = refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : refuseApprove === 'sample_unseen' ? { sample: sampleNow } : {};
+				return reply({ error: 'engine English', code: refuseApprove, ...extra }, refuseApprove === 'outliers_unknown' ? 503 : 409);
+			}
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
 			if (u.endsWith('/seen') && (body as { confirmed?: boolean }).confirmed === true) {
@@ -115,14 +124,16 @@ beforeEach(() => {
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
+				for (const x of seqs) sampleSeen.add(x);
 				const judgedAll = run.judgeSeen?.judged ?? 0;
-				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, confirmed: false, confirmable: run.judgeSeen?.confirmable ?? true, capped: seenCappedReply ?? run.judgeSeen?.capped ?? true });
+				const sample = sampleOf === null ? null : { seqs: sampleOf, seen: sampleOf.filter((x) => sampleSeen.has(x)).length, total: sampleOf.length };
+				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, confirmed: false, confirmable: run.judgeSeen?.confirmable ?? true, capped: seenCappedReply ?? run.judgeSeen?.capped ?? true, sample });
 			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
 				if (code === 'supersede_required') refuseResume = null;
-				return reply({ error: 'engine English', code, ...(refuseTitle !== undefined ? { title: refuseTitle } : {}), ...(code === 'supersede_required' ? { supersedable: { id: 'r0', costUsd: 0.5 } } : {}) }, 409);
+				return reply({ error: 'engine English', code, ...(refuseTitle !== undefined ? { title: refuseTitle } : {}), ...(code === 'supersede_required' ? { supersedable: { id: 'r0', costUsd: 0.5 } } : {}), ...(code === 'sample_unseen' ? { sample: sampleNow } : {}) }, 409);
 			}
 			if (m) {
 				const seq = Number(m[1]);
@@ -3126,6 +3137,352 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
 		expect(most.max).toBe('60');
 		expect(most.value).toBe('60');
+	});
+
+	describe('the sample a later judged run is approved after', () => {
+		const sampleLine = (): string | null | undefined => target.querySelector('[data-testid="bulk-sample"]')?.textContent;
+		const approveButton = (): HTMLButtonElement => buttonByText(t('bulk.approve.approve'))!;
+		/** A later run on the host: four targets, of which the engine drew 4 and 1 (4 also marked). */
+		function later(): void {
+			targets = [...TARGETS.map((x) => ({ ...x })), { seq: 4, key: 'gid://shopify/Product/4', change: 'update', diff: fieldsDiff('Alt', 'Neu'), error: null, deselected: false }];
+			sampleOf = [1, 4];
+			run = judged({ total: 4, judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: false }, judgeSample: { seqs: [1, 4], seen: 0, total: 2 } });
+		}
+
+		it('puts the sample first, marks its rows, and keeps the approval closed until every one was on screen', async () => {
+			later();
+			await render();
+			const rows = [...target.querySelectorAll('[data-testid="bulk-target-row"]')];
+			expect(rows.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '4', '3']);
+			expect(rows.map((el) => el.querySelector('[data-testid="bulk-sampled"]')?.textContent ?? null)).toEqual([t('bulk.target.sampled'), t('bulk.target.sampled'), null]);
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '0', m: '2' }));
+			expect(approveButton().disabled).toBe(true);
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
+			expect(target.querySelector('#bulk-approve-sample-first')?.textContent).toBe(tf('bulk.approve.sample_first', { m: '2' }));
+			const watched = watchedRows();
+			report!([{ target: watched.find((el) => el.getAttribute('data-seq') === '1')!, isIntersecting: true }]);
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '1', m: '2' }));
+			expect(approveButton().disabled).toBe(true);
+			report!([{ target: watched.find((el) => el.getAttribute('data-seq') === '4')!, isIntersecting: true }]);
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '2', m: '2' }));
+			expect(approveButton().disabled).toBe(false);
+			expect(target.querySelector('#bulk-approve-sample-first')).toBeNull();
+		});
+
+		it('marks a drawn row as the sample, and leaves a marked one to its own reason', async () => {
+			later();
+			run = { ...run, judgeOutliers: { decided: 3, measured: true, spread: [], flagged: [{ seq: 4, reasons: ['changed_fields'] }] } };
+			await render();
+			const row = (seq: string): Element => [...target.querySelectorAll('[data-testid="bulk-target-row"]')].find((el) => el.getAttribute('data-seq') === seq)!;
+			expect(row('1').querySelector('[data-testid="bulk-sampled"]')?.textContent).toBe(t('bulk.target.sampled'));
+			expect(row('4').querySelector('[data-testid="bulk-sampled"]')).toBeNull();
+			expect(row('4').querySelector('[data-testid="bulk-outlier"]')?.textContent).toBe(t('bulk.outlier.changed_fields'));
+		});
+
+		it('names both what holds the button, the sample and the tick, on an unmeasured run', async () => {
+			later();
+			run = { ...run, writeForm: 'unmeasured' };
+			await render();
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first bulk-approve-confirm-first');
+			expect(target.querySelector('#bulk-approve-sample-first')).not.toBeNull();
+			expect(target.querySelector('#bulk-approve-confirm-first')?.textContent).toBe(t('bulk.approve.confirm_first'));
+		});
+
+		it('holds a probe\'s continuation until the sample was on screen, and loads every target for it', async () => {
+			later();
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1,
+				probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } };
+			await render();
+			// The whole run is on the page, its sample first: every target asked for in one page.
+			expect(gets.filter((u) => u.includes('/targets?'))).toEqual([expect.stringMatching(/\/targets\?offset=0&limit=500$/)]);
+			expect([...target.querySelectorAll('[data-testid="bulk-target-row"]')].map((el) => el.getAttribute('data-seq')).slice(0, 2)).toEqual(['1', '4']);
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '0', m: '2' }));
+			const box = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].at(-1)!;
+			box.click();
+			await settle();
+			const goOn = buttonByText(t('bulk.probe.continue'))!;
+			expect(goOn.disabled).toBe(true);
+			expect(goOn.getAttribute('aria-describedby')).toBe('bulk-probe-sample-first');
+			expect(target.querySelector('#bulk-probe-sample-first')?.textContent).toBe(tf('bulk.probe.sample_first', { m: '2' }));
+			const watched = watchedRows();
+			report!(watched.filter((el) => ['1', '4'].includes(el.getAttribute('data-seq')!)).map((el) => ({ target: el, isIntersecting: true })));
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '2', m: '2' }));
+			expect(goOn.disabled).toBe(false);
+		});
+
+		it('loads a probe again, whole, when the engine refuses it for a sample the page did not have', async () => {
+			later();
+			// The engine had no marks in when the page loaded: no sample, the first page only.
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1, judgeSample: null,
+				probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } };
+			await render();
+			expect(gets.filter((u) => u.includes('/targets?')).every((u) => !u.endsWith('limit=500'))).toBe(true);
+			// The resume read the marks and asks for the sample; the run now carries it.
+			refuseResume = 'sample_unseen';
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 0, total: 2 } };
+			[...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].at(-1)!.click();
+			await settle();
+			gets.length = 0;
+			buttonByText(t('bulk.probe.continue'))!.click();
+			await settle();
+			expect(target.textContent).toContain(tf('bulk.approve.refused.sample_unseen', { n: '0', m: '2' }));
+			expect(gets.filter((u) => u.includes('/targets?'))).toEqual([expect.stringMatching(/\/targets\?offset=0&limit=500$/)]);
+			expect([...target.querySelectorAll('[data-testid="bulk-target-row"]')].map((el) => el.getAttribute('data-seq')).slice(0, 2)).toEqual(['1', '4']);
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '0', m: '2' }));
+			expect(buttonByText(t('bulk.probe.continue'))!.disabled).toBe(true);
+		});
+
+		it('keeps the cap the owner typed when a sample refusal loads the run again', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			await render();
+			const cap = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+			cap.value = '2';
+			cap.dispatchEvent(new Event('input', { bubbles: true }));
+			await settle();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			gets.length = 0;
+			approveButton().click();
+			await settle();
+			expect(gets.some((u) => /\/bulk\/runs\/[^/?]+$/.test(u))).toBe(true);
+			expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe('2');
+		});
+
+		it('names the sample over the list and marks where it ends', async () => {
+			later();
+			run = { ...run, judgeOutliers: { decided: 3, measured: true, spread: [], flagged: [{ seq: 4, reasons: ['changed_fields'] }] } };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(tf('bulk.sample.lead_one_one', { m: '2', s: '1' }));
+			// One verdict follows the two of the sample: the row before it says so.
+			const rows = [...target.querySelectorAll('tbody tr')];
+			const rest = rows.findIndex((el) => el.getAttribute('data-testid') === 'bulk-sample-rest');
+			expect(rows[rest]?.textContent).toBe(t('bulk.sample.rest_one'));
+			expect(rows.slice(0, rest).map((el) => el.getAttribute('data-seq'))).toEqual(['4', '1']);
+			expect(rows[rest + 1]?.getAttribute('data-seq')).toBe('3');
+		});
+
+		it('words the line over the list for writing on at a halt that is not the probe', async () => {
+			later();
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'x', applied: 1, probeConfirmed: true, maxTargets: 1, resumeOpen: 2, resumeTries: 2 };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(tf('bulk.sample.lead_probe', { m: '2' }));
+		});
+
+		/** Halted at its cap after the probe, not at the probe: writing on asks for a higher cap. */
+		function pastProbe(): void {
+			later();
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'x', applied: 1, probeConfirmed: true, maxTargets: 1, resumeOpen: 2, resumeTries: 2 };
+		}
+
+		/** Types a cap past the one approved, so only the sample can still hold writing on. */
+		async function typeCap(): Promise<void> {
+			const cap = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+			cap.value = '2';
+			cap.dispatchEvent(new Event('input', { bubbles: true }));
+			await settle();
+		}
+
+		it('holds writing on past the approval until the sample was on screen, as the approval does', async () => {
+			pastProbe();
+			await render();
+			await typeCap();
+			const goOn = buttonByText(t('bulk.resume.write'))!;
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '0', m: '2' }));
+			expect(goOn.disabled).toBe(true);
+			expect(goOn.getAttribute('aria-describedby')).toBe('bulk-resume-sample-first');
+			expect(target.querySelector('#bulk-resume-sample-first')?.textContent).toBe(tf('bulk.probe.sample_first', { m: '2' }));
+		});
+
+		it('lets writing on past the approval go once the sample was on screen', async () => {
+			pastProbe();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			sampleSeen.add(1).add(4);
+			await render();
+			await typeCap();
+			const goOn = buttonByText(t('bulk.resume.write'))!;
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '2', m: '2' }));
+			expect(goOn.disabled).toBe(false);
+			expect(goOn.getAttribute('aria-describedby')).toBeNull();
+			expect(target.querySelector('#bulk-resume-sample-first')).toBeNull();
+		});
+
+		it('puts the sample refusal under the button it holds, in place of the hint, and nowhere else', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			sampleSeen.add(1);
+			await render();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			approveButton().click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => el.textContent)).toEqual([tf('bulk.approve.refused.sample_unseen', { n: '1', m: '2' })]);
+			expect(said[0]!.id).toBe('bulk-approve-sample-first');
+			expect(target.querySelector('[data-testid="bulk-approve-sample-first"]')).toBeNull();
+			// Under the approval, before anything else of the block.
+			expect(said[0]!.previousElementSibling?.contains(approveButton())).toBe(true);
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
+		});
+
+		it('puts a refusal of writing on for its sample under that button too', async () => {
+			pastProbe();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseResume = 'sample_unseen';
+			await render();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 0, total: 2 } };
+			buttonByText(t('bulk.resume.write'))!.click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => el.id)).toEqual(['bulk-resume-sample-first']);
+			expect(said[0]!.previousElementSibling?.contains(buttonByText(t('bulk.resume.write'))!)).toBe(true);
+			expect(target.querySelector('[data-testid="bulk-resume-sample-first"]')).toBeNull();
+		});
+
+		it('puts a later refusal of a take-out where refusals stand, not under the approval', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			sampleSeen.add(1);
+			await render();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			approveButton().click();
+			await settle();
+			expect(target.querySelector('[data-testid="bulk-action-error"]')?.id).toBe('bulk-approve-sample-first');
+			refuseDeselect = 'something_else';
+			buttonByText(t('bulk.deselect.off'))!.click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => [el.id, el.textContent])).toEqual([['', 'engine English']]);
+			// The hint is back under the approval, and the button points at it.
+			expect(target.querySelector('[data-testid="bulk-approve-sample-first"]')?.id).toBe('bulk-approve-sample-first');
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
+		});
+
+		it('words the refusal of a sample of one without a count, under the approval', async () => {
+			later();
+			sampleOf = [1];
+			run = { ...run, judgeSample: { seqs: [1], seen: 1, total: 1 } };
+			refuseApprove = 'sample_unseen';
+			await render();
+			approveButton().click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => [el.id, el.textContent])).toEqual([['bulk-approve-sample-first', t('bulk.approve.refused.sample_unseen_single')]]);
+		});
+
+		it('counts the verdicts seen in the singular when the run judged one', async () => {
+			later();
+			sampleOf = [1];
+			run = { ...run, judgeSeen: { seen: 0, judged: 1, firstRunMax: 50, capped: false }, judgeSample: { seqs: [1], seen: 0, total: 1 } };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-judge-seen"]')?.textContent).toBe(tf('bulk.approve.seen_single', { n: '0' }));
+		});
+
+		it('names a sample of one verdict in the singular, over the list, in the block, under the button', async () => {
+			later();
+			sampleOf = [1];
+			run = { ...run, judgeSample: { seqs: [1], seen: 0, total: 1 } };
+			await render();
+			expect(sampleLine()).toBe(tf('bulk.approve.sample_single', { n: '0' }));
+			expect(target.querySelector('#bulk-approve-sample-first')?.textContent).toBe(t('bulk.approve.sample_first_single'));
+			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(t('bulk.sample.lead_single_drawn'));
+		});
+
+		it('draws no line after a sample nothing follows', async () => {
+			later();
+			run = { ...run, judgeSeen: { seen: 0, judged: 2, firstRunMax: 50, capped: false } };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-sample-rest"]')).toBeNull();
+		});
+
+		it('names the tick as what still holds a probe once its sample was seen', async () => {
+			later();
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1,
+				judgeSample: { seqs: [1, 4], seen: 2, total: 2 },
+				probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(tf('bulk.sample.lead_probe', { m: '2' }));
+			const goOn = buttonByText(t('bulk.probe.continue'))!;
+			expect(goOn.disabled).toBe(true);
+			expect(goOn.getAttribute('aria-describedby')).toBe('bulk-probe-tick-first');
+			expect(target.querySelector('#bulk-probe-tick-first')?.textContent).toBe(t('bulk.probe.tick_first'));
+			[...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].at(-1)!.click();
+			await settle();
+			expect(goOn.disabled).toBe(false);
+			expect(target.querySelector('#bulk-probe-tick-first')).toBeNull();
+		});
+
+		it('keeps a typed cap only within what the run allows when a sample refusal loads it again', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			await render();
+			const cap = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+			const most = cap.max;
+			cap.value = '999';
+			cap.dispatchEvent(new Event('input', { bubbles: true }));
+			await settle();
+			approveButton().click();
+			await settle();
+			expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe(most);
+		});
+
+		it('shows no sample where the engine asks for none', async () => {
+			run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false }, judgeSample: null });
+			await render();
+			expect(sampleLine()).toBeUndefined();
+			expect(target.querySelector('[data-testid="bulk-sampled"]')).toBeNull();
+			expect(approveButton().disabled).toBe(false);
+		});
+
+		it('words the engine\'s sample refusal with its count, and shows that count from then on', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			sampleSeen.add(1);
+			await render();
+			// The engine counts one of them; the run it serves after the refusal says so too.
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			gets.length = 0;
+			approveButton().click();
+			await settle();
+			expect(target.textContent).toContain(tf('bulk.approve.refused.sample_unseen', { n: '1', m: '2' }));
+			// The page loaded the run again after the refusal.
+			expect(gets.some((u) => /\/bulk\/runs\/[^/?]+$/.test(u))).toBe(true);
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '1', m: '2' }));
+			expect(approveButton().disabled).toBe(true);
+		});
+
+		it('says to try again when the engine could not work out the marked verdicts', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'outliers_unknown';
+			await render();
+			approveButton().click();
+			await settle();
+			expect(target.textContent).toContain(t('bulk.approve.refused.outliers_unknown'));
+		});
+
+		it('has every sentence in both languages', () => {
+			const before = getLocale();
+			onTestFinished(() => setLocale(before));
+			for (const key of ['bulk.approve.sample', 'bulk.approve.sample_first', 'bulk.approve.refused.sample_unseen', 'bulk.approve.refused.outliers_unknown', 'bulk.target.sampled', 'bulk.probe.sample', 'bulk.probe.sample_first',
+				'bulk.approve.sample_single', 'bulk.approve.sample_first_single', 'bulk.approve.refused.sample_unseen_single', 'bulk.probe.sample_single', 'bulk.probe.sample_first_single',
+				'bulk.sample.lead_single_marked', 'bulk.sample.lead_single_drawn', 'bulk.sample.lead_probe_single', 'bulk.sample.lead_all_marked', 'bulk.approve.seen_single']) {
+				setLocale('en');
+				const en = t(key);
+				setLocale('de');
+				expect(t(key)).not.toBe(en);
+				expect(t(key)).not.toBe(key);
+			}
+		});
 	});
 
 	it('words the engine\'s first-run refusal in the page\'s language', async () => {

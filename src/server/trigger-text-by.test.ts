@@ -92,6 +92,9 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
   };
   const textBy = (id: string): string | null =>
     (engine.getEngineDb()!.getDb().prepare('SELECT text_by FROM triggers WHERE id = ?').get(id) as { text_by: string | null }).text_by;
+  /** The grant id stored beside the writer of the text. */
+  const textGrant = (id: string): string | null =>
+    (engine.getEngineDb()!.getDb().prepare('SELECT text_by_mandate_id FROM triggers WHERE id = ?').get(id) as { text_by_mandate_id: string | null }).text_by_mandate_id;
   const create = async (cookie: string, body: Record<string, unknown>): Promise<string> => {
     const out = await ask('POST', '/api/tasks', cookie, body);
     expect(out.status, JSON.stringify(out.json)).toBe(201);
@@ -143,9 +146,10 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     expect(textBy(id)).toBe('owner');
   });
 
-  it('POST by a person with access records their tag', async () => {
+  it('POST by a person with access records their tag and their grant id beside it', async () => {
     const id = await create(mandateCookie, { title: 'Ida plan', description: 'every Monday', scheduleCron: '0 9 * * 1' });
     expect(textBy(id)).toBe(IDA);
+    expect(textGrant(id)).toBe('TEST-MANDATE-IDA');
   });
 
   it('POST of a workflow plan without a title records no writer; with a title, the owner', async () => {
@@ -154,16 +158,19 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     expect(textBy(named)).toBeNull();
     const titled = await create(ownerCookie, { pipelineId: 'wf-owner', scheduleCron: '0 10 * * 1', title: 'Report for the board' });
     expect(textBy(titled)).toBe('owner');
+    expect([textGrant(named), textGrant(titled)], 'no person with access, no grant').toEqual([null, null]);
   });
 
   it('PATCH of the description records whoever sent it, never what the body claims', async () => {
     const id = await create(ownerCookie, { title: 'Patched', scheduleCron: '0 9 * * 1' });
-    const byMandate = await ask('PATCH', `/api/tasks/${id}`, mandateCookie, { description: 'every Tuesday', textBy: 'lynox' });
+    const byMandate = await ask('PATCH', `/api/tasks/${id}`, mandateCookie, { description: 'every Tuesday', textBy: 'lynox', textMandateId: 'forged' });
     expect(byMandate.status).toBe(200);
     expect(textBy(id)).toBe(IDA);
-    const byOwner = await ask('PATCH', `/api/tasks/${id}`, ownerCookie, { description: 'every Wednesday', textBy: IDA });
+    expect(textGrant(id), 'the grant of the request, never the body\'s').toBe('TEST-MANDATE-IDA');
+    const byOwner = await ask('PATCH', `/api/tasks/${id}`, ownerCookie, { description: 'every Wednesday', textBy: IDA, textMandateId: 'TEST-MANDATE-IDA' });
     expect(byOwner.status).toBe(200);
     expect(textBy(id)).toBe('owner');
+    expect(textGrant(id), 'the grant goes with the writer it named').toBeNull();
   });
 
   it('PATCH that only switches the plan, or only moves its schedule, keeps the writer of the text', async () => {
@@ -174,6 +181,7 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     expect(moved.status).toBe(200);
     expect(engine.getRunHistory()!.getTrigger(id), 'positive control: both changes landed').toMatchObject({ enabled: 0, schedule_cron: '0 11 * * 1' });
     expect(textBy(id)).toBe(IDA);
+    expect(textGrant(id)).toBe('TEST-MANDATE-IDA');
   });
 
   it('the stamp preview sends the writer beside its subject, and the owner\'s stamp keeps it', async () => {
@@ -191,7 +199,7 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
   it('a person with access reads another person\'s tag in text_by as it reads it in created_by, and their own and the owner\'s as stored', async () => {
     const db = engine.getEngineDb()!.getDb();
     const ole = await create(ownerCookie, { title: 'Ole plan', scheduleCron: '0 9 * * 1' });
-    db.prepare('UPDATE triggers SET created_by = ?, text_by = ? WHERE id = ?').run(OLE, OLE, ole);
+    db.prepare("UPDATE triggers SET created_by = ?, text_by = ?, text_by_mandate_id = 'g-ole' WHERE id = ?").run(OLE, OLE, ole);
     const own = await create(mandateCookie, { title: 'Own plan', scheduleCron: '0 9 * * 1' });
     const owners = await create(ownerCookie, { title: 'Owner text', scheduleCron: '0 9 * * 1' });
     (api as unknown as Inner).rateCounts.clear();
@@ -205,17 +213,18 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     const asMandate = await list(mandateCookie);
     expect(asMandate.get(ole)).toMatchObject({ created_by: 'mandate:', text_by: 'mandate:' });
     expect(JSON.stringify(asMandate.get(ole))).not.toContain('ole@example.invalid');
-    expect(asMandate.get(own)).toMatchObject({ created_by: IDA, text_by: IDA });
+    expect(asMandate.get(ole)).not.toHaveProperty('text_by_mandate_id');
+    expect(asMandate.get(own)).toMatchObject({ created_by: IDA, text_by: IDA, text_by_mandate_id: 'TEST-MANDATE-IDA' });
     expect(asMandate.get(owners)).toMatchObject({ created_by: 'owner', text_by: 'owner' });
     const asOwner = await list(ownerCookie);
-    expect(asOwner.get(ole)).toMatchObject({ created_by: OLE, text_by: OLE });
+    expect(asOwner.get(ole)).toMatchObject({ created_by: OLE, text_by: OLE, text_by_mandate_id: 'g-ole' });
   });
 
   it('after a person erasure, the list and the stamp preview send the writer of the text as a deleted person, without grant or address', async () => {
     const db = engine.getEngineDb()!.getDb();
     const UNA = 'mandate:una@example.invalid';
     const una = await create(ownerCookie, { title: 'Una plan', scheduleCron: '0 9 * * 1' });
-    db.prepare("UPDATE triggers SET created_by = ?, created_mandate_id = 'g-una', text_by = ? WHERE id = ?").run(UNA, UNA, una);
+    db.prepare("UPDATE triggers SET created_by = ?, created_mandate_id = 'g-una', text_by = ?, text_by_mandate_id = 'g-una' WHERE id = ?").run(UNA, UNA, una);
     const ole = await create(ownerCookie, { title: 'Ole text', scheduleCron: '0 9 * * 1' });
     db.prepare('UPDATE triggers SET created_by = ?, text_by = ? WHERE id = ?').run(OLE, OLE, ole);
     expect(erasePlanMarks(db, 'una@example.invalid')).toBe(1);
@@ -283,6 +292,15 @@ describe('text_by beside the other marks', () => {
 
   it('the owner reads every text_by as stored', () => {
     expect(withoutForeignMarks({ ...base, text_by: OLE }, { kind: 'owner' }).text_by).toBe(OLE);
+  });
+
+  it('the grant id beside another person\'s text_by leaves with the tag; beside the reader\'s own it stays', () => {
+    const ida = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'm-ida' } as const;
+    const foreign = withoutForeignMarks({ ...base, text_by: OLE, text_by_mandate_id: 'g-ole' }, ida);
+    expect([foreign.text_by, 'text_by_mandate_id' in foreign]).toEqual(['mandate:', false]);
+    const own = withoutForeignMarks({ ...base, text_by: IDA, text_by_mandate_id: 'm-ida' }, ida);
+    expect(own.text_by_mandate_id).toBe('m-ida');
+    expect(withoutForeignMarks({ ...base, text_by: OLE, text_by_mandate_id: 'g-ole' }, { kind: 'owner' }).text_by_mandate_id).toBe('g-ole');
   });
 
   it('the stamp digest is the same with and without a writer of the text', () => {

@@ -1867,6 +1867,23 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
    ALTER TABLE bulk_runs ADD COLUMN seen_confirmed_at INTEGER;
    UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
+  // v89: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
+  // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
+  // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
+  // the same address among the editor's, the creator's and the covered ones, the address after the
+  // `mandate:` prefix compared trimmed and in lower case on both sides. SQLite's trim() takes only
+  // spaces and its lower() folds only ASCII, where the erasure's comparison takes all white space
+  // and folds every letter: a mark that differs from the writer only there gets no id here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (89);
+   ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
+   UPDATE triggers SET text_by_mandate_id = CASE
+       WHEN substr(mandate_editor, 1, 8) = 'mandate:' AND lower(trim(substr(mandate_editor, 9))) = lower(trim(substr(text_by, 9))) THEN mandate_editor_id
+       WHEN substr(created_by, 1, 8) = 'mandate:' AND lower(trim(substr(created_by, 9))) = lower(trim(substr(text_by, 9))) THEN created_mandate_id
+       WHEN substr(covered_edited_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_edited_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_edited_id
+       WHEN substr(covered_created_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_created_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_created_id
+     END
+     WHERE substr(text_by, 1, 8) = 'mandate:';`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
