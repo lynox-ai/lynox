@@ -640,8 +640,8 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     expect(store.unregister('bexio-a')).toBe(true);
     const ctx = createToolContext({});
     (ctx as { apiStore: unknown }).apiStore = store;
-    // bexio-b reads the provider's one client secret; with bexio-a unregistered above, the owner's
-    // answer to the update binds it to bexio-b's endpoints.
+    // bexio-b reads the provider's one client secret; the test binds it to bexio-b's endpoints,
+    // as the owner's answer to the update would.
     const { credentialEndpoints } = await import('./profile-secret-view.js');
     ctx.vaultNameBindings = bindingsAsMigrated(store, new Map([['BEXIO_CLIENT_SECRET', credentialEndpoints(store.get('bexio-b')!)]]));
     const { SecretStore } = await import('./secret-store.js');
@@ -732,6 +732,9 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     expect(store.get('bexio-b')?.auth?.oauth?.refresh_token_key).toBe('BEXIO_A_REFRESH_TOKEN');
   });
 
+  // What sub holds, and the refresh token of shop-api, whose slot sub reads.
+  const SUB_HELD = (): Record<string, string> => ({ SUB_ACCESS_TOKEN: value('shop', 'account'), SUB_OUT: value('shop', 'out'), SUB_CID: 'c', SUB_CSECRET: value('s'), SHOP_API_REFRESH_TOKEN: value('shop', 'refresh') });
+
   it('a save refused because another profile holds the new host empties nothing, and says so', async () => {
     // `sub` reads shop-api's refresh slot with no provider between them, so an update that drops the
     // slot would empty what sub holds. It also moves sub to the host crm holds: that refusal is known
@@ -739,8 +742,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     const sub = withWrites(oauth('sub', { refresh_token_key: 'SHOP_API_REFRESH_TOKEN' }), 'SUB_OUT');
     const store = fromDirectory([oauth('shop-api', {}, 'api.shop.example'), sub]);
     expect(store.save(crmOn('crm.example')).ok).toBe(true);
-    const held = { SUB_ACCESS_TOKEN: value('shop', 'account'), SUB_OUT: value('shop', 'out'), SUB_CID: 'c', SUB_CSECRET: value('s') };
-    const vault = vaultOf(held);
+    const vault = vaultOf(SUB_HELD());
     const result = await update(store, vault, complete(oauth('sub', {}, 'crm.example')));
     expect(result, result).toContain('already maps to crm.example');
     expect(result).toContain('Nothing was saved');
@@ -748,17 +750,22 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     expect(result).not.toContain('removed first');
     expect(vault.resolve('SUB_ACCESS_TOKEN')).not.toBeNull();
     expect(vault.resolve('SUB_OUT')).not.toBeNull();
+    expect(vault.resolve('SHOP_API_REFRESH_TOKEN')).not.toBeNull();
+    expect(store.storedProfile('sub')?.base_url).toBe('https://sub.example/v1');
+    expect(store.storedProfile('sub')?.auth?.oauth?.refresh_token_key).toBe('SHOP_API_REFRESH_TOKEN');
   });
 
   it('control: the same update on a host no other profile holds empties what sub held', async () => {
     const sub = withWrites(oauth('sub', { refresh_token_key: 'SHOP_API_REFRESH_TOKEN' }), 'SUB_OUT');
     const store = fromDirectory([oauth('shop-api', {}, 'api.shop.example'), sub]);
     expect(store.save(crmOn('crm.example')).ok).toBe(true);
-    const vault = vaultOf({ SUB_ACCESS_TOKEN: value('shop', 'account'), SUB_OUT: value('shop', 'out'), SUB_CID: 'c', SUB_CSECRET: value('s') });
+    const vault = vaultOf(SUB_HELD());
     const result = await update(store, vault, complete(oauth('sub', {}, 'sub-new.example')));
     expect(result, result).toContain('Profile saved and activated immediately');
     expect(vault.resolve('SUB_ACCESS_TOKEN')).toBeNull();
     expect(vault.resolve('SUB_OUT')).toBeNull();
+    // The owner's own token is not sub's to empty.
+    expect(vault.resolve('SHOP_API_REFRESH_TOKEN')).not.toBeNull();
   });
 
   it('a save refused for a token-slot conflict it would bring empties nothing, and says so', async () => {
