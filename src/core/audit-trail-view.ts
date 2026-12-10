@@ -93,12 +93,6 @@ export interface TrailStep {
   readonly decidedBy?: string | null | undefined;
   /** The write went to a Google file, folder or calendar the owner had not named when it was tried. */
   readonly unnamed?: true | undefined;
-  /**
-   * The title of that Google document or spreadsheet, read from Google for this answer only and
-   * cleaned as outside text (`cleanOutsideTitle`). Absent whenever it could not be read: the target
-   * then shows its ID.
-   */
-  readonly title?: string | undefined;
 }
 
 export interface TrailEvent {

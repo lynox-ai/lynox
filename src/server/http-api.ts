@@ -130,7 +130,6 @@ import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
-import { googleTitleReader, withTitles } from '../core/trail-titles.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -12176,11 +12175,8 @@ export class LynoxHTTPApi {
           return titles.get(key);
         },
       });
-      // A mandate's write to a Google document or spreadsheet the owner had not named shows its
-      // title, read from Google for this answer only and cleaned as outside text (trail-titles.ts).
-      const titled = await withTitles(named, googleTitleReader(engine.getGoogleAuth()));
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.
-      jsonResponse(res, 200, { entries: titled, before, complete });
+      jsonResponse(res, 200, { entries: named, before, complete });
     }, ownerOnly('read the access log')));
 
     // The approval queue: the owner sends or discards a mail
