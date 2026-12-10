@@ -473,7 +473,7 @@ export class WorkflowStore {
    * under the same id starts without them. Unless the workflow has runs: its runs keep its words
    * (the name, the steps' results) after the row is gone, and they are judged by the chats that
    * wrote it as before (`planChatUnreadable` reads them by the id, the row or not). So a workflow
-   * that has a run when it is deleted keeps its chats for good: nothing drops them when its runs
+   * that has a run when it is deleted keeps its chats until a delete under that id finds no run: nothing drops them when its runs
    * are deleted later, and a later workflow under the same id is judged by them too: stricter,
    * never looser. A read of the runs that fails fails the delete.
    *
