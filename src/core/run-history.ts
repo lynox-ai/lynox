@@ -20,7 +20,7 @@ import { validateContractAgainstSteps } from '../orchestrator/contract-validatio
 import * as analytics from './run-history-analytics.js';
 import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
-import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow } from './workflow-store.js';
+import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
 import { TriggerStore } from './trigger-store.js';
 import type { ContentChatKind } from './content-chats.js';
@@ -3952,10 +3952,15 @@ export class RunHistory {
   }
 
 
+  /** What a workflow's delete reads from this history (`WorkflowStore._delete`). */
+  private _workflowRunReads(): WorkflowRunReads {
+    return { originChats: (workflowId) => this.getWorkflowOriginChats(workflowId), hasRuns: (workflowId) => this.hasWorkflowRuns(workflowId) };
+  }
+
   /** Delete a planned pipeline. Returns false if no row matched. Its plans keep the chats that
    *  wrote it and the chats it ran from, and its runs the chats that wrote it (`WorkflowStore._delete`). */
   deletePlannedPipeline(id: string): boolean {
-    return this._requireWorkflowStore().remove(id, (workflowId) => this.getWorkflowOriginChats(workflowId), (workflowId) => this.hasWorkflowRuns(workflowId));
+    return this._requireWorkflowStore().remove(id, this._workflowRunReads());
   }
 
   /** Whether the definition was removed: its run row says so (660b). */
@@ -3963,7 +3968,7 @@ export class RunHistory {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
     // markPipelineExecuted). Drop its engine.db def row so the library no longer
     // lists it. The Run itself is a separate pipeline_runs SPINE row (D6).
-    return this._requireWorkflowStore().dropExecuted(id, (workflowId) => this.getWorkflowOriginChats(workflowId), (workflowId) => this.hasWorkflowRuns(workflowId));
+    return this._requireWorkflowStore().dropExecuted(id, this._workflowRunReads());
   }
 
   insertTask(params: {

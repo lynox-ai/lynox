@@ -133,8 +133,13 @@ export interface ContentMigrationCounts {
 /** The chats the runs of the workflow `workflowId` started from, as the run history reads them. Throws what the read throws. */
 export type WorkflowOriginChats = (workflowId: string) => readonly string[];
 
-/** Whether the run history holds a run of the workflow `workflowId`. Throws what the read throws. */
-export type WorkflowHasRuns = (workflowId: string) => boolean;
+/** What a workflow's delete reads from the run history ({@link WorkflowStore._delete}). */
+export interface WorkflowRunReads {
+  /** The chats the workflow's runs started from. */
+  readonly originChats: WorkflowOriginChats;
+  /** Whether the run history holds a run of the workflow. Throws what the read throws. */
+  readonly hasRuns: (workflowId: string) => boolean;
+}
 
 export class WorkflowStore {
   private readonly db: Database.Database;
@@ -459,13 +464,13 @@ export class WorkflowStore {
 
   /**
    * Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}).
-   * `originChats` reads the chats the workflow's runs started from and `hasRuns` whether it has
-   * runs (both live in the run history, not here; {@link _delete}).
+   * `runs` reads the chats the workflow's runs started from and whether it has runs (both live in
+   * the run history, not here; {@link _delete}).
    */
-  remove(id: string, originChats: WorkflowOriginChats, hasRuns: WorkflowHasRuns): boolean {
+  remove(id: string, runs: WorkflowRunReads): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
-    return this._delete(target, originChats, hasRuns);
+    return this._delete(target, runs);
   }
 
   /**
@@ -492,10 +497,10 @@ export class WorkflowStore {
    * delete, a run's chat that is gone did not hide them. This widening is on purpose: after the
    * delete nothing tells the two kinds apart any more, and the stricter rule holds for both.
    */
-  private _delete(id: string, originChats: WorkflowOriginChats, hasRuns: WorkflowHasRuns): boolean {
+  private _delete(id: string, runs: WorkflowRunReads): boolean {
     return this.db.transaction(() => {
-      this._keepChatsOnPlans(id, originChats);
-      if (!hasRuns(id)) dropContentChats(this.db, 'workflow', id);
+      this._keepChatsOnPlans(id, runs.originChats);
+      if (!runs.hasRuns(id)) dropContentChats(this.db, 'workflow', id);
       return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
     })();
   }
@@ -545,8 +550,8 @@ export class WorkflowStore {
    * history.db). Templates never reach this path (`markPipelineExecuted` fires
    * only for `!isTemplate`), so this never removes a library template.
    */
-  dropExecuted(id: string, originChats: WorkflowOriginChats, hasRuns: WorkflowHasRuns): boolean {
-    return this._delete(id, originChats, hasRuns);
+  dropExecuted(id: string, runs: WorkflowRunReads): boolean {
+    return this._delete(id, runs);
   }
 
   /**

@@ -619,7 +619,7 @@ const FIXTURES: Fixture[] = [
       _resetPipelineStore();
       storePipeline('plan-789', planFor({ id: 'plan-789', template: false, executed: true }));
       // A workflow that ran from no chat: nothing it carries is hidden from the mandate, so its save is no refusal.
-      return { ctx: { runHistory: { obj: workflowHistory({ getWorkflowOriginChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'getWorkflowOriginChats'] } }, spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore() };
+      return { ctx: { runHistory: { obj: workflowHistory({ getWorkflowOriginChats: vi.fn(() => []), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'getWorkflowOriginChats', 'getContentChats'] } }, spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore() };
     } },
   { site: 'save_workflow#session', branch: 'session', created: true, row: { verb: 'create', target: /^workflows workflow=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ }, tool: saveWorkflowTool as ToolEntry, input: { name: 'Test' },
     build: () => {
