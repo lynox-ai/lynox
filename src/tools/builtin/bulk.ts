@@ -614,9 +614,9 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       'The list is read only after the user starts the run, with the host\'s stored API credential; what it holds is never shown to you. ' +
       'Elements can be missed when the list changes while it is read, and the number of targets is known only once it is read. ' +
       'You get back counts only. The user reviews the per-target before/after and approves the run outside this chat — you cannot apply it. ' +
-      'That preview is the only one: do not write new values, sample texts or character counts for the targets into the chat, before or after planning — the run decides its own values. Say which targets, which fields and which rule the run has, and that the user sees each new value in the run\'s preview. ' +
       'atomic: true when the targets only make sense together — the run is then written whole or rolled back, and can only be undone whole. ' +
       'judge: instead of giving each target\'s new values, give a rule and the fields it decides; a model then decides the values per target, after the user started the run with a spend limit. ' +
+      'With judge, the run\'s preview is the only one: do not write new values, sample texts or character counts for the targets into the chat, before or after planning — the judge decides its own values. Say which targets, which fields and which rule the run has, and that the user sees each new value in the run\'s preview. ' +
       'With judge, only each source row\'s target is read (no "after"), and target_system must be "data_store" or "http".',
     input_schema: {
       type: 'object' as const,

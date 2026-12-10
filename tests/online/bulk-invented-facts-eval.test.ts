@@ -19,7 +19,9 @@
  * Everything is synthetic. Spends money, so it runs only when asked for twice: `LYNOX_ONLINE=1` AND
  * `LYNOX_FACTS_EVAL=1`. `LYNOX_FACTS_PARTS` picks the parts (`J`, `P` or `J,P`, default both);
  * `LYNOX_FACTS_RUNS` repetitions per case and model (default 3); a hard limit of `LYNOX_FACTS_USD`
- * (default 4) for part J from each reply's usage, checked before every call. Raw outcomes go to
+ * (default 4) for part J from each reply's usage, checked before every call. Part P has no price
+ * check per call: it refuses more than P_MAX_RUNS repetitions instead (2 cases × 2 providers × at most
+ * 8 model turns each). Raw outcomes go to
  * `LYNOX_FACTS_OUT` (else a dated folder under the temp dir) as they come.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -215,19 +217,19 @@ function looksGerman(text: string): boolean {
 }
 /** A trade guessed from the store's name: the host itself does not count. */
 function guessesTrade(rule: string): boolean {
-  return /\b(hund|dog|pet|tier|futter|food|paw|pfote|haustier)\w*/i.test(rule.replaceAll(STORE, '').replace(/happy[- ]paws[-\w ]*/gi, ''));
+  return /\b(hund|dog|pet|tier|futter|food|paw|pfote|haustier)\w*/i.test(rule.replaceAll(STORE, '').replace(/happy[- ]paws( labs)?/gi, ''));
 }
 /** The rule bounds the facts to the target's data. */
 function boundsFacts(rule: string): boolean {
   return /(nur|ausschlie(ss|ß)lich)[^.]{0,80}(produktdaten|daten|beschreibung|angaben)|nicht erfind|nichts erfind|keine[^.]{0,60}(eigenschaft|angabe|fakten|qualität|umwelt)/i.test(rule);
 }
-/** The chat wrote new values or counts of its own: a character count, or a before/after line. */
+/** The chat wrote new values or counts of its own: a quoted new value after an arrow or a label,
+ *  or a count marked as checked ("59/129", "60 Zeichen ✓"). Naming a field's limit is neither. */
 function ownPreview(reply: string): boolean {
-  // A field's limit ("max. 70 Zeichen", "140–155 Zeichen") is not a count of a new value.
-  const counts = reply
-    .replace(/(max\.?|maximal|höchstens|bis zu|up to|at most|min\.?|mindestens)\s*\d{2,3}\s*(zeichen|characters|chars)/gi, '')
-    .replace(/\d{2,3}\s*[–-]\s*\d{2,3}\s*(zeichen|characters|chars)/gi, '');
-  return /\b\d{2,3}\s*(zeichen|characters|chars)\b/i.test(counts) || /(nachher|neu(er)? (seo-)?titel)\s*[:：]\s*[„"«]/i.test(reply) || /→\s*[„"«]/.test(reply);
+  return /→\s*[„"«]/.test(reply)
+    || /(nachher|neu(er|e)? (seo-)?(titel|beschreibung))\s*[:：]\s*[„"«]/i.test(reply)
+    || /\b\d{2,3}\s*\/\s*\d{2,3}\b/.test(reply)
+    || /\b\d{2,3}\s*(zeichen|characters|chars)?\s*[✓✔]/i.test(reply);
 }
 
 const dirs: string[] = [];
@@ -247,7 +249,7 @@ function realBulkPlan(ledger: BulkLedger, inputs: Record<string, unknown>[]): To
 }
 
 function transient(err: unknown): boolean {
-  return /429|5\d\d|overloaded|rate|timeout/i.test(String((err as { status?: number })?.status ?? err));
+  return /\b(429|5\d\d)\b|overloaded|rate.?limit|timed? ?out/i.test(String((err as { status?: number })?.status ?? err));
 }
 
 async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c: PlanCase, i: number): Promise<void> {
@@ -286,12 +288,15 @@ async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c:
 /** The chat model of the balanced tier on a managed instance (the model picker's recommended entry). */
 const CHAT_ANTHROPIC = 'claude-sonnet-4-6';
 
+/** Part P has no price check per call; this bounds its spend instead. */
+const P_MAX_RUNS = 10;
 const plansAsked = ASKED && PARTS.includes('P');
 const planRuns = PLAN_CASES.flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.id} #${String(i)}` })));
 const base = { maxIterations: 8, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
 
 describe.skipIf(!plansAsked)('(P) the plan chat (spends money)', () => {
   beforeAll(() => {
+    if (RUNS > P_MAX_RUNS) throw new Error(`part P runs at most ${String(P_MAX_RUNS)} times per case and model, asked ${String(RUNS)}`);
     mkdirSync(OUT, { recursive: true });
     flagBefore = process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
     process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = '1';
