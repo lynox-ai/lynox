@@ -3746,8 +3746,9 @@ export class LynoxHTTPApi {
 
   /**
    * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
-   * workflow is not saved and ran from such a chat (`planChatUnreadable`, the rule a plan on it is
-   * hidden by). Judged by the workflow, not by the run: a run a schedule started names no chat.
+   * workflow is not saved and ran from such a chat or was written in one, or a chat that wrote it is
+   * gone (`planChatUnreadable`, the rule a plan on it is hidden by). Judged by the workflow, not by
+   * the run: a run a schedule started names no chat.
    * Fail-closed. False for the owner and for a run of no workflow.
    */
   private _runWorkflowUnreadable(principal: RequestPrincipal, workflowId: string | null | undefined): boolean {
@@ -3767,12 +3768,14 @@ export class LynoxHTTPApi {
   }
 
   /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one
-   *  that ran from a chat can be one. Empty for the owner; throws what the read throws. */
+   *  that ran from a chat or that a chat wrote into can be one. Empty for the owner; throws what the
+   *  read throws. */
   private _unreadableWorkflows(principal: RequestPrincipal): string[] {
     if (isOwnerPrincipal(principal)) return [];
     // A read that fails fails the route, as the chat half beside it does: never an empty list.
-    const ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? [];
-    return ids.filter((id) => this._runWorkflowUnreadable(principal, id));
+    const history = this.engine?.getRunHistory();
+    const ids = new Set([...(history?.getWorkflowsRunFromChats() ?? []), ...(history?.getWorkflowsWrittenFromChats() ?? [])]);
+    return [...ids].filter((id) => this._runWorkflowUnreadable(principal, id));
   }
 
   /**

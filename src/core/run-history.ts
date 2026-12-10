@@ -3600,7 +3600,13 @@ export class RunHistory {
     return out;
   }
 
-  /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words.
+  /** The workflows some chat wrote into (`content-chats.ts`): such a workflow carries that chat's
+   *  words, whether or not it ran from there. Throws what the read throws. */
+  getWorkflowsWrittenFromChats(): string[] {
+    return this._workflowStore?.writtenFromChats() ?? [];
+  }
+
+  /** The workflows that ran from a chat at least once: such a workflow carries that chat's words.
    *  Throws what the read throws. */
   getWorkflowsRunFromChats(): string[] {
     return (this.db.prepare("SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND workflow_id != '' AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")

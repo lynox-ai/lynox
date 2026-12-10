@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
+import { dropContentChats, readContentChatRows, readContentChats, recordContentChat } from './content-chats.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
@@ -508,6 +508,11 @@ export class WorkflowStore {
   /** The chats that wrote into the workflow with exactly this id (`content-chats.ts`). Throws what the read throws. */
   contentChats(id: string): string[] {
     return readContentChats(this.db, 'workflow', id);
+  }
+
+  /** The workflows some chat wrote into (`content-chats.ts`). Throws what the read throws. */
+  writtenFromChats(): string[] {
+    return readContentChatRows(this.db, 'workflow');
   }
 
   /**

@@ -138,6 +138,17 @@ describe('the chats that wrote a plan or a workflow', () => {
       workflow('wf-del');
       expect(history.getContentChats('workflow', 'wf-del')).toEqual([]);
     });
+
+    it('lists each workflow a chat wrote into once, and none a chat only wrote a trigger of the same id into', () => {
+      workflow('wf-b', 'c-a');
+      workflow('wf-b', 'c-b');
+      workflow('wf-a', 'c-a');
+      workflow('wf-none');
+      trigger('wf-trigger-only', 'c-a');
+      expect(history.getWorkflowsWrittenFromChats()).toEqual(['wf-a', 'wf-b']);
+      expect(history.deletePlannedPipeline('wf-a')).toBe(true);
+      expect(history.getWorkflowsWrittenFromChats()).toEqual(['wf-b']);
+    });
   });
 
   describe('a trigger', () => {

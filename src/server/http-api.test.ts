@@ -398,6 +398,7 @@ vi.mock('../core/engine.js', () => ({
     this.getRunHistory = vi.fn().mockReturnValue({
       getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
       getWorkflowsRunFromChats: (): string[] => [],
+      getWorkflowsWrittenFromChats: (): string[] => [],
       // No workflow run in this history: every id is a chat's own (register 1112).
       getPipelineRunOrigins: () => new Map(),
       getPipelineOriginChats: () => [],
@@ -12968,6 +12969,7 @@ describe('LynoxHTTPApi', () => {
           getRecentPipelineRuns: () => Object.keys(PIPELINES).map(pipelineRow),
           getPipelineOriginChats: () => ['shop', 'evas-shop', 'notes'],
           getWorkflowsRunFromChats: (): string[] => [],
+          getWorkflowsWrittenFromChats: (): string[] => [],
           // What each stats route was told to leave out (register 1118).
           getPipelineStepStats: (_days: number, hidden: readonly string[]) => [{ hidden: [...hidden] }],
           getPipelineCostStats: (_days: number, hidden: readonly string[]) => [{ hidden: [...hidden] }],
@@ -13109,6 +13111,7 @@ describe('LynoxHTTPApi', () => {
         const row = (id: string): { id: string; workflow_id: string; manifest_name: string; manifest_json: string } => ({ id, workflow_id: SCHED[id]![1], manifest_name: 'Order 1042 for Jane', manifest_json: '{}' });
         const originsOf = (wf: string): string[] => [...new Set(Object.values(SCHED).filter(([o, w]) => w === wf && o !== null).map(([o]) => o!))];
         const told: Array<{ hidden: string[]; hiddenWorkflows: string[] }> = [];
+        let written: Record<string, string[]> = {};
         let workflowsRead: () => string[] = () => [...new Set(Object.values(SCHED).filter(([o]) => o !== null).map(([, w]) => w))];
         const withScheduled = (test: () => Promise<void>): Promise<void> => swapEngine({
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
@@ -13122,8 +13125,9 @@ describe('LynoxHTTPApi', () => {
             getWorkflowExact: (id: string) => (id === 'flow-saved' ? { id, template: true } : { id }),
             getWorkflowOriginChats: originsOf,
             getWorkflowsRunFromChats: () => workflowsRead(),
-            // No chat wrote these workflows (`content-chats.ts`): each is judged by the chats it ran from.
-            getContentChats: () => [],
+            // The chats that wrote a workflow (`content-chats.ts`): none unless a test names some.
+            getContentChats: (kind: string, id: string) => (kind === 'workflow' ? written[id] ?? [] : []),
+            getWorkflowsWrittenFromChats: () => Object.keys(written),
             getPipelineOriginChats: () => ['shop', 'notes'],
             getPipelineStepStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
             getPipelineCostStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
@@ -13180,6 +13184,24 @@ describe('LynoxHTTPApi', () => {
               expect(told, path).toEqual([{ hidden: [], hiddenWorkflows: [] }]);
             }
           });
+        });
+
+        it('tells the workflow stats to leave out a workflow written in another person\'s contained chat that never ran from a chat', async () => {
+          written = { 'flow-written': ['shop'], 'flow-written-open': ['notes'] };
+          try {
+            await withScheduled(async () => {
+              for (const path of ['/api/workflows/stats/steps', '/api/workflows/stats/cost']) {
+                told.length = 0;
+                await as(EVA, path);
+                expect(told, path).toEqual([{ hidden: ['shop'], hiddenWorkflows: ['flow-shop', 'flow-written'] }]);
+                told.length = 0;
+                await as(OWNER_PRINCIPAL, path);
+                expect(told, path).toEqual([{ hidden: [], hiddenWorkflows: [] }]);
+              }
+            });
+          } finally {
+            written = {};
+          }
         });
       });
 

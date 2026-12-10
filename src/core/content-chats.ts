@@ -28,3 +28,9 @@ export function readContentChats(db: Database.Database, kind: ContentChatKind, r
   return (db.prepare('SELECT thread_id AS id FROM content_chats WHERE kind = ? AND row_id = ? ORDER BY thread_id')
     .all(kind, rowId) as Array<{ id: string }>).map((r) => r.id);
 }
+
+/** The rows of kind `kind` that some chat wrote into, each once. Throws what the read throws. */
+export function readContentChatRows(db: Database.Database, kind: ContentChatKind): string[] {
+  return (db.prepare('SELECT DISTINCT row_id AS id FROM content_chats WHERE kind = ? ORDER BY row_id')
+    .all(kind) as Array<{ id: string }>).map((r) => r.id);
+}
