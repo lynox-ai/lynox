@@ -763,7 +763,7 @@ describe('Google epochs', () => {
       };
       const cols = Object.keys(old);
       raw.prepare(`INSERT INTO connection_records (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...Object.values(old));
-      raw.exec('DELETE FROM schema_version WHERE version >= 85; ALTER TABLE triggers DROP COLUMN text_by;');
+      raw.exec('DELETE FROM schema_version WHERE version >= 85; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE triggers DROP COLUMN text_by;');
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();
@@ -775,7 +775,7 @@ describe('Google epochs', () => {
     it('carries every record over and allows one open epoch per connection', () => {
       raw.prepare(`INSERT INTO connection_records (id, kind, connection_id, history_state, created_at, deadline, cause, hold_until, revoked_grant)
         VALUES (7, 'erasure', 'shop', 'pending', 'c', 'd', 'provider_revoked', 'h', 'g')`).run();
-      raw.exec('DELETE FROM schema_version WHERE version >= 85; ALTER TABLE triggers DROP COLUMN text_by;');
+      raw.exec('DELETE FROM schema_version WHERE version >= 85; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE triggers DROP COLUMN text_by;');
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();

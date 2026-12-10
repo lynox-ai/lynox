@@ -11184,7 +11184,7 @@ export class LynoxHTTPApi {
             // workflow's name, which this request did not write, so no writer is recorded. Nor is
             // one for the owner's token without the browser session: its client passes on text the
             // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
-            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy } : {}),
+            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11216,7 +11216,7 @@ export class LynoxHTTPApi {
           // The title and description are the requester's own words, entered here. Not so for the
           // owner's token without the browser session: the engine takes its text as an outside
           // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
-          ...(tokenWords === undefined ? { textBy: createdBy } : {}),
+          ...(tokenWords === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };

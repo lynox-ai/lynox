@@ -3992,6 +3992,8 @@ export class RunHistory {
     confirmedBy?: string | undefined;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
+    /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
+    textMandateId?: string | undefined;
   }): void {
     this._requireTriggerStore().insert(params);
   }
@@ -4040,6 +4042,8 @@ export class RunHistory {
     editedUntrusted?: string | null | undefined;
     /** See `TriggerStore.updateFields`: who wrote the new title or description. */
     textBy?: string | undefined;
+    /** See `TriggerStore.updateFields`: the grant id of the mandate in `textBy`. */
+    textMandateId?: string | undefined;
   }, opts?: { scopeFilter?: Array<{ type: string; id: string }> | undefined; leaseHolder?: string | undefined }): boolean {
     return this._requireTriggerStore().updateFields(id, params, opts);
   }

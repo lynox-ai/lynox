@@ -397,6 +397,9 @@ export interface TriggerRecord {
    *  Unlike {@link created_by} and {@link edited_by}, it says who formulated the text, not who
    *  asked; a stamp, an enable or a takeover leaves it as it is. Not part of the stamp digest. */
   text_by?: string | undefined;
+  /** The grant id of the mandate in {@link text_by}, written only together with it. Absent when
+   *  `text_by` names no mandate. */
+  text_by_mandate_id?: string | undefined;
   /** The grant id of the mandate in {@link created_by}, set with it and never after. Absent
    *  for the owner's triggers and for a mandate's from before engine.db v44: such a mandate
    *  cannot be told live, so it counts as ended. */

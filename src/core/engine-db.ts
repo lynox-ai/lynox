@@ -1835,6 +1835,20 @@ const MIGRATIONS: string[] = [
   // workflow): nothing knows who wrote that text, so there is nothing to backfill.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
    ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
+  // v87: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
+  // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
+  // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
+  // the same address among the editor's, the creator's and the covered ones.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
+   UPDATE triggers SET text_by_mandate_id = CASE
+       WHEN lower(trim(mandate_editor)) = lower(trim(text_by)) THEN mandate_editor_id
+       WHEN lower(trim(created_by)) = lower(trim(text_by)) THEN created_mandate_id
+       WHEN lower(trim(covered_edited_by)) = lower(trim(text_by)) THEN covered_edited_id
+       WHEN lower(trim(covered_created_by)) = lower(trim(text_by)) THEN covered_created_id
+     END
+     WHERE text_by LIKE 'mandate:%';`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

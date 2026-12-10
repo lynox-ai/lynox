@@ -10,7 +10,7 @@ import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
 import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
 import { isHandRunOf } from './hand-run-door.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
+import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
 import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
@@ -245,6 +245,9 @@ export interface TaskCreateParams {
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
   textBy?: string | undefined;
+  /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). A trigger
+   *  keeps it as `text_by_mandate_id`; a to-do does not record it. */
+  textMandateId?: string | undefined;
 }
 
 export interface TaskUpdateParams {
@@ -448,6 +451,7 @@ export class TaskManager {
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
         textBy: params.textBy,
+        textMandateId: params.textMandateId,
       });
 
       return this.history.getTrigger(id)!;
@@ -682,6 +686,7 @@ export class TaskManager {
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
         textBy?: string | undefined;
+        textMandateId?: string | undefined;
       } = {};
       if (params.title !== undefined) triggerUpdate.title = params.title;
       if (params.untrusted !== undefined && params.untrusted !== 'none') triggerUpdate.editedUntrusted = params.untrusted;
@@ -696,6 +701,10 @@ export class TaskManager {
       // The writer goes with the text only: a change that leaves both alone keeps the one recorded.
       if ((params.title !== undefined || params.description !== undefined) && params.textBy !== undefined) {
         triggerUpdate.textBy = params.textBy;
+        // The writer's grant comes from the request's own principal, never from the parameters:
+        // only the principal that is the writer names it.
+        const grant = by !== undefined && principalTag(by) === params.textBy ? mandateIdOf(by) : undefined;
+        if (grant !== undefined) triggerUpdate.textMandateId = grant;
       }
 
       // Schedule fields move as a pair: both nextRunAt and scheduleCron

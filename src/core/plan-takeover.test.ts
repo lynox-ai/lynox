@@ -1407,37 +1407,61 @@ describe('after a person erasure took the address of a person with access', () =
     expect(await planAsks(b.history.getTrigger('p')!, b.history, isLive(b))).toBeUndefined();
   });
 
-  /** Sets who wrote a plan's title and description. */
-  const wrote = (b: Box, id: string, textBy: string): void => {
-    b.db.prepare('UPDATE triggers SET text_by = ? WHERE id = ?').run(textBy, id);
+  /** Sets who wrote a plan's title and description, and the grant id stored beside it. */
+  const wrote = (b: Box, id: string, textBy: string, grant: string | null = null): void => {
+    b.db.prepare('UPDATE triggers SET text_by = ?, text_by_mandate_id = ? WHERE id = ?').run(textBy, grant, id);
   };
 
-  it('the writer of the text takes the grant of the editor mark of the same address, else of the creator mark, compared trimmed and in any case', () => {
+  it('the writer of the text keeps the grant stored beside it, not one of another mark of the same address', () => {
     const b = box();
-    // Editor and creator name the person under two grants: the editor's wins.
+    // Editor and creator name the person under two other grants: the text's own one stands.
     plan(b, 'both', { by: ADDR, grant: 'g1' });
     editor(b, 'triggers', 'both', ADDR, 'g2');
-    wrote(b, 'both', tag(' H@X.ch '));
-    // Another person edited it last: the creator's grant.
+    wrote(b, 'both', tag(' H@X.ch '), 'g4');
+    // Another person edited it last, and the person is named only by the creator mark and the text.
     plan(b, 'creator', { by: ADDR, grant: 'g3' });
     editor(b, 'triggers', 'creator', 'o@x.ch', 'g9');
-    wrote(b, 'creator', tag(ADDR));
+    wrote(b, 'creator', tag(ADDR), 'g8');
     expect(planMarksNaming(b.db, ADDR)).toEqual(['triggers:both', 'triggers:creator']);
+    expect(grantsNaming(b.db, ADDR)).toEqual(['g1', 'g2', 'g3', 'g4', 'g8']);
     erasePlanMarks(b.db, ADDR);
-    expect(row(b, 'both')['text_by']).toBe('mandate:~g2');
-    expect(row(b, 'creator')['text_by']).toBe('mandate:~g3');
+    expect([row(b, 'both')['text_by'], row(b, 'both')['text_by_mandate_id']]).toEqual(['mandate:~g4', 'g4']);
+    expect(row(b, 'creator')['text_by']).toBe('mandate:~g8');
     expect(row(b, 'creator')['mandate_editor'], 'the other person\'s mark stays').toBe(tag('o@x.ch'));
   });
 
-  it('on a plan the owner took over, the writer of the text takes the grant of the covered mark, not a pseudonym of its own', () => {
+  it('a writer of the text without a grant of its own borrows none: it gets the run\'s one value, though other marks name the person with one', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    editor(b, 'triggers', 'p', ADDR, 'g2');
+    wrote(b, 'p', tag(ADDR));
+    expect(grantsNaming(b.db, ADDR)).toEqual(['g1', 'g2']);
+    erasePlanMarks(b.db, ADDR);
+    const r = row(b, 'p');
+    expect([r['created_by'], r['mandate_editor']]).toEqual(['mandate:~g1', 'mandate:~g2']);
+    expect(r['text_by']).toMatch(/^mandate:~n-[0-9a-f]+$/);
+  });
+
+  it('the grant beside the writer of the text names the person when another person\'s edit took the editor mark', () => {
+    const b = box();
+    // The owner set it up, the person wrote the text, another person changed it last.
+    plan(b, 'p', {});
+    b.db.prepare("UPDATE triggers SET created_by = 'owner' WHERE id = 'p'").run();
+    wrote(b, 'p', tag(ADDR), 'g1');
+    editor(b, 'triggers', 'p', 'o@x.ch', 'g9');
+    expect(grantsNaming(b.db, ADDR)).toEqual(['g1']);
+    expect(grantsNaming(b.db, 'o@x.ch'), 'positive control: the other person names their own').toEqual(['g9']);
+  });
+
+  it('on a plan the owner took over, the writer of the text keeps its own grant beside the covered marks', () => {
     const b = box();
     // The owner's marks in front, the person's moved to the covered ones (as a takeover leaves them).
     plan(b, 'edited', {});
     b.db.prepare("UPDATE triggers SET created_by = 'owner', covered_created_by = ?, covered_created_id = 'g5', covered_edited_by = ?, covered_edited_id = 'g6' WHERE id = 'edited'").run(tag(ADDR), tag(ADDR));
-    wrote(b, 'edited', tag(ADDR));
+    wrote(b, 'edited', tag(ADDR), 'g6');
     plan(b, 'created', {});
     b.db.prepare("UPDATE triggers SET created_by = 'owner', covered_created_by = ?, covered_created_id = 'g7' WHERE id = 'created'").run(tag(' h@X.CH'));
-    wrote(b, 'created', tag(ADDR));
+    wrote(b, 'created', tag(ADDR), 'g7');
     erasePlanMarks(b.db, ADDR);
     const e = row(b, 'edited');
     const c = row(b, 'created');
@@ -1476,7 +1500,7 @@ describe('after a person erasure took the address of a person with access', () =
     expect(columns('triggers'), 'positive control: the plan has one').toContain('text_by');
     workflow(b, 'w', { email: ADDR, grant: 'g1' });
     plan(b, 'p', { by: ADDR, grant: 'g1', effect: 'run_workflow', workflow: 'w' });
-    wrote(b, 'p', tag(ADDR));
+    wrote(b, 'p', tag(ADDR), 'g1');
     expect(erasePlanMarks(b.db, ADDR)).toBe(2);
     expect(b.db.prepare("SELECT created_by FROM workflows WHERE id = 'w'").get()).toEqual({ created_by: 'mandate:~g1' });
     expect([row(b, 'p')['created_by'], row(b, 'p')['text_by']]).toEqual(['mandate:~g1', 'mandate:~g1']);
