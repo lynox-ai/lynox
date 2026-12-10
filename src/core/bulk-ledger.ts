@@ -416,6 +416,20 @@ export const FIRST_JUDGED_RUN_MAX = 50;
  *  run rule, set by the migration that added it: the rule does not hold such a run, and it opens no
  *  host and form. */
 const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
+/**
+ * How many verdicts of a judged run the engine draws at random for the owner to read before its
+ * approval, unless the run is its host and form's first ({@link FIRST_JUDGED_RUN_MAX}); all of them
+ * where a run holds fewer. The verdicts marked as different from the rest come on top.
+ */
+export const JUDGED_SAMPLE_SIZE = 30;
+/** Why a judged run may not be approved yet: the owner's page has not shown every verdict of its
+ *  sample ({@link JUDGED_SAMPLE_SIZE} drawn, plus the marked ones). */
+export interface BulkSampleBlock {
+  /** The verdicts the page must show, in plan order. */
+  seqs: number[];
+  seen: number;
+  total: number;
+}
 /** The phases in which the owner's page reports the verdict rows that came on screen, and the owner
  *  may confirm having looked through them. A run that ended before it was confirmed never counts;
  *  the next run within the first run's size is the way on. */
@@ -2215,7 +2229,9 @@ export class BulkLedger {
       return held.result;
     }
     const result = this.computeJudgeOutliers(runId, run);
-    this.outlierCache.set(runId, { key, result });
+    const entry: { key: string; result: Promise<OutlierResult>; done?: OutlierResult } = { key, result };
+    this.outlierCache.set(runId, entry);
+    void result.then((out) => { entry.done = out; }, () => undefined);
     // A failed reading is not held: the next caller tries again.
     result.catch(() => { if (this.outlierCache.get(runId)?.result === result) this.outlierCache.delete(runId); });
     // A few runs at most are approved at a time; the one looked at longest ago goes first.
@@ -2247,8 +2263,22 @@ export class BulkLedger {
     return `${String(decided)}:${run.judge_rule_hash ?? ''}`;
   }
 
-  /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for. */
-  private readonly outlierCache = new Map<string, { key: string; result: Promise<OutlierResult> }>();
+  /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for,
+   *  and the result once it is in. */
+  private readonly outlierCache = new Map<string, { key: string; result: Promise<OutlierResult>; done?: OutlierResult }>();
+
+  /**
+   * The verdicts {@link judgeOutliersOf} marked, only where they are already computed for the run's
+   * verdicts as they are: none for a run without a rule, undefined while they are not in. Starts
+   * nothing and waits for nothing, for a caller that must answer at once (the page's seen report).
+   */
+  markedVerdictsHeld(runId: string): number[] | undefined {
+    const run = this.runRow(runId);
+    if (run === undefined || run.judge_rule === null) return [];
+    const held = this.outlierCache.get(runId);
+    if (held === undefined || held.key !== this.outlierKeyOf(runId, run) || held.done === undefined) return undefined;
+    return held.done.flagged.map((f) => f.seq);
+  }
 
   private async computeJudgeOutliers(runId: string, run: RunRow): Promise<OutlierResult> {
     const kinds: Record<string, OutlierFieldKind> = {};
@@ -2577,8 +2607,9 @@ export class BulkLedger {
    * friction, not proof of reading: the owner's confirmation is what counts. Empty where nothing is
    * missing, and for a run without a verdict, an undo, a run off any host or one within the size.
    * The run itself counts once it was approved within the size: its resume may then widen it.
+   * With `self` false it does not: what a later run is, the run cannot be to itself.
    */
-  private firstJudgedRunMissing(run: RunRow, maxTargets: number): string[] {
+  private firstJudgedRunMissing(run: RunRow, maxTargets: number, self = true): string[] {
     if (run.kind !== 'apply' || run.judge_rule === null || maxTargets <= FIRST_JUDGED_RUN_MAX) return [];
     // Approved wide before the rule (marked by the migration): the rule does not hold it, also when a
     // resume widens its cap; the probe gate still does.
@@ -2597,6 +2628,7 @@ export class BulkLedger {
     );
     const covered = new Set<string>();
     for (const other of earlier) {
+      if (!self && other.id === run.id) continue;
       const theirs = this.writeKeysOf(other);
       // The same host by the query (`externalHostOf` reads it from `target_system` alone).
       if (theirs.method !== keys.method) continue;
@@ -2678,6 +2710,92 @@ export class BulkLedger {
   seenCapped(runId: string): boolean {
     const run = this.runRow(runId);
     return run !== undefined && SEEN_PHASES.includes(run.phase) && this.firstRunCapped(runId);
+  }
+
+  /**
+   * Whether approving this run needs its sample seen ({@link sampleOf}): a judged apply run that is
+   * not its host and form's first ({@link firstJudgedRunMissing} finds the kinds covered), and every
+   * judged run off any host. An undo and a run without a rule never do.
+   */
+  sampleRequired(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.sampleRequiredOf(run);
+  }
+
+  /**
+   * Whether a resume to `maxTargets` goes further than the run's approval: past its cap then, or to
+   * the whole run where that cap was absent. A resume that keeps the cap asks for no sample.
+   */
+  private sampleWidens(run: RunRow, maxTargets: number | null): boolean {
+    const approved = run.max_targets ?? this.countWriting(run.id);
+    return (maxTargets ?? this.countWriting(run.id)) > approved;
+  }
+
+  /**
+   * Whether a resume of this run to `maxTargets` needs its sample seen first ({@link resume}), for the
+   * route, which reads the marks only where they are asked for.
+   */
+  sampleRequiredForResume(runId: string, maxTargets: number | undefined): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.sampleAtResume(run, maxTargets ?? run.max_targets);
+  }
+
+  /**
+   * Whether a resume to `maxTargets` must find the run's sample seen: it writes further than the
+   * approval, and the run needs a sample now. Not a run approved wide before the first-run rule (the
+   * rule leaves it as it was), nor one whose every verdict the page has shown already: its sample and
+   * its marks are among them.
+   */
+  private sampleAtResume(run: RunRow, maxTargets: number | null): boolean {
+    if (!this.sampleWidens(run, maxTargets) || run.first_approved_max === APPROVED_BEFORE_FIRST_RUN_RULE) return false;
+    if (!this.sampleRequiredOf(run)) return false;
+    const { seen, judged } = this.seenOf(run.id);
+    return seen < judged;
+  }
+
+  private sampleRequiredOf(run: RunRow): boolean {
+    if (run.kind !== 'apply' || run.judge_rule === null) return false;
+    // A run whose write the engine cannot name a form for is never covered by an earlier one: it is
+    // held to the first run's size for good, and each run of it shows its sample. Covered only by
+    // itself, a run is its host and form's first, and a first run shows no sample.
+    const missing = this.firstJudgedRunMissing(run, FIRST_JUDGED_RUN_MAX + 1, false);
+    return missing.length === 0 || (missing.length === 1 && missing[0] === '*');
+  }
+
+  /**
+   * A judged run's sample: the {@link JUDGED_SAMPLE_SIZE} of its verdicts that would write with the
+   * lowest rank, or all of them where there are fewer. A verdict's rank is the engine's keyed hash over
+   * the run's `rule_hash` and the verdict's target: `rule_hash` is written when the judging ends, over
+   * the targets and their verdicts in key order (`finishJudge`), so the sample is fixed only once they
+   * are, and nothing the planner knows before (the run's id, its rule, the order of its targets) picks
+   * it. The same targets with the same verdicts, in any order, draw the same targets; any other change
+   * draws anew. Without a vault key the hash is plain and the rank follows from verdicts that can be
+   * foreseen. Nothing the page sends chooses it either. A target the owner takes out writes nothing and
+   * leaves the sample; the next in rank takes its place.
+   */
+  private sampleSeqs(run: RunRow, writing: readonly { seq: number; key: string }[]): Set<number> {
+    const ranked = writing
+      .map((t) => ({ seq: t.seq, rank: this.engineDb.keyedHash(['bulk-sample', run.rule_hash, t.key]) }))
+      .sort((x, y) => (x.rank < y.rank ? -1 : x.rank > y.rank ? 1 : x.seq - y.seq));
+    return new Set(ranked.slice(0, JUDGED_SAMPLE_SIZE).map((r) => r.seq));
+  }
+
+  /**
+   * The verdicts the owner's page must show before this run is approved: its sample
+   * ({@link sampleSeqs}) and the verdicts `marked` as different from the rest
+   * ({@link judgeOutliersOf}), each only while it would still write; and how many of them the page
+   * showed. `marked` is what the engine computed, never what a request names.
+   */
+  sampleOf(runId: string, marked: readonly number[]): BulkSampleBlock {
+    const run = this.runRow(runId);
+    if (run === undefined) return { seqs: [], seen: 0, total: 0 };
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT seq, target_key, seen_at FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { seq: number; target_key: string; seen_at: number | null }[];
+    const sampled = this.sampleSeqs(run, rows.map((r) => ({ seq: r.seq, key: this.engineDb.dec(r.target_key) })));
+    const flagged = new Set(marked);
+    const due = rows.filter((r) => sampled.has(r.seq) || flagged.has(r.seq));
+    return { seqs: due.map((r) => r.seq), seen: due.filter((r) => r.seen_at !== null).length, total: due.length };
   }
 
   /** How many of a run's verdict rows came on screen on the owner's page, of how many there are, and
@@ -3228,11 +3346,15 @@ export class BulkLedger {
     maxTargets?: number | undefined;
     /** The approver's explicit confirmation that the run writes an unmeasured form. */
     unmeasuredConfirmed?: boolean | undefined;
+    /** The verdicts the engine marked as different from the rest ({@link judgeOutliersOf}), for a run
+     *  whose sample must be seen ({@link sampleRequired}); absent when they could not be computed. */
+    marked?: readonly number[] | undefined;
     now?: number | undefined;
   }): { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'nothing_to_apply' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | UndoRefusal } {
+    | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'nothing_to_apply' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.phase !== 'previewed' || run.list_state === 'pending') return { ok: false, reason: 'wrong_phase' };
@@ -3255,6 +3377,13 @@ export class BulkLedger {
     // that run, which is the reason the owner can act on.
     const firstRun = this.firstJudgedRunMissing(run, maxTargets);
     if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
+    // Past its host's first run, a judged run is approved only once the owner's page showed its
+    // sample and every verdict marked as different. Without the marks the approval waits for them.
+    if (this.sampleRequiredOf(run)) {
+      if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
+      const sample = this.sampleOf(runId, params.marked);
+      if (sample.seen < sample.total) return { ok: false, reason: 'sample_unseen', sample };
+    }
     // An atomic run capped below its size could only ever stop half written.
     if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
     const now = params.now ?? Date.now();
@@ -3300,11 +3429,17 @@ export class BulkLedger {
    * one approved; the window restarts, the halt clears, failed and conflicting targets
    * are retried, and the trigger is due again.
    */
-  resume(runId: string, params: { checksum: string; maxTargets?: number | undefined; now?: number | undefined }):
+  resume(runId: string, params: {
+    checksum: string; maxTargets?: number | undefined;
+    /** As at {@link approve}: the engine's marks, for a resume that widens a run that needs its sample seen. */
+    marked?: readonly number[] | undefined;
+    now?: number | undefined;
+  }):
     { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'mail_api' | 'shopify_off' | UndoRefusal } {
+    | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.phase !== 'approved' && run.phase !== 'writing') return { ok: false, reason: 'wrong_phase' };
@@ -3330,6 +3465,14 @@ export class BulkLedger {
     // Before the atomic check, as in the approval: the reason the owner can act on comes first.
     const firstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
     if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
+    // A resume that writes further than the approval did, on a run that needs its sample seen now:
+    // as at the approval. Whether it needs one can change after the approval (the owner confirmed an
+    // earlier run on the host and form since), so it is asked here, not taken from then.
+    if (this.sampleAtResume(run, maxTargets)) {
+      if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
+      const sample = this.sampleOf(runId, params.marked);
+      if (sample.seen < sample.total) return { ok: false, reason: 'sample_unseen', sample };
+    }
     if (params.maxTargets !== undefined && run.atomic === 1 && params.maxTargets !== this.countWriting(runId)) return { ok: false, reason: 'bad_max_targets' };
     const now = params.now ?? Date.now();
     const db = this.engineDb.getDb();

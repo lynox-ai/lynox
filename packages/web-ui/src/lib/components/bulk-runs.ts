@@ -163,6 +163,10 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  without a judge. */
 	/** `counts`: the run was first approved within `firstRunMax`, so its confirmation lifts its own cap. */
 	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean; counts?: boolean; confirmed?: boolean; confirmable?: boolean } | null | undefined;
+	/** The verdicts the page must show before a later judged run on its host is approved: the sample
+	 *  the engine drew and the ones it marked as different, with how many the page showed. Null where
+	 *  the run needs none, and on an engine without it. */
+	judgeSample?: BulkSampleBlock | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
@@ -2476,6 +2480,81 @@ export const BULK_OUTLIERS_FIRST = 50;
 
 /** The targets in the order the approval view lists them: the first {@link BULK_OUTLIERS_FIRST}
  *  flagged ones in their own order, then every other in its own order (U-387). */
+/** A judged run's sample as the engine serves it ({@link BulkRunDetailData} `judgeSample`). */
+export interface BulkSampleBlock { seqs: number[]; seen: number; total: number }
+
+/** The sample block of an engine answer, where it is one; anything else is none. */
+export function bulkSampleOf(raw: unknown): BulkSampleBlock | null {
+	if (typeof raw !== 'object' || raw === null) return null;
+	const { seqs, seen, total } = raw as { seqs?: unknown; seen?: unknown; total?: unknown };
+	if (!Array.isArray(seqs) || !seqs.every((x) => Number.isSafeInteger(x)) || !Number.isSafeInteger(seen) || !Number.isSafeInteger(total)) return null;
+	return { seqs: seqs as number[], seen: seen as number, total: total as number };
+}
+
+/** The verdicts the approval waits for first, in the order the list had them, then the rest. */
+export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[], sample: BulkSampleBlock | null | undefined): T[] {
+	if (!sample || sample.seqs.length === 0) return [...targets];
+	const due = new Set(sample.seqs);
+	return [...targets.filter((t) => due.has(t.seq)), ...targets.filter((t) => !due.has(t.seq))];
+}
+
+/**
+ * The line over the list while a sample is due (U-591): how many of the first rows differ and how many
+ * lynox drew, and that they are read before the approval. Once the run is approved it is read before
+ * the run writes on, at a probe or any other halt; the marks' reasons are not served then, so the line
+ * does not split them. Null without a sample: the line on the marks alone stands.
+ */
+export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, phase: string, i18n: BulkI18n): string | null {
+	if (!sample || sample.total === 0) return null;
+	const m = String(sample.total);
+	const due = new Set(sample.seqs);
+	const k = (outliers?.flagged ?? []).filter((f) => due.has(f.seq)).length;
+	// One verdict alone: named in the singular, marked or drawn.
+	if (sample.total === 1) return phase !== 'previewed' ? i18n.t('bulk.sample.lead_probe_single') : i18n.t(k === 1 ? 'bulk.sample.lead_single_marked' : 'bulk.sample.lead_single_drawn');
+	if (phase !== 'previewed') return i18n.tf('bulk.sample.lead_probe', { m });
+	const s = sample.total - k;
+	if (k === 0) return i18n.tf('bulk.sample.lead_none', { m });
+	if (s === 0) return i18n.tf('bulk.sample.lead_all_marked', { m });
+	if (k === 1) return i18n.tf(s === 1 ? 'bulk.sample.lead_one_one' : 'bulk.sample.lead_one', { m, s: String(s) });
+	if (s === 1) return i18n.tf('bulk.sample.lead_one_drawn', { m, k: String(k) });
+	return i18n.tf('bulk.sample.lead', { m, k: String(k), s: String(s) });
+}
+
+/**
+ * The block over the button that holds for the sample, with the count seen so far: before the
+ * approval, or before the run writes on (at the probe and at a resume past the approval). One
+ * verdict alone is named in the singular.
+ */
+export function bulkSampleBlockText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	const n = String(sample.seen);
+	return sample.total === 1 ? i18n.tf(`bulk.${at}.sample_single`, { n }) : i18n.tf(`bulk.${at}.sample`, { n, m: String(sample.total) });
+}
+
+/** The hint under the button the sample holds: what frees it. One verdict alone in the singular. */
+export function bulkSampleFirstText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	return sample.total === 1 ? i18n.t(`bulk.${at}.sample_first_single`) : i18n.tf(`bulk.${at}.sample_first`, { m: String(sample.total) });
+}
+
+/** The refusal of an act for its sample, with the engine's count; one verdict alone in the singular, without a count. */
+export function bulkSampleRefusedText(sample: BulkSampleBlock | null, i18n: BulkI18n): string {
+	const n = String(sample?.seen ?? 0);
+	// One verdict alone is unseen whenever this is refused: no count to give.
+	return sample?.total === 1 ? i18n.t('bulk.approve.refused.sample_unseen_single') : i18n.tf('bulk.approve.refused.sample_unseen', { n, m: String(sample?.total ?? 0) });
+}
+
+/** The thin row after the sample: how many verdicts follow it. Null when none do. */
+export function bulkSampleRestText(rest: number, i18n: BulkI18n): string | null {
+	if (rest <= 0) return null;
+	return rest === 1 ? i18n.t('bulk.sample.rest_one') : i18n.tf('bulk.sample.rest', { r: String(rest) });
+}
+
+/** Whether the approval still waits for the page to show verdicts of the sample. */
+export function bulkSampleOpen(sample: BulkSampleBlock | null | undefined): boolean {
+	return sample !== null && sample !== undefined && sample.seen < sample.total;
+}
+
 export function bulkOutlierOrder<T extends { seq: number }>(targets: readonly T[], outliers: BulkJudgeOutliers | null | undefined): T[] {
 	if (!outliers || outliers.flagged.length === 0) return [...targets];
 	const first = new Set(outliers.flagged.slice(0, BULK_OUTLIERS_FIRST).map((f) => f.seq));
