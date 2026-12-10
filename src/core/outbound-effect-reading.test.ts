@@ -23,8 +23,8 @@ import { detectSecretInContent } from '../tools/builtin/http.js';
  * is the rows planned as `no target`. Every other row goes through the plan, which must name the
  * field table as its reason (`effect_field`), and, judged on its own, through the send, so a plan
  * or a send that reads a body apart from the http tool fails here. A batch body is never planned
- * (its values are not scalars, `field_not_scalar`): there the send alone judges it, and the POST
- * controls show the send lets an ordinary batch through.
+ * (its values are not scalars, `field_not_scalar`), and the send holds a batch route as a whole,
+ * an ordinary field in it as well.
  */
 describe('the http tool and a bulk run judge a write request alike', () => {
   const HOST = 'shop.example.com';

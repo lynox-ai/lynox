@@ -882,8 +882,8 @@ describe('isOutboundEffectFieldWrite', () => {
     ['the query string split on a semicolon', `${ORDER}?x=1;status=completed`, undefined],
     ['the query string with a key in brackets', `${ORDER}?STATUS[]=completed`, undefined],
     ['a form body', ORDER, 'note=x&set_paid=1'],
-    ['a form body with an item in brackets', 'https://shop.example.com/wp-json/wc/v3/orders/batch', 'update[0][id]=5&update[0][status]=completed'],
-    ['a JSON batch body', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
+    ['a form body with a field in brackets', ORDER, 'x[0][id]=5&x[0][status]=completed'],
+    ['a JSON batch body, held as a whole', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
     ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
     // PHP names a form or query field with `.`, whitespace or an unclosed `[` in it with `_`.
     ['a query name with a dot', `${ORDER}?set.paid=1`, undefined],

@@ -1113,9 +1113,8 @@ interface WriteRequestReading {
   readonly everyField: boolean;
   /**
    * Each `meta_data` value it may carry, as WooCommerce reads it ({@link OutboundEffectField.meta}):
-   * a JSON body's value as it is; a form's or query's entries
-   * rebuilt from their `meta_data[<n>][key]` names; a name of another shape, or a multipart part
-   * whose value is not read, as `null`, which reads as an entry that cannot be read.
+   * a JSON body's value as it is; a form, query or multipart name that may be one as `null`, which
+   * reads as an entry that cannot be read.
    */
   readonly metaValues: readonly unknown[];
 }
@@ -1156,20 +1155,15 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     if (route.ambiguous || /[&=+;\r\n]/.test(value)) unclear = true;
   };
   const readNamed = (params: URLSearchParams): void => {
-    const entries = new Map<string, Record<string, unknown>>();
     for (const [key, value] of params) {
       const names = phpFieldNames(key);
       for (const name of names) fields.add(name);
       if (names.includes('rest_route')) addRoute(value);
-      if (!names.includes('meta_data')) continue;
-      // `meta_data[<n>][key]` names an entry's key; `[value]` and `[id]` carry nothing the table reads.
-      const entry = /^meta_data\[([^\]]*)\]\[(key|value|id)\]$/i.exec(key.split('\0', 1)[0]!.trim());
-      if (entry === null) { metaValues.push(null); continue; }
-      const item = entries.get(entry[1]!) ?? {};
-      if (entry[2]!.toLowerCase() === 'key') item['key'] = value;
-      entries.set(entry[1]!, item);
+      // A form or query `meta_data` is not read entry by entry: PHP builds its entries from bracket
+      // names in more ways than a reading here can follow (an appended `[]`, a key in another case,
+      // a name past its input limit), so any name that may be one counts as an entry not read.
+      if (names.some((n) => n.startsWith('meta_data'))) metaValues.push(null);
     }
-    if (entries.size > 0) metaValues.push([...entries.values()]);
   };
   for (const search of urlQueryStrings(url)) {
     if (search === UNREAD_QUERY) { everyField = true; routeUnread = true; continue; }
@@ -1200,7 +1194,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
       const names = phpFieldNames(name);
       for (const n of names) fields.add(n);
       if (names.includes('rest_route')) routeUnread = true;
-      if (names.includes('meta_data')) metaValues.push(null);
+      if (names.some((n) => n.startsWith('meta_data'))) metaValues.push(null);
     }
   }
   for (const json of jsonBodies) {

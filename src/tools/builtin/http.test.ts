@@ -10661,20 +10661,31 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('a grant sends no meta entry the store keeps for itself, as JSON, form or multipart; CONTROL: it sends a meta entry of the shop\'s own', async () => {
+    it('a grant sends no meta entry as a form, query or multipart, and none in JSON the store keeps for itself; CONTROL: a JSON meta entry of the shop\'s own and a form without one go out', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
       vi.stubGlobal('fetch', fetchMock);
       const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
       const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
       expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"meta_data":[{"key":"_stock_status","value":"instock"}]}' }, agent)).toContain(REFUSED);
-      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'meta_data[0][key]=_stock&meta_data[0][value]=5' }, agent)).toContain(REFUSED);
-      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'meta_data[0][key]=manage_stock&meta_data[0][value]=yes' }, agent)).toContain(REFUSED);
-      // A meta value in another shape, or a part whose value is not read, counts as one that cannot be read.
-      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'meta_data=_stock' }, agent)).toContain(REFUSED);
+      // A form or query meta entry is not read entry by entry, whatever its key: PHP's bracket names
+      // have more shapes than a reading can follow.
+      for (const body of [
+        'meta_data[0][key]=_stock&meta_data[0][value]=5',
+        'meta_data[][key]=_stock&meta_data[][key]=care_note',
+        'meta_data[0][key]=_stock&meta_data[0][KEY]=care_note',
+        'meta_data%5B0%5D%5Bkey%5D=_stock',
+        'meta.data[0][key]=_stock',
+        'meta+data[0][key]=_stock',
+        'META_DATA[0][key]=_stock',
+        'meta_data[0][key]=care_note&meta_data[0][value]=x',
+      ]) {
+        expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body }, agent), body).toContain(REFUSED);
+      }
+      expect(await visible({ url: `${SHOP}/products/5?meta_data[0][key]=_stock`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, agent)).toContain(REFUSED);
       expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=x' }, body: '--x\r\nContent-Disposition: form-data; name="meta_data[0][key]"\r\n\r\ncare_note\r\n--x--' }, agent)).toContain(REFUSED);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"meta_data":[{"key":"care_note","value":"x"}]}' }, agent)).not.toContain('Blocked');
-      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'meta_data[0][key]=care_note&meta_data[0][value]=x' }, agent)).not.toContain('Blocked');
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'name=Mug&description=x' }, agent)).not.toContain('Blocked');
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
