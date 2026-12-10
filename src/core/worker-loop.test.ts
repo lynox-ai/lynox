@@ -1969,6 +1969,29 @@ describe('WorkerLoop', () => {
       expect(prompt, 'and the answer reached the run').toContain('Yes, send it.');
     });
 
+    it.each([[['thread-parked'], true], [[], undefined]] as const)('an answered question whose thread was deleted (%j) starts the new thread with the taint and unknown in its grant set: %s', async (deletedThreads, expected) => {
+      // The question was written by an earlier run, after whatever that run read, and the deleted
+      // thread's record is gone with it. The task itself was created clean.
+      configurePersistentBudget({ costProvider: spend(0.22), dailyCapUSD: 15 });
+      const answeredStore = {
+        getAnsweredForTrigger: vi.fn(() => ({
+          id: 'prompt-1', session_id: 'thread-parked', question: 'Send the report?', answer: 'Yes, send it.',
+        })),
+        releaseTrigger: vi.fn(),
+      } as unknown as PromptStore;
+      const session = makeSession('Report sent.');
+      const engine = makeEngine({ taskManager: makeTaskManager([makeTask({ created_untrusted: 'none' })]), session, promptStore: answeredStore, deletedThreads: [...deletedThreads] });
+
+      await new WorkerLoop(engine, makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
+      const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
+      expect(opts['sessionId'], 'positive control: a new thread only when deleted').toBe(deletedThreads.length > 0 ? undefined : 'thread-parked');
+      expect(opts['seedTaint']).toBe(expected);
+      expect(opts['seedUnknownGrant']).toBe(expected);
+    });
+
     describe('an answered question from a deleted CONTAINED conversation', () => {
       /** The deleted conversation read a connected store; `copied` is how many rows its containment hands on. */
       function resumeFromContained(copied: number, opts?: { flagHolds?: boolean; noStore?: boolean }) {
@@ -2748,7 +2771,7 @@ describe('WorkerLoop', () => {
     expect(opts['sendOrigin']).toEqual({ kind: 'triggerRun', name: task.title, setUpBy: { kind: 'owner' } });
   });
 
-  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
+  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set and the taint', async (stored, expected) => {
     const task = makeTask({ created_untrusted: stored });
     const session = makeSession('ok');
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
@@ -2757,6 +2780,7 @@ describe('WorkerLoop', () => {
     expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
     const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
     expect(opts['seedUnknownGrant']).toBe(expected);
+    expect(opts['seedTaint']).toBe(expected);
   });
 
   it('a send the run refused is said in the recorded result, with the target, its origin and the way through the chat', async () => {

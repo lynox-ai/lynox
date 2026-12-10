@@ -402,6 +402,10 @@ export interface SessionOptions {
    *  (a task created untrusted). Its grants are not carried over, so this conversation's set
    *  starts with `unknown`: a row it writes is found by every erasure, never by none. */
   seedUnknownGrant?: boolean | undefined;
+  /** The same input, as the taint the conversation starts with: it was written where outside
+   *  content had been read, so the gates that read the taint (durable writes, secrets, the shell's
+   *  question) hold as they did there. */
+  seedTaint?: boolean | undefined;
 }
 
 /**
@@ -902,6 +906,8 @@ export class Session {
     }
     // After the thread row exists, so the member is recorded for it. The agent holds this set.
     if (opts?.seedUnknownGrant === true) this._grantSet().add(UNKNOWN_GRANT);
+    // Before any history loads, which keeps it: a rebuild re-arms what the agent held.
+    if (opts?.seedTaint === true) this.agent?.restoreConversationTaint();
 
     if (opts?.messages) {
       this.loadMessages(opts.messages);

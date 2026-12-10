@@ -3583,6 +3583,12 @@ export class WorkerLoop {
     const continueIn = answered !== undefined && threads?.isDeleted(answered.session_id) !== true
       ? answered.session_id
       : undefined;
+    // Its task text was written in the conversation that created it, after outside content when
+    // the record says so. A run resumed in a new thread takes a question an earlier run wrote,
+    // after whatever that run read; the deleted thread's record is gone with it, so the new one
+    // starts as if it had read outside content.
+    const seeded = storedUntrustedCause(task.created_untrusted) !== 'none'
+      || (answered !== undefined && continueIn === undefined);
     const session = this.engine.createSession({
       autonomy: 'autonomous',
       ...(continueIn !== undefined ? { sessionId: continueIn } : {}),
@@ -3604,10 +3610,10 @@ export class WorkerLoop {
       principal: runAs,
       // The tier the user chose for this trigger, held to the ceiling by the session.
       ...(triggerTier ? { model: triggerTier } : {}),
-      // Its task text was written in the conversation that created it. That conversation's grants
-      // are not stored with the task, so a task created after outside content writes under
-      // `unknown`: the same signal that marks its approvals as created untrusted.
-      ...(storedUntrustedCause(task.created_untrusted) !== 'none' ? { seedUnknownGrant: true } : {}),
+      // That conversation's grants are not stored with the task, so such a run writes under
+      // `unknown`: the same signal that marks its approvals as created untrusted. And it starts
+      // with that conversation's taint, so the gates that read it hold as they did there.
+      ...(seeded ? { seedUnknownGrant: true, seedTaint: true } : {}),
     });
     // The new thread takes the question and its answer as input, and the question may quote what
     // a connected store returned: when the deleted conversation was contained, the new thread is

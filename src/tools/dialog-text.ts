@@ -279,6 +279,7 @@ export const RULE_LABELS_DE: Readonly<Record<string, string>> = {
   'stage all files (review before committing)': 'alle Dateien vormerken (vor dem Commit prüfen)',
   'system control': 'Systemsteuerung',
   'terraform/tofu (infrastructure)': 'terraform/tofu (Infrastruktur)',
+  'this conversation read outside content': 'dieses Gespräch hat Inhalte von aussen gelesen',
   'webhook notification': 'Webhook-Benachrichtigung',
   'write file via bash (use write_file instead)': 'Datei per bash schreiben (nutze stattdessen write_file)',
   'write into the lynox data dir': 'in den Datenordner von lynox schreiben',
