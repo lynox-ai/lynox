@@ -472,9 +472,10 @@ export class WorkflowStore {
    * Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
    * under the same id starts without them. Unless the workflow has runs: its runs keep its words
    * (the name, the steps' results) after the row is gone, and they are judged by the chats that
-   * wrote it as before (`planChatUnreadable` reads them by the id, the row or not). So its chats
-   * stay while a run of it is recorded, and a later workflow under the same id is judged by them
-   * too: stricter, never looser. A read of the runs that fails fails the delete.
+   * wrote it as before (`planChatUnreadable` reads them by the id, the row or not). So a workflow
+   * that has a run when it is deleted keeps its chats for good: nothing drops them when its runs
+   * are deleted later, and a later workflow under the same id is judged by them too: stricter,
+   * never looser. A read of the runs that fails fails the delete.
    *
    * A plan on the workflow keeps its words after it: the title it was given from the workflow's
    * name, its instruction. Once the row is gone its plans name no workflow any more (the foreign

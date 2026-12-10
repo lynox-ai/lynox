@@ -128,7 +128,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       ]);
     });
 
-    it('removes its chats when it is deleted and when a one-shot ran it, and a new one under the same id starts without them', () => {
+    it('removes its chats when it is deleted or marked as run while no run of it is recorded, and a new one under the same id starts without them', () => {
       workflow('wf-del', 'c-a');
       workflow('wf-ran', 'c-a');
       workflow('wf-keep', 'c-a');
@@ -137,6 +137,23 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(rows()).toEqual([{ kind: 'workflow', row_id: 'wf-keep', thread_id: 'c-a' }]);
       workflow('wf-del');
       expect(history.getContentChats('workflow', 'wf-del')).toEqual([]);
+    });
+
+    it('keeps its chats when it is deleted or a one-shot is marked as run while a run of it is recorded, and lists it as written still', () => {
+      workflow('wf-del', 'c-a');
+      workflow('wf-ran', 'c-b');
+      for (const [run, wf] of [['run-del', 'wf-del'], ['run-ran', 'wf-ran']] as const) {
+        history.insertPipelineRun({ id: run, manifestName: `Name of ${wf}`, status: 'completed', manifestJson: '{}', workflowId: wf });
+      }
+      expect(history.deletePlannedPipeline('wf-del')).toBe(true);
+      expect(history.markPipelineExecuted('wf-ran')).toBe(true);
+      expect(history.getWorkflowExact('wf-del')).toBeUndefined();
+      expect(history.getWorkflowExact('wf-ran')).toBeUndefined();
+      expect(rows()).toEqual([
+        { kind: 'workflow', row_id: 'wf-del', thread_id: 'c-a' },
+        { kind: 'workflow', row_id: 'wf-ran', thread_id: 'c-b' },
+      ]);
+      expect(history.getWorkflowsWrittenFromChats()).toEqual(['wf-del', 'wf-ran']);
     });
 
     it('lists each workflow a chat wrote into once, and none a chat only wrote a trigger of the same id into', () => {
