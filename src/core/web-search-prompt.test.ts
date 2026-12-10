@@ -3,7 +3,7 @@ import { webSearchPromptCase, webSearchPromptSuffix, webSearchPromptSuffixFor } 
 import type { WebSearchState } from './web-search-prompt.js';
 import { applyEnforceHttps, applyNetworkPolicy, createToolContext } from './tool-context.js';
 import type { ToolContext } from './tool-context.js';
-import { DuckDuckGoProvider, SearXNGProvider, policyRefusalCode } from '../integrations/search/search-provider.js';
+import { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider, SearXNGProvider, policyRefusalCode } from '../integrations/search/search-provider.js';
 import {
   NO_WEB_SEARCH_PROMPT_SUFFIX,
   WEB_SEARCH_FALLBACK_PROMPT_SUFFIX,
@@ -67,6 +67,32 @@ describe('which web-search suffix a session gets', () => {
     expect(webSearchPromptCase('configured', null, c, searxng, SEARXNG)).toEqual(blocked(true));
     // A provider that is not SearXNG is not read as one.
     expect(webSearchPromptCase('configured', null, c, new DuckDuckGoProvider(), SEARXNG)).toBeNull();
+  });
+
+  it('reads Brave and then its secondary against the policy of the moment', () => {
+    const brave = new BraveSearchProvider('BSA-test-secret-xyz');
+    const withDdg = new FallbackSearchProvider(brave, new DuckDuckGoProvider());
+    const withSearxng = new FallbackSearchProvider(brave, new SearXNGProvider(SEARXNG));
+    const c = ctx(() => {});
+    // Brave allowed: full quality, whatever sits behind it.
+    expect(webSearchPromptCase('configured', null, c, withDdg, null)).toBeNull();
+    expect(webSearchPromptCase('configured', null, c, withSearxng, SEARXNG)).toBeNull();
+    applyNetworkPolicy(c, 'allow-list', ['api.search.brave.com']);
+    expect(webSearchPromptCase('configured', null, c, withDdg, null)).toBeNull();
+    // Brave refused, SearXNG behind it allowed: still full quality.
+    applyNetworkPolicy(c, 'allow-list', ['searxng.example.com']);
+    expect(webSearchPromptCase('configured', null, c, withSearxng, SEARXNG)).toBeNull();
+    // Brave refused, the fallback behind it allowed: the fallback suffix.
+    applyNetworkPolicy(c, 'allow-list', ['html.duckduckgo.com']);
+    expect(webSearchPromptCase('configured', null, c, withDdg, null)).toEqual({ kind: 'fallback' });
+    // Both refused: no search goes out.
+    applyNetworkPolicy(c, 'deny-all', []);
+    expect(webSearchPromptCase('configured', null, c, withDdg, null)).toEqual(blocked(false));
+    expect(webSearchPromptCase('configured', null, c, withSearxng, SEARXNG)).toEqual(blocked(false));
+    expect(webSearchPromptCase('configured', null, c, new FallbackSearchProvider(brave, null), null)).toEqual(blocked(false));
+    // A SearXNG a restart would add, allowed now, while the fallback stands behind Brave.
+    applyNetworkPolicy(c, 'allow-list', ['searxng.example.com']);
+    expect(webSearchPromptCase('configured', null, c, withDdg, SEARXNG)).toEqual(blocked(true));
   });
 
   it('says a SearXNG the boot refused is allowed now, once the rule no longer holds', () => {

@@ -633,6 +633,23 @@ describe('SecretStore', () => {
       expect(out.body).toContain('sk_live_realstripekey');            // integration secret still resolves
     });
 
+    it('keeps the Brave Search key away from the agent: not listed, not resolved, not overwritable', () => {
+      expect(isInfraSecret('BRAVE_SEARCH_API_KEY')).toBe(true);
+      expect(isProtectedSecretWrite('BRAVE_SEARCH_API_KEY')).toBe(true);
+      // Exact name only: a key the user stores for their own Brave integration stays theirs.
+      expect(isInfraSecret('BRAVE_SEARCH_API_KEY_2')).toBe(false);
+      const vault = mockVault([
+        ['BRAVE_SEARCH_API_KEY', { value: 'BSA-test-secret-xyz', scope: 'any', ttlMs: 0 }],
+      ]);
+      const store = new SecretStore(undefined, vault);
+      expect(store.listAgentVisibleNames()).not.toContain('BRAVE_SEARCH_API_KEY');
+      expect(store.listNames()).toContain('BRAVE_SEARCH_API_KEY');
+      const out = store.resolveSecretRefs({ headers: { 'X-Subscription-Token': 'secret:BRAVE_SEARCH_API_KEY' } });
+      expect(JSON.stringify(out)).toContain('secret:BRAVE_SEARCH_API_KEY');
+      expect(JSON.stringify(out)).not.toContain('BSA-test-secret-xyz');
+      expect(store.maskSecrets('leaked BSA-test-secret-xyz here')).not.toContain('BSA-test-secret-xyz');
+    });
+
     it('maskSecrets still redacts an infra secret value if it surfaces', () => {
       const vault = mockVault([
         ['MAIL_ACCOUNT_RAFAEL_GMAIL', { value: 'app-pw-secret-value', scope: 'any', ttlMs: 0 }],
