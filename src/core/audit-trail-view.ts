@@ -41,6 +41,9 @@ export interface TrailRow {
   readonly poll_count?: number | null | undefined;
   /** On a day row: the last poll's time; `ts` is the first. */
   readonly poll_last?: string | null | undefined;
+  /** On a mandate's write attempt to a Google file, folder or calendar: 1 when the owner had named
+   *  it, 0 when not (`AuditEntry.targetNamed`). Null on every other row. */
+  readonly target_named?: number | null | undefined;
 }
 
 /**
@@ -88,6 +91,14 @@ export interface TrailStep {
   readonly note?: TrailNote | undefined;
   /** Who rejected a filed write, from the approval entry: a principal tag, or null when it does not say. */
   readonly decidedBy?: string | null | undefined;
+  /** The write went to a Google file, folder or calendar the owner had not named when it was tried. */
+  readonly unnamed?: true | undefined;
+  /**
+   * The title of that Google document or spreadsheet, read from Google for this answer only and
+   * cleaned as outside text (`cleanOutsideTitle`). Absent whenever it could not be read: the target
+   * then shows its ID.
+   */
+  readonly title?: string | undefined;
 }
 
 export interface TrailEvent {
@@ -436,6 +447,7 @@ function stepsOf(rows: readonly TrailRow[], src: TrailSources, sends: ReadonlyMa
         kind: 'step', id: `step:${r.correlation_id}`, action: r.action, target: r.target, at: r.ts, person: personOf(r), status: judged.status,
         ...(judged.note !== undefined ? { note: judged.note } : {}),
         ...(judged.decidedBy !== undefined ? { decidedBy: judged.decidedBy } : {}),
+        ...(r.target_named === 0 ? { unnamed: true as const } : {}),
       });
     } else {
       out.push({
@@ -552,7 +564,7 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }
 
-const TRAIL_COLUMNS = 'SELECT id, ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, plan_run, poll_count, poll_last FROM audit_log';
+const TRAIL_COLUMNS = 'SELECT id, ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, plan_run, poll_count, poll_last, target_named FROM audit_log';
 /** The view's rows: written since the view existed (`trail_form`) and by a person with delegated access. */
 const TRAIL_ROWS = "trail_form = ? AND actor_kind = 'mandate'";
 /** How often a page reaches out for the rest of its groups; each round can only add rows. */

@@ -16,7 +16,7 @@
 	type Note = 'awaits-answer' | 'awaits-approval' | 'question-open' | 'approval-expired' | 'approval-rejected' | 'send-unknown' | 'no-result';
 	interface Person { email: string | null; display: string | null; mandateId: string | null }
 	interface Targets { written: number; failed: number; atLeast: boolean }
-	interface Step { kind: 'step'; id: string; action: string; target: string | null; at: string; person: Person; status: Status | null; note?: Note; decidedBy?: string | null }
+	interface Step { kind: 'step'; id: string; action: string; target: string | null; at: string; person: Person; status: Status | null; note?: Note; decidedBy?: string | null; unnamed?: true; title?: string }
 	/** `auto`: a read on a route the person's web UI polls by itself, marked by the engine (row 1034). */
 	/** `name`: what the read was about (a chat's title, a mail's subject …), resolved by the engine when this page was read. */
 	interface Event { kind: 'event'; id: string; action: string; target: string | null; phase: string; at: string; person: Person; auto?: true; count?: number; until?: string; name?: string; runId?: string }
@@ -27,6 +27,12 @@
 	const PERIODS = { all: null, '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 } as const;
 	type Period = keyof typeof PERIODS;
 	const MANDATE_TAG_PREFIX = 'mandate:';
+	/** The words around a file's title, so only the title itself sits in its own direction
+	 *  (`<bdi>`) and the page's quotes stay where the language puts them. */
+	const titleAround = (): [string, string] => {
+		const [before = '', after = ''] = t('access_trail.file_title').split('{title}');
+		return [before, after];
+	};
 
 	let entries = $state<Entry[]>([]);
 	let before = $state<number | null>(null);
@@ -230,6 +236,9 @@
 		{:else if !isRevoke(e)}{@render route(e)}{/if}
 		{#if e.kind === 'event' && e.count !== undefined}<span class="text-xs text-text-muted" data-poll-day>{e.count === 1 ? tf('access_trail.poll_day_one', { time: when(e.at) }) : tf('access_trail.poll_day', { n: String(e.count), time: when(e.until ?? e.at) })}</span>{/if}
 		{#if e.kind === 'step'}
+			<!-- The title is outside text (anyone who can edit the file chose it), cleaned by the engine; shown as text only. -->
+			{#if e.title !== undefined}<span class="text-text-muted min-w-0 [overflow-wrap:anywhere] line-clamp-2" data-file-title>{titleAround()[0]}<bdi>{e.title}</bdi>{titleAround()[1]}</span>{/if}
+			{#if e.unnamed === true}<span class="text-xs text-warning" data-unnamed>{t('access_trail.target_unnamed')}</span>{/if}
 			<span class="text-xs" data-status>{statusText(e.status)}</span>
 			{#if e.note !== undefined}<span class="text-xs text-text-muted" data-note>{noteText(e)}</span>{/if}
 		{/if}

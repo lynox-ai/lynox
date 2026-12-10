@@ -1851,6 +1851,12 @@ const MIGRATIONS: string[] = [
      thread_id  TEXT NOT NULL,
      PRIMARY KEY (kind, row_id, thread_id)
    );`,
+  // v88: whether the owner had named the file, folder or calendar a mandate's write went to, held
+  // on its attempt row when the write was tried (`AuditEntry.targetNamed`). 1 named, 0 not; NULL on
+  // every other row and on every row written before: what the owner had named then is not known
+  // now, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
+   ALTER TABLE audit_log ADD COLUMN target_named INTEGER CHECK (target_named IN (0, 1));`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

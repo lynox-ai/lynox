@@ -427,3 +427,50 @@ describe('filters and older pages', () => {
 		expect(text(target.querySelector('[data-state="incomplete"]'))).toBe('Einige Einträge sind hier nicht ganz zu sehen.');
 	});
 });
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+	const step = (over: Record<string, unknown>): unknown => ({
+		kind: 'step', action: 'google_docs:replace', target: 'google_docs replace document=doc-id-00000001', at: NOW, person: IDA, status: 'ended', ...over,
+	});
+
+	it('marks the step and shows the file\'s title as text, never as markup', async () => {
+		await render([step({ unnamed: true, title: '<b>Kundenliste</b>' })]);
+		const [li] = items();
+		expect(text(li?.querySelector('[data-unnamed]'))).toBe('Ziel nicht von dir genannt');
+		// Said to be the file's own title: whoever controls the file chose it.
+		expect(text(li?.querySelector('[data-file-title]'))).toBe('Titel laut Datei: „<b>Kundenliste</b>“');
+		expect(li?.querySelector('[data-file-title] b')).toBeNull();
+		// Only the title is isolated, so a right-to-left title cannot move the page's quotes or the
+		// mark and the status beside it.
+		expect(text(li?.querySelector('[data-file-title] > bdi'))).toBe('<b>Kundenliste</b>');
+	});
+
+	it('shows the mark without a title where the title could not be read; the ID stays in the route', async () => {
+		await render([step({ unnamed: true })]);
+		const [li] = items();
+		expect(li?.querySelector('[data-unnamed]')).not.toBeNull();
+		expect(li?.querySelector('[data-file-title]')).toBeNull();
+		expect(text(li?.querySelector('[data-route]'))).toContain('doc-id-00000001');
+	});
+
+	it('shows neither for a step whose target the owner named', async () => {
+		await render([step({})]);
+		const [li] = items();
+		expect(li?.querySelector('[data-unnamed]')).toBeNull();
+		expect(li?.querySelector('[data-file-title]')).toBeNull();
+	});
+
+	it('says it in English', async () => {
+		const before = getLocale();
+		setLocale('en');
+		try {
+			await render([step({ unnamed: true, title: 'Price list' })]);
+			const [li] = items();
+			expect(text(li?.querySelector('[data-unnamed]'))).toBe('Target not named by you');
+			expect(text(li?.querySelector('[data-file-title]'))).toBe('Title according to the file: “Price list”');
+			expect(text(li?.querySelector('[data-file-title] > bdi'))).toBe('Price list');
+		} finally {
+			setLocale(before);
+		}
+	});
+});

@@ -661,7 +661,7 @@ describe('source: every authenticated Google call goes through the helper', () =
     expect(offenders).toEqual([]);
   });
 
-  it('all 17 Google sites and all 6 control-plane sites are accounted for', () => {
+  it('all 18 Google sites and all 6 control-plane sites are accounted for', () => {
     // The count is the PRD's, re-measured here rather than trusted: 12 in
     // `integrations/google/`, 3 Gmail-API fetches in `mail/`, 1 in
     // `core/backup-upload-gdrive.ts`. Plus the control-plane calls, which
@@ -682,9 +682,11 @@ describe('source: every authenticated Google call goes through the helper', () =
     // Google 16 → 17 with the lookup of a reviewed grant's fixed targets
     // (`integrations/google/contract-targets.ts`): it reads the files, the calendars and the
     // revisions of a named spreadsheet from Google, under the same policy as every other site.
+    // 17 → 18 with the title of a file a mandate wrote to without the owner naming it
+    // (`core/trail-titles.ts`): the owner's trail page reads it from Docs or Sheets when shown.
     const count = (re: RegExp): number => callers
       .reduce((n, f) => n + (f.code.match(re)?.length ?? 0), 0);
-    expect(count(/\bgoogleFetch\s*\(/g)).toBe(17);
+    expect(count(/\bgoogleFetch\s*\(/g)).toBe(18);
     expect(count(/\bcpFetch\s*\(/g)).toBe(6);
     // One Graph site: the mail provider's request helper (`oauth-graph.ts`).
     expect(count(/\bgraphFetch\s*\(/g)).toBe(1);
@@ -694,7 +696,7 @@ describe('source: every authenticated Google call goes through the helper', () =
     // The count above is satisfied by `googleFetch(url, init, undefined)` — it
     // counts occurrences of a name, which is a FORM, while the question is
     // whether the call carries the instance's policy. Both numbers stay at
-    // 17/6 while the surface silently stops being policed, and that is exactly
+    // 18/6 while the surface silently stops being policed, and that is exactly
     // the failure this whole PR is about, one level up.
     //
     // This reads the LAST argument of each call by matching parentheses, so it

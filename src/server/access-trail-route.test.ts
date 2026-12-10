@@ -6,8 +6,20 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { TRAIL_FORM } from '../core/audit-log.js';
+import { AuditLog, TRAIL_FORM } from '../core/audit-log.js';
 import { NAMED_READ_ACTIONS } from '../core/audit-trail-view.js';
+
+// Google is never reached from this file: a test that wants a title answers for it here, and
+// every other call goes the real way.
+const { mockGoogleFetch } = vi.hoisted(() => ({ mockGoogleFetch: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>() }));
+vi.mock('../core/connector-egress.js', async (importActual) => {
+  const actual = await importActual<typeof import('../core/connector-egress.js')>();
+  return {
+    ...actual,
+    googleFetch: (url: string, init: RequestInit, ctx: Parameters<typeof actual.googleFetch>[2]) =>
+      (mockGoogleFetch.getMockImplementation() !== undefined ? mockGoogleFetch(url, init) : actual.googleFetch(url, init, ctx)),
+  };
+});
 
 /**
  * The owner's view of the actor trail (`GET /api/access-trail`) — measured on a real engine,
@@ -37,7 +49,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     _dispatchRoute: WeakMap<object, { method: string; routePath: string; pathname: string }>;
     _recordMandateRefusal: (req: object, principal: unknown) => void;
   };
-  type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null; name?: string; status?: string | null; action?: string };
+  type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null; name?: string; status?: string | null; action?: string; unnamed?: true; title?: string };
   type Page = { entries: Entry[]; before: number | null; complete: boolean };
   const inner = (): Inner => api as unknown as Inner;
 
@@ -462,6 +474,48 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       expect(route, action).toBeDefined();
       expect(route?.scope, action).toBe('user');
       expect(route?.stance?.kind, action).not.toBe('owner-only');
+    }
+  });
+  it('shows a mandate\'s write to a Google document the owner had not named with its title, read when asked and never stored', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const log = new AuditLog(db);
+    const principal = { kind: 'mandate' as const, email: 'ida@example.invalid', display: 'IDA', mandateId: 'TEST-MANDATE-VIEW' };
+    const write = (c: string, id: string, targetNamed: boolean): void => {
+      const target = `google_docs replace document=${id}`;
+      log.record({ principal, correlationId: c, action: 'google_docs:replace', target, phase: 'attempt', targetNamed });
+      log.record({ principal, correlationId: c, action: 'google_docs:replace', target, phase: 'returned' });
+    };
+    write('c-doc-unnamed', 'doc-unnamed-0001', false);
+    write('c-doc-named', 'doc-named-000001', true);
+    const engine = inner().engine as unknown as { getGoogleAuth(): unknown };
+    const spy = vi.spyOn(engine, 'getGoogleAuth').mockReturnValue({ getAccessToken: async () => 'tok', hostPolicy: undefined });
+    const docs = (page: Page): Array<[string | null | undefined, true | undefined, string | undefined]> =>
+      page.entries.filter((e) => (e.target ?? '').includes('document=doc-')).map((e): [string | null | undefined, true | undefined, string | undefined] => [e.target, e.unnamed, e.title])
+        // Both writes fall in the same millisecond here: compared by target, not by order.
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    try {
+      mockGoogleFetch.mockImplementation(async () => new Response(JSON.stringify({ title: 'Kunden\u202Eliste' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      const page = await (await ask('/api/access-trail', ownerCookie)).json() as Page;
+      expect(docs(page)).toEqual([
+        ['google_docs replace document=doc-named-000001', undefined, undefined],
+        ['google_docs replace document=doc-unnamed-0001', true, 'Kundenliste'],
+      ]);
+      // Only the file the owner had not named is looked up.
+      expect(mockGoogleFetch.mock.calls.map((c) => c[0])).toEqual(['https://docs.googleapis.com/v1/documents/doc-unnamed-0001?fields=title']);
+      // The title is in the answer only, never in a row.
+      const stored = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE target LIKE '%Kunden%' OR action LIKE '%Kunden%'").get() as { n: number };
+      expect(stored.n).toBe(0);
+
+      // Google cannot be reached: the step keeps its mark and shows its ID.
+      mockGoogleFetch.mockReset().mockImplementation(async () => { throw new Error('network down'); });
+      const again = await (await ask('/api/access-trail', ownerCookie)).json() as Page;
+      expect(docs(again)).toEqual([
+        ['google_docs replace document=doc-named-000001', undefined, undefined],
+        ['google_docs replace document=doc-unnamed-0001', true, undefined],
+      ]);
+    } finally {
+      spy.mockRestore();
+      mockGoogleFetch.mockReset();
     }
   });
 });

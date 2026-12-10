@@ -5392,6 +5392,20 @@ export class Agent implements IAgent {
   }
 
   /**
+   * Whether the owner had named every Google file, folder or calendar this write goes to, read
+   * from the same sources as the origin check (`_ownerKnownVerdict`), whether or not the
+   * conversation took in outside content. Undefined when the call names no such target. A
+   * declaration that throws reads as not named: the owner's view then marks the write.
+   */
+  private _writeTargetNamed(tc: BetaToolUseBlock, tool: ToolEntry): boolean | undefined {
+    if (tool.writeTargetsWhenLatched === undefined) return undefined;
+    let targets: readonly SendTarget[] | null;
+    try { targets = tool.writeTargetsWhenLatched(tc.input); } catch { return false; }
+    if (targets === null || targets.length === 0) return undefined;
+    try { return targets.every((t) => this._ownerKnownVerdict(t) === 'known'); } catch { return false; }
+  }
+
+  /**
    * The actor trail's `attempt` row for a mandate's outward write (`ToolEntry.outwardWrite`),
    * or `null` when there is nothing to record: the owner's call, or a call that writes
    * nothing outside. Only the owner is exempt, so a principal kind added later is recorded
@@ -5417,8 +5431,9 @@ export class Agent implements IAgent {
       correlationId: newCorrelationId(), action: `${tc.name}:${label}`, target,
     };
     if (entry.log === null) return 'refused';
+    const targetNamed = this._writeTargetNamed(tc, tool);
     try {
-      entry.log.record({ principal: entry.principal, correlationId: entry.correlationId, action: entry.action, target, phase: 'attempt', runId: entry.runId });
+      entry.log.record({ principal: entry.principal, correlationId: entry.correlationId, action: entry.action, target, phase: 'attempt', runId: entry.runId, ...(targetNamed !== undefined ? { targetNamed } : {}) });
     } catch {
       return 'refused';
     }
