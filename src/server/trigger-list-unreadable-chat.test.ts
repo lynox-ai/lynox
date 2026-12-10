@@ -262,6 +262,28 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     agentShown((await triggers(asMandate())).get('a-reuse')!);
   });
 
+  it('records no chat a PATCH body names: an edit over the task routes comes from no chat', async () => {
+    const engine = (api as unknown as Inner).engine;
+    const history = engine.getRunHistory()!;
+    const raw = engine.getEngineDb()!.getDb();
+    history.insertTrigger({
+      id: 'a-patched', title: 'Agent a-patched', description: 'words of a-patched', source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner',
+    });
+    for (const [cookie, words] of [[mandateCookie, 'every Tuesday'], [ownerCookie, 'every Wednesday']] as const) {
+      (api as unknown as Inner).rateCounts.clear();
+      const res = await fetch(`${base}/api/tasks/a-patched`, {
+        method: 'PATCH',
+        headers: { cookie: `lynox_session=${cookie}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ description: words, contentChat: 'c-owner-closed' }),
+      });
+      expect(res.status, await res.text()).toBe(200);
+      expect(history.getTrigger('a-patched')?.description, 'positive control: the text changed').toBe(words);
+      expect(raw.prepare("SELECT thread_id FROM content_chats WHERE kind = 'trigger' AND row_id = 'a-patched'").all()).toEqual([]);
+    }
+    expect((await triggers(asMandate())).get('a-patched')).not.toHaveProperty('chat_unreadable');
+  });
+
   it('removes the chats that wrote a workflow with the workflow: a new workflow under the same id starts without them', async () => {
     const engine = (api as unknown as Inner).engine;
     const history = engine.getRunHistory()!;

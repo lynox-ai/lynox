@@ -11166,8 +11166,10 @@ export class LynoxHTTPApi {
         // text the owner did not type (`_ownerTokenWords`), and the engine takes it as an outside
         // tool's. A text change without a writer then clears the recorded one (`updateFields`),
         // which is meant: the old writer is no longer the writer of the text. The manager records
-        // the requester's tag only with a title or description change.
-        const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
+        // the requester's tag only with a title or description change. A sent `contentChat` is
+        // dropped too: an edit over this route comes from no chat, and the chats that wrote a plan
+        // decide who reads its words (`content-chats.ts`), so a body must not name one.
+        const { untrusted: _fromClient, textBy: _textByFromClient, contentChat: _contentChatFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
         const byToken = this._ownerTokenWords(_req) !== undefined;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);
