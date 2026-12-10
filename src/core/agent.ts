@@ -65,7 +65,7 @@ import {
 } from './follow-up-fallback.js';
 import {
   CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_TIMEOUT_MS,
-  CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, parseExtractedFacts,
+  CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, lastOperatorTurn, parseExtractedFacts,
   routeCapturedFact,
 } from './capture-fallback.js';
 import { newToolUseId } from './tool-use-id.js';
@@ -347,13 +347,26 @@ export function diffPreviewText(rawPath: string, writeTarget?: string | null): s
  * check refuses that one). Resolved once per call, for the guard and the handler alike.
  */
 export function writeTargetFor(tool: ToolEntry, input: unknown): string | null | undefined {
-  if (tool.writeTarget === undefined) return undefined;
+  return pathTargetFor(tool.writeTarget, input);
+}
+
+/**
+ * The file a tool with `ToolEntry.readTarget` reads for this call's `path`, or null when it reads
+ * none; undefined for any other tool, and for a call without a path. Resolved once per call, for
+ * the guard and the handler alike, as `writeTargetFor` resolves a write's file.
+ */
+export function readTargetFor(tool: ToolEntry, input: unknown): string | null | undefined {
+  return pathTargetFor(tool.readTarget, input);
+}
+
+function pathTargetFor(resolveTarget: ((path: string) => string | null) | undefined, input: unknown): string | null | undefined {
+  if (resolveTarget === undefined) return undefined;
   if (input === null || typeof input !== 'object' || !('path' in input)) return undefined;
   const path = (input as { path: unknown }).path;
   if (typeof path !== 'string') return undefined;
-  // A resolution that throws resolves to nothing writable: the handler refuses the call.
+  // A resolution that throws resolves to nothing the tool reaches: the handler refuses the call.
   try {
-    return tool.writeTarget(path);
+    return resolveTarget(path);
   } catch {
     return null;
   }
@@ -550,6 +563,10 @@ function holdsProviderSearch(content: unknown): boolean {
   });
 }
 
+/** Why a shell command was refused in a run with no one to ask, once the conversation read outside
+ *  content (the guard's `AFTER_FOREIGN_BASH`). For the model: it names the cause, not a way around. */
+const BASH_AFTER_FOREIGN_REFUSED = 'This conversation has read outside content, so every shell command needs a person\'s OK, and this run has no one to ask. Do the step with a tool that needs no shell, or leave it to the owner.';
+
 /** Whether a `bash` command matches a rule for sending data out (`SENDS_OR_KEEPS_BASH`). */
 function bashMaySend(input: unknown): boolean {
   const command = (input as { command?: unknown } | null)?.command;
@@ -652,6 +669,8 @@ export class Agent implements IAgent {
   set promptMailConnect(fn: PromptMailConnectFn | undefined) { this._promptMailConnect = fn; }
   /** See `IAgent.approvalFiling`. Settable like the prompt callbacks, so a session forwards it. */
   approvalFiling: ApprovalFilingContext | undefined;
+  /** See `IAgent.ownerWatching`. Set only by the chat route, through its session. */
+  ownerWatching = false;
 
   /**
    * See `IAgent.fileApproval`. Fails closed: without the call slot's `filing` mark, which only
@@ -2446,7 +2465,12 @@ export class Agent implements IAgent {
     let inFlight: AbortableHelperCall | undefined;
     try {
       const helper = this._helperModel();
-      const request = buildCaptureRequest(safeQuestion, safeAnswer);
+      // The excerpt takes the message in its parts, so the operator's own words can be told
+      // from what the engine and the app put in front of them; each part is masked like the
+      // joined text above.
+      const turn = lastOperatorTurn(this.messages);
+      const mask = (t: string): string => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t));
+      const request = buildCaptureRequest(turn ? { before: mask(turn.before), task: mask(turn.task) } : safeQuestion, safeAnswer);
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
@@ -5819,6 +5843,9 @@ export class Agent implements IAgent {
     // read it, and the handler writes exactly it (`ToolCallContext`). Resolved again later, a link
     // set while the call waits for its answer would send the write to a file nobody judged.
     const writeTarget = writeTargetFor(tool, tc.input);
+    // The file a read tool reads, resolved ONCE for this call in the same way: the guard below
+    // judges it, and the handler reads exactly it.
+    const readTarget = readTargetFor(tool, tc.input);
     if (mutatesFile && !reviewedLater && this.promptUser) {
       // Show diff preview before permission prompt (non-changeset mode)
       try {
@@ -5877,13 +5904,13 @@ export class Agent implements IAgent {
       let named: SendTarget | null = null;
       try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
       if (named !== null && this.contractNamesTarget(named)) {
-        const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, { destructiveOf: tc.name });
+        const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall, { destructiveOf: tc.name });
         if (rest === null && await this._liftedTargetPrivateNow(tool, named)) liftedTarget = named;
       }
     }
     const signal = reviewedLater || liftedTarget !== undefined
       ? null
-      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget);
+      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -5943,10 +5970,11 @@ export class Agent implements IAgent {
         // stores the question decides whether its reader watches this run, and refuses it for
         // one who does not (`PromptStore.insertQuestion`).
         const askMeta = effectiveSignal.hardBlock === true ? { blocked: true } : undefined;
-        // A shell command that may send data out cannot name its target, so the check before a
-        // send has nothing to compare. Once the conversation read outside content, the question
-        // says so; the decision stays the guard's.
-        const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && bashMaySend(tc.input)
+        // A shell command cannot name its target, so the check before a send has nothing to
+        // compare. Once the conversation read outside content, the question says so for a command
+        // that may send data out and for one asked about only because of that content; the
+        // decision stays the guard's.
+        const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && (bashMaySend(tc.input) || effectiveSignal.afterForeign === true)
           ? pv`${effectiveSignal.prompt}\n\n${originBashAfterForeign(this._noticeLanguage())}`
           : effectiveSignal.prompt;
         const kind = offersDowngrade ? 'deep' : 'guard';
@@ -5974,7 +6002,7 @@ export class Agent implements IAgent {
         }
       } else {
         const governing = this.governingContract();
-        const refusal = `Permission denied (non-interactive): ${tc.name}${headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
+        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
         // Streamed like every other result, so a step's recorder sees the refusal: a
         // headless run's owner learns of a refused write only through it (the step itself
         // still completes). Same shape as the escalated-skip result above.
@@ -6230,7 +6258,7 @@ export class Agent implements IAgent {
       // thenable's `then` runs once, not once per reader.
       const rawResult = Promise.resolve(runInCallSlot(callSlot, () => this.workerPool && this.workerPool.isWorkerSafe(tc.name)
         ? this.workerPool.execute(tc.name, processedInput)
-        : writeTarget === undefined ? tool.handler(processedInput, this) : tool.handler(processedInput, this, { writeTarget })));
+        : writeTarget === undefined && readTarget === undefined ? tool.handler(processedInput, this) : tool.handler(processedInput, this, { writeTarget, readTarget })));
       if (trail !== null) { Agent._trailOnSettle(rawResult, trail, callSlot); trailWatched = true; }
       // Per-tool timeout: race an async handler against a wall-clock cap so a
       // handler that never settles can't hang the run. A rejection here is

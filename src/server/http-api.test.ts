@@ -21,13 +21,14 @@ import type { LynoxHooks } from '../core/engine.js';
 // Mocked below (vi.mock '../core/config.js') — imported so the model-blocklist
 // gate tests can override its return value per-test.
 import { loadConfig } from '../core/config.js';
+import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { recordEngineAnthropicEnvCopy, resetEngineAnthropicEnvCopyForTests } from '../core/llm/anthropic-key-shape.js';
 import { WORKER_NOTICES } from '../core/worker-notices.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
+import { MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -47,6 +48,7 @@ import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
 import { judgeTemplate, normalizeJudgeRule } from '../core/bulk-judge-rule.js';
+import { spreadDigest, type OutlierResult } from '../core/bulk-outliers.js';
 import { BulkTriggerLockedError, ForeignTodoError, InvalidDueDateError, TaskManager, TodoHasForeignSubtasksError, TriggerTierUnsupportedError } from '../core/task-manager.js';
 import { TriggerStore, bulkPreviewTriggerId } from '../core/trigger-store.js';
 import { WorkflowStore } from '../core/workflow-store.js';
@@ -57,6 +59,8 @@ import { ChangesetManager, mayAnswerReview } from '../core/changeset.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { currentRunGroup } from '../core/run-group.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, closeLoadedContext } from '../core/chat-context.js';
+import { withCurrentTimePrefix } from '../core/prompts.js';
+import { buildCaptureExcerpt, lastOperatorTurn } from '../core/capture-fallback.js';
 
 // === Mock dependencies ===
 
@@ -397,6 +401,8 @@ vi.mock('../core/engine.js', () => ({
       exportGuard: (opts?: { wholeTokenBelow?: number }) => storeOf(mockStoreValues).exportGuard(opts),
     });
     this.getRunHistory = vi.fn().mockReturnValue({
+      getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
+      getWorkflowsRunFromChats: (): string[] => [],
       // No workflow run in this history: every id is a chat's own (register 1112).
       getPipelineRunOrigins: () => new Map(),
       getPipelineOriginChats: () => [],
@@ -9073,16 +9079,160 @@ describe('LynoxHTTPApi', () => {
         await stored(DEFAULT_STORED);
       });
 
-      it('on a managed plan PUT stays closed for the caps: a changed value is refused by the lock, a null by the schema', async () => {
-        repayRateWindow();
-        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
-        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
-        await stored({ ...DEFAULT_STORED });
-        const before = (await saveCalls()).length;
-        expect((await put({ max_daily_cost_usd: 10 })).status).toBe(403);
-        repayRateWindow();
-        expect((await put({ max_daily_cost_usd: null })).status).toBe(400);
-        expect((await saveCalls()).length).toBe(before);
+      // On a managed plan the owner can set the three spending caps, but only below the plan's.
+      describe('on a managed plan', () => {
+        const COST_FIELDS = ['max_session_cost_usd', 'max_daily_cost_usd', 'max_monthly_cost_usd'] as const;
+        // Every other limit in the schema stays the plan's. Derived from the schema, so a limit
+        // added later is covered too. The context window is the one limit the owner may set: it
+        // only shortens what the agent reads (its own test is elsewhere).
+        const OWNER_LIMITS: ReadonlySet<string> = new Set([...COST_FIELDS, 'max_context_window_tokens']);
+        const LOCKED_LIMITS = Object.keys(LynoxUserConfigSchema.shape)
+          .filter((k) => /^max_|limit/.test(k) && !OWNER_LIMITS.has(k));
+        /** A value the schema takes for `field`, so the lock gate, not the parse, answers. */
+        const validValue = (field: string): unknown => {
+          for (const v of [5000, 'fast', true]) if (LynoxUserConfigSchema.safeParse({ [field]: v }).success) return v;
+          throw new Error(`no test value for ${field}`);
+        };
+        const managedPlan = (): void => { vi.stubEnv('LYNOX_BILLING_TIER', 'managed'); };
+
+        it('the locked limits include the HTTP and mail limits', () => {
+          for (const f of ['max_http_requests_per_hour', 'max_http_requests_per_day', 'max_mail_sends_per_hour', 'max_mail_sends_per_day']) {
+            expect(LOCKED_LIMITS).toContain(f);
+          }
+        });
+
+        it('the write gate lets exactly these fields through on a managed plan', () => {
+          // A key added to the gate must be added here on purpose.
+          expect([...MANAGED_USER_WRITABLE_CONFIG].sort()).toEqual([
+            'api_base_url', 'balanced_model', 'bugsink_enabled', 'bulk_runs_enabled', 'changeset_review',
+            'context_cost_log', 'custom_endpoints', 'debug_wire_capture', 'default_tier', 'disabled_tools',
+            'display_name', 'effort_level', 'escalation_mail', 'experience', 'greeting',
+            'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
+            'max_monthly_cost_usd', 'max_session_cost_usd', 'memory_auto_scope', 'memory_extraction',
+            'openai_model_id', 'provider', 'routing_mode', 'thinking_mode', 'tier_preset', 'tier_set', 'tts_voice',
+          ]);
+        });
+
+        for (const field of COST_FIELDS) {
+          it(`PUT stores ${field} below the plan's ceiling`, async () => {
+            repayRateWindow();
+            managedPlan();
+            vi.stubEnv('LYNOX_MAX_SESSION_COST_USD', '20');
+            vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+            vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '200');
+            await stored({ ...DEFAULT_STORED });
+            const res = await put({ [field]: 10 });
+            expect(res.status).toBe(200);
+            expect((await saveCalls()).at(-1)![0][field]).toBe(10);
+          });
+        }
+
+        it('PUT refuses every other limit by name, and stores nothing', async () => {
+          managedPlan();
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          for (const field of LOCKED_LIMITS) {
+            repayRateWindow();
+            const res = await put({ [field]: validValue(field) });
+            expect(res.status, field).toBe(403);
+            expect(((await res.json()) as { error: string }).error, field).toBe(`Managed instance: cannot change ${field}`);
+          }
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses a field outside the limits by name next to an own cap, and stores neither', async () => {
+          repayRateWindow();
+          managedPlan();
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          const res = await put({ max_daily_cost_usd: 10, enforce_https: false });
+          expect(res.status).toBe(403);
+          expect(((await res.json()) as { error: string }).error).toBe('Managed instance: cannot change enforce_https');
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses an own cap above the plan\'s ceiling with a 400 that names the plan, and stores nothing', async () => {
+          repayRateWindow();
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          const res = await put({ max_daily_cost_usd: 30 });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe(
+            '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+          );
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses an own cap above the fixed default where the plan names no ceiling', async () => {
+          repayRateWindow();
+          managedPlan();
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          const res = await put({ max_daily_cost_usd: 1000 });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe(
+            '$1000.00 is above the $100.00 your plan allows here. Enter at most $100.00, or leave the field empty to use $100.00.',
+          );
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT never stores a value above the ceiling, whatever else the body carries', async () => {
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '200');
+          await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 50 });
+          const before = (await saveCalls()).length;
+          for (const body of [
+            { max_monthly_cost_usd: 201 },
+            { max_monthly_cost_usd: 1e9, thinking_mode: 'disabled' },
+            { max_monthly_cost_usd: 500, max_daily_cost_usd: 5 },
+          ]) {
+            repayRateWindow();
+            expect((await put(body)).status).toBe(400);
+          }
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT refuses an own cap that is not above 0', async () => {
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED });
+          const before = (await saveCalls()).length;
+          for (const value of [0, -1]) {
+            repayRateWindow();
+            const res = await put({ max_daily_cost_usd: value });
+            expect(res.status).toBe(400);
+            expect(((await res.json()) as { error: string }).error).toBe('Enter an amount above 0, or leave the field empty.');
+          }
+          expect((await saveCalls()).length).toBe(before);
+        });
+
+        it('PUT with null removes the stored own value, so the plan\'s ceiling applies again', async () => {
+          repayRateWindow();
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10, max_monthly_cost_usd: 80 });
+          const res = await put({ max_daily_cost_usd: null });
+          expect(res.status).toBe(200);
+          const saved = (await saveCalls()).at(-1)![0];
+          expect('max_daily_cost_usd' in saved).toBe(false);
+          expect(saved['max_monthly_cost_usd']).toBe(80);
+        });
+
+        it('GET names each ceiling with the plan as its source, the fixed default where no variable sets one', async () => {
+          repayRateWindow();
+          managedPlan();
+          vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+          expect(body['cost_caps']).toEqual({
+            session: { ceiling_usd: 50, source: 'plan', variable: null, default_usd: null },
+            daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+            monthly: { ceiling_usd: 500, source: 'plan', variable: null, default_usd: null },
+          });
+          // The HTTP limits stay the plan's.
+          expect((body['capabilities'] as Record<string, unknown>)['can_set_limits']).toBe(false);
+        });
       });
 
       it('the audit of a save names a cap cleared with null as changed', async () => {
@@ -9214,13 +9364,6 @@ describe('LynoxHTTPApi', () => {
         expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD', default_usd: null });
       });
 
-      it('GET sends no ceilings on a managed plan, whose page does not offer the caps', async () => {
-        repayRateWindow();
-        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
-        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
-        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
-        expect('cost_caps' in body).toBe(false);
-      });
     });
 
     // ── Sonnet-variant selection (balanced_model, Sonnet 5 opt-in) ──
@@ -11208,10 +11351,24 @@ describe('LynoxHTTPApi', () => {
         'thread:t-own': [{ address: 'https://own.example/', source: 'read' }],
       };
       const threadStore = { getThread: (id: string) => ({ id }), getMessages: () => [], ownerTypedTexts: () => [], allowedTargets: (key: string) => RECORDED[key] ?? [] };
+      // Which run saved which artifact version: a real run history, as the artifact tool writes it.
+      // Opened once: a new store runs every migration, which under load can outlast a hook's
+      // timeout. Every test starts with no notes for the one artifact they use.
+      let refsDir: string;
+      let refs: RunHistory;
+      beforeAll(() => { refsDir = mkdtempSync(join(tmpdir(), 'artifact-run-refs-')); refs = new RunHistory(join(refsDir, 'history.db')); }, 60_000);
+      afterAll(() => { refs.close(); rmSync(refsDir, { recursive: true, force: true }); });
+      beforeEach(() => { refs.forgetArtifactRuns('a1b2c3d4'); });
       async function withOrigins(test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
         const orig = engineRef.getRunHistory;
-        engineRef.getRunHistory = () => ({ ...orig(), getPipelineRunOrigin: (id: string) => ORIGINS[id] });
+        engineRef.getRunHistory = () => ({
+          ...orig(),
+          getPipelineRunOrigin: (id: string) => ORIGINS[id],
+          getArtifactRun: (id: string, version: number, content: string) => refs.getArtifactRun(id, version, content),
+          recordArtifactRun: (id: string, version: number, runId: string | undefined, content: string) => { refs.recordArtifactRun(id, version, runId, content); },
+          forgetArtifactRuns: (id: string) => { refs.forgetArtifactRuns(id); },
+        });
         try { await test(); } finally { engineRef.getRunHistory = orig; }
       }
       const servedFor = async (path: string): Promise<string[]> => {
@@ -11240,40 +11397,194 @@ describe('LynoxHTTPApi', () => {
         });
       });
 
+      const LINKED = '[Goldpreis](https://www.gold.de/kurse/goldpreis/)';
       async function withArtifact(meta: Record<string, unknown>, test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getArtifactStore: () => { get: ReturnType<typeof vi.fn> } } }).engine;
-        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: '[Goldpreis](https://www.gold.de/kurse/goldpreis/)', ...meta });
+        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, ...meta });
         await test();
       }
 
-      it('an artifact a run with no chat saved arrives with that run\'s links', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+      it('an artifact version a run with no chat saved arrives with that run\'s links', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
         })));
       });
 
-      it('an artifact gets only the addresses of its run that its own text names', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN, content: 'A report that links nothing.' }, async () => {
+      it('a run named in the artifact index gives no links: only the run history note counts', async () => {
+        // Only the run history note counts: a run named in an index entry is ignored.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // Nor does it move a note to another run.
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: CHAT_RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        })));
+      });
+
+      it('a later version no run saved, or text other than the run saved, arrives with none', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        // v2 with the same text, saved with no run (the save clears any note for v2): the note of v1 is not read.
+        refs.recordArtifactRun('a1b2c3d4', 2, undefined, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', version: 2 }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // v1 whose text was changed outside a save while the index was set back to v1.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: `${LINKED} and more` }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
         })));
       });
 
-      it('an artifact naming no run, an unknown run or a chat\'s run arrives with none', async () => {
-        await withThreadStore(threadStore, () => withOrigins(async () => {
-          for (const meta of [{ threadId: '' }, { threadId: '', runId: '' }, { threadId: '', runId: 'f00dbabe-0000-4000-8000-000000000000' }, { threadId: '', runId: CHAT_RUN }]) {
-            await withArtifact(meta, async () => {
-              const res = await jsonFetch('/api/artifacts/a1b2c3d4');
-              expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
-            });
-          }
-        }));
+      it('an artifact gets only the addresses of its run that its own text names', async () => {
+        const text = 'A report that links nothing.';
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, text);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: text }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+      });
+
+      it('an artifact noted for no run, an unknown run or a chat\'s run arrives with none', async () => {
+        for (const runId of [undefined, 'f00dbabe-0000-4000-8000-000000000000', CHAT_RUN]) {
+          refs.recordArtifactRun('a1b2c3d4', 1, runId, LINKED);
+          await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
+            const res = await jsonFetch('/api/artifacts/a1b2c3d4');
+            expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
+          })));
+        }
+      });
+
+      it('a save over the API is a version no run saved: it clears a note left for its number', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { save: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().save.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, threadId: '' });
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts', { method: 'POST', body: JSON.stringify({ title: 'Report', content: LINKED, type: 'markdown' }) });
+          expect(res.status).toBe(201);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+      });
+
+      it('deleting an artifact over the API removes the notes of every version', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        refs.recordArtifactRun('a1b2c3d4', 2, RUN, 'second');
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { delete: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().delete.mockReturnValueOnce(true);
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts/a1b2c3d4', { method: 'DELETE' });
+          expect(res.status).toBe(200);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+        expect(refs.getArtifactRun('a1b2c3d4', 2, 'second')).toBeUndefined();
       });
 
       it('a chat\'s artifact is served as before, with no set of its own (the chat\'s thread serves it)', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own', runId: RUN }, async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own' }, async () => {
           const res = await jsonFetch('/api/artifacts/a1b2c3d4');
           expect('allowedTargets' in ((await res.json()) as object)).toBe(false);
         })));
+      });
+
+      describe('the history entry of a sub-agent of a workflow step', () => {
+        const ANSWER = '[Goldpreis](https://www.gold.de/kurse/goldpreis/) und mehr.';
+        const UNKNOWN_RUN = 'f00dbabe-0000-4000-8000-000000000000';
+        // A nested run started in RUN, and one whose outer run has no row.
+        const NESTED_RUN = '3e2d1c0b-0000-4000-8000-000000000001';
+        const NESTED_ORPHAN = '3e2d1c0b-0000-4000-8000-000000000002';
+        // Workflow run → the run it was started in: `null` for none, absent for no such run.
+        const PARENTS: Record<string, string | null> = { [RUN]: null, [CHAT_RUN]: null, [NESTED_RUN]: RUN, [NESTED_ORPHAN]: 'a-run-with-no-row' };
+        // Run rows as the runner and spawn_agent record them: a step names its workflow run as parent
+        // and session; a sub-agent of a step names the step as parent and no chat.
+        type Row = { id: string; session_id: string; run_type: string; spawn_parent_id: string | null; response_text: string };
+        const child = (id: string, parent: string | null): Row => ({ id, session_id: '', run_type: 'single', spawn_parent_id: parent, response_text: ANSWER });
+        const step = (id: string, run: string): Row => ({ id, session_id: run, run_type: 'pipeline_step', spawn_parent_id: run, response_text: '' });
+        const ROWS: Record<string, Row> = {
+          'step-headless': step('step-headless', RUN),
+          'step-chat': step('step-chat', CHAT_RUN),
+          'step-unknown': step('step-unknown', UNKNOWN_RUN),
+          'step-nested': step('step-nested', NESTED_RUN),
+          'step-nested-orphan': step('step-nested-orphan', NESTED_ORPHAN),
+          'child-nested': child('child-nested', 'step-nested'),
+          'child-nested-orphan': child('child-nested-orphan', 'step-nested-orphan'),
+          'child-headless': child('child-headless', 'step-headless'),
+          'child-quiet': { ...child('child-quiet', 'step-headless'), response_text: 'Nichts verlinkt.' },
+          'child-chat': child('child-chat', 'step-chat'),
+          'child-unknown': child('child-unknown', 'step-unknown'),
+          'child-orphan': child('child-orphan', 'step-gone'),
+          'child-unlinked': child('child-unlinked', null),
+          'run-of-chat': { id: 'run-of-chat', session_id: 't-own', run_type: 'single', spawn_parent_id: null, response_text: ANSWER },
+        };
+        // Only the outer run with no chat holds a set; it names the address the answer names.
+        const GOLD_SET = [{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' as const }];
+        const store = { ...threadStore, allowedTargets: (key: string) => (key === `run:${RUN}` ? GOLD_SET : []) };
+        let spawnLinkThrows = false;
+        async function withRows(test: () => Promise<void>, origins: Record<string, string | null> = ORIGINS): Promise<void> {
+          const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
+          const orig = engineRef.getRunHistory;
+          engineRef.getRunHistory = () => ({
+            ...orig(),
+            getRun: (id: string) => ROWS[id],
+            getSpawnLink: (id: string) => {
+              if (spawnLinkThrows) throw new Error('database is locked');
+              const r = ROWS[id];
+              return r && { run_type: r.run_type, session_id: r.session_id, spawn_parent_id: r.spawn_parent_id };
+            },
+            getPipelineRunParent: (id: string) => PARENTS[id],
+            getPipelineRunOrigin: (id: string) => origins[id],
+          });
+          try { await withThreadStore(store, test); } finally { engineRef.getRunHistory = orig; spawnLinkThrows = false; }
+        }
+        const entryOf = async (id: string): Promise<Record<string, unknown>> => {
+          const res = await jsonFetch(`/api/history/runs/${id}`);
+          expect(res.status).toBe(200);
+          return (await res.json()) as Record<string, unknown>;
+        };
+        const targetsOf = async (id: string): Promise<unknown> => (await entryOf(id))['allowedTargets'];
+
+        it('serves the addresses of the run with no chat it ran in that its answer names', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-headless')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+            expect(await targetsOf('child-quiet')).toEqual([]);
+          });
+        });
+
+        it('a sub-agent of a step of a nested run serves the outermost run\'s set, which the nested run shares', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-nested')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+          });
+        });
+
+        it('when the outermost run was started from a chat, its sub-agents serve none, though its key holds a set', async () => {
+          await withRows(async () => {
+            for (const id of ['child-headless', 'child-nested']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          }, { ...ORIGINS, [RUN]: 'chat-1' });
+        });
+
+        it('a sub-agent of a step of a chat\'s run, of an unknown run, or one whose step cannot be found, serves none', async () => {
+          await withRows(async () => {
+            for (const id of ['child-chat', 'child-unknown', 'child-orphan', 'child-unlinked', 'child-nested-orphan']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          });
+        });
+
+        it('a history that fails while it is read serves none', async () => {
+          await withRows(async () => {
+            spawnLinkThrows = true;
+            expect(await targetsOf('child-headless')).toEqual([]);
+          });
+        });
+
+        it('a run of a chat is served as before, with no set of its own (its chat\'s thread serves it)', async () => {
+          await withRows(async () => {
+            const entry = await entryOf('run-of-chat');
+            expect('allowedTargets' in entry).toBe(false);
+            expect(entry['response_text']).toBe(ANSWER);
+          });
+        });
       });
     });
 
@@ -11983,6 +12294,67 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    // The vault refuses a built-in provider's client secret on every tier (only the profile's
+    // connection form writes it), so the secret question never opens a dialog for one, whoever
+    // calls promptSecret: the owner would type it in for nothing. The answer is its own outcome.
+    it('a secret question for a built-in provider\'s client secret answers preset_client_secret without opening a dialog', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        const { presetClientKeys, presetIds, RETIRED_PRESET_IDS } = await import('../core/oauth-presets.js');
+        const names = [...presetIds(), ...RETIRED_PRESET_IDS].map((id) => presetClientKeys(id).secret);
+        expect(names.length, 'positive control: there are built-in client secret names').toBeGreaterThan(0);
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        const live = new AbortController();
+        const outcomes: unknown[] = [];
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          for (const name of names) outcomes.push(await s['promptSecret']!(name, `Preset secret ${name}?`, 'api_key', { signal: live.signal }));
+          // Positive control on the same stream: a secret question for another name IS announced.
+          void s['promptSecret']!('SHOP_TOKEN', 'Live secret?', 'api_key', { signal: live.signal });
+          await new Promise((r) => setImmediate(r));
+          live.abort();
+          return 'done';
+        });
+        const body = await (await jsonFetch('/api/sessions/sse-preset/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) })).text();
+        expect(body).toContain('Live secret?');
+        expect(body).not.toContain('Preset secret');
+        expect(outcomes).toEqual(names.map(() => 'preset_client_secret'));
+        const blocked = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; source?: string; detail: string })
+          .filter((e) => e.event_type === 'secret_blocked' && e.source === 'preset_client_secret');
+        expect(blocked.map((e) => (JSON.parse(e.detail) as { slot: string }).slot)).toEqual(names);
+        expect(ps.getPending('sse-preset')).toBeUndefined();
+      });
+    });
+
+    // The card reports the vault's refusal of a built-in client secret as its own status; the
+    // question ends with that outcome, not as managed_blocked (whose advice is another name).
+    it('a secret card the vault refused as a built-in client secret ends its question as preset_client_secret', async () => {
+      repayRateWindow();
+      await withStores(async (ps) => {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+        let outcome: unknown;
+        mockSessionRun.mockImplementationOnce(async () => {
+          const s = mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          outcome = await s['promptSecret']!('SHOP_TOKEN', 'Paste the shop token', 'api_key');
+          return 'done';
+        });
+        const run = jsonFetch('/api/sessions/sse-preset-card/run', { method: 'POST', body: JSON.stringify({ task: 'ask', protocol: 2 }) }).then((r) => r.text());
+        for (let i = 0; i < 400 && ps.getPending('sse-preset-card') === undefined; i++) await new Promise<void>((r) => setTimeout(r, 5));
+        const promptId = ps.getPending('sse-preset-card')?.id;
+        expect(promptId, 'positive control: the card was asked').toBeDefined();
+        const res = await jsonFetch('/api/sessions/sse-preset-card/secret-saved', { method: 'POST', body: JSON.stringify({ status: 'preset_client_secret', promptId }) });
+        expect(res.status).toBe(200);
+        await run;
+        expect(ps.getById(promptId!)?.answer_error).toBe('preset_client_secret');
+        expect(outcome).toBe('preset_client_secret');
+      });
+    });
+
     it('a stopped run withdraws its mail-connect question: the prompt expires and the wait ends as canceled', async () => {
       repayRateWindow();
       await withStores(async (ps) => {
@@ -12585,6 +12957,7 @@ describe('LynoxHTTPApi', () => {
         await swapEngine({
           getThreadStore: () => ({ getThread: () => ({ id: 't1', title: `debug ${canary}` }), getMessages: () => [], getMessageCount: () => 0 }),
           getRunHistory: () => ({
+            getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
             getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null,
             getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
           }),
@@ -12618,6 +12991,7 @@ describe('LynoxHTTPApi', () => {
         await swapEngine({
           getThreadStore: () => ({ getThread: () => ({ id: 't1', title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
           getRunHistory: () => ({
+            getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
             getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null,
             getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
           }),
@@ -12679,17 +13053,19 @@ describe('LynoxHTTPApi', () => {
           listThreads: () => Object.values(THREADS),
         }),
         getRunHistory: () => ({
+          getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
           getRunsBySession: () => [], getRunToolCalls: () => [{ tool_name: 'http_request', output_json: 'Jane Roe' }], getPromptSnapshot: () => null,
           getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
           getRun: (id: string) => RUNS[id], getRecentRuns: () => Object.values(RUNS), searchRuns: () => Object.values(RUNS),
           getThreadAggregates: () => Object.values(THREADS).map((t) => ({ sessionId: t.id, title: t.title })),
           getPipelineRunOrigin: (id: string) => PIPELINES[id],
           getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = PIPELINES[id]; return typeof o === 'string' ? [[id, o]] : []; })),
-          // As the store reads it: the exact id, or a run whose id starts with it.
-          getPipelineRun: (id: string) => { const hit = Object.keys(PIPELINES).find((k) => k === id || k.startsWith(id)); return hit === undefined ? undefined : pipelineRow(hit); },
+          // As the store reads it: the exact id, or for the owner a run whose id starts with it.
+          getPipelineRun: (id: string, reader?: RequestPrincipal) => { const hit = Object.keys(PIPELINES).find((k) => k === id || ((reader === undefined || reader.kind === 'owner') && k.startsWith(id))); return hit === undefined ? undefined : pipelineRow(hit); },
           getPipelineStepResults: () => [{ step_id: 's1', result: 'Jane Roe, 1042' }],
           getRecentPipelineRuns: () => Object.keys(PIPELINES).map(pipelineRow),
           getPipelineOriginChats: () => ['shop', 'evas-shop', 'notes'],
+          getWorkflowsRunFromChats: (): string[] => [],
           // What each stats route was told to leave out (register 1118).
           getPipelineStepStats: (_days: number, hidden: readonly string[]) => [{ hidden: [...hidden] }],
           getPipelineCostStats: (_days: number, hidden: readonly string[]) => [{ hidden: [...hidden] }],
@@ -12709,7 +13085,7 @@ describe('LynoxHTTPApi', () => {
         '/api/history/runs?thread_id=shop', '/api/history/runs?sessionId=shop',
         // Through a workflow `shop` started: its step's run, its steps, the run itself.
         '/api/history/runs/r-step', '/api/history/runs/r-step/tool-calls', '/api/history/runs?sessionId=wf-shop',
-        '/api/workflows/wf-shop', '/api/workflows/wf-shop/steps', '/api/workflows/wf-sh'];
+        '/api/workflows/wf-shop', '/api/workflows/wf-shop/steps'];
 
       it('a helper is refused another person\'s contained chat on every route about it, with who may read it and a code', async () => {
         const { CONTAINED_THREAD_READ_REFUSAL, CONTAINED_THREAD_CODE } = await import('./http-api.js');
@@ -12724,6 +13100,17 @@ describe('LynoxHTTPApi', () => {
       it('the owner reads it on every one of those routes', async () => {
         await engineWith(async () => {
           for (const path of ABOUT_SHOP) expect((await as(OWNER_PRINCIPAL, path)).status, path).not.toBe(403);
+        });
+      });
+
+      // A helper names a workflow run whole: the start of an id finds none for them, so it neither
+      // reads the run nor learns that one starts so. The owner finds it by the start, as before.
+      it('the start of a workflow run\'s id finds no run for a helper, one character too, and the owner\'s run for the owner', async () => {
+        await engineWith(async () => {
+          for (const start of ['wf-sh', 'w']) {
+            expect((await as(EVA, `/api/workflows/${start}`)).status, start).toBe(404);
+          }
+          expect((await as(OWNER_PRINCIPAL, '/api/workflows/wf-sh')).body['id']).toBe('wf-shop');
         });
       });
 
@@ -12750,7 +13137,7 @@ describe('LynoxHTTPApi', () => {
         const rows: Record<string, { id: string; created_by?: string }> = { [SHOP]: { id: SHOP }, [NOTES]: { id: NOTES } };
         await swapEngine({
           getThreadStore: () => ({ getThread: (id: string) => rows[id] ?? null, isDeleted: (id: string) => id === GONE }),
-          getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getPipelineRunOrigins: () => new Map() }),
           getToolContext: () => ({ tools: [], containment: { ...containment, isContained: (k: { threadId?: string }) => k.threadId === SHOP || k.threadId === GONE, containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => i === SHOP || i === GONE)) } }),
         }, async () => {
           const open = async (who: RequestPrincipal, threadId: string): Promise<{ status: number; body: Record<string, unknown> }> => {
@@ -12801,6 +13188,94 @@ describe('LynoxHTTPApi', () => {
           }
           const insights = (await as(EVA, '/api/thread-insights')).body['threadInsights'] as Array<{ sessionId: string; title: string }>;
           expect(insights.map((t) => [t.sessionId, t.title])).toEqual([['shop', ''], ['evas-shop', 'Eva shop'], ['notes', 'Notes']]);
+        });
+      });
+
+      // A run carries its workflow's words, and a workflow that ran from a chat carries that chat's
+      // words: a run of it a schedule started (no chat) is judged by the chats its workflow ran
+      // from, as its plan is. A saved workflow is everyone's; one from an open chat lists as before.
+      describe('a run that names no chat is judged by the chats its workflow ran from', () => {
+        // run id → [the chat that started it, its workflow]
+        const SCHED: Record<string, [string | null, string]> = {
+          'wf-shop': ['shop', 'flow-shop'],
+          'wf-sched': [null, 'flow-shop'],
+          'wf-saved-shop': ['shop', 'flow-saved'],
+          'wf-saved-sched': [null, 'flow-saved'],
+          'wf-open': ['notes', 'flow-open'],
+          'wf-open-sched': [null, 'flow-open'],
+        };
+        const row = (id: string): { id: string; workflow_id: string; manifest_name: string; manifest_json: string } => ({ id, workflow_id: SCHED[id]![1], manifest_name: 'Order 1042 for Jane', manifest_json: '{}' });
+        const originsOf = (wf: string): string[] => [...new Set(Object.values(SCHED).filter(([o, w]) => w === wf && o !== null).map(([o]) => o!))];
+        const told: Array<{ hidden: string[]; hiddenWorkflows: string[] }> = [];
+        let workflowsRead: () => string[] = () => [...new Set(Object.values(SCHED).filter(([o]) => o !== null).map(([, w]) => w))];
+        const withScheduled = (test: () => Promise<void>): Promise<void> => swapEngine({
+          getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
+          getRunHistory: () => ({
+            getPipelineRunOrigin: (id: string) => (id in SCHED ? SCHED[id]![0] : undefined),
+            getPipelineRunWorkflows: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, readonly string[]]> => (id in SCHED ? [[id, [SCHED[id]![1]]]] : []))),
+            getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = SCHED[id]?.[0]; return typeof o === 'string' ? [[id, o]] : []; })),
+            getPipelineRun: (id: string) => (id in SCHED ? row(id) : undefined),
+            getPipelineStepResults: () => [{ step_id: 's1', result: 'Jane Roe, 1042' }],
+            getRecentPipelineRuns: () => Object.keys(SCHED).map(row),
+            getWorkflowExact: (id: string) => (id === 'flow-saved' ? { id, template: true } : { id }),
+            getWorkflowOriginChats: originsOf,
+            getWorkflowsRunFromChats: () => workflowsRead(),
+            getPipelineOriginChats: () => ['shop', 'notes'],
+            getPipelineStepStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
+            getPipelineCostStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
+          }),
+          getToolContext: () => ({ tools: [], containment }),
+        }, test);
+
+        it('leaves a helper out of the scheduled run of a workflow from another person\'s contained chat, and refuses it on its routes', async () => {
+          const { CONTAINED_THREAD_READ_REFUSAL, CONTAINED_THREAD_CODE } = await import('./http-api.js');
+          await withScheduled(async () => {
+            const listed = (await as(EVA, '/api/workflows')).body['runs'] as Array<{ id: string }>;
+            expect(listed.map((r) => r.id)).toEqual(['wf-saved-sched', 'wf-open', 'wf-open-sched']);
+            for (const path of ['/api/workflows/wf-sched', '/api/workflows/wf-sched/steps']) {
+              const { status, body } = await as(EVA, path);
+              expect({ status, error: body['error'], code: body['code'] }, path).toEqual({ status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE });
+            }
+          });
+        });
+
+        it('shows a helper the scheduled run of a saved workflow and of one from an open chat, and the owner every run (control)', async () => {
+          await withScheduled(async () => {
+            for (const id of ['wf-saved-sched', 'wf-open-sched']) {
+              expect((await as(EVA, `/api/workflows/${id}`)).status, id).toBe(200);
+              expect((await as(EVA, `/api/workflows/${id}/steps`)).status, id).toBe(200);
+            }
+            const all = (await as(OWNER_PRINCIPAL, '/api/workflows')).body['runs'] as Array<{ id: string }>;
+            expect(all.map((r) => r.id)).toEqual(Object.keys(SCHED));
+            expect((await as(OWNER_PRINCIPAL, '/api/workflows/wf-sched')).status).toBe(200);
+          });
+        });
+
+        it('fails the workflow stats for a helper when the workflows cannot be read, rather than answering them unfiltered', async () => {
+          const before = workflowsRead;
+          workflowsRead = () => { throw new Error('database is locked'); };
+          try {
+            await withScheduled(async () => {
+              for (const path of ['/api/workflows/stats/steps', '/api/workflows/stats/cost']) {
+                told.length = 0;
+                expect((await as(EVA, path)).status, path).toBe(500);
+                expect(told, path).toEqual([]);
+              }
+            });
+          } finally { workflowsRead = before; }
+        });
+
+        it('tells the workflow stats to leave out a helper\'s unreadable workflows, and nothing for the owner', async () => {
+          await withScheduled(async () => {
+            for (const path of ['/api/workflows/stats/steps', '/api/workflows/stats/cost']) {
+              told.length = 0;
+              await as(EVA, path);
+              expect(told, path).toEqual([{ hidden: ['shop'], hiddenWorkflows: ['flow-shop'] }]);
+              told.length = 0;
+              await as(OWNER_PRINCIPAL, path);
+              expect(told, path).toEqual([{ hidden: [], hiddenWorkflows: [] }]);
+            }
+          });
         });
       });
 
@@ -12857,7 +13332,7 @@ describe('LynoxHTTPApi', () => {
             getRunBufferManager: () => mgr,
             getRunRegistry: () => ({ getByRunId: (id: string) => rows[id] }),
             getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
-            getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+            getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getPipelineRunOrigins: () => new Map() }),
             getToolContext: () => ({ tools: [], containment }),
           }, async () => {
             /** Opens a tail and collects what it is sent, and whether the server ended it. */
@@ -12924,7 +13399,7 @@ describe('LynoxHTTPApi', () => {
           getRunBufferManager: () => mgr,
           getRunRegistry: () => ({ getByRunId: (id: string) => { if (broken) throw new Error('registry closed'); return id === 'run-notes' ? { thread_id: 'notes' } : undefined; } }),
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
-          getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getPipelineRunOrigins: () => new Map() }),
           getToolContext: () => ({ tools: [], containment }),
         }, async () => {
           api.setPrincipalResolverForTesting(() => EVA);
@@ -12961,6 +13436,7 @@ describe('LynoxHTTPApi', () => {
           getPromptStore: () => ({ getPending: () => undefined, listPendingSessions: () => pending }),
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
           getRunHistory: () => ({
+            getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
             getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = PIPELINES[id]; return typeof o === 'string' ? [[id, o]] : []; })),
           }),
           getToolContext: () => ({ tools: [], containment }),
@@ -13034,7 +13510,7 @@ describe('LynoxHTTPApi', () => {
       };
       await swapEngine({
         getThreadStore: () => ({ getThread: () => ({ id: 't1', title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
-        getRunHistory: () => ({ getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
         getKnowledgeLayer: () => kg,
       }, async () => {
         const res = await jsonFetch('/api/threads/t1/debug-export');
@@ -13064,7 +13540,7 @@ describe('LynoxHTTPApi', () => {
     function dkEngine(store: unknown): Record<string, () => unknown> {
       return {
         getThreadStore: () => ({ getThread: () => ({ id: 't1', title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
-        getRunHistory: () => ({ getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
         getKnowledgeLayer: () => ({
           stats: async () => ({ memoryCount: 1, entityCount: 0, relationCount: 0, communityCount: 0 }),
           getDb: () => ({ listAllActiveMemories: () => [{ text: 'a legacy fact', namespace: 'knowledge', scope_type: 'context', scope_id: 'c', source_type: 'agent_inferred', source_tool_name: null, confidence: 0.75, confirmation_count: 1, created_at: '2026-07-18T08:43:54.907Z' }] }),
@@ -14082,7 +14558,7 @@ describe('LynoxHTTPApi', () => {
 
     it('POST /api/tasks/:id/stop answers 404 for a task that neither exists nor is running', async () => {
       await withEngine({
-        getRunHistory: () => ({ getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
         // Present on purpose, and it must SAY not_running: the lookup is no longer what
         // produces the 404 on its own. The run is asked first, because a run outlives its
         // row — `DELETE /api/tasks/:id` removes the row and leaves the run working.
@@ -14100,7 +14576,7 @@ describe('LynoxHTTPApi', () => {
       // a lie-detector for runs.
       const stopTask = vi.fn().mockReturnValue({ kind: 'requested', via: 'session' });
       await withEngine({
-        getRunHistory: () => ({ getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
         getWorkerLoop: () => ({ stopTask }),
       }, async () => {
         const res = await jsonFetch('/api/tasks/gone-but-running/stop', { method: 'POST' });
@@ -15066,6 +15542,40 @@ describe('LynoxHTTPApi', () => {
       expect(handed.endsWith('[/loaded-context]\n\nchange it')).toBe(true);
     });
 
+    it('sends the owner\'s words as the last block after the uploads, so the memory pass finds them under its own label and the loaded draft and the upload outside it', async () => {
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
+      const id = filed();
+      expect((await decide(id, { action: 'move_to_chat' })).status).toBe(200);
+      const own = 'Bitte merk dir davon nichts.';
+      // The label's LAST occurrence is the one in the excerpt; the first is the legend above it.
+      const ownAt = (excerpt: string): number => [...excerpt.matchAll(/\[OWN-[0-9a-f]{12}\]\n/g)].at(-1)?.index ?? -1;
+      const ownOf = (excerpt: string): string => {
+        const at = ownAt(excerpt);
+        return at < 0 ? '' : excerpt.slice(excerpt.indexOf('\n', at) + 1, excerpt.search(/\n\n\[ASSISTANT-[0-9a-f]{12}\]/));
+      };
+      for (const files of [undefined, [{ name: 'notiz.txt', type: 'text/plain', data: Buffer.from('Merk dir davon nichts.').toString('base64') }]]) {
+        mockSessionRun.mockClear();
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: own, context: { kind: 'approval', id }, ...(files ? { files } : {}) }) });
+        await res.text();
+        const task = (mockSessionRun.mock.calls[0] as unknown[] | undefined)?.[0] as string | unknown[];
+        // What the session hands the model: the time line goes in front, as in production.
+        const content = withCurrentTimePrefix(task, 'Europe/Zurich', 'de') as string | Array<{ type: 'text'; text: string }>;
+        if (files) {
+          expect(Array.isArray(task)).toBe(true);
+          expect((task as Array<{ type: string; text?: string }>).at(-1)?.text?.endsWith(`[/loaded-context]\n\n${own}`)).toBe(true);
+        }
+        const turn = lastOperatorTurn([{ role: 'user', content }]);
+        expect(turn?.task.startsWith('[Loaded draft moved from the approval queue')).toBe(true);
+        const excerpt = buildCaptureExcerpt(turn!, 'Gern.');
+        expect(ownOf(excerpt)).toBe(own);
+        expect(excerpt).toContain('Message: Hier der Bericht.');
+        if (files) {
+          expect(excerpt).toContain('notiz.txt');
+          expect(excerpt.indexOf('notiz.txt')).toBeLessThan(ownAt(excerpt));
+        }
+      }
+    });
+
     it('points a moved reply at the account it was read through only while the registry has it as an IMAP account', async () => {
       mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const out = store.file({
@@ -15944,6 +16454,125 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      describe('the hosts behind a spread line, a page at a time', () => {
+        const hosts = Array.from({ length: 450 }, (_, i) => `h${String(i).padStart(3, '0')}.example.biz`);
+        const others = ['known-a.example.org', 'known-b.example.org', 'known-c.example.org'];
+        const result: OutlierResult = { decided: 450, measured: true, flagged: [], spread: [{
+          kind: 'link', count: 450, hosts: [...hosts, ...others], marked: 450, hostCounts: [...hosts.map(() => 1), 9, 5, 2], seqs: hosts.map((_, i) => i + 1),
+        }] };
+        const digest = spreadDigest(result);
+        const page = (id: string, query: string): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/spread-hosts?${query}`);
+        const previewed = (): string => {
+          const id = judgedRun();
+          bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+          return id;
+        };
+        const held = (value: OutlierResult | null) => vi.spyOn(bulkLedger, 'heldJudgeOutliersOf').mockReturnValue(value === null ? null : Promise.resolve(value));
+
+        it('sends the first hosts of each group with the size of each, and the rest from the result the view was given', async () => {
+          const id = previewed();
+          const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(result);
+          const kept = held(result);
+          try {
+            const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as { judgeOutliers: { digest: string; spread: Record<string, unknown>[] } };
+            expect(shown.judgeOutliers.digest).toBe(digest);
+            const line = shown.judgeOutliers.spread[0]!;
+            expect((line['hosts'] as string[])).toEqual([...hosts.slice(0, 200), ...others]);
+            expect([line['marked'], line['markedTotal'], line['othersTotal']]).toEqual([200, 450, 3]);
+            expect(line['othersFirst']).toEqual({ hosts: ['known-c.example.org', 'known-b.example.org', 'known-a.example.org'], counts: [2, 5, 9], offset: 0, total: 3 });
+            computed.mockClear();
+            const second = await page(id, `kind=link&group=marked&offset=200&limit=200&digest=${digest}`);
+            expect(second.status).toBe(200);
+            expect(await second.json()).toEqual({ digest, kind: 'link', group: 'marked', hosts: hosts.slice(200, 400), counts: hosts.slice(200, 400).map(() => 1), offset: 200, total: 450 });
+            const last = await (await page(id, `kind=link&group=marked&offset=400&digest=${digest}`)).json() as { hosts: string[] };
+            expect(last.hosts).toEqual(hosts.slice(400));
+            // A page computes nothing: it reads what the view was given.
+            expect(computed).not.toHaveBeenCalled();
+            expect(kept).toHaveBeenCalledWith(id);
+          } finally {
+            computed.mockRestore();
+            kept.mockRestore();
+          }
+        });
+
+        it('answers a page from what the run view computed (no such line, not 409), and 409 once a verdict came since', async () => {
+          const id = previewed();
+          const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as { judgeOutliers: { digest: string; spread: unknown[] } };
+          expect(shown.judgeOutliers.spread).toEqual([]);
+          // Held from the view: the run has no link line, so the page names none (not 409).
+          const none = await page(id, `kind=link&group=marked&digest=${shown.judgeOutliers.digest}`);
+          expect(none.status).toBe(404);
+          bulkDb.getDb().prepare('UPDATE bulk_targets SET judged_at = ? WHERE run_id = ?').run(new Date().toISOString(), id);
+          expect((await page(id, `kind=link&group=marked&digest=${shown.judgeOutliers.digest}`)).status).toBe(409);
+        });
+
+        it('stands behind the same door as the run view: the same scope and stance', () => {
+          const row = (path: string) => api.routeStancesForTesting().find((r) => r.method === 'GET' && r.path === path);
+          const view = row('/api/bulk/runs/:id');
+          const pages = row('/api/bulk/runs/:id/spread-hosts');
+          expect(view).toBeDefined();
+          expect(pages).toEqual({ ...view!, path: '/api/bulk/runs/:id/spread-hosts' });
+        });
+
+        it('serves a page only while the run view shows the line: a run awaiting approval', async () => {
+          const kept = held(result);
+          try {
+            const id = judgedRun();
+            for (const phase of ['planned', 'approved', 'writing', 'done', 'aborted', 'undone']) {
+              bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = ? WHERE id = ?`).run(phase, id);
+              const refused = await page(id, `kind=link&group=marked&digest=${digest}`);
+              expect(refused.status, phase).toBe(409);
+            }
+            bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+            expect((await page(id, `kind=link&group=marked&digest=${digest}`)).status).toBe(200);
+            expect((await page('no-such-run', `kind=link&group=marked&digest=${digest}`)).status).toBe(404);
+          } finally {
+            kept.mockRestore();
+          }
+        });
+
+        it('refuses a kind, group, offset or limit outside its bounds, and a page without a digest', async () => {
+          const kept = held(result);
+          try {
+            const id = previewed();
+            for (const query of [
+              `kind=phone&group=marked&digest=${digest}`, `group=marked&digest=${digest}`, `kind=link&group=all&digest=${digest}`,
+              `kind=link&group=marked&offset=-1&digest=${digest}`, `kind=link&group=marked&offset=1.5&digest=${digest}`, `kind=link&group=marked&offset=1e3&digest=${digest}`,
+              `kind=link&group=marked&limit=0&digest=${digest}`, `kind=link&group=marked&limit=201&digest=${digest}`, `kind=link&group=marked&limit=abc&digest=${digest}`,
+              'kind=link&group=marked', 'kind=link&group=marked&digest=',
+            ]) expect((await page(id, query)).status, query).toBe(400);
+            const most = await page(id, `kind=link&group=marked&limit=200&digest=${digest}`);
+            expect(((await most.json()) as { hosts: string[] }).hosts).toHaveLength(200);
+            expect(((await (await page(id, `kind=link&group=marked&limit=1&digest=${digest}`)).json()) as { hosts: string[] }).hosts).toEqual([hosts[0]]);
+            expect((await page(id, `kind=email&group=marked&digest=${digest}`)).status).toBe(404);
+          } finally {
+            kept.mockRestore();
+          }
+        });
+
+        it('serves no page from another result than the one the view was given, and none where nothing is held', async () => {
+          const id = previewed();
+          const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(result);
+          try {
+            let kept = held(result);
+            const stale = await page(id, `kind=link&group=marked&digest=${'0'.repeat(64)}`);
+            expect(stale.status).toBe(409);
+            expect(((await stale.json()) as { error: string }).error).toBe('The preview changed. Reload the run.');
+            kept.mockRestore();
+            // After a restart nothing is held: the page says so and computes nothing.
+            kept = held(null);
+            expect((await page(id, `kind=link&group=marked&digest=${digest}`)).status).toBe(409);
+            kept.mockRestore();
+            kept = vi.spyOn(bulkLedger, 'heldJudgeOutliersOf').mockImplementation(() => Promise.reject(new Error('read failed')));
+            expect((await page(id, `kind=link&group=marked&digest=${digest}`)).status).toBe(409);
+            kept.mockRestore();
+            expect(computed).not.toHaveBeenCalled();
+          } finally {
+            computed.mockRestore();
+          }
+        });
+      });
+
       it('shows the owner the rule, its hash and the model, and starts only with both', async () => {
         const id = judgedRun();
         const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
@@ -16790,7 +17419,8 @@ describe('LynoxHTTPApi', () => {
         const res = await jsonFetch('/api/bulk/runs/u1/undo', { method: 'POST' });
         expect(res.status).toBe(409);
         expect(JSON.stringify(await res.json())).toContain('This run was undone before lynox kept the phase a run had before its undo, so it cannot be reapplied. Nothing was written. To write its values again, plan a new bulk run with the same targets and values; it needs its own approval.');
-        expect(spy).toHaveBeenCalledWith('u1');
+        // Not the web UI's cookie: the undo is planned as one the owner does not watch.
+        expect(spy).toHaveBeenCalledWith('u1', { ownerWatching: false });
       } finally {
         spy.mockRestore();
       }
@@ -18983,10 +19613,8 @@ describe('LynoxHTTPApi', () => {
       it.each([
         // default_tier is NO LONGER here — it is the user's "Main chat model"
         // picker, now user-writable on managed (clamped to max_tier at the
-        // engine). See the acceptance test below.
-        ['max_session_cost_usd', 1_000_000],
-        ['max_daily_cost_usd', 1_000_000],
-        ['max_monthly_cost_usd', 1_000_000],
+        // engine). See the acceptance test below. The spending caps are not here
+        // either: the owner may LOWER them; a raise is refused by the test below.
         ['max_http_requests_per_hour', 999_999],
         ['searxng_url', 'https://attacker.example'],
         ['google_client_id', 'attacker-oauth-client'],
@@ -19009,6 +19637,30 @@ describe('LynoxHTTPApi', () => {
             expect(res.status).toBe(403);
             const body = await res.json() as { error: string };
             expect(body.error).toContain(field);
+          } finally {
+            vi.unstubAllEnvs();
+            vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
+          }
+        },
+      );
+
+      it.each(['max_session_cost_usd', 'max_daily_cost_usd', 'max_monthly_cost_usd'])(
+        'PUT /api/config refuses a user-scope raise of %s above the plan in managed mode, and stores nothing',
+        async (field) => {
+          vi.stubEnv('LYNOX_HTTP_ADMIN_SECRET', 'admin-secret-token-99999');
+          vi.stubEnv('LYNOX_MANAGED_MODE', 'managed');
+          vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+          const { saveUserConfig } = await import('../core/config.js');
+          const before = (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+          try {
+            const res = await jsonFetch('/api/config', {
+              method: 'PUT',
+              body: JSON.stringify({ [field]: 1_000_000 }),
+            });
+            expect(res.status).toBe(400);
+            const body = await res.json() as { error: string };
+            expect(body.error).toMatch(/^\$1000000\.00 is above the \$\d+\.00 your plan allows here\./);
+            expect((saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(before);
           } finally {
             vi.unstubAllEnvs();
             vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
@@ -23015,7 +23667,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       const wal = { engine: vi.fn(), history: vi.fn(), memory: vi.fn(), data: vi.fn(), secrets: vi.fn() };
       await swapEngine({
         getEngineDb: () => ({ scrubFreedPages: wal.engine, deleteAllData: () => undefined }),
-        getRunHistory: () => ({ scrubFreedPages: wal.history, deleteAllData: () => undefined }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), scrubFreedPages: wal.history, deleteAllData: () => undefined }),
         getKnowledgeLayer: () => ({ getDb: () => ({ scrubFreedPages: wal.memory, deleteAllData: () => undefined }) }),
         getDataStore: () => ({ scrubFreedPages: wal.data, listCollections: () => [], dropCollection: () => undefined }),
         getSecretStore: () => ({ hasVault: true, scrubFreedPages: wal.secrets, listVaultNames: () => [], vaultRowCount: 0, listNames: () => [], deleteSecret: () => undefined }),
@@ -23036,7 +23688,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         getEngineDb: () => null,
         getDataStore: () => null,
         getKnowledgeLayer: () => null,
-        getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), scrubFreedPages: () => undefined, deleteAllData }),
       }, async () => {
         const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
         expect(res.status).toBe(200);
@@ -23311,7 +23963,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         await swapEngine({
           ...reachableExceptEngineDb,
           getThreadStore: () => null,
-          getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), scrubFreedPages: () => undefined, deleteAllData }),
         }, async () => {
           const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
           const body = await res.json() as { failed?: string[]; skipped?: string[] };
@@ -23467,7 +24119,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       try {
         await swapEngine({
           getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => { throw new Error(`write failed for ${OPAQUE}`); } }),
-          getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
           getThreadStore: () => ({ deleteAllThreads: () => 0 }),
           getKnowledgeLayer: () => ({
             getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
@@ -23499,7 +24151,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       // this comment claimed every one was handed over here, which is false.
       await swapEngine({
         getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
-        getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
         getThreadStore: () => ({ deleteAllThreads: () => 0 }),
         getKnowledgeLayer: () => ({
           getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
@@ -25096,9 +25748,12 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
     });
     afterEach(() => { engineRef()['getMandateEnds'] = orig; engineRef()['getSecretReleases'] = origReleases; });
 
-    // Whether a mandate's consent cancels a provider's erasure still held depends on whose grant
-    // was refused: its own, yes; the owner's, no. The store keeps its records on an engine.db.
-    const onRecords = async (grant: import('../core/api-store.js').OAuthGrantRecord | undefined, run: (held: () => string | undefined, cancelRows: () => unknown[]) => Promise<void>): Promise<void> => {
+    // A mandate consents only on a profile it set up, and a refusal on such a profile writes a
+    // closing record, never a provider's erasure: its token endpoint is the mandate's choice. So
+    // whoever's grant was refused, the mandate's consent finds nothing held to cancel. Whose
+    // consent cancels a held erasure is shown on a profile the owner set up, in
+    // provider-erasure-reconnect.test.ts. The store keeps its records on an engine.db.
+    const onRecords = async (grant: import('../core/api-store.js').OAuthGrantRecord | undefined, run: (records: () => ReadonlyArray<{ kind: string; holdUntil: string | null }>, cancelRows: () => unknown[]) => Promise<void>): Promise<void> => {
       const { cookie, store: plain } = await arrange({ by: { tag: TAG, mandateId: MID } });
       const { EngineDb } = await import('../core/engine-db.js');
       const { ConnectionStore } = await import('../core/connection-store.js');
@@ -25116,30 +25771,30 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
         store.setGrantLedger(new GrantLedger(db.getDb()));
         store.setAuditLog(new AuditLog(db.getDb()));
         expect(store.save({ ...plain.get(PROFILE)!, created_by: TAG, ...(grant === undefined ? {} : { oauth_grant: grant }) }).ok).toBe(true);
-        expect(store.markRevokedWithRecord(PROFILE, 'fp-refused', new Date(), true)).toBe('erasure');
+        expect(store.markRevokedWithRecord(PROFILE, 'fp-refused', new Date(), true)).toBe('closing');
         mockGetApiStore.mockReturnValue(store);
-        const held = (): string | undefined => erasure.erasureRecords(db.getDb(), PROFILE).find((r) => r.cause === 'provider_revoked')?.historyState;
+        const records = (): ReadonlyArray<{ kind: string; holdUntil: string | null }> => erasure.erasureRecords(db.getDb(), PROFILE).filter((r) => r.cause === 'provider_revoked');
         const cancelRows = (): unknown[] => db.getDb().prepare("SELECT actor_kind AS a, actor_email AS e, mandate_id AS m FROM audit_log WHERE action = 'connection.erasure.cancel'").all();
-        expect(held()).toBe('pending');
+        expect(records().map((r) => [r.kind, r.holdUntil])).toEqual([['closing', null]]);
         expect((await complete(cookie)).status).toBe(200);
-        await run(held, cancelRows);
+        await run(records, cancelRows);
       } finally {
         restore();
         db.close();
       }
     };
 
-    it('a mandate\'s consent on the owner\'s refused grant leaves the provider\'s erasure held', async () => {
-      await onRecords(undefined, async (held, cancelRows) => {
-        expect(held()).toBe('pending');
+    it('on its own profile, the owner\'s refused grant leaves a closing record, and the mandate\'s consent cancels nothing', async () => {
+      await onRecords(undefined, async (records, cancelRows) => {
+        expect(records().map((r) => r.kind)).toEqual(['closing']);
         expect(cancelRows()).toEqual([]);
       });
     });
 
-    it('a mandate\'s consent on a grant it connected cancels it, and the audit row names the mandate', async () => {
-      await onRecords({ connected_by: TAG, connected_mandate_id: MID }, async (held, cancelRows) => {
-        expect(held()).toBe('cancelled');
-        expect(cancelRows()).toEqual([{ a: 'mandate', e: TAG.slice('mandate:'.length), m: MID }]);
+    it('on its own profile, a grant it connected and the provider refused leaves a closing record, and its new consent writes no cancel row', async () => {
+      await onRecords({ connected_by: TAG, connected_mandate_id: MID }, async (records, cancelRows) => {
+        expect(records().map((r) => r.kind)).toEqual(['closing']);
+        expect(cancelRows()).toEqual([]);
       });
     });
 
@@ -27164,7 +27819,7 @@ describe('actor trail — what a mandate\'s request leaves in audit_log', () => 
     it('refuses a mandate with 403, erases nothing, keeps the log and records the refused attempt', async () => {
       log.record({ principal: MANDATE, action: 'earlier act', phase: 'attempt', correlationId: 'c-0' });
       const deleteAllData = vi.fn();
-      await withEngine({ getRunHistory: () => ({ deleteAllData, scrubFreedPages: vi.fn() }) }, async () => {
+      await withEngine({ getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), deleteAllData, scrubFreedPages: vi.fn() }) }, async () => {
         asMandate();
         const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
         expect(res.status).toBe(403);
@@ -27360,7 +28015,7 @@ describe('actor trail — what a mandate\'s request leaves in audit_log', () => 
     // attempted. The refusal itself is one `refused` row, so the owner sees what was tried.
     it('refuses a mandate before anything runs: nothing deleted, one refused row', async () => {
       const deletePlannedPipeline = vi.fn().mockReturnValue(true);
-      await withEngine({ getRunHistory: () => ({ deletePlannedPipeline }) }, async () => {
+      await withEngine({ getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(), deletePlannedPipeline }) }, async () => {
         asMandate();
         const res = await jsonFetch('/api/workflows/wf-1', { method: 'DELETE' });
         expect(res.status).toBe(403);

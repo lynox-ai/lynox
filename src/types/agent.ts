@@ -179,18 +179,23 @@ export type ToolCallRecorder = (call: {
   toolUseId: string | undefined;
 }) => void;
 
-/** Four distinct outcomes for an ask_secret prompt:
- *  - 'saved'           : user submitted, vault accepted
- *  - 'canceled'        : user clicked cancel
- *  - 'managed_blocked' : managed-tier write-allowlist rejected the name (403)
- *  - 'vault_error'     : server-side vault write failed (NOT a user cancel)
+/** Five distinct outcomes for an ask_secret prompt:
+ *  - 'saved'                : user submitted, vault accepted
+ *  - 'canceled'             : user clicked cancel
+ *  - 'managed_blocked'      : managed-tier write-allowlist rejected the name (403)
+ *  - 'preset_client_secret' : the name is a built-in provider's client secret, which only the
+ *                             profile's connection form writes (403 on every tier; a retired
+ *                             provider's is not written at all). Its own outcome: the advice for
+ *                             'managed_blocked' is to ask again under another name, and for this
+ *                             name that would store the secret outside the connection form.
+ *  - 'vault_error'          : server-side vault write failed (NOT a user cancel)
  *
  * Distinguishing these lets the agent stop conflating server-side rejection
  * with user intent — previously 'managed_blocked' surfaced as 'canceled',
  * which trained the model to offer plaintext fallbacks. See PRD/feedback
  * 2026-05-18.
  */
-export type SecretOutcome = 'saved' | 'canceled' | 'managed_blocked' | 'vault_error';
+export type SecretOutcome = 'saved' | 'canceled' | 'managed_blocked' | 'preset_client_secret' | 'vault_error';
 export type PromptSecretFn = (name: string, prompt: string, keyType?: string, meta?: PromptMeta) => Promise<SecretOutcome>;
 
 /** One IMAP or SMTP endpoint, as shown in the connect-mail consent UI. */
@@ -404,6 +409,11 @@ export interface IAgent {
   /** What this run files with when nobody watches it (`approval-filing.ts`). Set by its runner,
    *  inherited by its children; never set in an attended session. */
   readonly approvalFiling?: import('../core/approval-filing.js').ApprovalFilingContext | undefined;
+  /** Whether the owner's own chat started this run, signed in by cookie: set by the chat route
+   *  through its session at the start of every run, and kept until the next one, also when a run
+   *  goes on after its stream dropped. Never inherited by a child, a workflow step or a task. Absent
+   *  reads as not watched, so a run that forgets it stays on the narrower rule (`bulk_plan`). */
+  readonly ownerWatching?: boolean | undefined;
   /** File a mail for the owner's approval from a handler's consent step. Refuses unless the
    *  danger check marked the current call slot `filing`. */
   fileApproval?(filing: import('../core/approval-store.js').ApprovalFiling): import('../core/approval-filing.js').FilingOutcome;

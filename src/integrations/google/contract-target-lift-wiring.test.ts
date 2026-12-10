@@ -25,7 +25,7 @@ vi.mock('../../tools/permission-guard.js', async (importOriginal) => {
   return {
     ...real,
     isDangerousDetailed: (...args: Parameters<typeof real.isDangerousDetailed>) => {
-      const lift = args[9];
+      const lift = args[11];
       if (lift !== undefined && other.rule) return { warning: '⚠ google_sheets: another rule', prompt: '⚠ another rule' };
       return real.isDangerousDetailed(...args);
     },

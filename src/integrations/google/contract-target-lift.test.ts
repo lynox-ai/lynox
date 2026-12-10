@@ -342,18 +342,18 @@ describe('the guard lift leaves every other rule in place', () => {
 
   it('lifts only the destructive rule of the tool it names', () => {
     expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets)).not.toBeNull();
-    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'google_sheets' })).toBeNull();
+    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'google_sheets' })).toBeNull();
     // A lift that names another tool lifts nothing here.
-    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'google_calendar' })).not.toBeNull();
+    expect(isDangerousDetailed('google_sheets', write(SHEET), 'autonomous', sheets, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'google_calendar' })).not.toBeNull();
   });
 
   it('does not lift a rule outside the destructive one: an http write stays blocked under a lift naming it', () => {
     const httpWrite = { method: 'POST', url: 'https://api.example.com/x' };
-    expect(isDangerousDetailed('http_request', httpWrite, 'autonomous', undefined, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'http_request' })).not.toBeNull();
+    expect(isDangerousDetailed('http_request', httpWrite, 'autonomous', undefined, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'http_request' })).not.toBeNull();
   });
 
   it('never lifts a tool from outside the engine', () => {
     const plugin = { definition: { name: 'plugin_sheet' }, destructive: { mode: 'external' as const, check: () => 'write' }, handler: async () => '' } as unknown as ToolEntry;
-    expect(isDangerousDetailed('plugin_sheet', {}, 'autonomous', plugin, undefined, undefined, undefined, 'en', undefined, { destructiveOf: 'plugin_sheet' })).not.toBeNull();
+    expect(isDangerousDetailed('plugin_sheet', {}, 'autonomous', plugin, undefined, undefined, undefined, 'en', undefined, undefined, false, { destructiveOf: 'plugin_sheet' })).not.toBeNull();
   });
 });

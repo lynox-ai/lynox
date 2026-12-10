@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
@@ -31,6 +32,7 @@
 		getPendingSecretPrompt,
 		getSecretPromptGeneration,
 		submitSecret,
+		secretSubmitToast,
 		cancelSecret,
 		getPendingMailConnect,
 		getPendingTestQuestion,
@@ -812,7 +814,9 @@
 		void pendingPermission?.promptId;
 		selectedOptions = [];
 	});
-	let answeredPrompts = $state<{ question: string; answer: string }[]>([]);
+	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
+	 *  the bar says what was decided, not which button said it. */
+	let answeredPrompts = $state<{ question: string; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -857,14 +861,8 @@
 
 	async function handleSecretSave() {
 		if (!pendingSecret || !secretValue.trim()) return;
-		const result = await submitSecret(pendingSecret.name, secretValue.trim());
-		if (result === 'saved') {
-			addToast(t('chat.secret_saved'), 'success', 3000);
-		} else if (result === 'managed_blocked') {
-			addToast(t('chat.secret_managed_blocked'), 'error', 7000);
-		} else {
-			addToast(t('chat.secret_vault_error'), 'error', 5000);
-		}
+		const toast = secretSubmitToast(await submitSecret(pendingSecret.name, secretValue.trim()));
+		addToast(t(toast.key), toast.type, toast.ms);
 		secretValue = '';
 		secretConsented = false;
 	}
@@ -946,7 +944,7 @@
 	// streaming spinner with no visible confirmation that their click was
 	// received. We hold the form open in an "in-flight" state for a few
 	// seconds so the click feels like it produced a result.
-	let approvalInflight = $state<{ question: string; answer: 'y' | 'n' } | null>(null);
+	let approvalInflight = $state<{ question: string; state: RunningState } | null>(null);
 	let approvalInflightTimer: ReturnType<typeof setTimeout> | null = null;
 	let recordingSeconds = $state(0);
 	let recordingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1416,18 +1414,19 @@
 		// were stacking the entire decision history above the active prompt
 		// and pushing the chat off-screen. Users only need the last answer
 		// to reconsider via the "edit" button below.
-		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer }];
+		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
+		const state = answeredState(pendingPermission.consent, answer);
+		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
 		// inside replyPermission(), so without this we'd swap straight from
 		// the prompt card to the streaming spinner with no acknowledgment
 		// that the click landed. Hold a transient confirmation in the same
 		// slot until the next assistant token streams or a short timeout.
-		// A click on one of the engine's confirmations, by its key; typed text is no key.
-		const decided = pendingPermission.consent !== undefined ? consentAnswer(pendingPermission.consent, answer) : undefined;
-		// An adjust asks what to change and the run goes on: it is acknowledged as neither.
-		if (decided !== undefined && decided !== 'adjust') {
-			approvalInflight = { question: pendingPermission.question, answer: decided === 'deny' || decided === 'cancel' ? 'n' : 'y' };
+		// It says the bar's state. An adjust asks what to change and the run goes on, and a skip
+		// decided nothing: neither is acknowledged.
+		if (state !== undefined && state !== 'skipped') {
+			approvalInflight = { question: pendingPermission.question, state };
 			if (approvalInflightTimer) clearTimeout(approvalInflightTimer);
 			approvalInflightTimer = setTimeout(() => { approvalInflight = null; approvalInflightTimer = null; }, 6000);
 		}
@@ -3676,11 +3675,13 @@
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group">
 						<span class="text-text-subtle flex-1">{ap.question}</span>
-						<span class="text-accent-text font-medium">{ap.answer}</span>
+						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->
+						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>
 						<button
 							onclick={() => { void abortRun().then((stopped) => { if (stopped) { answeredPrompts = []; addToast(t('chat.retry_hint'), 'info'); } }); /* never rejects; a stop that does not arrive is reported instead */ }}
 							class="text-text-subtle hover:text-accent-text transition-colors shrink-0 p-1.5"
 							title={t('chat.edit_answer')}
+							aria-label={t('chat.edit_answer')}
 						>
 							<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" /></svg>
 						</button>
@@ -3697,8 +3698,8 @@
 	{#if approvalInflight && !pendingPermission && !inBatchMode}
 		<div class="border-t border-border bg-bg-subtle px-4 py-3" role="status" aria-live="polite">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto flex items-start gap-2">
-				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.answer === 'y' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-					{#if approvalInflight.answer === 'y'}
+				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.state !== 'denied' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+					{#if approvalInflight.state !== 'denied'}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
 					{:else}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -3711,7 +3712,7 @@
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
 						</svg>
-						<span>{approvalInflight.answer === 'y' ? t('chat.permission_running') : t('chat.permission_denied_running')}</span>
+						<span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>
 					</div>
 				</div>
 			</div>
