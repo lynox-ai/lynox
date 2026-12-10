@@ -366,6 +366,30 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(byId('bulk-unsourced-filtered')).toBeNull();
 	});
 
+	it.each([
+		['none_marked', false],
+		['checksum', true],
+	] as const)('on a %s answer to the take-out, the filter stays on: %s (on only while marked targets are left)', async (code, filtered) => {
+		// none_marked: another tab already took the marked target out. checksum: nothing moved.
+		let gone = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+			if (init?.method === 'POST' && u.endsWith('/deselect-unsourced')) { gone = code === 'none_marked'; return reply({ error: 'refused', code }, 409); }
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: TARGETS().map((x) => (gone && x.seq === 1 ? { ...x, deselected: true } : x)) });
+			return reply(gone ? { ...run, deselected: 1, unsourced: { targets: 0, of: 1, read: true, seen: 0 } } : run);
+		}));
+		await render();
+		byId('bulk-unsourced-filter')!.querySelector('input')!.click();
+		await settle();
+		expect(rows()).toHaveLength(1);
+		byId('bulk-unsourced-deselect')!.click();
+		await settle();
+		expect(rows()).toHaveLength(filtered ? 1 : 2);
+		expect(byId('bulk-unsourced-filtered') !== null).toBe(filtered);
+	});
+
 	it('says a refused approval under the button row, where the owner clicked, with the engine\'s counts', async () => {
 		run = makeRun({ unsourced: { targets: 2, of: 3, read: true, seen: 0 } });
 		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
