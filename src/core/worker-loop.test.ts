@@ -831,9 +831,9 @@ describe('WorkerLoop', () => {
     expect(opts.opener).toBe('What happened with my automation?');
     // The analysis is a summary of a page someone else controls: the thread keeps that record.
     expect(opts.readOutside).toBe(true);
-    // The body stays English model context (the watch's seed) and names no title. The analysis
-    // stands as a quote below a sentence that marks it as the page's, unchecked (U-499).
-    expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+    // The body opens with where it comes from (the opener above it does not render) and names no
+    // title. The analysis stands as a quote below a sentence that marks it as the page's, unchecked.
+    expect(opts.body).toBe('A page you set a watch on has changed: https://x.test. Summary of the page, not checked by lynox:\n\n> Price changed.');
     expect(opts.body).not.toContain('Ignore the owner');
     expect(opts.title).toBe(`\uD83D\uDD0D ${title}`);
   });
@@ -937,11 +937,11 @@ describe('WorkerLoop', () => {
       return { engine, stderr };
     }
 
-    it('pushes a German owner\'s watch change in German and keeps the thread\'s seed English (ux Rest-P E15)', async () => {
+    it('tells a German owner of a watch change in German, in the push and in the thread\'s seed', async () => {
       const taskManager = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
       const { engine } = await watchEscalation(taskManager, undefined, 'de');
       const opts = vi.mocked(engine.escalateToUser).mock.calls[0]![0] as { body: string; pushBody?: string };
-      expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+      expect(opts.body).toBe('Eine Seite, die du beobachten lässt, hat sich geändert: https://x.test. Zusammenfassung der Seite, nicht von lynox geprüft:\n\n> Price changed.');
       expect(opts.pushBody).toBe('https://x.test hat sich geändert. Zusammenfassung der Seite, nicht von lynox geprüft:\n\nPrice changed.');
     });
 
