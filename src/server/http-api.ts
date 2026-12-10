@@ -3329,6 +3329,13 @@ export class LynoxHTTPApi {
     return { ...shown, ended: shown.ended || endedOn !== null, ended_on: endedOn };
   }
 
+  /** Whether this request's run counts as the owner's own chat (`IAgent.ownerWatching`): only the owner
+   *  signed in through the web UI's session cookie. A bearer token may be a script or another
+   *  automation, and an instance without a secret cannot tell a browser from one. */
+  private _ownerWatches(req: IncomingMessage): boolean {
+    return isOwnerPrincipal(this._principalOf(req)) && (this._authOrigin.get(req) ?? '').startsWith('cookie:');
+  }
+
   private _principalOf(req: IncomingMessage): RequestPrincipal {
     return this._principalResolver(req);
   }
@@ -6834,6 +6841,11 @@ export class LynoxHTTPApi {
         // The grant was live at the door; this request has awaited since, and the sweep that
         // ends a mandate's runs only finds a run once it is registered just above (§3.13 B8).
         if (principalHasEnded(askStamp.principal, (id) => this._mandateLive(id))) throw new RunAbortedError();
+        // Whether the owner's own chat starts this run, signed in by cookie: only then may a
+        // planning clear older previews to stay under the cap (`_ownerWatches`). Set for every run, here where it starts, so a request the route turned away changes
+        // nothing; a mandate or a token runs here too, and the session keeps the flag until the
+        // next run. Nothing a run spawns or starts inherits it.
+        session.ownerWatching = this._ownerWatches(req);
         const result = await session.run(task, runOptions);
         if (!aborted) {
           // Notify client if changeset has pending file changes for review
@@ -12241,11 +12253,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
     }, ownerOnly('confirm the probe of a bulk run')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (req, res, params) => {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      const out = ledger.planUndo(params['id']!);
+      // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
+      const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
       // A previewed undo run: approving it is the second approval (§3.5).
       jsonResponse(res, 201, { ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id) });
