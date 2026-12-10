@@ -3,15 +3,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const tokenProvider = vi.hoisted(() => vi.fn(async () => 'google-access-token-placeholder'));
 vi.mock('./vertex-oauth.js', () => ({ createVertexOAuthProvider: () => tokenProvider }));
 
-import { createLLMClient, GOOGLE_SIGN_IN_NOT_GOOGLE_BASE, isGoogleApiBase } from './llm-client.js';
+import { createLLMClient, GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE, isGoogleApiBase } from './llm-client.js';
 import { OpenAIAdapter } from './openai-adapter.js';
 
 /**
- * Google sign-in on the OpenAI-compatible wire sends a Google access token as the Bearer. The
+ * `auth: google-vertex` on the OpenAI-compatible wire sends a Google access token as the Bearer. The
  * client is built for a Google endpoint only; for any other address it is a client that refuses
  * at its first request, so neither a token is minted nor anything sent.
  */
-describe('createLLMClient — Google sign-in sends its token to a Google endpoint only', () => {
+describe('createLLMClient — auth: google-vertex sends its token to a Google endpoint only', () => {
   const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
 
   beforeEach(() => {
@@ -30,10 +30,10 @@ describe('createLLMClient — Google sign-in sends its token to a Google endpoin
     createLLMClient({ provider: 'openai', openaiAuth: 'google-vertex', apiBaseURL, openaiModelId: 'm' });
 
   it('says why at the first request, in the agreed words', () => {
-    expect(GOOGLE_SIGN_IN_NOT_GOOGLE_BASE).toBe(
-      'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google API address. '
-      + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) with Google sign-in, '
-      + 'or switch this provider to an API key.',
+    expect(GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE).toBe(
+      'Nothing was sent: this provider is set to auth: google-vertex, which sends a Google access token, and its address is not a Google API address. '
+      + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) for it, '
+      + 'or set its auth to static and give it an API key.',
     );
   });
 
@@ -51,8 +51,8 @@ describe('createLLMClient — Google sign-in sends its token to a Google endpoin
   ])('refuses %s and sends nothing, not even for a token', async (_label, base) => {
     const client = googleSignIn(base);
     expect(client instanceof OpenAIAdapter).toBe(false);
-    expect(() => client.messages.create({ model: 'm', max_tokens: 1, messages: [] })).toThrow(GOOGLE_SIGN_IN_NOT_GOOGLE_BASE);
-    expect(() => client.beta.messages.stream({ model: 'm', max_tokens: 1, messages: [] })).toThrow(GOOGLE_SIGN_IN_NOT_GOOGLE_BASE);
+    expect(() => client.messages.create({ model: 'm', max_tokens: 1, messages: [] })).toThrow(GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE);
+    expect(() => client.beta.messages.stream({ model: 'm', max_tokens: 1, messages: [] })).toThrow(GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE);
     await Promise.resolve();
     expect(tokenProvider).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -67,7 +67,7 @@ describe('createLLMClient — Google sign-in sends its token to a Google endpoin
     expect(googleSignIn(base) instanceof OpenAIAdapter).toBe(true);
   });
 
-  it('CONTROL: an API key is still sent to a non-Google address without Google sign-in', () => {
+  it('CONTROL: an API key is still sent to a non-Google address without auth: google-vertex', () => {
     expect(createLLMClient({ provider: 'openai', apiKey: 'placeholder-key', apiBaseURL: 'https://api.mistral.ai/v1', openaiModelId: 'm' }) instanceof OpenAIAdapter).toBe(true);
   });
 

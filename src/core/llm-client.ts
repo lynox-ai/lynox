@@ -128,10 +128,10 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
     if (opts.openaiAuth !== 'google-vertex' && opts.apiBaseURL && anthropicClientKeyRefused(opts.apiBaseURL, opts.apiKey)) {
       return { client: refusingClient(STORED_KEY_NOT_ANTHROPIC), counted: false };
     }
-    // Google sign-in sends a Google access token as the Bearer; it goes to a Google endpoint
+    // `auth: google-vertex` sends a Google access token as the Bearer; it goes to a Google endpoint
     // only. Refused at the first request, not here, so a misconfigured instance still boots.
     if (opts.openaiAuth === 'google-vertex' && !isGoogleApiBase(opts.apiBaseURL)) {
-      return { client: refusingClient(GOOGLE_SIGN_IN_NOT_GOOGLE_BASE), counted: false };
+      return { client: refusingClient(GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE), counted: false };
     }
     // Boot-time tolerance: we DELIBERATELY do NOT throw here on missing
     // apiBaseURL / openaiModelId / apiKey. BYOK tenants legitimately reach
@@ -199,11 +199,11 @@ export const STORED_KEY_NOT_ANTHROPIC =
   'Nothing was sent: the key stored for Anthropic is not an Anthropic key. '
   + 'Save your Anthropic key in Settings → Configuration, or store this key under the provider it belongs to.';
 
-/** What a request says when Google sign-in is set for an address that is not Google's. */
-export const GOOGLE_SIGN_IN_NOT_GOOGLE_BASE =
-  'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google API address. '
-  + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) with Google sign-in, '
-  + 'or switch this provider to an API key.';
+/** What a request says when `auth: google-vertex` is set for an address that is not Google's. */
+export const GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE =
+  'Nothing was sent: this provider is set to auth: google-vertex, which sends a Google access token, and its address is not a Google API address. '
+  + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) for it, '
+  + 'or set its auth to static and give it an API key.';
 
 /**
  * Whether `baseURL` names a Google API endpoint over https: the host is `googleapis.com` or a name
