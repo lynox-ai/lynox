@@ -1,0 +1,95 @@
+name: symlink-guard
+
+# A symlink is committed as a blob whose content is its target. A worktree whose `node_modules` is
+# a link to another checkout commits that link with `git add -A`, and the absolute target names the
+# machine's user and the worktree it points into. `.gitignore` now ignores `node_modules` as a file
+# too; this job is the backstop for a link under another name, or one committed with `--force`.
+#
+# It reads every commit a pull request adds to main, whatever branch it targets, or a push to main
+# brings, not only the net diff: a link added and removed again is still in the history, and the
+# pull request shows that history. It never prints a link's target, because this job's log is
+# public. A push to main is read after the fact. A range git cannot read (a force push's old tip is
+# not fetched, a head that shares no history with main) ends with exit 2, as does a main that
+# cannot be fetched.
+#
+# It runs in CI only, by design: `.gitignore` is the local layer, and a commit hook would not see a
+# commit made elsewhere.
+#
+# Honesty note: this is only a gate if it is a REQUIRED status check.
+
+on:
+  pull_request:
+    # Not `edited`: the range is read against main whatever the base, so a pull request moved to
+    # another base reads the same commits.
+    types: [opened, synchronize, reopened]
+  # A push to main that did not come through a pull request is read too, so the header's
+  # assumption (main holds no such link) is checked, not only stated.
+  push:
+    branches: [main]
+
+# No paths-ignore: a link can sit in any path.
+
+permissions:
+  contents: read
+
+# One run at a time per pull request (or pushed commit): a newer event waits for the running one
+# and replaces one that is still waiting, so the result of the newest event lands last.
+concurrency:
+  group: symlink-guard-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  symlink-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Need full history to walk the range.
+          fetch-depth: 0
+          # The token is not needed after the checkout; it does not stay in .git/config.
+          persist-credentials: false
+
+      # The script is read from main's tip for a pull request, whatever its base, and from the
+      # previous tip for a push to main, not from the branch: a pull request cannot swap the script
+      # unnoticed. It CAN edit this step, because a pull_request run takes the workflow from the
+      # pull request — a reviewer has to see that. Until main holds the script, the checked-out one
+      # runs. The script imports nothing, so the one file is enough.
+      - name: Check the commits this pull request or push adds
+        # Via env, not interpolated into the command line.
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            if ! git fetch --quiet --no-tags origin refs/heads/main; then
+              echo "symlink-guard: main could not be fetched; nothing was read" >&2
+              exit 2
+            fi
+            if ! source="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"; then
+              echo "symlink-guard: the fetched main is not a commit; nothing was read" >&2
+              exit 2
+            fi
+            # Every commit the head adds to main, whatever branch the pull request targets.
+            if ! from="$(git merge-base "$source" "$HEAD_SHA")"; then
+              echo "symlink-guard: no merge base of the head and main could be computed; nothing was read" >&2
+              exit 2
+            fi
+          else
+            if ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              echo "symlink-guard: the previous tip of main is not in this checkout; nothing was read" >&2
+              exit 2
+            fi
+            source="$BEFORE_SHA"
+            from="$BEFORE_SHA"
+          fi
+          listed="$(git ls-tree "$source" -- scripts/symlink-guard.mjs)"
+          if [ -n "$listed" ]; then
+            guard="$RUNNER_TEMP/symlink-guard.mjs"
+            git cat-file blob "$source:scripts/symlink-guard.mjs" > "$guard"
+            node "$guard" check "$from" "$HEAD_SHA"
+          else
+            node scripts/symlink-guard.mjs check "$from" "$HEAD_SHA"
+          fi

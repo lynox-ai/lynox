@@ -799,8 +799,9 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/inbox/items/:id/full', { kind: 'mail', segment: 4 }],
   ['GET /api/inbox/items/:id/thread', { kind: 'mail', segment: 4 }],
   ['GET /api/inbox/items/:id/context', { kind: 'mail', segment: 4 }],
-  ['GET /api/workflows/:id', { kind: 'workflow', segment: 3 }],
-  // The steps route reads by the exact id (a run whose id only starts so is not read): named only then.
+  // Both run routes read a person with access's run by the exact id (a run whose id only starts so
+  // is not read): named only then. The trail shows only their reads, never the owner's.
+  ['GET /api/workflows/:id', { kind: 'workflow', segment: 3, exact: true }],
   ['GET /api/workflows/:id/steps', { kind: 'workflow', segment: 3, exact: true }],
   ['GET /api/crm/contacts/:name/interactions', { kind: 'contact', segment: 4 }],
   ['GET /api/crm/contacts/:name/deals', { kind: 'contact', segment: 4 }],
