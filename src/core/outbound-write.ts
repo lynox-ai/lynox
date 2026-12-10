@@ -1007,11 +1007,9 @@ interface OutboundEffectField {
 // behind a flag) or not (`wc-analytics` inherits the orders controller with its write route).
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
-// `collection` matches the route that creates one as well (`POST orders`): a new order, customer
-// or webhook sets off the same effect as a changed one. A new product's stock sends no
-// back-in-stock notice. A batch route (`<resource>/batch`) has an entry of its own below.
-const WOO = (resource: string, collection = false): RegExp =>
-  new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}(?:/\\d+)${collection ? '?' : ''}$`);
+const WOO = (resource: string, id = '/\\d+'): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}${id}$`);
+/** The route that creates one as well (`POST orders`): a new order, customer or webhook sets off the same effect as a changed one. A new product's stock sends no back-in-stock notice. */
+const WOO_OR_NEW = '(?:/\\d+)?';
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1024,18 +1022,18 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  * says so. A bulk run never writes one; there is no one to ask.
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
-  { path: WOO('orders', true), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders', true), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
-  { path: WOO('orders', true), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
-  { path: WOO('customers', true), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  { path: WOO('orders', WOO_OR_NEW), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
+  { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  { path: WOO('orders', WOO_OR_NEW), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
+  { path: WOO('customers', WOO_OR_NEW), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
   // The order store keeps the order's customer, key and payment date under `_` keys of its own,
   // and the customer store keeps a user's role and sign-in sessions under keys with no mark at all.
-  { path: WOO('orders', true), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
-  { path: WOO('customers', true), fields: [], meta: 'any', effect: 'credential', says: 'WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included' },
+  { path: WOO('orders', WOO_OR_NEW), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
+  { path: WOO('customers', WOO_OR_NEW), fields: [], meta: 'any', effect: 'credential', says: 'WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included' },
   // A batch write saves each object in it as a single write would; a bulk run writes one target
   // per request, so none is read entry by entry.
-  { path: /\/wc(?:-[a-z0-9]+)?(?:\/v\d+)?\/(?:products(?:\/\d+\/variations)?|orders|customers|webhooks)\/batch$/, fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included' },
-  { path: WOO('webhooks', true), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
+  { path: WOO('(?:products(?:/\\d+/variations)?|orders|customers|webhooks)/batch', ''), fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included' },
+  { path: WOO('webhooks', WOO_OR_NEW), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices
   // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another

@@ -78,6 +78,9 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['a stock field on a variation', `${SHOP}/wp-json/wc/v3/products/5/variations/8`, { stock_quantity: 0 }, 'PUT', 'effect_field'],
     ['an order status in a batch of items keyed by name', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }, 'POST', 'field_not_scalar'],
     ['an order status in a batch list', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 5, status: 'completed' }] }, 'POST', 'field_not_scalar'],
+    // A batch route is held as a whole: an ordinary field in it as well.
+    ['an ordinary field in an order batch', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 5, customer_note: 'call first' }] }, 'POST', 'field_not_scalar'],
+    ['an ordinary field in a product batch', `${SHOP}/wp-json/wc/v3/products/batch`, { update: { a: { id: 5, name: 'Mug' } } }, 'POST', 'field_not_scalar'],
     ['an order status behind a rest_route', `${SHOP}/?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', 'no target'],
     ['an order status behind a rest_route over another route', `${SHOP}/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', 'no target'],
     ['an order status on a path a query parser splits', `${ORDER}&x`, STATUS, 'PUT', 'no target'],
@@ -100,12 +103,10 @@ describe('the http tool and a bulk run judge a write request alike', () => {
 
   // The controls for the POST rows above: the same keys, POSTed with an ordinary field, are sent,
   // so a hold there is the field table's and not a refusal of the key or the method. On the
-  // webhook route every write counts, so it has no such control.
+  // webhook route and a batch route every write counts, so they have no such control.
   it.each([
     ['an ordinary field to the route that creates an order', `${SHOP}/wp-json/wc/v3/orders`, { customer_note: 'call first' }, null],
     ['an ordinary field to the route that creates a customer', `${SHOP}/wp-json/wc/v3/customers`, { first_name: 'Ada' }, null],
-    ['an ordinary field in an order batch', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 5, customer_note: 'call first' }] }, 'field_not_scalar'],
-    ['an ordinary field in a product batch', `${SHOP}/wp-json/wc/v3/products/batch`, { update: { a: { id: 5, name: 'Mug' } } }, 'field_not_scalar'],
   ] as const)('both let %s through by POST, and the bulk run sends it', async (_form, url, after, plan) => {
     expect(httpHolds(url, after, 'POST')).toBe(false);
     expect(await bulkJudges(url, after, 'POST')).toEqual({ plan, send: false });

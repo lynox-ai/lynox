@@ -64,7 +64,7 @@ describe('measured write forms', () => {
     `${form.path.source} ${entry.path.source} ${entry.fields === 'any' ? 'any' : entry.fields.join(',')}`;
   /** The overlaps of a measured form and the field-effect table a test drives through approval into the block. */
   const DRIVEN = new Set([
-    '^\\/wp-json\\/wc\\/v3\\/products\\/[0-9]+$ \\/wc(?:-[a-z0-9]+)?(?:\\/v\\d+)?\\/products(?:\\/\\d+)$ stock_status,in_stock,stock_quantity,manage_stock,backorders,inventory_delta,type,variations',
+    '^\\/wp-json\\/wc\\/v3\\/products\\/[0-9]+$ \\/wc(?:-[a-z0-9]+)?(?:\\/v\\d+)?\\/products\\/\\d+$ stock_status,in_stock,stock_quantity,manage_stock,backorders,inventory_delta,type,variations',
   ]);
 
   it('lists no form that also lies on the field-effect table, unless a test drives it through approval into the block', () => {
