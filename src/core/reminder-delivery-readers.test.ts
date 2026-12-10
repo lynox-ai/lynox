@@ -45,14 +45,21 @@ describe('whether a reminder reached the owner, by reader', () => {
   /** What the push of its last firing did, recorded as the worker records it. */
   const reached = (id: string, outcome: DeliverySummary, escalationCase?: DeliveryCase): void => {
     const at = new Date(Date.UTC(2026, 0, 5, 9, 0, clock++)).toISOString();
+    // A stamp no clock writes, so a write of either stamp while the push is recorded shows, in any second.
+    const sentinel = '2000-01-01 00:00:00';
+    engine.getDb().prepare('UPDATE triggers SET updated_at = ?, mandate_edited_at = ? WHERE id = ?').run(sentinel, sentinel, id);
     expect(tm.startEscalation(id, at)).toBe(true);
     expect(tm.recordEscalationOutcome(id, outcome, at, { case: escalationCase })).toBe(true);
+    // Recording the push leaves the edit stamps alone, so leaving them out of view() hides nothing about it.
+    const t = history.getTrigger(id)!;
+    expect([t.updated_at, t.mandate_edited_at]).toEqual([sentinel, sentinel]);
   };
   /** Everything a reader reads about the trigger on the trigger routes, the task tools and the status filter. */
   const view = async (id: string, reader: RequestPrincipal): Promise<unknown> => {
     const row = history.getTrigger(id)!;
-    // Each read edits the row, which stamps `updated_at` to the second; it says when, not whether.
-    const unstamped = (shaped: object): string => JSON.stringify({ ...shaped, updated_at: undefined });
+    // Each read edits the row, which stamps `updated_at` and, for a mandate's edit, `mandate_edited_at`
+    // to the second; they say when, not whether, and two reads can fall on either side of a second.
+    const unstamped = (shaped: object): string => JSON.stringify({ ...shaped, updated_at: undefined, mandate_edited_at: undefined });
     return {
       route: unstamped(triggerForRoute(row, reader)),
       taskRoute: unstamped(rowForRoute(row, reader)),
@@ -90,8 +97,9 @@ describe('whether a reminder reached the owner, by reader', () => {
       const owner = await view('r', OWNER_PRINCIPAL) as { route: string; list: string; update: string; filtered: unknown };
       expect(owner.route).not.toBe((ownerSent as { route: string }).route);
       expect(owner.route).toContain(`"last_escalation_outcome":"${outcome}"`);
-      // Checks that unstamped() dropped updated_at, which the edit in view() stamps to the second.
+      // Checks that unstamped() dropped both stamps, which the edit in view() sets to the second.
       expect(owner.route).not.toContain('updated_at');
+      expect(owner.route).not.toContain('mandate_edited_at');
       expect(owner.list).toContain('REMINDER NOT DELIVERED');
       expect(owner.update).toContain('REMINDER NOT DELIVERED');
       // The run is done for everyone: the status filter finds it where it found it before.
@@ -99,6 +107,9 @@ describe('whether a reminder reached the owner, by reader', () => {
     }
     expect((ownerSent as { list: string }).list).not.toContain('REMINDER NOT DELIVERED');
     expect((mandateSent as { filtered: string[][] }).filtered).toEqual([['r'], [], []]);
+    // The mandate's own edit stamps the row, and unstamped() drops that stamp from the mandate's view too.
+    expect(history.getTrigger('r')!.mandate_edited_at).toEqual(expect.any(String));
+    expect((mandateSent as { route: string }).route).not.toContain('mandate_edited_at');
   });
 
   it('the record of a trigger\'s last wakeup goes to the owner alone', () => {

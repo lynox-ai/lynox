@@ -10,8 +10,9 @@ import {
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
+	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
@@ -381,8 +382,10 @@ describe('the approved unchecked-change texts', () => {
 			'Setz zuerst das Häkchen oben, dann kannst du freigeben.', 'Tick the box above first, then you can approve.'));
 		const page = readFileSync(fileURLToPath(new URL('./BulkRunDetail.svelte', import.meta.url)), 'utf8');
 		// A start check that can never pass names its cause first: ticking the box would not help.
-		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}`);
+		// Then the sample still to see and the tick, each named where it holds the button.
+		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
 		expect(page).toContain(`<p id="bulk-approve-confirm-first" `);
+		expect(page).toContain(`<p id="bulk-approve-sample-first" `);
 	});
 
 	it('holds the sentence and the button for a run of one target to write', () => {
@@ -2957,5 +2960,79 @@ describe('the list of every host behind a spread line', () => {
 		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
 		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
 		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
+	});
+});
+
+describe('bulkFieldSourceCheck — how the start view says a judged field is checked', () => {
+	const num = { type: 'number' };
+	const int = { type: 'integer' };
+	const str = { type: 'string', maxLength: 40 };
+	it('marks a literal field literal, every other number field unchecked, and every other field of that rule free', () => {
+		const rule = { literal: ['material'] };
+		expect(bulkFieldSourceCheck(rule, 'material', str)).toBe('literal');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBe('free');
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'price', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+	});
+	it('marks a number field of a rule without literal fields unchecked, and says nothing of its text fields', () => {
+		const rule = {};
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBeNull();
+		expect(bulkFieldSourceCheck(rule, 'odd', null)).toBeNull();
+	});
+});
+
+describe('the line over a list whose sample is due, and the row where the sample ends', () => {
+	const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => `${k}${JSON.stringify(vars)}` };
+	const marks = (...seqs: number[]) => ({ decided: 40, measured: true, spread: [], flagged: seqs.map((seq) => ({ seq, reasons: ['changed_fields' as const] })) });
+	const sample = (seqs: number[]) => ({ seqs, seen: 0, total: seqs.length });
+
+	// Every phase and halt the engine serves a sample in, and the cases of the split (U-591).
+	const ROWS: [string, string, ReturnType<typeof sample> | null, ReturnType<typeof marks>, string | null][] = [
+		['previewed, marked and drawn', 'previewed', sample([1, 2, 3, 4]), marks(1, 2), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, a mark outside the sample not counted', 'previewed', sample([1, 2, 3, 4]), marks(1, 2, 9), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, one marked', 'previewed', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_one{"m":"3","s":"2"}'],
+		['previewed, one drawn', 'previewed', sample([1, 2, 3]), marks(1, 2), 'bulk.sample.lead_one_drawn{"m":"3","k":"2"}'],
+		['previewed, one of each', 'previewed', sample([1, 2]), marks(1), 'bulk.sample.lead_one_one{"m":"2","s":"1"}'],
+		['previewed, none marked (k=0)', 'previewed', sample([1, 2]), marks(), 'bulk.sample.lead_none{"m":"2"}'],
+		['previewed, every row marked (s=0)', 'previewed', sample([1, 2]), marks(1, 2), 'bulk.sample.lead_all_marked{"m":"2"}'],
+		['previewed, one verdict, marked (m=1, k=1, s=0)', 'previewed', sample([1]), marks(1), '<bulk.sample.lead_single_marked>'],
+		['previewed, one verdict, drawn (m=1, k=0)', 'previewed', sample([1]), marks(), '<bulk.sample.lead_single_drawn>'],
+		['previewed, one verdict, a mark outside it', 'previewed', sample([1]), marks(2), '<bulk.sample.lead_single_drawn>'],
+		['writing, one verdict', 'writing', sample([1]), marks(1), '<bulk.sample.lead_probe_single>'],
+		['approved, one verdict', 'approved', sample([1]), marks(), '<bulk.sample.lead_probe_single>'],
+		['approved, before it writes', 'approved', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at the probe', 'writing', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at another halt', 'writing', sample([1, 2, 3]), marks(), 'bulk.sample.lead_probe{"m":"3"}'],
+		['previewed, no sample', 'previewed', null, marks(1), null],
+		['writing, no sample', 'writing', null, marks(), null],
+		['previewed, an empty sample', 'previewed', sample([]), marks(), null],
+	];
+	it.each(ROWS)('words the line over the list for %s', (_name, phase, due, flagged, expected) => {
+		expect(bulkSampleLeadText(due, flagged, phase, t)).toBe(expected);
+	});
+
+	it('counts the verdicts after the sample, one alone, and none', () => {
+		expect(bulkSampleRestText(28, t)).toBe('bulk.sample.rest{"r":"28"}');
+		expect(bulkSampleRestText(1, t)).toBe('<bulk.sample.rest_one>');
+		expect(bulkSampleRestText(0, t)).toBeNull();
+	});
+
+	it('words the block, the hint under the button and the refusal for a sample of many and of one', () => {
+		const one = { seqs: [3], seen: 0, total: 1 };
+		const many = { seqs: [1, 2], seen: 1, total: 2 };
+		expect(bulkSampleBlockText(many, true, t)).toBe('bulk.approve.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(many, false, t)).toBe('bulk.probe.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(one, true, t)).toBe('bulk.approve.sample_single{"n":"0"}');
+		expect(bulkSampleBlockText(one, false, t)).toBe('bulk.probe.sample_single{"n":"0"}');
+		expect(bulkSampleFirstText(many, true, t)).toBe('bulk.approve.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(many, false, t)).toBe('bulk.probe.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(one, true, t)).toBe('<bulk.approve.sample_first_single>');
+		expect(bulkSampleFirstText(one, false, t)).toBe('<bulk.probe.sample_first_single>');
+		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
+		expect(bulkSampleRefusedText(one, t)).toBe('<bulk.approve.refused.sample_unseen_single>');
+		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
 	});
 });
