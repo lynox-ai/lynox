@@ -63,6 +63,9 @@ async function planFiles(rows: { target: string; after: string }[], atomic = fal
 }
 
 function approve(runId: string, extra: { maxTargets?: number; now?: number } = {}): void {
+  // The owner's page showed every target: a new text's numbers no read carries hold the approval until then.
+  const total = ledger.getStatus(runId)?.total ?? 0;
+  ledger.markSeen(runId, Array.from({ length: total }, (_, i) => i));
   const out = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, ...extra });
   if (!out.ok) throw new Error(`approve refused: ${out.reason}`);
 }

@@ -17307,7 +17307,7 @@ describe('LynoxHTTPApi', () => {
       const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
       const marked = await mark([0, 2]);
       expect(marked.status).toBe(200);
-      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
+      expect(await marked.json()).toEqual({ marked: 2, unsourced: { seen: 0 }, seen: 2, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
       expect(await seenOf()).toEqual({ seen: 2, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
       // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
@@ -17321,7 +17321,7 @@ describe('LynoxHTTPApi', () => {
       expect(await early.json()).toMatchObject({ code: 'not_all_seen' });
       // The last row on screen: still held, until the owner confirms having looked through them.
       const last = await mark(Array.from({ length: 51 }, (_, i) => i));
-      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
+      expect(await last.json()).toEqual({ marked: 48, unsourced: null, seen: 51, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
       for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
       expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
       const confirmed = await confirm({ confirmed: true });
