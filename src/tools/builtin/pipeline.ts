@@ -113,14 +113,23 @@ function backfillPlannedPipelineDefaults(planned: PlannedPipeline): PlannedPipel
   return planned;
 }
 
-/** Get a pipeline by ID (supports prefix matching, falls back to SQLite) */
-export function getPipeline(id: string, runHistory?: RunHistory | null): PlannedPipeline | undefined {
+/**
+ * Get a pipeline by ID (supports prefix matching, falls back to SQLite).
+ *
+ * `reader`: who asks. Only the owner finds one by the start of its id. Anyone else names it
+ * exactly: the cache and the store hold every chat's workflows, and a start a few characters long
+ * would hand over another person's, its steps' text included. Without a reader (lynox's own
+ * lookups, which pass full ids) the start finds one as before.
+ */
+export function getPipeline(id: string, runHistory?: RunHistory | null, reader?: RequestPrincipal): PlannedPipeline | undefined {
+  const exactOnly = reader !== undefined && !isOwnerPrincipal(reader);
   const direct = pipelineStore.get(id);
   if (direct) return direct;
   // A saved workflow with exactly this id answers before any longer id that starts with it: a
   // schedule checked and bound to the answer would otherwise target another workflow.
-  const row = runHistory?.getPlannedPipeline(id);
-  if (row?.id !== id) {
+  const found = runHistory?.getPlannedPipeline(id);
+  const row = exactOnly && found?.id !== id ? undefined : found;
+  if (row?.id !== id && !exactOnly) {
     // Prefix match in memory
     for (const [key, val] of pipelineStore) {
       if (key.startsWith(id)) return val;
@@ -1273,7 +1282,7 @@ function authorshipReadOnce(runHistory: RunHistory | null | undefined, id: strin
 }
 
 async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps): Promise<string> {
-  const planned = getPipeline(input.workflow_id!, deps.runHistory);
+  const planned = getPipeline(input.workflow_id!, deps.runHistory, deps.parentAgent.principal);
   if (!planned) {
     return `Error: Workflow "${input.workflow_id}" not found.`;
   }

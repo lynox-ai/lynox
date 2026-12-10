@@ -29,6 +29,8 @@ export interface FoldableEntry {
 	readonly phase?: string | undefined;
 	readonly action?: string | undefined;
 	readonly target?: string | null | undefined;
+	/** On a bulk run's read: its run. Reads of two runs are not the same read, even of one target. */
+	readonly runId?: string | undefined;
 }
 
 export type FoldedItem<E extends FoldableEntry> =
@@ -89,7 +91,7 @@ export function foldInterfacePolls<E extends FoldableEntry>(entries: readonly E[
 		run = [];
 	};
 	const same = (a: Extract<E, { kind: 'event' }>, b: Extract<E, { kind: 'event' }>): boolean =>
-		personOf(a) === personOf(b) && a.action === b.action && (a.target ?? null) === (b.target ?? null);
+		personOf(a) === personOf(b) && a.action === b.action && (a.target ?? null) === (b.target ?? null) && a.runId === b.runId;
 	for (const e of entries) {
 		if (isMarkedRead(e)) {
 			if (run.length > 0 && personOf(run[0]!) !== personOf(e)) close();
