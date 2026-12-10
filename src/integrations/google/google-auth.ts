@@ -38,7 +38,8 @@ interface TokenData {
    * Absent means UNKNOWN, not "no account": grants made before Stage 1
    * requested those scopes carry nothing, and the card names the connection
    * without an address rather than showing an empty one. Nothing may key on
-   * it — addresses change and differ in case and dots for one mailbox.
+   * it to grant something — addresses change and differ in case and dots for one
+   * mailbox. Its readers fail closed: an absent or stale address only refuses.
    */
   email?: string;
   /**
@@ -126,9 +127,11 @@ export interface GoogleAuthOptions {
   mintGrant?: ((request: GoogleMintRequest) => string | null) | undefined;
   /**
    * Told when Google refused the stored grant as revoked, with the grant of the token that was
-   * refused, BEFORE that token is dropped. A throw is logged and does not stop the drop.
+   * refused, BEFORE that token is dropped. A throw is logged and does not stop the drop. The second
+   * argument is the grant of the newer token the vault holds instead, when it holds one: the
+   * refusal may then be about an outdated copy of a connection that still lives.
    */
-  onProviderRevoked?: ((grantId: string | undefined) => void) | undefined;
+  onProviderRevoked?: ((grantId: string | undefined, liveGrantId: string | undefined) => void) | undefined;
 }
 
 /** What {@link GoogleAuthOptions.mintGrant} is asked to mint. */
@@ -449,6 +452,19 @@ function saveTokenData(data: TokenData, vault?: SecretVault | undefined): void {
   vault.set(VAULT_TOKEN_KEY, JSON.stringify(data), 'any');
 }
 
+/**
+ * The vault's token when it is another token than `held`, else null: a second credential in the
+ * same process (the mail context keeps the one it was built with across a reload) stored a newer
+ * one there. Compared by what refreshes it, the refresh token and the control plane's handle; the
+ * access token changes with every refresh of the same token. An empty vault or an entry that does
+ * not parse holds no other token.
+ */
+function anotherVaultToken(held: TokenData, vault?: SecretVault | undefined): TokenData | null {
+  const stored = loadTokenData(vault);
+  if (stored === null) return null;
+  return stored.refresh_token !== held.refresh_token || stored.refresh_handle !== held.refresh_handle ? stored : null;
+}
+
 function deleteTokenData(vault?: SecretVault | undefined): void {
   if (vault) {
     vault.delete(VAULT_TOKEN_KEY);
@@ -580,7 +596,7 @@ export class GoogleAuth {
   private readonly configuredScopes: readonly string[] | undefined;
   private readonly onTokenChange: ((event: GoogleTokenChange) => void) | undefined;
   private readonly mintGrant: ((request: GoogleMintRequest) => string | null) | undefined;
-  private readonly onProviderRevoked: ((grantId: string | undefined) => void) | undefined;
+  private readonly onProviderRevoked: ((grantId: string | undefined, liveGrantId: string | undefined) => void) | undefined;
   /**
    * Read by the four tool modules and by the mail provider, which make their
    * own Google calls with this object's access token — they need the same
@@ -807,8 +823,10 @@ export class GoogleAuth {
 
   /**
    * The Google account of the stored user grant, as read at consent; undefined when unknown or none.
-   * Its one reader masks calendar ids in the instance log by it, and fails closed: a stale or
-   * absent address only hides the own calendar's id too.
+   * Two readers, both failing closed: the instance log masks calendar ids by it (a stale or absent
+   * address only hides the own calendar's id too), and a fixed calendar target counts as the
+   * account's own only when its data owner is this address (`contract-targets.ts`; a stale or
+   * absent address only refuses the calendar).
    */
   get grantEmail(): string | undefined { return this.tokenData?.email; }
 
@@ -850,11 +868,14 @@ export class GoogleAuth {
     }
   }
 
-  /** Tell the engine Google refused `grantId` as revoked. A throw is logged: the boot closes the epoch then. */
-  private _announceProviderRevoked(grantId: string | undefined): void {
+  /**
+   * Tell the engine Google refused `grantId` as revoked, with the grant of the newer token the vault
+   * holds, if any. A throw is logged: the boot closes the epoch then.
+   */
+  private _announceProviderRevoked(grantId: string | undefined, liveGrantId: string | undefined): void {
     if (!this.onProviderRevoked) return;
     try {
-      this.onProviderRevoked(grantId);
+      this.onProviderRevoked(grantId, liveGrantId);
     } catch (err: unknown) {
       console.warn(`[lynox] Recording Google's refusal of the grant failed: ${processErrorText(err)}`);
     }
@@ -1496,9 +1517,17 @@ export class GoogleAuth {
       // The token changed while the answer was awaited: what Google refused is not what is held now.
       const replaced = this.tokenData !== held;
       if (failure === 'grant-revoked') {
-        // Recorded before the drop, by the grant of the token Google refused.
-        this._announceProviderRevoked(refused);
-        if (!replaced) this._dropTokens();
+        // Only this instance's copy goes when the vault already holds another token: deleting the
+        // entry would disconnect the connection that replaced the refused one.
+        const newer = replaced ? null : anotherVaultToken(held, this.vault);
+        // Recorded before the drop, by the grant of the token Google refused, together with the grant
+        // of the newer token: the engine decides from the epochs whether the refusal is about an
+        // outdated copy of a connection that still lives.
+        this._announceProviderRevoked(refused, newer?.grant_id);
+        if (!replaced) {
+          if (newer !== null) this.tokenData = null;
+          else this._dropTokens();
+        }
       } else if (failure === 'client-misconfigured') {
         // The remedy is stored with the deadline so every suppressed attempt in
         // the window repeats THIS answer, not the generic one. Two texts about

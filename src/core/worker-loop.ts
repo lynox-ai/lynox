@@ -13,7 +13,7 @@ import { CONSENT_ACTION_LABELS, consentLabel } from '../tools/dialog-text.js';
 import { join } from 'node:path';
 import { claimStoreReconnectHints } from './store-token-refresh.js';
 import { recipientsConfirmable } from './recipient-confirm.js';
-import { errorText, errorTextReduced, FixedTextError, processErrorText, scheduleInLog } from './error-egress.js';
+import { errorText, errorTextReduced, FixedTextError, isErrorTextReducedForProcess, processErrorText, scheduleInLog } from './error-egress.js';
 import { liveIn } from './mandate-ends.js';
 import { containThreadFrom, threadIsContained } from './containment.js';
 import { chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
@@ -54,6 +54,7 @@ import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
 import { readBodyCapped, stripUntrustedSeparators, collapseToSingleLine } from './sanitize.js';
 import type { Engine } from './engine.js';
+import type { BulkHaltReason } from './bulk-ledger.js';
 import type { Session } from './session.js';
 import type { DeliverySummary, NotificationRouter, NotificationMessage, NotifyReport } from './notification-router.js';
 import { deliveryCase, inquiryOptions, summarizeDelivery, type DeliveryDetail } from './notification-router.js';
@@ -61,6 +62,7 @@ import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
+import { storedNotRunCause } from './not-run-cause.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
@@ -336,12 +338,11 @@ const WORKER_MAX_COST_USD = 15;
 
 /**
  * Whether the owner can raise these caps under Settings → Limits: where the owner's own value is
- * the cap that holds (up to the ceiling), except on a managed plan, whose page does not offer the
- * caps; and on a self-hosted instance where no environment variable sets a ceiling.
+ * the cap that holds (up to the ceiling), on every tier, a managed plan included; and on a
+ * self-hosted instance where no environment variable sets a ceiling.
  */
 function canRaiseBudget(caps: readonly BudgetCapName[]): boolean {
   const tier = readEnvAlias('LYNOX_BILLING_TIER');
-  if (cpSuppliesLLMKey(tier)) return false;
   return caps.every(cap => budgetCapIsOwn(cap) || (!isHostedInstance(tier) && !budgetCapSetByEnv(cap)));
 }
 /**
@@ -1060,7 +1061,7 @@ export class WorkerLoop {
     const record = {
       ...(startedByOther(slot) || opts?.noRetry === true ? { noRetry: true } : {}),
       ...(opts?.keepSchedule === true ? { keepSchedule: true } : {}),
-      // Why this run failed, as a cause lynox knows; the run's end stores it, or clears it.
+      // Why this run failed or never started, as a cause lynox knows; the run's end stores it, or clears it.
       ...(opts?.cause !== undefined ? { cause: opts.cause } : {}),
       ...(memberNotes.length > 0 ? { memberNotes } : {}),
       ...(bulk ? { leaseHolder: this.leaseHolder, onLeaseLost: () => { displaced = true; } } : {}),
@@ -1144,7 +1145,10 @@ export class WorkerLoop {
     const lang = noticeLanguage(this.engine.config?.language);
     const n = WORKER_NOTICES[lang];
     const tier = readEnvAlias('LYNOX_BILLING_TIER');
-    const reason = notRunReason(lang, cause, { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), now, watch: task.watch_config !== undefined && task.watch_config !== null });
+    const ctx = { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), watch: task.watch_config !== undefined && task.watch_config !== null };
+    const reason = notRunReason(lang, cause, { ...ctx, now });
+    // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
+    const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
     // A webhook trigger always runs a workflow, which never ends here: the store makes no other.
     // Kept so that such a record, made by hand, is not given a one-shot's retry time.
@@ -1169,12 +1173,12 @@ export class WorkerLoop {
       : task.schedule_cron ? n.notRunSkipped : waits;
     const result = then === undefined ? reason : `${reason} ${then}`;
     if (at === 'run') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, retryAt === undefined ? undefined : { retryAt: retryAt.toISOString() });
+      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: runCause, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }) });
     } else {
       // Inside the tick's loop over due triggers: a store error here must not keep the
       // triggers after this one from their admission.
       try {
-        this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', null, { keepSchedule: true });
+        this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', null, { keepSchedule: true, cause: runCause });
       } catch (err: unknown) {
         process.stderr.write(`[lynox:worker] recording the refused run of ${task.id} failed: ${processErrorText(err)}\n`);
       }
@@ -1221,7 +1225,8 @@ export class WorkerLoop {
    * A run {@link #didNotRun} says never reached the model: the cap it reached when the session
    * names one, the content check, else a check before the run. The session's sentence goes to
    * the log only: a hook's or the content check's may carry a third party's text, and the notice
-   * says it in the owner's language.
+   * says it in the owner's language. On an instance with an exact connection the log carries the
+   * cause's kind instead of the sentence, as the title beside it is reduced to the id.
    */
   #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false): void {
     const budget = session.getLastRunBudget?.();
@@ -1237,7 +1242,8 @@ export class WorkerLoop {
     if (saidAt === undefined || now - saidAt >= DEFER_RELOG_MS) {
       if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
       this.#blockedSaidAt.set(task.id, now);
-      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${said}\n`);
+      const why = isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said;
+      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${why}\n`);
     }
     this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
   }
@@ -3226,14 +3232,27 @@ export class WorkerLoop {
       // loop another engine process took the trigger over from reaches that loop only by this halt;
       // that loop stops before its next target, list page or model call. The halt writes only a run
       // still planned and unhalted (`haltPreview`); the booking stays under the lease.
+      // The halt is one UPDATE and can throw (SQLITE_BUSY), as in the catch above: the owner still
+      // hears the fixed sentence, never the raw error the dispatch would record, and the error goes
+      // to the tracker. The run, left planned and unhalted with its trigger ended, is halted by its
+      // next status read, with the reason of a read that failed rather than the stop's: the stop
+      // stays in the run's recorded result.
+      const runId = task.bulk_run_id;
+      const halt = (reason: BulkHaltReason): void => {
+        try {
+          ledger.haltPreview(runId, reason);
+        } catch (haltErr: unknown) {
+          void import('./error-reporting.js').then(({ captureError }) => captureError(haltErr)).catch(() => {});
+        }
+      };
       if (signal.aborted && ownerStopped() && stopCause === 'operator') {
         // The lynox team turned bulk runs off, not the owner: its own reason, and the owner is told.
-        ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.bulkRunsOff);
+        halt(BULK_HALT_REASONS.bulkRunsOff);
         this.#endOperatorStop(task, 'Bulk preview stopped: bulk runs turned off by the lynox team.');
         return;
       }
       if (signal.aborted && ownerStopped()) {
-        ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
+        halt(BULK_HALT_REASONS.stoppedByOwner);
         if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
         return;
       }
@@ -3327,8 +3346,8 @@ export class WorkerLoop {
       // The report is started first, so a halt that throws does not take it along.
       void import('./bulk-judge.js').then(({ judgeErrorForTracker }) => capture(judgeErrorForTracker(err))).catch(() => {});
       // A halt that throws (SQLITE_BUSY) leaves the fixed sentence, never the raw error; its class
-      // reaches the tracker like the judge's own. The next status read halts an external run
-      // (`freeDeadReads` reads `http:` runs only); an internal one stays planned and unhalted.
+      // reaches the tracker like the judge's own. The next status read halts the run, internal or
+      // external, once its trigger has ended (`freeDeadReads`).
       let reason: string | null | undefined;
       let displaced = false;
       try {
@@ -3345,13 +3364,21 @@ export class WorkerLoop {
     if (outcome.status === 'pending') {
       // The owner's stop, not a deadline or shutdown: see `executeBulkPreview`.
       // Not under this loop's lease: see `executeBulkPreview`.
+      // A halt that throws: see `executeBulkPreview`; its class reaches the tracker like the judge's own.
+      const halt = (reason: BulkHaltReason): void => {
+        try {
+          ledger.haltPreview(runId, reason);
+        } catch (haltErr: unknown) {
+          void import('./bulk-judge.js').then(({ judgeErrorForTracker }) => capture(judgeErrorForTracker(haltErr))).catch(() => {});
+        }
+      };
       if (signal.aborted && ownerStopped() && stopCause === 'operator') {
-        ledger.haltPreview(runId, BULK_HALT_REASONS.bulkRunsOff);
+        halt(BULK_HALT_REASONS.bulkRunsOff);
         this.#endOperatorStop(task, 'Bulk judge stopped: bulk runs turned off by the lynox team.');
         return;
       }
       if (signal.aborted && ownerStopped()) {
-        ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
+        halt(BULK_HALT_REASONS.stoppedByOwner);
         if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
         return;
       }
@@ -3562,6 +3589,12 @@ export class WorkerLoop {
     const continueIn = answered !== undefined && threads?.isDeleted(answered.session_id) !== true
       ? answered.session_id
       : undefined;
+    // Its task text was written in the conversation that created it, after outside content when
+    // the record says so. A run resumed in a new thread takes a question an earlier run wrote,
+    // after whatever that run read; the deleted thread's record is gone with it, so the new one
+    // starts as if it had read outside content.
+    const seeded = storedUntrustedCause(task.created_untrusted) !== 'none'
+      || (answered !== undefined && continueIn === undefined);
     const session = this.engine.createSession({
       autonomy: 'autonomous',
       ...(continueIn !== undefined ? { sessionId: continueIn } : {}),
@@ -3583,10 +3616,10 @@ export class WorkerLoop {
       principal: runAs,
       // The tier the user chose for this trigger, held to the ceiling by the session.
       ...(triggerTier ? { model: triggerTier } : {}),
-      // Its task text was written in the conversation that created it. That conversation's grants
-      // are not stored with the task, so a task created after outside content writes under
-      // `unknown`: the same signal that marks its approvals as created untrusted.
-      ...(storedUntrustedCause(task.created_untrusted) !== 'none' ? { seedUnknownGrant: true } : {}),
+      // That conversation's grants are not stored with the task, so such a run writes under
+      // `unknown`: the same signal that marks its approvals as created untrusted. And it starts
+      // with that conversation's taint, so the gates that read it hold as they did there.
+      ...(seeded ? { seedUnknownGrant: true, seedTaint: true } : {}),
     });
     // The new thread takes the question and its answer as input, and the question may quote what
     // a connected store returned: when the deleted conversation was contained, the new thread is
@@ -5260,7 +5293,7 @@ export class WorkerLoop {
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
         // The helper's case is lynox's own bubble to the owner, so in the owner's language.
-        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(config.url, truncatedAnalysis),
+        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, config.url, truncatedAnalysis),
         pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(config.url, truncatedAnalysis),
         // The analysis is a model's summary of a page someone else controls: the owner's reply in
         // this thread has read outside content. The helper's body is lynox's fixed sentence.
