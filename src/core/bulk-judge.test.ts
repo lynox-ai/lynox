@@ -745,7 +745,8 @@ describe('runBulkJudge over data-store rows', () => {
   });
 
   // The judge model the provider no longer serves (a model in preview can go): the run is not
-  // judged by it, nor by anything in its place. It halts with the sentence that names the model.
+  // judged by it, nor by anything in its place. It halts with the judging run's general sentence
+  // (model or target system not reachable), the same one a timeout gets.
   it.each([
     ['as the OpenAI-compatible wire reports it', () => new Error('OpenAI-compatible API error 404: {"error":{"code":"model_not_found"}}')],
     ['with an HTTP status', () => Object.assign(new Error('model not found'), { status: 404 })],
