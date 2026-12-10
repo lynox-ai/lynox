@@ -63,6 +63,7 @@ import {
   normalizeFollowUpSuggestions,
   lastUserText,
 } from './follow-up-fallback.js';
+import type { MessageLanguage } from './message-language.js';
 import {
   CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_TIMEOUT_MS,
   CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, lastOperatorTurn, parseExtractedFacts,
@@ -102,11 +103,11 @@ import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE
 import { validateToolInput, formatValidationErrors } from './tool-input-validator.js';
 import { buildResidencyIndex, dedupToolResultBatch } from './tool-result-hygiene.js';
 import { DEFAULT_TOOL_RESULT_BLOB_THRESHOLD_CHARS, DEFAULT_BLOB_STORE_MAX_ENTRIES, DEFAULT_BLOB_STORE_MAX_BYTES } from './tool-result-blob-store.js';
-import { openSync, closeSync, constants, fstatSync } from 'node:fs';
+import { closeSync, fstatSync } from 'node:fs';
 import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { resolveToolPath } from './workspace.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
-import { oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
+import { openResolvedRead, oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
 import type {
   BetaMessageParam,
   BetaTool,
@@ -300,11 +301,13 @@ function stableStringify(value: unknown): string {
  */
 /**
  * The text of the file a write would change, for the diff preview, or '' when there is none.
- * `path` is the path the write tool resolved; it is opened without following a symlink at the
- * file itself, so a file swapped for a link after that resolution shows nothing rather than
- * the link's target. With isolation, a file in the context workspace is read through its open
- * directory, one component at a time without following a link, and a file with a second name
- * shows nothing, as read_file reads neither.
+ * `path` is the path the write tool resolved; outside the workspace it is opened the way the
+ * write opens it (`openResolvedRead`: from the root, every component without following a link,
+ * on Linux), so a file or a folder on the way swapped for a link after that resolution shows
+ * nothing rather than another file's text. With isolation, a file in the context workspace is
+ * read through its open directory, one component at a time without following a link. A file with
+ * a second name shows nothing anywhere: the other name may be any file, and the write refuses it
+ * (except on a platform without O_NOFOLLOW, where a write by name does not look at the names).
  *
  * A file over {@link FILE_TOOL_READ_CAP_BYTES} is not read whole: that throws the `LIMIT`
  * error, so the caller can say why there is no preview instead of showing the file as new.
@@ -318,9 +321,11 @@ export function readForDiffPreview(path: string): string {
       fd = openRead(base.anchor, mapped.rel);
       if (fstatSync(fd).nlink > 1) return '';
     } else {
-      // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      if (!fstatSync(fd).isFile()) return '';
+      // Walked from the root as the write walks it, so a folder on the way swapped for a link
+      // after the path was resolved shows nothing rather than another file's text.
+      fd = openResolvedRead(path, { link: () => 'link', notFile: () => 'not a file' });
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink > 1) return '';
     }
     return readFdCapped(fd, FILE_TOOL_READ_CAP_BYTES, path).toString('utf-8');
   } catch (err) {
@@ -1197,6 +1202,12 @@ export class Agent implements IAgent {
    * measurement in `follow-up-fallback.ts`.
    */
   followUpFallback = false;
+  /**
+   * The language the user wrote this turn's message in, as the session read it for the turn's
+   * marker (`Session._writtenIn`), or `null` where it named none. Set by the Session before each
+   * run; the follow-up recovery names it ({@link _recoverFollowUps}).
+   */
+  writtenIn: MessageLanguage | null = null;
   /**
    * Whether the turn-end capture pass runs. Opt-in, and for the same two reasons
    * its sibling is: it must only run where the proposal can actually be SHOWN
@@ -2263,7 +2274,7 @@ export class Agent implements IAgent {
       // So the wrong client stays until the right one can be chosen WITH its credentials, and
       // the catch below now says when this path fails — which is what was missing to measure
       // how often it actually fires.
-      const request = buildFollowUpRequest(question, text, entry.definition);
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn);
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,

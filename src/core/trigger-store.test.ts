@@ -323,6 +323,34 @@ describe('TriggerStore — who wrote a trigger\'s text', () => {
     expect(store.getById(id), 'positive control: the re-arm wrote the row').toMatchObject({ title: 'Bulk', next_run_at: '2026-02-01T00:00:00.000Z' });
     expect(textBy(id)).toBe('owner');
   });
+
+  it('the grant id goes with a mandate writer only: written with it, cleared with it, kept with it', () => {
+    const { store } = make();
+    const grant = (id: string): string | null => (engines[0]!.getDb().prepare('SELECT text_by_mandate_id AS g FROM triggers WHERE id = ?').get(id) as { g: string | null }).g;
+    store.insert({ id: 'm', title: 'A', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'mandate:h@x.ch', textMandateId: 'g1' });
+    store.insert({ id: 'l', title: 'B', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'lynox', textMandateId: 'g1' });
+    expect([grant('m'), grant('l')], 'an id beside no mandate names nobody').toEqual(['g1', null]);
+    store.updateFields('m', { scheduleCron: '0 10 * * 1' });
+    expect(grant('m'), 'a change that leaves the text alone keeps it').toBe('g1');
+    store.updateFields('m', { title: 'A2', textBy: 'mandate:o@x.ch', textMandateId: 'g9' });
+    expect(grant('m')).toBe('g9');
+    store.updateFields('m', { title: 'A3', textBy: 'owner', textMandateId: 'g9' });
+    expect(grant('m'), 'a new writer that is no mandate takes it away').toBeNull();
+    store.updateFields('m', { title: 'A4' });
+    expect(grant('m')).toBeNull();
+  });
+
+  it('a re-write without a writer keeps the grant beside the writer recorded, and one with a writer replaces both', () => {
+    const { store } = make();
+    const both = (id: string): unknown => engines[0]!.getDb().prepare('SELECT text_by, text_by_mandate_id FROM triggers WHERE id = ?').get(id);
+    const id = store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-01-01T00:00:00.000Z' });
+    engines[0]!.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch', text_by_mandate_id = 'g1' WHERE id = ?").run(id);
+    store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-02-01T00:00:00.000Z' });
+    expect(both(id)).toEqual({ text_by: 'mandate:h@x.ch', text_by_mandate_id: 'g1' });
+    store.insert({ id: 't2', title: 'X', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'mandate:h@x.ch', textMandateId: 'g1' });
+    store.insert({ id: 't2', title: 'X', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'owner' });
+    expect(both('t2')).toEqual({ text_by: 'owner', text_by_mandate_id: null });
+  });
 });
 
 describe('TriggerStore — the model tier a trigger runs at', () => {
