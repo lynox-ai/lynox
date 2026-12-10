@@ -193,6 +193,25 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     expect(byOwner).not.toContain(NOTICE);
   });
 
+  it('lists a person with access a reminder from such a chat without its words and without whether it reached the owner; the owner reads both', async () => {
+    history.insertTrigger({
+      id: 't-remind', title: 'Words of t-remind', description: 'instruction of t-remind', source: 'cron', effect: 'notify',
+      nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-owner-closed',
+    });
+    tm.recordTaskRun('t-remind', 'reminder fired', 'success');
+    const at = '2026-01-05T09:00:00.000Z';
+    expect(tm.startEscalation('t-remind', at)).toBe(true);
+    expect(tm.recordEscalationOutcome('t-remind', 'not_delivered', at, { case: 'no_subscription' })).toBe(true);
+    const line = lineOf(await taskListTool.handler({}, agent(IDA)), 't-remind');
+    expect(line).toContain(`t-remind ${NOTICE}`);
+    expect(line).not.toContain('Words of t-remind');
+    expect(line).not.toContain('instruction of t-remind');
+    expect(line).not.toContain('REMINDER NOT DELIVERED');
+    const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-remind');
+    expect(owner).toContain('Words of t-remind');
+    expect(owner).toContain('REMINDER NOT DELIVERED');
+  });
+
   it('lists a person with access how such a plan\'s last run ended, without its text, its connection lines or a word about a reason; the owner reads them', async () => {
     failed('t-closed');
     failed('t-open');
