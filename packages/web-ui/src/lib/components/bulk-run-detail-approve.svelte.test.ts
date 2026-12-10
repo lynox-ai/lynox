@@ -3210,7 +3210,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(said.previousElementSibling?.tagName).toBe('OL');
 	});
 
-	it('keeps the sentence through the quiet load after the refusal, and drops it with the load of opening the run again', async () => {
+	it('keeps the sentence through the quiet load after the refusal, and drops it once the owner leaves the run and opens it again', async () => {
 		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
