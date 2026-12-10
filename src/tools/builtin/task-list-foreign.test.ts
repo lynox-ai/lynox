@@ -286,17 +286,24 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
       id: 't-wf', title: 'Words of t-wf', description: 'instruction of t-wf', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-closed',
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', pipelineParams: '{"region":"wf-value"}',
     });
-    const line = lineOf(await taskListTool.handler({}, agent(IDA)), 't-wf');
+    failed('t-wf');
+    const list = await taskListTool.handler({}, agent(IDA));
+    const line = lineOf(list, 't-wf');
     expect(line).toContain(`t-wf ${NOTICE}`);
     expect(line).not.toContain('Words of t-wf');
     expect(line).not.toContain('wf-value');
+    // Its last run's text and connection lines, which the list may print in a block of their own.
+    expect(list).not.toContain('result of t-wf');
+    expect(list).not.toContain('member line of t-wf');
     const completed = await taskUpdateTool.handler({ task_id: 't-wf', status: 'completed' }, agent(IDA));
     expect(completed).toContain(`Task completed: t-wf ${NOTICE}`);
     expect(completed).not.toContain('Words of t-wf');
     expect(completed).not.toContain('wf-value');
-    const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-wf');
+    const ownerList = await taskListTool.handler({}, agent(OWNER_PRINCIPAL));
+    const owner = lineOf(ownerList, 't-wf');
     expect(owner).toContain('t-wf Words of t-wf');
     expect(owner).toContain('wf-value');
+    expect(ownerList).toContain('result of t-wf');
   });
 
   it('lists and reports to a person with access, whole, a plan from their own contained chat and a plan from no chat', async () => {
