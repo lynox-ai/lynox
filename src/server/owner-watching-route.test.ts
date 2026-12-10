@@ -37,7 +37,7 @@ type Engine = {
   createSession(): Session;
   getThreadStore(): { createThread(id: string, row: { title: string; created_by: string }): unknown } | null;
   getMandateEnds(): { record: (p: RequestPrincipal, issuedAtS: number) => void } | null;
-  getBulkLedger(): { planUndo(id: string, params: { ownerWatching?: boolean }): unknown } | null;
+  getBulkLedger(): { planUndo(id: string, params: { ownerWatching?: boolean }): unknown; isPurged(id: string): boolean } | null;
 };
 
 /** A real API on a free port, with or without the instance secret. */
