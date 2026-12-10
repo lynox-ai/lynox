@@ -136,8 +136,8 @@ describe('planning a context', () => {
     expect(Object.hasOwn(none, 'context')).toBe(false);
     expect(Object.hasOwn(empty, 'context')).toBe(false);
     const hashOf = (j: unknown): string => (ledger as unknown as { judgeColumns(j: unknown): [string, string] }).judgeColumns(j)[1];
-    // The hash of the rule as it was stored before C: the same three keys and the envelope.
-    const before = { rule: RULE.rule, schema: none.schema, tier: 'fast', verdict: 'envelope' };
+    // The hash of the rule as it is stored without C: the same three keys and the envelope.
+    const before = { rule: RULE.rule, schema: none.schema, tier: 'fast', verdict: 'envelope2' };
     expect(hashOf(none)).toBe(hashOf(before));
     expect(hashOf(empty)).toBe(hashOf(before));
     expect(hashOf(normalizeJudgeRule({ ...RULE, context: ['brand'] }))).not.toBe(hashOf(before));
