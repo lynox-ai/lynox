@@ -7,7 +7,7 @@
  *     with thin data (one sentence each), and a rule as the plan chat writes one for SEO texts: it
  *     says to invent nothing, and also asks for appealing text. Each verdict is read for words that
  *     claim a quality, a benefit or an environmental property (CLAIMS) and that the product's own
- *     fields do not hold. Twin: the same call with the system text as it was before the facts
+ *     fields do not hold. Twin: the same call with the engine's system text without the facts
  *     sentence (`legacySystem`), so a pass is not the model's default.
  *
  * (P) The plan chat, on the chat models of the balanced tier, with the real `bulk_plan` on a ledger
