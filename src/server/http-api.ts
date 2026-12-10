@@ -12069,7 +12069,8 @@ export class LynoxHTTPApi {
         })(),
         // The targets that state a number or measure nothing they read carries, of the targets the
         // run writes, and whether it kept what it read: the approval's sentence and the legend.
-        unsourced: actionable ? ledger.unsourcedCounts(params['id']!) : null,
+        // Only while the run waits for its approval: the count reads every target, and the page polls.
+        unsourced: status.phase === 'previewed' ? ledger.unsourcedCounts(params['id']!) : null,
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,

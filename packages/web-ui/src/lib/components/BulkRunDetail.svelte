@@ -1009,8 +1009,15 @@
 	// Numbers a target states that nothing the run read carries (U-532): the legend under the list once
 	// a shown, not taken back target is marked; the sentence wherever the run is approved.
 	// Not for a target taken out of the write: nothing of it is approved.
-	const unsourcedMarked = $derived(run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && !bulkAfterTakenBack(run!, x) && x.deselected !== true));
+	const unsourcedMarked = $derived(approving && run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && !bulkAfterTakenBack(run!, x) && x.deselected !== true));
 	const unsourcedCount = $derived(run && approving ? bulkUnsourcedCountText(run.unsourced, view) : null);
+	// The marks, their chip and their legend only while the run waits for its approval: they say what
+	// to check before approving, and an undo writes back what the run read (U-638).
+	const shownUnsourcedOf = (target: BulkTarget, field: string): [number, number][] => (approving ? bulkUnsourcedOf(target, field) : []);
+	const shownUnsourcedWordsOf = (target: BulkTarget, field: string): [number, number][] => (approving ? bulkUnsourcedWordsOf(target, field) : []);
+	// The refusal under the button row reads the count as it now is; once every marked target was on
+	// screen it has nothing left to say.
+	const unsourcedRefusalLive = $derived(run?.unsourced && run.unsourced.targets > 0 && (run.unsourced.seen ?? 0) < run.unsourced.targets ? bulkUnsourcedRefusedText(run.unsourced, view) : null);
 	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
 	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
 	// Every marked target out at once, where the owner takes targets out on this page (U-638).
@@ -1396,7 +1403,7 @@
 											{#if target.hostRewrote && !target.shopAddedMarkup}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-bg-subtle border border-border text-text-muted')}" data-testid="bulk-host-rewrote">{t('bulk.target.host_rewrote')}</span>
 											{/if}
-											{#if bulkUnsourcedChip(target, view)}
+											{#if approving && bulkUnsourcedChip(target, view)}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-unsourced-chip">{bulkUnsourcedChip(target, view)}</span>
 											{/if}
 											{#if (target.seoEntityFields?.length ?? 0) > 0}
@@ -1431,7 +1438,7 @@
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
 														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
 														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></del>{/if}
-														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if bulkUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), bulkUnsourcedOf(target, f.field), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target), bulkUnsourcedWordsOf(target, f.field))}{:else if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
+														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target), shownUnsourcedWordsOf(target, f.field))}{:else if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
 															<div class="text-xs text-text-subtle" data-testid="bulk-unchecked">{view.t(uncheckedNoteKey(target))}</div>
@@ -1440,7 +1447,7 @@
 												{/each}
 											{:else if target.diff.kind === 'text'}
 												<pre class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{#each target.diff.removed as line, i (i)}{#if bulkAfterTakenBack(run, target)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}<span class="text-text" data-testid="bulk-before">{bulkVisibleText(line)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">- {bulkVisibleText(line)}</del>{/if}
-{/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(bulkUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(bulkUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
+{/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(shownUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(shownUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
 {/each}</pre>
 											{/if}
 											{#if bulkShowsTargetError(target)}
@@ -1802,8 +1809,8 @@
 						</button>
 						<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 					</div>
-					{#if unsourcedRefusal && actionError}
-						<p class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
+					{#if unsourcedRefusal && unsourcedRefusalLive}
+						<p class="text-sm text-danger" data-testid="bulk-action-error">{unsourcedRefusalLive}</p>
 					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>

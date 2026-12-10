@@ -142,7 +142,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true, seen: 0 });
   });
 
-  it('leaves out a target the owner took out, of the count and of the marks the filter shows', async () => {
+  it('leaves out a target the owner took out of the count, and keeps its marks for its greyed row', async () => {
     const runId = await previewed({ description: '<p>9 kg</p>' });
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourcedCount).toBe(1);
@@ -150,8 +150,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false, seen: 0 });
     const [out] = ledger.getPreview(runId);
     expect(out!.deselected).toBe(true);
-    expect(out!.unsourced).toBeUndefined();
-    expect(out!.unsourcedCount).toBeUndefined();
+    expect(out!.unsourcedCount).toBe(1);
   });
 });
 
@@ -278,6 +277,21 @@ describe('taking out every marked target at once', () => {
     expect(out.ok && out.checksum).toBe(ledger.computeChecksum(runId));
     expect(ledger.reselectTarget(runId, first!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, of: 2 });
+  });
+
+  it('keeps the marks on a target taken out, so a row on screen showed them; put back, it counts as seen with them', async () => {
+    const runId = await twoTargets();
+    expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
+    const [out] = ledger.getPreview(runId);
+    // Taken out, still marked: the page shows the row greyed with its marks.
+    expect(out!.deselected).toBe(true);
+    expect(out!.unsourcedCount).toBe(1);
+    expect(out!.unsourced![0]!.spans.length).toBeGreaterThan(0);
+    // Its row came on screen while out, marks and all; put back, the approval counts it as seen.
+    expect(ledger.markSeen(runId, [out!.seq])).toEqual({ ok: true, marked: 1 });
+    expect(ledger.reselectTarget(runId, out!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
+    expect(ledger.getPreview(runId)[0]!.unsourcedCount).toBe(1);
   });
 
   it('counter: refuses on a checksum the owner did not see, and takes nothing out', async () => {

@@ -2194,8 +2194,10 @@ export class BulkLedger {
       const hiddenFields = (r.change === 'update' || r.change === 'create') && after !== null ? targetHiddenAdds(prior, after, htmlFields) : [];
       const hiddenAdds = hiddenFields.filter((h) => h.unread !== true);
       const hiddenUnchecked = hiddenFields.filter((h) => h.unread === true).map((h) => h.field);
-      // A target the owner took out is marked nowhere: the approval's sentence leaves it out too.
-      const unsourced = (r.change === 'update' || r.change === 'create') && after !== null && r.deselected_at === null
+      // Marked also on a target the owner took out (the page greys it), so a row on screen showed its
+      // marks whether or not it is written; the approval's sentence counts only those still written.
+      // Only for a run that writes the plan: an undo writes back the before-image it read.
+      const unsourced = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
         ? inChangedLines(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields), after, diff, htmlFields) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff,
@@ -2282,7 +2284,9 @@ export class BulkLedger {
    *  sentence names, and the ones {@link deselectUnsourced} takes out. */
   private unsourcedTargets(runId: string): { seqs: number[]; of: number; read: boolean; products: boolean; seen: number } {
     const runRow = this.runRow(runId);
-    const judged = (runRow?.judge_rule ?? null) !== null;
+    // Only a run that writes its plan: an undo writes back the before-image it read.
+    if (runRow?.kind !== 'apply') return { seqs: [], of: 0, read: false, products: false, seen: 0 };
+    const judged = (runRow.judge_rule ?? null) !== null;
     let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
     const htmlFields = this.htmlFieldsOf(runId);
     const compared = this.comparedAsHtml(runId);
@@ -2316,7 +2320,7 @@ export class BulkLedger {
   /**
    * Take every target out of a previewed run that the approval's sentence counts as stating a claim
    * nothing it read carries ({@link unsourcedCounts}), in one write: the owner's one act for all of
-   * them (U-634), each put back one by one as before ({@link reselectTarget}). Which targets is the
+   * them (U-638), each put back one by one as before ({@link reselectTarget}). Which targets is the
    * engine's own reading at this moment, never a list the page sends. A compare-and-set on the
    * checksum the owner saw, like {@link deselectTarget}; `taken` is how many it took out.
    */

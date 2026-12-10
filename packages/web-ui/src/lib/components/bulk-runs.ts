@@ -2525,7 +2525,8 @@ export function bulkUnsourcedSeenText(counts: BulkRunDetailData['unsourced'], i1
 /** Under that: where more than half of the targets the run writes are marked, the way out is a sharper
  *  rule and a new plan, not reading them one by one (U-638). */
 export function bulkUnsourcedManyText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
-	return counts !== null && counts !== undefined && counts.targets > 0 && counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
+	// Not for a run of one target: there, checking it or taking it out is the way.
+	return counts !== null && counts !== undefined && counts.of > 1 && counts.targets > 0 && counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
 }
 
 /** The button that takes every marked target out at once: the count is the sentence's. */

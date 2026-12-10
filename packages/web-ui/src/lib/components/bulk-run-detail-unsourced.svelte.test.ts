@@ -152,6 +152,8 @@ describe('the counts', () => {
 
 	it('gives the hint only past half of the targets the run writes', () => {
 		expect(bulkUnsourcedManyText({ targets: 5, of: 9, read: true }, i18n)).toBe(t('bulk.unsourced.many'));
+		// Counter: one target on its own is checked or taken out, not planned again.
+		expect(bulkUnsourcedManyText({ targets: 1, of: 1, read: true }, i18n)).toBeNull();
 		// Counter: exactly half is not more than half.
 		expect(bulkUnsourcedManyText({ targets: 4, of: 8, read: true }, i18n)).toBeNull();
 		expect(bulkUnsourcedManyText({ targets: 0, of: 0, read: true }, i18n)).toBeNull();
@@ -371,6 +373,55 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(bulkUnsourcedRefusedText({ seen: 0, targets: 1 }, i18n)).toBe('Freigeben geht erst, wenn das markierte Ziel im Bild war oder nicht geschrieben wird. Es steht oben in der Liste.');
 		setLocale('en');
 		expect(bulkUnsourcedRefusedText({ seen: 1, targets: 3 }, i18n)).toBe('You can approve once every marked target has been on screen or is not written. On screen so far: 1 of 3. They are at the top of the list.');
+	});
+
+	it('takes a target out, its greyed row still marked; put back, it stands first again with its marks', async () => {
+		const calls: string[] = [];
+		let state: 'all' | 'out' | 'back' = 'all';
+		const list = (): BulkTarget[] => [{ ...TARGETS()[1]!, seq: 0 }, { ...TARGETS()[0]!, deselected: state === 'out' }];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (init?.method === 'POST') calls.push(u);
+			if (u.endsWith('/deselect-unsourced')) { state = 'out'; return reply({ checksum: 'c2', taken: 1 }); }
+			if (u.endsWith('/targets/1/reselect')) { state = 'back'; return reply({ checksum: 'c3' }); }
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: list() });
+			if (/\/seen$/.test(u)) return reply({ marked: 0, unsourced: null });
+			if (state === 'out') return reply({ ...run, checksum: 'c2', deselected: 1, unsourced: { targets: 0, of: 1, read: true, seen: 0 } });
+			if (state === 'back') return reply({ ...run, checksum: 'c3', deselected: 0, unsourced: { targets: 1, of: 2, read: true, seen: 0 } });
+			return reply(run);
+		}));
+		await render();
+		expect(rows().map((r) => r.dataset['seq'])).toEqual(['1', '0']);
+		byId('bulk-unsourced-deselect')!.click();
+		await settle();
+		// Out: last in the list, greyed, its marks still there.
+		const out = rows().find((r) => r.dataset['seq'] === '1')!;
+		expect(rows().map((r) => r.dataset['seq'])).toEqual(['0', '1']);
+		expect(out.className).toContain('opacity-60');
+		expect(out.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length).toBe(2);
+		// Put back: first again, marked, and counted in the sentence.
+		const back = [...out.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent!.trim() === t('bulk.deselect.on'))!;
+		back.click();
+		await settle();
+		expect(calls.some((c) => c.endsWith('/targets/1/reselect'))).toBe(true);
+		expect(rows().map((r) => r.dataset['seq'])).toEqual(['1', '0']);
+		const first = rows()[0]!;
+		expect(first.className).not.toContain('opacity-60');
+		expect(first.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length).toBe(2);
+		expect(first.querySelector('[data-testid="bulk-unsourced-chip"]')).not.toBeNull();
+		expect(byId('bulk-unsourced-count')!.textContent).toContain(tf('bulk.unsourced.count_one', { y: '2' }));
+	});
+
+	it('counter: shows no marks, chip or legend once the run is past its approval', async () => {
+		run = makeRun({ phase: 'done', unsourced: null });
+		await render();
+		expect(rows()).toHaveLength(2);
+		expect(target.querySelector('[data-testid="bulk-unsourced-mark"]')).toBeNull();
+		expect(target.querySelector('[data-testid="bulk-unsourced-chip"]')).toBeNull();
+		expect(byId('bulk-unsourced-legend')).toBeNull();
+		expect(rows()[0]!.querySelector('[data-testid="bulk-after"]')!.textContent).toBe(DESC_AFTER);
 	});
 
 	it('counter: offers the button to the owner only', async () => {

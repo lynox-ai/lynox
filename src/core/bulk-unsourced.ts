@@ -28,7 +28,9 @@ const UNIT_FORM = new Map(UNITS);
  *  letter, digit or separator before it, and no letter or digit after the number or its unit. */
 const NUMBER_RE = new RegExp(
   String.raw`(?<![\p{L}\p{Nd}.,'])(\p{Nd}+(?:[.,']\p{Nd}+)*)` +
-  String.raw`(?:(?:\s|&nbsp;|&#160;|&#x[aA]0;)*(${UNITS.map(([u]) => u).join('|')}))?` +
+  // Not across a line break: a line of a text is shown on its own, so a number and a unit on two
+  // lines would be counted where no line marks them.
+  String.raw`(?:(?:[^\S\n\r\u2028\u2029]|&nbsp;|&#160;|&#x[aA]0;)*(${UNITS.map(([u]) => u).join('|')}))?` +
   String.raw`(?![\p{L}\p{Nd}])`,
   'giu',
 );

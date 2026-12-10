@@ -2629,6 +2629,27 @@ describe('undo — a second approval, its own run (§7 d)', () => {
   });
 });
 
+describe('an undo and the marks for claims without a source', () => {
+  it('marks nothing on an undo, which writes back what the run read, and holds no approval for it', async () => {
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k000', before: { absent: false, value: 'Fasst 1 l.' }, after: 'Fasst 2 l.' }],
+    });
+    // The run itself marks the volume no read carries.
+    expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, of: 1 });
+    expect(ledger.getPreview(s.id)[0]!.unsourcedCount).toBe(1);
+    approve(s.id);
+    const { writer } = memory({ k000: 'Fasst 1 l.' });
+    expect((await runBulkEffect(s.id, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const undo = ledger.planUndo(s.id);
+    if (!undo.ok) throw new Error(undo.reason);
+    // The undo writes "1 l" back over "2 l": read, not invented.
+    expect(ledger.getPreview(undo.status.id)[0]!.unsourced).toBeUndefined();
+    expect(ledger.unsourcedCounts(undo.status.id)).toMatchObject({ targets: 0 });
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+  });
+});
+
 describe('a run and an undo of it never write at the same time', () => {
   /** Four targets, halted after two at the approved maximum. */
   async function halfWritten(): Promise<{ runId: string; state: Map<string, string>; writer: TargetWriter }> {
