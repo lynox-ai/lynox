@@ -744,6 +744,23 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
   });
 
+  // The judge model the provider no longer serves (a model in preview can go): the run is not
+  // judged by it, nor by anything in its place. It halts with the sentence that names the model.
+  it.each([
+    ['as the OpenAI-compatible wire reports it', () => new Error('OpenAI-compatible API error 404: {"error":{"code":"model_not_found"}}')],
+    ['with an HTTP status', () => Object.assign(new Error('model not found'), { status: 404 })],
+  ])('a judge model the provider answers 404 for, %s: halts the run, judges nothing, writes no verdict and says so', async (_name, failure) => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => { throw failure(); });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    expect(h.calls).toHaveLength(1);
+    const s = ledger.getStatus(id)!;
+    expect([s.phase, s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual(['planned', BULK_HALT_REASONS.unavailable, 2, 0]);
+    expect(out.summary).toContain('AI model or target system not reachable');
+  });
+
   // A timeout, and a connection the network dropped: no status, no reply — the provider may have
   // billed it. The SDK's own errors, as its client throws them: the dropped connection carries the
   // failed fetch as its cause.
