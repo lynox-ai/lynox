@@ -1147,7 +1147,7 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(state.outputs.get('c')?.result).toBe('rc');
   });
 
-  it('on_failure=notify: hook + channel fire on parallel error', async () => {
+  it('on_failure=notify runs as continue on a parallel error: the sibling runs, and nothing is reported beyond the row', async () => {
     const manifest: Manifest = {
       manifest_version: '1.1',
       name: 'notify-parallel',
@@ -1175,8 +1175,10 @@ describe('runManifest — v1.1 parallel execution', () => {
     ch.unsubscribe(handler);
 
     expect(state.status).toBe('completed');
-    expect(onStepNotify).toHaveBeenCalledWith('a', expect.any(Error));
-    expect(messages.length).toBe(1);
+    expect(state.outputs.get('a')?.error).toBeDefined();
+    expect(state.outputs.get('b')?.result).toBe('rb');
+    expect(onStepNotify).not.toHaveBeenCalled();
+    expect(messages).toEqual([]);
   });
 
   it('gate rejection in parallel: halts after phase', async () => {
@@ -1242,8 +1244,8 @@ describe('runManifest — v1.0 backwards compatibility', () => {
   });
 });
 
-describe('runManifest — on_failure: notify', () => {
-  it('continues and fires onStepNotify hook', async () => {
+describe('runManifest — on_failure: notify runs as continue', () => {
+  it('runs the remaining steps and does not call onStepNotify', async () => {
     const manifest: Manifest = {
       ...MANIFEST,
       on_failure: 'notify',
@@ -1262,10 +1264,10 @@ describe('runManifest — on_failure: notify', () => {
     expect(state.status).toBe('completed');
     expect(state.outputs.get('step-1')?.error).toBeDefined();
     expect(state.outputs.get('step-2')?.result).toBe('ok');
-    expect(onStepNotify).toHaveBeenCalledWith('step-1', expect.any(Error));
+    expect(onStepNotify).not.toHaveBeenCalled();
   });
 
-  it('publishes to lynox:dag:notify diagnostics channel', async () => {
+  it('publishes nothing on the old lynox:dag:notify channel', async () => {
     const manifest: Manifest = {
       ...MANIFEST,
       on_failure: 'notify',
@@ -1282,13 +1284,7 @@ describe('runManifest — on_failure: notify', () => {
     await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses: new Map() });
     ch.unsubscribe(handler);
 
-    expect(messages.length).toBe(1);
-    const msg = messages[0] as Record<string, unknown>;
-    expect(msg['stepId']).toBe('step-1');
-    expect(msg['agentName']).toBe('agent-a');
-    expect(msg['manifestName']).toBe('test-flow');
-    expect(msg['error']).toContain('has not run yet');
-    expect(msg['runId']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(messages).toEqual([]);
   });
 
   it('on_failure: continue does NOT fire onStepNotify', async () => {
