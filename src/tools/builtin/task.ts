@@ -422,6 +422,21 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
 }
 
 /**
+ * Whether `agent`'s reader may not read the words of plan `t` (`planChatUnreadable`): the rule
+ * {@link forChatReader} lists by, and the one `task_update` refuses an edit of those words by. The
+ * owner reads every plan; a to-do is no plan. Fail-closed: what cannot be read hides the words.
+ */
+function planWordsHiddenFrom(agent: IAgent, t: { id: string; title: string }): boolean {
+  if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return false;
+  const plan = t as typeof t & { effect: TriggerRecord['effect']; pipeline_id?: string | undefined };
+  const ctx = agent.toolContext;
+  return planChatUnreadable(plan, ctx.runHistory, {
+    unreadable: (chats) => chatsReaderCannotRead(agent.principal, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+    gone: (chats) => chatsGone(ctx.threadStore, chats),
+  });
+}
+
+/**
  * `t` as `agent` may read it: a plan whose words come from a chat that agent's reader may not read,
  * or from a chat that is gone (`planChatUnreadable`, the rule of the trigger routes and the worker
  * loop's pushes), is listed without them, as GET /api/triggers lists it (`withoutChatWords`): no
@@ -433,14 +448,7 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
  */
 export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
-  if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return t;
-  const plan = t as T & { effect: TriggerRecord['effect']; pipeline_id?: string | undefined };
-  const ctx = agent.toolContext;
-  const hidden = planChatUnreadable(plan, ctx.runHistory, {
-    unreadable: (chats) => chatsReaderCannotRead(agent.principal, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
-    gone: (chats) => chatsGone(ctx.threadStore, chats),
-  });
-  if (!hidden) return t;
+  if (!planWordsHiddenFrom(agent, t)) return t;
   // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run
   // from it (`endedLabel`): blanked, a stop lynox made would read as the owner's.
   const stored = (t as { last_run_result?: unknown }).last_run_result;
@@ -1041,13 +1049,16 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
       // passes a scan of the written text alone. A TODO fires nothing and stays unscanned, as on
       // create.
       // Runs before the mandate mark below, so a refused edit changes nothing.
-      if (input.title !== undefined || input.description !== undefined) {
-        const target = managerRef.getTrigger(input.task_id, scopeFilter);
-        if (target) {
-          const scan = detectInjectionAttempt(`${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
-          if (scan.detected) {
-            return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
-          }
+      // A reader who may not read the plan's stored words (`planWordsHiddenFrom`) gets no scan of
+      // them: whether it matched would tell them something about those words. Their edit of the
+      // words is refused below, whatever the words hold.
+      const editsWords = input.title !== undefined || input.description !== undefined;
+      const wordsTarget = editsWords ? managerRef.getTrigger(input.task_id, scopeFilter) : undefined;
+      const wordsHidden = wordsTarget !== undefined && planWordsHiddenFrom(agent, wordsTarget);
+      if (wordsTarget !== undefined && !wordsHidden) {
+        const scan = detectInjectionAttempt(`${input.title ?? wordsTarget.title}\n${input.description ?? wordsTarget.description ?? ''}`);
+        if (scan.detected) {
+          return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
         }
       }
       // A mandate's change of a schedule — any field, the schedule, completion — takes the
@@ -1066,6 +1077,10 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         return pausedTarget.status === 'completed'
           ? pausedDoneUpdateRefusal(pausedDoneWorkflow(pausedTarget, doneReader(agent)))
           : `Error: this plan is ${pausedModelText(pausedTarget)}. It cannot be changed until then.`;
+      }
+      // After the pause, so a paused plan answers this reader as it answers any reader of it.
+      if (wordsHidden) {
+        return "Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; they can ask the owner of this instance.";
       }
       return withInstanceWrite(agent, {
         site: 'task_update#change', kind: 'change', store: 'tasks',
