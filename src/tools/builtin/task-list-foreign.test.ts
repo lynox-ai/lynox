@@ -304,6 +304,7 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     expect(owner).toContain('t-wf Words of t-wf');
     expect(owner).toContain('wf-value');
     expect(ownerList).toContain('result of t-wf');
+    expect(ownerList).toContain('member line of t-wf');
   });
 
   it('lists and reports to a person with access, whole, a plan from their own contained chat and a plan from no chat', async () => {
