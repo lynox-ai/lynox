@@ -3466,8 +3466,8 @@ export class BulkLedger {
     const firstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
     if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
     // A resume that writes further than the approval did, on a run that needs its sample seen now:
-    // as at the approval. Whether it needs one can change after the approval (an earlier run on the
-    // host was seen in full since), so it is asked here, not taken from then.
+    // as at the approval. Whether it needs one can change after the approval (the owner confirmed an
+    // earlier run on the host since), so it is asked here, not taken from then.
     if (this.sampleAtResume(run, maxTargets)) {
       if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
       const sample = this.sampleOf(runId, params.marked);
