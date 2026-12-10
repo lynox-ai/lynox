@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -619,16 +619,19 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
 /**
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
- * instruction, its parameters, its last result and its workflow's name leave (`title_workflow`,
- * and the completed plan's hint keeps its case without the name). `chat_unreadable` tells the view
- * to say so in place of the title.
+ * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address
+ * and what it looks for there), the host a bulk plan's run works on (`bulk_host`) and its workflow's
+ * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
+ * watch the network policy holds keeps no reason either: that reason names the page's host.
+ * `chat_unreadable` tells the view to say so in place of the title.
  */
-export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result'> & { chat_unreadable: true } {
-  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown };
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason };
   const done = row.paused_done_workflow;
   return {
     ...rest,
     title: '',
+    ...(blocked === undefined || blocked.kind === 'watch_allow_list' ? {} : { blocked_reason: blocked }),
     ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };
@@ -3762,9 +3765,9 @@ export class LynoxHTTPApi {
     // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
     const out = this._unreadableChatsOnly(principal, threadIds);
     // An id that names a workflow run (a run's own id, or the chat its step rows name) carries the
-    // words of every workflow above it: one that ran from a chat the reader may not read is left
-    // out as that chat is, whatever started this run (a schedule names no chat). A run whose top
-    // cannot be found is left out too.
+    // words of every workflow above it: one that ran from a chat the reader may not read, was
+    // written in one, or one a chat that wrote it is gone, is left out as that chat is, whatever
+    // started this run (a schedule names no chat). A run whose top cannot be found is left out too.
     const judged = new Map<string, boolean>();
     for (const [id, workflowIds] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, readonly string[] | null>()) {
       if (out.has(id)) continue;
@@ -3786,8 +3789,9 @@ export class LynoxHTTPApi {
 
   /**
    * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
-   * workflow is not saved and ran from such a chat (`planChatUnreadable`, the rule a plan on it is
-   * hidden by). Judged by the workflow, not by the run: a run a schedule started names no chat.
+   * workflow is not saved and ran from such a chat or was written in one, or a chat that wrote it is
+   * gone (`planChatUnreadable`, the rule a plan on it is hidden by). Judged by the workflow, not by
+   * the run: a run a schedule started names no chat.
    * Fail-closed. False for the owner and for a run of no workflow.
    */
   private _runWorkflowUnreadable(principal: RequestPrincipal, workflowId: string | null | undefined): boolean {
@@ -3807,28 +3811,34 @@ export class LynoxHTTPApi {
   }
 
   /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one
-   *  that ran from a chat can be one. Empty for the owner; throws what the read throws. */
+   *  that ran from a chat or that a chat wrote into can be one. Empty for the owner; throws what the
+   *  read throws. */
   private _unreadableWorkflows(principal: RequestPrincipal): string[] {
     if (isOwnerPrincipal(principal)) return [];
     // A read that fails fails the route, as the chat half beside it does: never an empty list.
-    const ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? [];
-    return ids.filter((id) => this._runWorkflowUnreadable(principal, id));
+    const history = this.engine?.getRunHistory();
+    const ids = new Set([...(history?.getWorkflowsRunFromChats() ?? []), ...(history?.getWorkflowsWrittenFromChats() ?? [])]);
+    return [...ids].filter((id) => this._runWorkflowUnreadable(principal, id));
   }
 
   /**
-   * Whether `principal` may not read the words of `trigger`: a plan on a workflow that is not saved
-   * carries the words of the chats its workflow ran from (its title, the workflow's name, its
-   * instruction), so where one of those chats is one `principal` may not read, by the rule
-   * GET /api/workflows leaves such runs out by (`_unreadableChats`), the trigger routes answer the
-   * row without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed:
-   * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * Whether `principal` may not read the words of `trigger`: a plan carries the words of the chats
+   * that wrote it and its workflow, and a plan on a workflow that is not saved those of the chats
+   * its workflow ran from (its title, the workflow's name, its instruction), so where one of those
+   * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
+   * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
+   * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
+   * cannot be read hides the words. `known.workflow` is the definition the caller already read.
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
   private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: { workflow: PlannedPipeline | undefined }): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
-    return planChatUnreadable(trigger, history, (chats) => this._unreadableChatsOnly(principal, chats), known);
+    return planChatUnreadable(trigger, history, {
+      unreadable: (chats) => this._unreadableChatsOnly(principal, chats),
+      gone: (chats) => chatsGone(this.engine?.getThreadStore(), chats),
+    }, known);
   }
 
   /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
@@ -11303,8 +11313,10 @@ export class LynoxHTTPApi {
         // text the owner did not type (`_ownerTokenWords`), and the engine takes it as an outside
         // tool's. A text change without a writer then clears the recorded one (`updateFields`),
         // which is meant: the old writer is no longer the writer of the text. The manager records
-        // the requester's tag only with a title or description change.
-        const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
+        // the requester's tag only with a title or description change. A sent `contentChat` is
+        // dropped too: an edit over this route comes from no chat, and the chats that wrote a plan
+        // decide who reads its words (`content-chats.ts`), so a body must not name one.
+        const { untrusted: _fromClient, textBy: _textByFromClient, contentChat: _contentChatFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
         const byToken = this._ownerTokenWords(_req) !== undefined;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);

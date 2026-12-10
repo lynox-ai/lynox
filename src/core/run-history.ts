@@ -20,9 +20,10 @@ import { validateContractAgainstSteps } from '../orchestrator/contract-validatio
 import * as analytics from './run-history-analytics.js';
 import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
-import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow } from './workflow-store.js';
+import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
 import { TriggerStore } from './trigger-store.js';
+import type { ContentChatKind } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
 import { deletedChatGuardDdl, dropDeletedChatGuardDdl } from './deleted-chat-guard.js';
@@ -3599,11 +3600,22 @@ export class RunHistory {
     return out;
   }
 
-  /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words.
+  /** The workflows some chat wrote into (`content-chats.ts`): such a workflow carries that chat's
+   *  words, whether or not it ran from there. Throws what the read throws. */
+  getWorkflowsWrittenFromChats(): string[] {
+    return this._workflowStore?.writtenFromChats() ?? [];
+  }
+
+  /** The workflows that ran from a chat at least once: such a workflow carries that chat's words.
    *  Throws what the read throws. */
   getWorkflowsRunFromChats(): string[] {
     return (this.db.prepare("SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND workflow_id != '' AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
       .all() as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /** Whether a run of the workflow `workflowId` is recorded, from a chat or not. Throws what the read throws. */
+  hasWorkflowRuns(workflowId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM pipeline_runs WHERE workflow_id = ? LIMIT 1').get(workflowId) !== undefined;
   }
 
   /**
@@ -3614,6 +3626,17 @@ export class RunHistory {
   getWorkflowOriginChats(workflowId: string): string[] {
     return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
       .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
+   * The chats that wrote into the plan or workflow with exactly this id (`content-chats.ts`):
+   * with the chats a workflow's runs started from, the chats whose reader decides whether the
+   * plan shows its words (`planChatUnreadable`). Throws what the read throws, so a caller that
+   * cannot tell hides the words. Without engine.db none: no plan or workflow is stored then, so
+   * there are no words to keep, as {@link getWorkflowExact} reads none.
+   */
+  getContentChats(kind: ContentChatKind, rowId: string): string[] {
+    return (kind === 'workflow' ? this._workflowStore?.contentChats(rowId) : this._triggerStore?.contentChats(rowId)) ?? [];
   }
 
   /**
@@ -3744,8 +3767,10 @@ export class RunHistory {
    *  makes. Required, so no caller can leave it out (`WorkflowStore.upsert`). `copiedFrom` names
    *  the workflow whose steps this one copies; the copy then carries that workflow's mandate mark
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
-   *  workflow imported from text or saved from what a session did carries its saver's mark alone. */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string): void {
+   *  workflow imported from text or saved from what a session did carries its saver's mark alone.
+   *  `contentChat` is the chat the save comes from (`chatThreadOf`), recorded with the row
+   *  (`content-chats.ts`); a save from no chat leaves it out. */
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3796,8 +3821,8 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author);
-    else store.upsertCopy(row, author, copiedFrom);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat);
+    else store.upsertCopy(row, author, copiedFrom, contentChat);
   }
 
   /** Move 1 (PRD §4.1): forward-migrate every stored workflow-definition blob to
@@ -3927,9 +3952,15 @@ export class RunHistory {
   }
 
 
-  /** Delete a planned pipeline. Returns false if no row matched. */
+  /** What a workflow's delete reads from this history (`WorkflowStore._delete`). */
+  private _workflowRunReads(): WorkflowRunReads {
+    return { originChats: (workflowId) => this.getWorkflowOriginChats(workflowId), hasRuns: (workflowId) => this.hasWorkflowRuns(workflowId) };
+  }
+
+  /** Delete a planned pipeline. Returns false if no row matched. Its plans keep the chats that
+   *  wrote it and the chats it ran from, and its runs the chats that wrote it (`WorkflowStore._delete`). */
   deletePlannedPipeline(id: string): boolean {
-    return this._requireWorkflowStore().remove(id);
+    return this._requireWorkflowStore().remove(id, this._workflowRunReads());
   }
 
   /** Whether the definition was removed: its run row says so (660b). */
@@ -3937,7 +3968,7 @@ export class RunHistory {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
     // markPipelineExecuted). Drop its engine.db def row so the library no longer
     // lists it. The Run itself is a separate pipeline_runs SPINE row (D6).
-    return this._requireWorkflowStore().dropExecuted(id);
+    return this._requireWorkflowStore().dropExecuted(id, this._workflowRunReads());
   }
 
   insertTask(params: {
@@ -3990,6 +4021,8 @@ export class RunHistory {
     createdMandateId?: string | undefined;
     /** Principal tag of whoever supplied `confirmedAt`. */
     confirmedBy?: string | undefined;
+    /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
+    contentChat?: string | undefined;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
     /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
@@ -4040,6 +4073,8 @@ export class RunHistory {
     modelTier?: ModelTier | null | undefined;
     /** See `TriggerStore.updateFields`: the mark of the turn that edits the instruction. */
     editedUntrusted?: string | null | undefined;
+    /** See `TriggerStore.updateFields`: the chat the edit of the instruction comes from. */
+    contentChat?: string | undefined;
     /** See `TriggerStore.updateFields`: who wrote the new title or description. */
     textBy?: string | undefined;
     /** See `TriggerStore.updateFields`: the grant id of the mandate in `textBy`. */

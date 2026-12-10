@@ -17,6 +17,7 @@ import { PLAN_DIALOG, type DialogLanguage } from '../dialog-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import { RESERVED_STEP_IDS, STEP_ID_MAX } from '../../orchestrator/step-id.js';
+import { chatThreadOf } from './private-thread.js';
 
 // Config accessed via agent.toolContext.userConfig
 
@@ -251,7 +252,8 @@ function convertToPipeline(summary: string, phases: PlanPhase[], by: IAgent, his
   const author = by.principal;
   return withInstanceWrite(by, { site: 'plan_task#create', kind: 'create', store: 'workflows', target: () => [['workflow', pipelineId]], main: ['pipeline'] }, (w) => {
     // Without a run history only this process holds the workflow: no step, no proven write.
-    if (runHistory) w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, author), ifReturned);
+    // The chat it is planned in wrote its words (`content-chats.ts`).
+    if (runHistory) w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, author, undefined, chatThreadOf(by)), ifReturned);
     w.created('pipeline', pipelineId);
     storePipeline(pipelineId, planned);
     return { id: pipelineId, durable: runHistory !== undefined && runHistory !== null };

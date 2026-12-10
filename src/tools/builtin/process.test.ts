@@ -61,6 +61,8 @@ function makeMockRunHistory() {
     // The chats a workflow ran from (`promoteRefusal`): none, so a promote is judged as before.
     getWorkflowOriginChats: vi.fn().mockReturnValue([]),
     getPipelineRunOrigins: vi.fn().mockReturnValue(new Map()),
+    // The chats that wrote a workflow (`content-chats.ts`): none, so a promote is judged by its runs.
+    getContentChats: vi.fn().mockReturnValue([]),
     _store: processes,
   };
 }

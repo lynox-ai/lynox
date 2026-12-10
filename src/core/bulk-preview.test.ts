@@ -991,6 +991,8 @@ function workerFor(opts: { ack?: boolean; token?: string | null; costUsd?: numbe
     getRunHistory: () => ({
       updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p, o); },
       underTriggerLease: triggers.underLease.bind(triggers),
+      // No chat wrote a bulk run's trigger (`planChatUnreadable`).
+      getContentChats: (): string[] => [],
     }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
@@ -1074,6 +1076,7 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         getRunHistory: () => ({
           updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => triggers.updateFields(id, p, o),
           underTriggerLease: triggers.underLease.bind(triggers),
+          getContentChats: (): string[] => [],
         }),
         getUserConfig: () => ({}),
         getEngineDb: () => null,

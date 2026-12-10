@@ -1835,7 +1835,23 @@ const MIGRATIONS: string[] = [
   // workflow): nothing knows who wrote that text, so there is nothing to backfill.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
    ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
-  // v87: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // v87: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
+  // `content-chats.ts`. A plan or workflow written from a chat carries that chat's words, also
+  // when it never ran from there, so the rule that keeps a chat's words from a reader who may not
+  // read it (`planChatUnreadable`) needs the chats that wrote it, not only the chats its runs
+  // started from. One row per chat and row; every write from a chat adds one, a write from no
+  // chat adds nothing, and the deletion of the plan or workflow removes them in its transaction.
+  // No foreign key: `thread_id` names a chat in history.db, like `last_escalation_thread_id`, and
+  // `row_id` names a row of either table. Empty on every existing database: an older plan is
+  // judged by its runs alone, as before.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   CREATE TABLE IF NOT EXISTS content_chats (
+     kind       TEXT NOT NULL CHECK (kind IN ('workflow', 'trigger')),
+     row_id     TEXT NOT NULL,
+     thread_id  TEXT NOT NULL,
+     PRIMARY KEY (kind, row_id, thread_id)
+   );`,
+  // v88: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
   // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
   // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
   // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
@@ -1843,7 +1859,7 @@ const MIGRATIONS: string[] = [
   // `mandate:` prefix compared trimmed and in lower case on both sides. SQLite's trim() takes only
   // spaces and its lower() folds only ASCII, where the erasure's comparison takes all white space
   // and folds every letter: a mark that differs from the writer only there gets no id here.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
    ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
    UPDATE triggers SET text_by_mandate_id = CASE
        WHEN substr(mandate_editor, 1, 8) = 'mandate:' AND lower(trim(substr(mandate_editor, 9))) = lower(trim(substr(text_by, 9))) THEN mandate_editor_id

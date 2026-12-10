@@ -29,6 +29,8 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
     getBulkLedger: vi.fn(() => ({
       getRunForApply: vi.fn(() => ({ phase: 'approved', haltReason: opts.reason, targetSystem: 'api:acme.myshopify.com', delegatedPlanner: planner })),
     })),
+    // No chat wrote a bulk run's trigger: the people with access read it by its title (`planChatUnreadable`).
+    getRunHistory: vi.fn(() => ({ getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [], getPipelineRunOrigins: () => new Map(), getContentChats: () => [] })),
   } as unknown as Engine;
   const router = {
     hasChannels: vi.fn(() => true),

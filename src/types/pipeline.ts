@@ -137,8 +137,8 @@ export interface PlannedPipeline {
   mode: PipelineMode;
   /**
    * Failure strategy honoured by headless runs (`runSavedWorkflow`): `'stop'`
-   * halts at the first failed step, `'continue'` runs the rest, `'notify'`
-   * continues + flags. Round-trips for free (the whole pipeline is
+   * halts at the first failed step, `'continue'` runs the rest. `'notify'`,
+   * which older workflows may carry, runs as `'continue'`. Round-trips for free (the whole pipeline is
    * JSON-stringified by `insertPlannedPipeline`) and is backfilled to `'stop'`
    * on read for legacy rows. The in-session `run_workflow` tool still honours
    * its per-call `on_failure` input; this is the stored default for unattended
