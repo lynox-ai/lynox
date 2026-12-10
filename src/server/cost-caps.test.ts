@@ -19,6 +19,18 @@ describe('why an own spending cap cannot be stored', () => {
     );
   });
 
+  it('on a managed plan: names the plan, also where its ceiling is the fixed value, word for word', () => {
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+    expect(costCapRefusal('daily', 30, {}, 'managed')).toBe(
+      '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+    );
+    expect(costCapRefusal('monthly', 600, {}, 'managed')).toBe(
+      '$600.00 is above the $500.00 your plan allows here. Enter at most $500.00, or leave the field empty to use $500.00.',
+    );
+    expect(costCapRefusal('monthly', 400, {}, 'managed')).toBeNull();
+  });
+
   it('above the ceiling of an environment variable: names the variable, word for word', () => {
     vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
     expect(costCapRefusal('daily', 30, {}, undefined)).toBe(
@@ -66,6 +78,16 @@ describe('the ceilings the limits page reads', () => {
       session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
       daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
       monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
+    });
+  });
+
+  it('on a managed plan names the plan as the source of every cap, its fixed value where no variable sets one', () => {
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed_pro');
+    vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+    expect(costCapViews({}, 'managed_pro', {})).toEqual({
+      session: { ceiling_usd: 50, source: 'plan', variable: null, default_usd: null },
+      daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+      monthly: { ceiling_usd: 500, source: 'plan', variable: null, default_usd: null },
     });
   });
 

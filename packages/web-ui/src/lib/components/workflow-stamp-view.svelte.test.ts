@@ -103,7 +103,7 @@ afterEach(() => {
 describe('the library marks a workflow that waits for the owner\'s stamp', () => {
 	it('shows the marker to every reader, and the button to the owner only', async () => {
 		await open('owner');
-		expect(q('stamp-badge')?.textContent?.trim()).toBe('Läuft erst nach Prüfung');
+		expect(q('stamp-badge')?.textContent?.trim()).toBe('Pläne erst nach Prüfung');
 		expect(q('stamp-review')?.textContent?.trim()).toBe('Schritte prüfen');
 	});
 
