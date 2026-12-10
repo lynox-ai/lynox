@@ -24,7 +24,7 @@ let store: Store;
 let emit: ((chunk: string) => void) | null;
 let endRun: (() => void) | null;
 /** Every run's stream, in the order the runs started. */
-let runs: Array<{ emit: (chunk: string) => void; end: () => void }>;
+let runs: Array<{ emit: (chunk: string) => void; end: () => void; drop: () => void }>;
 /** When set, t1's transcript lists the run as running, so opening t1 re-attaches to it. */
 let t1Running: boolean;
 /** t1's transcript as the server has it; mid-run it can be shorter than the page's copy. */
@@ -41,6 +41,11 @@ let newSessionId: string;
 let streamHeld: Promise<void> | null;
 /** When set, the re-attach's stream is refused as not the reader's to follow. */
 let streamRefused: boolean;
+/** While set, `/runs/active` and `/pending-prompt` answer only once it settles. */
+let activeHeld: Promise<void> | null;
+let pendingHeld: Promise<void> | null;
+/** When set, `/runs/active` lists run-a as running in t1. */
+let activeRunA: boolean;
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -50,8 +55,14 @@ function serve(): void {
 			// The server keeps a thread id in lower case, as the engine does with a UUID.
 			return json({ sessionId: (body.threadId ?? newSessionId).toLowerCase() });
 		}
-		if (url.endsWith('/runs/active')) return json({ runs: [] });
-		if (/\/pending-prompt$/.test(url)) return json({ pending: false });
+		if (url.endsWith('/runs/active')) {
+			if (activeHeld) await activeHeld;
+			return json({ runs: activeRunA ? [{ runId: 'run-a', threadId: 't1', status: 'running', lastPersistedSeq: 0 }] : [] });
+		}
+		if (/\/pending-prompt$/.test(url)) {
+			if (pendingHeld) await pendingHeld;
+			return json({ pending: false });
+		}
 		if (url.includes('/runs/run-a/stream')) {
 			streamGets++;
 			if (streamHeld) await streamHeld;
@@ -67,7 +78,7 @@ function serve(): void {
 				start(c) {
 					emit = (chunk) => { c.enqueue(enc.encode(chunk)); };
 					endRun = () => { c.enqueue(enc.encode(sse('done', { result: 'ok' }))); c.close(); };
-					runs.push({ emit, end: endRun });
+					runs.push({ emit, end: endRun, drop: () => { c.close(); } });
 				},
 			});
 			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
@@ -97,6 +108,9 @@ beforeEach(async () => {
 	newSessionId = 't1';
 	streamHeld = null;
 	streamRefused = false;
+	activeHeld = null;
+	pendingHeld = null;
+	activeRunA = false;
 	streamGets = 0;
 	serve();
 });
@@ -118,6 +132,11 @@ function seedCopy(saved: Map<string, string>, thread: string, list: Array<{ role
 	const root = JSON.parse(saved.get('lynox-chat') ?? '{"threads":{}}') as { threads: Record<string, unknown> };
 	root.threads[thread] = list;
 	saved.set('lynox-chat', JSON.stringify(root));
+}
+
+/** Sends on the re-attach's stream if it is still open; a stream the store let go takes nothing. */
+function emitIfOpen(chunk: string): void {
+	try { reattachEmit?.(chunk); } catch { /* the store cancelled the stream */ }
 }
 
 /** A run streams in t1; then t2 is opened. */
@@ -383,5 +402,71 @@ describe('a re-attached run opened from a link with the thread id in capitals', 
 		reattachEmit!(sse('text', { text: ' Still editing.' }));
 		await settle();
 		expect(store.getMessages().at(-1)?.content, 'the re-attach writes into the thread').toContain('Still editing.');
+		const allowedCount = (): number => { const policy = store.getLinkPolicy(); return 'allowed' in policy ? policy.allowed.size : -1; };
+		const before = allowedCount();
+		expect(before, 'positive control: the thread checks its links').toBeGreaterThanOrEqual(0);
+		reattachEmit!(sse('allowed_target', { address: 'https://example.org/notes' }));
+		await settle();
+		expect(allowedCount(), 'a target the run read becomes a link in its thread').toBe(before + 1);
+	});
+});
+
+describe('a re-attach called after a new chat with a send took the window before it', () => {
+	it('opening the thread: writes nothing into the new chat', async () => {
+		let release!: () => void;
+		pendingHeld = new Promise<void>((r) => { release = r; });
+		t1Running = true;
+		newSessionId = 't3';
+		void store.resumeThread('t1');
+		await settle();
+		pendingHeld = null;
+		expect(streamGets, 'positive control: opening t1 waits before its re-attach').toBe(0);
+		store.newChat();
+		void store.sendMessage('plan the trip');
+		await settle();
+		runs[0]!.emit(sse('text', { text: 'Trip plan.' }));
+		runs[0]!.end();
+		await settle();
+		expect(store.getIsStreaming(), 'positive control: the new chat\'s run ended').toBe(false);
+		release();
+		await settle();
+		expect(streamGets, 'positive control: the re-attach was called').toBe(1);
+		emitIfOpen(sse('text', { text: ' From the old run.' }));
+		emitIfOpen(sse('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's-old' }));
+		await settle();
+		expect(store.getMessages().map((m) => m.content).join(' '), 'none of the old run\'s text in the new chat').not.toContain('From the old run.');
+		expect(store.getPendingSecretPrompt(), 'no card of the old run in the new chat').toBeNull();
+		expect(store.getIsStreaming(), 'the new chat is not taken over').toBe(false);
+	});
+
+	it('after a dropped stream: writes nothing into the new chat and leaves its run streaming', async () => {
+		void store.sendMessage('edit the notes');
+		await settle();
+		runs[0]!.emit(sse('text', { text: 'Editing.' }));
+		await settle();
+		let release!: () => void;
+		activeHeld = new Promise<void>((r) => { release = r; });
+		activeRunA = true;
+		runs[0]!.drop();
+		await settle();
+		activeHeld = null;
+		newSessionId = 't3';
+		store.newChat();
+		void store.sendMessage('plan the trip');
+		await settle();
+		runs[1]!.emit(sse('text', { text: 'Trip plan.' }));
+		await settle();
+		expect(store.getMessages()[1]?.content, 'positive control: the new chat streams its own run').toContain('Trip plan.');
+		release();
+		await settle();
+		expect(streamGets, 'positive control: the dropped turn called the re-attach').toBe(1);
+		emitIfOpen(sse('text', { text: ' From the old run.' }));
+		emitIfOpen(sse('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's-old' }));
+		await settle();
+		expect(store.getMessages()[1]?.content, 'none of the old run\'s text in the new chat').not.toContain('From the old run.');
+		expect(store.getPendingSecretPrompt(), 'no card of the old run in the new chat').toBeNull();
+		runs[1]!.emit(sse('text', { text: ' More of the trip.' }));
+		await settle();
+		expect(store.getMessages()[1]?.content, 'the new chat\'s run still writes into it').toContain('More of the trip.');
 	});
 });

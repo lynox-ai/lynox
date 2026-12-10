@@ -5221,9 +5221,10 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 	// The stream writes by index into the chat open now, so it is only this re-attach's while that
 	// chat is still its thread. A newer resume changes the generation; a new chat does not, it only
 	// clears the session, and a send there takes the same indices. Bound to the session open at
-	// the call, which every caller checked is the run's thread: the server may spell the id
-	// differently from `threadId` (a link's id in capitals comes back in lower case).
-	const boundSid = sessionId;
+	// the call, and only if that is the run's thread: a caller may have awaited since it checked,
+	// and a new chat with a send in that window has a session of its own. Compared without case,
+	// as the server keeps a link's id in lower case.
+	const boundSid = sessionId !== null && sessionId.toLowerCase() === threadId.toLowerCase() ? sessionId : null;
 	const bound = (): boolean => gen === _resumeGeneration && boundSid !== null && sessionId === boundSid;
 
 	let res: Response;
