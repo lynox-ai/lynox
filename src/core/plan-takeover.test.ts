@@ -1435,11 +1435,14 @@ describe('after a person erasure took the address of a person with access', () =
     plan(b, 'p', { by: ADDR, grant: 'g1' });
     editor(b, 'triggers', 'p', ADDR, 'g2');
     wrote(b, 'p', tag(ADDR));
+    // Another mark of the same person without a grant, in the same run.
+    plan(b, 'q', { by: ADDR, grant: null });
     expect(grantsNaming(b.db, ADDR)).toEqual(['g1', 'g2']);
     erasePlanMarks(b.db, ADDR);
     const r = row(b, 'p');
     expect([r['created_by'], r['mandate_editor']]).toEqual(['mandate:~g1', 'mandate:~g2']);
     expect(r['text_by']).toMatch(/^mandate:~n-[0-9a-f]+$/);
+    expect(r['text_by'], 'the one value of this run').toBe(row(b, 'q')['created_by']);
   });
 
   it('the grant beside the writer of the text names the person when another person\'s edit took the editor mark', () => {
@@ -1458,15 +1461,15 @@ describe('after a person erasure took the address of a person with access', () =
     // The owner's marks in front, the person's moved to the covered ones (as a takeover leaves them).
     plan(b, 'edited', {});
     b.db.prepare("UPDATE triggers SET created_by = 'owner', covered_created_by = ?, covered_created_id = 'g5', covered_edited_by = ?, covered_edited_id = 'g6' WHERE id = 'edited'").run(tag(ADDR), tag(ADDR));
-    wrote(b, 'edited', tag(ADDR), 'g6');
+    wrote(b, 'edited', tag(ADDR), 'g6x');
     plan(b, 'created', {});
     b.db.prepare("UPDATE triggers SET created_by = 'owner', covered_created_by = ?, covered_created_id = 'g7' WHERE id = 'created'").run(tag(' h@X.CH'));
-    wrote(b, 'created', tag(ADDR), 'g7');
+    wrote(b, 'created', tag(ADDR), 'g7x');
     erasePlanMarks(b.db, ADDR);
     const e = row(b, 'edited');
     const c = row(b, 'created');
-    expect([e['text_by'], e['covered_edited_by'], e['covered_created_by'], e['created_by']]).toEqual(['mandate:~g6', 'mandate:~g6', 'mandate:~g5', 'owner']);
-    expect([c['text_by'], c['covered_created_by']]).toEqual(['mandate:~g7', 'mandate:~g7']);
+    expect([e['text_by'], e['covered_edited_by'], e['covered_created_by'], e['created_by']]).toEqual(['mandate:~g6x', 'mandate:~g6', 'mandate:~g5', 'owner']);
+    expect([c['text_by'], c['covered_created_by']]).toEqual(['mandate:~g7x', 'mandate:~g7']);
     expect(holdsAddress(b)).toBe(false);
   });
 

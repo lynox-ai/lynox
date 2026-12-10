@@ -858,6 +858,8 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
         ('creator', 'T', 'mandate:a@x.ch', 'g3', 'mandate:o@x.ch', 'g9', NULL, NULL, NULL, NULL, 'mandate:a@x.ch'),
         ('covered', 'T', 'owner', NULL, NULL, NULL, 'mandate:a@x.ch', 'g5', 'mandate:a@x.ch', 'g6', 'mandate:a@x.ch'),
         ('ccreated','T', 'owner', NULL, NULL, NULL, 'mandate:a@x.ch', 'g7', NULL, NULL, 'mandate:a@x.ch'),
+        ('spaced',  'T', 'owner', NULL, 'mandate: a@X.ch ', 'g4', NULL, NULL, NULL, NULL, 'mandate:a@x.ch'),
+        ('prefix',  'T', 'owner', NULL, 'Mandate:a@x.ch', 'g8', NULL, NULL, NULL, NULL, 'mandate:a@x.ch'),
         ('alone',   'T', 'owner', NULL, 'mandate:o@x.ch', 'g9', NULL, NULL, NULL, NULL, 'mandate:a@x.ch'),
         ('model',   'T', 'mandate:a@x.ch', 'g1', NULL, NULL, NULL, NULL, NULL, NULL, 'lynox'),
         ('owners',  'T', 'owner', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'owner'),
@@ -869,11 +871,13 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
     const e = new EngineDb(dbPath, '');
     expect((e.getDb().prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number }).v).toBe(87);
     const first = grants(e.getDb());
-    // The editor's before the creator's, the covered ones after; none for a writer no mark names,
-    // nor for the model, the owner or a plan without a writer.
+    // The editor's before the creator's, the covered ones after, the address compared trimmed and in
+    // any case after the prefix; none for a writer no mark names, nor for a mark whose prefix is not
+    // a mandate's, the model, the owner or a plan without a writer.
     expect(first).toEqual([
       { id: 'alone', g: null }, { id: 'ccreated', g: 'g7' }, { id: 'covered', g: 'g6' }, { id: 'creator', g: 'g3' },
       { id: 'editor', g: 'g2' }, { id: 'model', g: null }, { id: 'none', g: null }, { id: 'owners', g: null },
+      { id: 'prefix', g: null }, { id: 'spaced', g: 'g4' },
     ]);
     e.close();
 
