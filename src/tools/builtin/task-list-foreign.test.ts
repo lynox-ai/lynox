@@ -277,6 +277,47 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     expect(line).not.toContain('Name of wf-ns');
   });
 
+  it('keeps from a person with access the words of a plan from no chat whose workflow was written in a chat they may not read, in the list and in a completion; the owner reads them', async () => {
+    history.insertPlannedPipeline({
+      id: 'wf-closed', name: 'Name of wf-closed', goal: 'g', steps: [{ id: 's1', task: 't' }], reasoning: '', estimatedCost: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', template: false,
+    }, OWNER_PRINCIPAL, undefined, 'c-owner-closed');
+    history.insertTrigger({
+      id: 't-wf', title: 'Words of t-wf', description: 'instruction of t-wf', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-closed',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', pipelineParams: '{"region":"wf-value"}',
+    });
+    const line = lineOf(await taskListTool.handler({}, agent(IDA)), 't-wf');
+    expect(line).toContain(`t-wf ${NOTICE}`);
+    expect(line).not.toContain('Words of t-wf');
+    expect(line).not.toContain('wf-value');
+    expect(line).not.toContain('Name of wf-closed');
+    const completed = await taskUpdateTool.handler({ task_id: 't-wf', status: 'completed' }, agent(IDA));
+    expect(completed).toContain(`Task completed: t-wf ${NOTICE}`);
+    expect(completed).not.toContain('Words of t-wf');
+    const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-wf');
+    expect(owner).toContain('t-wf Words of t-wf');
+    expect(owner).toContain('wf-value');
+  });
+
+  it('lists and reports to a person with access, whole, a plan from their own contained chat and a plan from no chat', async () => {
+    threads.createThread('c-ida-closed', { title: 'c', created_by: 'mandate:ida@example.invalid' });
+    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    plan('t-own', 'c-ida-closed', { pipelineParams: '{"region":"own-value"}' });
+    history.insertTrigger({
+      id: 't-none', title: 'Words of t-none', description: 'instruction of t-none', source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner',
+    });
+    const out = await taskListTool.handler({}, agent(IDA));
+    expect(lineOf(out, 't-own')).toContain('t-own Words of t-own');
+    expect(lineOf(out, 't-own')).toContain('own-value');
+    expect(lineOf(out, 't-none')).toContain('t-none Words of t-none');
+    // The control: the owner's contained chat's plan in the same list stays hidden.
+    expect(lineOf(out, 't-closed')).toContain(`t-closed ${NOTICE}`);
+    const updated = await taskUpdateTool.handler({ task_id: 't-own', schedule: '0 10 * * 1' }, agent(IDA));
+    expect(updated).toContain('Task updated: t-own Words of t-own');
+    expect(updated).not.toContain(NOTICE);
+  });
+
   it('keeps the words from a person with access when the chat that wrote them is gone', async () => {
     threads.deleteThread('c-open');
     const out = await taskListTool.handler({}, agent(IDA));
