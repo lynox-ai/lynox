@@ -40,6 +40,7 @@ import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
   type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
 } from './bulk-ledger.js';
+import { sourceTokensOf } from './bulk-unsourced.js';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -341,7 +342,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
         if (markup !== null) ledger.recordRead(runId, seq, markup);
         else ledger.recordRead(runId, seq, beforeOverFields(image.value, after as ExternalImage), carried(), after === target.after ? undefined : after,
-          shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value));
+          shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value), sourceTokensOf(read.value));
       }
       consecutive = 0;
       continue;
@@ -357,7 +358,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
       if (markup !== null) ledger.recordRead(runId, seq, markup);
-      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value));
+      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value));
       consecutive = 0;
       continue;
     }
