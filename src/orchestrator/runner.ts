@@ -20,11 +20,11 @@ import { computePhases } from './graph.js';
 import { channels } from '../core/observability.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
-import { parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
+import { maxStepsFor, parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
 import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR, heldSource, isAuthorStop, sourceRefusal, type RunSource } from './run-source.js';
 import { childFilingContext } from '../core/approval-filing.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
@@ -600,13 +600,22 @@ async function runManifestInGroup(
     throw new Error(`Invalid manifest: agents.${preApproving.id}.pre_approve: ${PRE_APPROVE_REMOVED}`);
   }
 
+  // A nested run's steps are a `runtime: 'pipeline'` step's `pipeline` list, which no saved workflow
+  // holds. That list has the same step limit as a workflow's own list: the tools that start a run
+  // check that one, and nothing else bounds the list a pipeline step carries.
+  const nested = depth > 0;
+  const stepLimit = maxStepsFor(config);
+  if (nested && manifest.agents.length > stepLimit) {
+    throw new Error(`Invalid manifest: a nested pipeline has ${String(manifest.agents.length)} steps, more than the limit of ${String(stepLimit)}.`);
+  }
+
   // Every manifest that runs, a nested pipeline's and a direct caller's included: a step id the
   // context already uses, or a reference no run resolves (`template-refs.ts`).
-  // A caller outside the type system may leave `context` out, as the run's own spread allows. A
-  // nested run's steps are a `runtime: 'pipeline'` step's `pipeline` list, which no saved workflow holds.
-  const nested = depth > 0;
-  const stepsIssue = runStepsIssue(manifest.agents, (manifest.context as Record<string, unknown> | undefined) ?? {},
-    nested ? 'pipeline' : 'agents', { saved: !nested });
+  // A caller outside the type system may leave `context` out, as the run's own spread allows.
+  // The context checked is the one the run builds below (`globalContext`), `_manifestName` included:
+  // a step with that id would replace the workflow's name for every step that reads it.
+  const runContext: Record<string, unknown> = { ...(manifest.context as Record<string, unknown> | undefined), _manifestName: manifest.name };
+  const stepsIssue = runStepsIssue(manifest.agents, runContext, nested ? 'pipeline' : 'agents', { saved: !nested });
   if (stepsIssue !== null) throw new Error(`Invalid manifest: ${nested ? 'in a nested pipeline, ' : ''}${stepsIssue}`);
 
   assertGatesEnforceable(manifest, options.gateAdapter !== undefined);
@@ -690,7 +699,7 @@ async function runManifestInGroup(
     manifestName: manifest.name,
     startedAt: new Date().toISOString(),
     status: 'running',
-    globalContext: { ...manifest.context, _manifestName: manifest.name },
+    globalContext: runContext,
     outputs: new Map(),
   };
 
@@ -942,8 +951,9 @@ async function runSequential(
  *
  * Mirrors `Promise.allSettled` semantics exactly: every item runs to
  * completion (no fast-fail), rejections land as `{status:'rejected'}`, and the
- * caller evaluates halts AFTER the full set settles — so a gate-rejected
- * step's siblings still finish + record (the existing runParallel contract).
+ * caller evaluates halts AFTER the full set settles — so the siblings already
+ * started when a step fails or a gate halts still finish + record. Which of the
+ * items still waiting start at all is `fn`'s decision (runParallel's pool).
  */
 async function mapAllSettledWithConcurrency<T, R>(
   items: readonly T[],
@@ -971,16 +981,28 @@ async function mapAllSettledWithConcurrency<T, R>(
 }
 
 /**
- * The runs a step ended under `on_failure: 'stop'` — read by runParallel's pool, which then starts
- * none of the steps it still holds. A latch, not `state.status`: a sibling's gate rejection that
- * settles later overwrites the status with 'rejected', and the held steps would start after all.
- * Only the stop branch of executeStep's catch adds to it. The other ways a run ends need no
+ * The runs a step ended under `on_failure: 'stop'`, or at a gate that was rejected or expired under
+ * any `on_failure` — read by runParallel's pool, which then starts none of the steps it still
+ * holds. A latch, not `state.status`: a sibling's gate rejection that settles later overwrites the
+ * status with 'rejected', and the held steps would start after all. Only the stop branch and the
+ * gate branch of executeStep's catch add to it. The other ways a run ends need no
  * entry, because executeStep's halt block reads them again for every step: the owner's stop and
  * the caller's end from their signals, an unanswered question from its wait, and the makers'
  * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
  * or, when a sibling's rejection was written first, only by that fresh check.
  */
 const stoppedOnFailure = new WeakSet<RunState>();
+
+/**
+ * The runs whose cause an owner's rejection at a gate may still replace: a step's own failure under
+ * `on_failure: 'stop'` or a gate's expiry, neither of them a decision, as executeStep's catch wrote
+ * them. A rejection is a decision on consent, and readers of the run's status act on it. The mark
+ * goes once a cause that must stand is in force: the rejection that replaced it, and a sub-run's
+ * end for its makers' access (an ended access or a failed check of it) that a step's run reports
+ * after the run ended. A stop, a caller's end and an unanswered question stay in force through
+ * their signals, which the catch reads before a rejection; bounds are checked between phases.
+ */
+const replaceableCause = new WeakSet<RunState>();
 
 async function runParallel(
   manifest: Manifest,
@@ -1024,9 +1046,11 @@ async function runParallel(
     // one outcome a limiter must never produce. `parallelStepCapFor` maps a
     // present-but-malformed value to the tightest bound (1) instead.
     const cap = parallelStepCapFor(options.limits?.maxParallelSteps, 1);
-    // Under `on_failure: 'stop'` a failed step ends the run, so the pool starts none of the steps
+    // Under `on_failure: 'stop'` a failed step ends the run, and under any `on_failure` so does a gate
+    // that was rejected or expired, so the pool starts none of the steps
     // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
-    // could write or send after the owner said to stop on failure. The first `cap` start
+    // could write or send after the owner said to stop on failure, or after the owner said no
+    // at a gate (or nobody answered it). The first `cap` start
     // together, as every step of an uncapped phase does, and finish: whether one of them starts
     // must not depend on whether a sibling happened to fail before its first await. Read when a
     // worker takes the step and before executeStep, so a held step does nothing at all. A step
@@ -1166,9 +1190,10 @@ async function executeStep(
   if (questionUnanswered(options, state)) return 'halt';
   // A run already ended for its makers' access — by a sibling's sub-run, or by a check that threw
   // once — starts no further step, even when reading the access again would now let it: the
-  // pool of a capped phase hands out every step it holds. Only that cause: a sibling's gate
-  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says
-  // (under `on_failure: 'stop'`, the pool of a capped phase starts none it still holds: runParallel).
+  // pool of a capped phase hands out every step it holds. Only that cause is read here: a
+  // sibling's failure leaves the steps of its phase to finish, as the parallel contract says (under
+  // `on_failure: 'stop'`, and after a gate was rejected or expired under any `on_failure`, the pool
+  // of a capped phase starts none it still holds: runParallel).
   if (state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
   if (stopForEndedAuthor(options, state)) return 'halt';
 
@@ -1326,6 +1351,10 @@ async function executeStep(
 
     // Gate point check after step completes (real and mock paths)
     if (manifest.gate_points.includes(step.id) && options.gateAdapter) {
+      // A sibling in the same phase already ended the run (failed under `stop`, or rejected):
+      // nothing after this phase starts, so the owner is not asked to approve an output no step
+      // will use. The catch records what the step cost and leaves the run's cause as it is.
+      if (state.status !== 'running') throw new GateSkippedError(step.id);
       const gateContext = {
         ...buildStepContext(state.globalContext, step, state.outputs, config.pipeline_context_limit),
         [step.id]: { result: r.result, costUsd },
@@ -1420,6 +1449,8 @@ async function executeStep(
         state.error = err.runError;
         state.completedAt = new Date().toISOString();
       }
+      // A sub-run's end is in force from now on, whatever cause the run named first.
+      replaceableCause.delete(state);
       return 'halt';
     }
     // A sibling in the same phase already ended the run for its makers' access: the two branches
@@ -1430,20 +1461,44 @@ async function executeStep(
     const overwritesCause = err instanceof GateRejectedError || err instanceof GateExpiredError || manifest.on_failure === 'stop';
     if (overwritesCause && state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
 
+    // The run had already ended when this step reached its gate: its row is recorded above, and
+    // the run keeps the cause it ended with.
+    if (err instanceof GateSkippedError) return 'halt';
+
+    // Siblings of a phase run to the end, so several of them can end badly; the run names one
+    // cause, and a later one does not overwrite it. The one exception is the owner's rejection at
+    // a gate: it replaces a cause that is no decision (a step's own failure, a gate's expiry),
+    // since a run that names that cause would hide the decision — a nested run would not halt its
+    // caller, the model would put the declined gate to the owner again, the escalation would not
+    // name it. It replaces nothing while a stop, a caller's end, an unanswered question or a
+    // sub-run's end for its makers' access is in force (whichever came first), and never another
+    // rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      state.status = 'rejected';
-      state.error = error.message;
-      state.completedAt = new Date().toISOString();
+      // The owner's no (or a gate nobody answered) ends the run whatever `on_failure` says, so the
+      // pool of a capped phase starts none of the steps it still holds, as under a stop.
+      stoppedOnFailure.add(state);
+      const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
+      if (state.status === 'running' || outranks) {
+        if (err instanceof GateExpiredError) replaceableCause.add(state);
+        else replaceableCause.delete(state);
+        state.status = 'rejected';
+        state.error = error.message;
+        state.errorReportedBy = undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
-      state.status = 'failed';
-      state.error = error.message;
-      state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
-      state.completedAt = new Date().toISOString();
+      if (state.status === 'running') {
+        replaceableCause.add(state);
+        state.status = 'failed';
+        state.error = error.message;
+        state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 

@@ -4316,22 +4316,82 @@ describe('the first judged run on a host and form', () => {
     expect(engineDb.getDb().prepare('SELECT max_targets, first_approved_max FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ max_targets: 50, first_approved_max: 50 });
   });
 
-  it('lets a later judged run go past 50 once an earlier one of at most 50 had every verdict seen', async () => {
+  it('lets a later judged run go past 50 once the owner confirmed an earlier one of at most 50, every row on screen', async () => {
     const first = await judgedRun(50, s);
     // Exactly the first run's size is not held.
     expect(ledger.firstRunCapped(first)).toBe(false);
     expect(ledger.markSeen(first, allSeqs(50))).toEqual({ ok: true, marked: 50 });
-    expect(ledger.seenOf(first)).toEqual({ seen: 50, judged: 50 });
+    expect(ledger.seenOf(first)).toEqual({ seen: 50, judged: 50, confirmed: false });
     expect(approve(first).ok).toBe(true);
     const second = await judgedRun(60, s);
+    // Every row on screen is not enough: the owner has not confirmed having looked through them.
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+    expect(ledger.confirmSeen(first)).toEqual({ ok: true });
+    expect(ledger.seenOf(first)).toEqual({ seen: 50, judged: 50, confirmed: true });
     seeSample(second);
     expect(approve(second).ok).toBe(true);
   });
 
-  it('does not count an earlier run whose verdicts were not all seen', async () => {
+  it('takes the owner\'s confirmation only once every row of the run came on screen, in a phase that reports them', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1])).toEqual({ ok: true, marked: 2 });
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: false, reason: 'not_all_seen' });
+    expect(ledger.seenOf(runId).confirmed).toBe(false);
+    expect(ledger.markSeen(runId, [2])).toEqual({ ok: true, marked: 1 });
+    expect(ledger.confirmSeen(runId, 1000)).toEqual({ ok: true });
+    // Once: a second confirmation keeps the first time.
+    expect(ledger.confirmSeen(runId, 2000)).toEqual({ ok: true });
+    expect(engineDb.getDb().prepare('SELECT seen_confirmed_at FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ seen_confirmed_at: 1000 });
+    expect(ledger.confirmSeen('no-such-run')).toEqual({ ok: false, reason: 'not_found' });
+  });
+
+  it('does not take the owner\'s confirmation of a run that ended, though approved within the first run\'s size', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);
+    expect(approve(runId, 3).ok).toBe(true);
+    // While it writes, it is asked.
+    expect(ledger.seenConfirmable(runId)).toBe(true);
+    for (const phase of ['done', 'aborted', 'undone'] as const) {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ? WHERE id = ?').run(phase, runId);
+      expect(ledger.seenConfirmable(runId), phase).toBe(false);
+      expect(ledger.confirmSeen(runId), phase).toEqual({ ok: false, reason: 'wrong_phase' });
+    }
+    expect(engineDb.getDb().prepare('SELECT seen_confirmed_at FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ seen_confirmed_at: null });
+  });
+
+  it('does not take the owner\'s confirmation of a run that cannot count', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);
+    // Not yet approved: it can count.
+    expect(ledger.seenConfirmable(runId)).toBe(true);
+    // Ended without an approval.
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(runId);
+    expect(ledger.seenConfirmable(runId)).toBe(false);
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: false, reason: 'wrong_phase' });
+    // Approved wide, or before the rule: never a first run, in any phase.
+    for (const max of [51, -1]) {
+      for (const phase of ['approved', 'writing', 'done'] as const) {
+        engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ?, approved_at = \'2026-12-01T00:00:00.000Z\', first_approved_max = ? WHERE id = ?').run(phase, max, runId);
+        expect(ledger.seenConfirmable(runId), `${String(max)} ${phase}`).toBe(false);
+        expect(ledger.confirmSeen(runId), `${String(max)} ${phase}`).toEqual({ ok: false, reason: 'wrong_phase' });
+      }
+    }
+    expect(engineDb.getDb().prepare('SELECT seen_confirmed_at FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ seen_confirmed_at: null });
+  });
+
+  it('does not take the owner\'s confirmation for a run without a verdict', async () => {
+    // No verdict at all (set by hand): nothing to have looked through.
+    const none = await judgedRun(3, s);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ?').run(none);
+    expect(ledger.confirmSeen(none)).toEqual({ ok: false, reason: 'not_all_seen' });
+  });
+
+  it('does not count an earlier run whose rows were not all on screen, though confirmed', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(49))).toEqual({ ok: true, marked: 49 });
     expect(approve(first).ok).toBe(true);
+    // Confirmed by hand, as no page offers it: only the missing row holds the next run.
+    engineDb.getDb().prepare('UPDATE bulk_runs SET seen_confirmed_at = 1 WHERE id = ?').run(first);
     const second = await judgedRun(60, s);
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
@@ -4348,6 +4408,7 @@ describe('the first judged run on a host and form', () => {
   it('does not count an earlier run on another kind of resource', async () => {
     const first = await judgedRun(50, s, { kind: 'variants' });
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
     expect(approve(first).ok).toBe(true);
     const second = await judgedRun(60, s);
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
@@ -4356,19 +4417,22 @@ describe('the first judged run on a host and form', () => {
   it('does not count an earlier run on another host', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
     expect(approve(first).ok).toBe(true);
     engineDb.getDb().prepare(`UPDATE bulk_runs SET target_system = 'http:other.example.com' WHERE id = ?`).run(first);
     const second = await judgedRun(60, s);
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
 
-  it('lets a run approved for 50 with every verdict seen be resumed wider, and not otherwise', async () => {
+  it('lets a run approved for 50 be resumed wider once every row came on screen and the owner confirmed it, and not otherwise', async () => {
     const runId = await judgedRun(60, s);
     expect(ledger.markSeen(runId, allSeqs(59)).ok).toBe(true);
     expect(approve(runId, 50).ok).toBe(true);
     const checksum = ledger.computeChecksum(runId)!;
     expect(ledger.resume(runId, { checksum, maxTargets: 51 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
     expect(ledger.markSeen(runId, [59])).toEqual({ ok: true, marked: 1 });
+    expect(ledger.resume(runId, { checksum, maxTargets: 60 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+    expect(ledger.confirmSeen(runId).ok).toBe(true);
     expect(ledger.resume(runId, { checksum, maxTargets: 60 }).ok).toBe(true);
     // The widened run keeps the cap it was first approved with, so it still counts for the next one.
     expect(engineDb.getDb().prepare('SELECT max_targets, first_approved_max FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ max_targets: 60, first_approved_max: 50 });
@@ -4418,9 +4482,10 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.resume(probe, { checksum: ledger.computeChecksum(probe)!, maxTargets: 60 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
 
-  it('does not count a partial run of at most 50 approved before the rule, every verdict seen', async () => {
+  it('does not count a partial run of at most 50 approved before the rule, every row on screen and confirmed', async () => {
     const part = await judgedRun(50, s);
     expect(ledger.markSeen(part, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(part).ok).toBe(true);
     expect(approve(part).ok).toBe(true);
     approvedBeforeRule(part);
     const fresh = await judgedRun(60, s);
@@ -4437,7 +4502,7 @@ describe('the first judged run on a host and form', () => {
     engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ? AND seq = 2').run(runId);
     expect(ledger.markSeen(runId, [0, 0, 1, 2, 99])).toEqual({ ok: true, marked: 2 });
     expect(ledger.markSeen(runId, [0, 1, 2])).toEqual({ ok: true, marked: 0 });
-    expect(ledger.seenOf(runId)).toEqual({ seen: 2, judged: 2 });
+    expect(ledger.seenOf(runId)).toEqual({ seen: 2, judged: 2, confirmed: false });
     expect(engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND seen_at IS NOT NULL ORDER BY seq').all(runId)).toEqual([{ seq: 0 }, { seq: 1 }]);
     expect(ledger.markSeen('no-such-run', [0])).toEqual({ ok: false, reason: 'not_found' });
   });
@@ -4457,22 +4522,25 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.markSeen(runId, [2])).toEqual({ ok: false, reason: 'wrong_phase' });
   });
 
-  it('lets a run first approved for its probe go past 50 once its verdicts were seen after the approval', async () => {
+  it('lets a run first approved for its probe go past 50 once its rows came on screen after the approval and the owner confirmed them', async () => {
     const runId = await judgedRun(60, s);
     expect(approve(runId, 1).ok).toBe(true);
     const checksum = ledger.computeChecksum(runId)!;
     expect(ledger.firstRunCapped(runId)).toBe(true);
     expect(ledger.resume(runId, { checksum, maxTargets: 60 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
     expect(ledger.markSeen(runId, allSeqs(60))).toEqual({ ok: true, marked: 60 });
+    expect(ledger.firstRunCapped(runId)).toBe(true);
+    expect(ledger.confirmSeen(runId).ok).toBe(true);
     expect(ledger.firstRunCapped(runId)).toBe(false);
     expect(ledger.resume(runId, { checksum, maxTargets: 60 }).ok).toBe(true);
   });
 
-  it('asks no sample of a first run that covers itself once its verdicts were all seen', async () => {
+  it('asks no sample of a first run that covers itself once its verdicts were all on screen and confirmed', async () => {
     const runId = await judgedRun(60, s);
     expect(approve(runId, 1).ok).toBe(true);
     expect(ledger.sampleRequired(runId)).toBe(false);
     expect(ledger.markSeen(runId, allSeqs(60))).toEqual({ ok: true, marked: 60 });
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: true });
     // It covers itself now (its cap is lifted), and is still its host and form's first.
     expect(ledger.firstRunCapped(runId)).toBe(false);
     expect(ledger.sampleRequired(runId)).toBe(false);
@@ -4485,24 +4553,178 @@ describe('the first judged run on a host and form', () => {
     const checksum = ledger.computeChecksum(runId)!;
     expect(ledger.resume(runId, { checksum, maxTargets: 60 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
     expect(ledger.markSeen(runId, allSeqs(60)).ok).toBe(true);
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: true });
     expect(ledger.sampleRequired(runId)).toBe(false);
     expect(ledger.resume(runId, { checksum, maxTargets: 60 }).ok).toBe(true);
     expect(engineDb.getDb().prepare('SELECT max_targets FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ max_targets: 60 });
   });
 
-  it('counts an earlier run that was undone since', async () => {
+  it('does not count an earlier run that was undone since, though confirmed, nor once it is back: the undo clears its confirmation', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(first);
+    // An undo of it that finished with nothing of it standing (none of its targets was written here).
+    expect(ledger.finish({ id: 'an-undo', kind: 'undo', sourceRunId: first })).toBe(true);
+    expect(engineDb.getDb().prepare('SELECT phase, seen_confirmed_at FROM bulk_runs WHERE id = ?').get(first)).toEqual({ phase: 'undone', seen_confirmed_at: null });
+    const second = await judgedRun(60, s);
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+    // Its undo taken back in turn (as `settleChainAbove` puts it back): the run stands again, without
+    // the confirmation, so it still does not count.
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = phase_before_undo, phase_before_undo = NULL WHERE id = ?`).run(first);
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+  });
+
+  it('clears the confirmation of an earlier run that an undo further down its chain takes back', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(first);
+    // An undo of the first run (left unfinished here), and an undo of that undo that ends: the walk up
+    // the chain (`settleChainAbove`) finds nothing of the first run standing and takes it back.
+    const between = await judgedRun(3, s);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET kind = 'undo', source_run_id = ? WHERE id = ?`).run(first, between);
+    expect(ledger.finish({ id: 'an-undo-of-the-undo', kind: 'undo', sourceRunId: between })).toBe(true);
+    expect(engineDb.getDb().prepare('SELECT phase, seen_confirmed_at FROM bulk_runs WHERE id = ?').get(first)).toEqual({ phase: 'undone', seen_confirmed_at: null });
+  });
+
+  it('refuses a run that moved on since the first check for that, though the first judged run went missing too', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    seeSample(second);
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      // The sample's own question (`sampleRequired`) is not a first-run check.
+      if (a[2] === false) return real(...a);
+      calls++;
+      const res = real(...a);
+      // After the first check, both: the earlier run undone, and this one ended.
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?`).run(second);
+      return res;
+    });
+    try {
+      expect(approve(second)).toEqual({ ok: false, reason: 'wrong_phase' });
+      expect(calls).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses a resume of a run that moved on since the first check for that, though the first judged run went missing too', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    seeSample(second);
+    expect(approve(second).ok).toBe(true);
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      // The sample's own question (`sampleRequired`) is not a first-run check.
+      if (a[2] === false) return real(...a);
+      calls++;
+      const res = real(...a);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?`).run(second);
+      return res;
+    });
+    try {
+      expect(ledger.resume(second, { checksum: ledger.computeChecksum(second)! })).toEqual({ ok: false, reason: 'wrong_phase' });
+      expect(calls).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not count an earlier run that is undone, where its confirmation was left (as a row from before this step)', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
     expect(approve(first).ok).toBe(true);
     engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone' WHERE id = ?`).run(first);
     const second = await judgedRun(60, s);
     seeSample(second);
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+  });
+
+  it('checks the first judged run again under the write lock, and refuses where it went missing since the first check', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    seeSample(second);
+    // The earlier run undone between the check and the lock: the second check sees it.
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      // The sample's own question (`sampleRequired`) is not a first-run check.
+      if (a[2] === false) return real(...a);
+      calls++;
+      if (calls === 2) engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      return real(...a);
+    });
+    try {
+      expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+      expect(calls).toBe(2);
+      expect(engineDb.getDb().prepare('SELECT phase FROM bulk_runs WHERE id = ?').get(second)).toEqual({ phase: 'previewed' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('checks the first judged run again under the write lock on a resume, and refuses where it went missing since the first check', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    seeSample(second);
     expect(approve(second).ok).toBe(true);
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      // The sample's own question (`sampleRequired`) is not a first-run check.
+      if (a[2] === false) return real(...a);
+      calls++;
+      if (calls === 2) engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      return real(...a);
+    });
+    try {
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET halt_reason = 'expired' WHERE id = ?`).run(second);
+      expect(ledger.resume(second, { checksum: ledger.computeChecksum(second)! })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+      expect(calls).toBe(2);
+      // Nothing of the resume was written: its halt stands.
+      expect(engineDb.getDb().prepare('SELECT halt_reason FROM bulk_runs WHERE id = ?').get(second)).toEqual({ halt_reason: 'expired' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not take the owner\'s confirmation of an undo', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET kind = 'undo' WHERE id = ?`).run(runId);
+    expect(ledger.seenConfirmable(runId)).toBe(false);
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: false, reason: 'wrong_phase' });
   });
 
   it('names only the kinds an earlier run does not cover in a run that writes several', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
     expect(approve(first).ok).toBe(true);
     const keys = [...Array.from({ length: 30 }, (_, i) => `https://${HOST}/products/${String(i)}`), ...Array.from({ length: 30 }, (_, i) => `https://${HOST}/variants/${String(i)}`)];
     for (let i = 0; i < 30; i++) s.items.set(`/variants/${String(i)}`, { id: i, title: `V${String(i)}`, price: '12.00', updated_at: 't0' });
@@ -4542,9 +4764,11 @@ describe('the first judged run on a host and form', () => {
   it('does not count an earlier run of at most 50 that holds no verdict', async () => {
     const first = await judgedRun(50, s);
     expect(approve(first).ok).toBe(true);
-    // No target decided (set by hand): nothing the owner could have seen.
+    // No target decided (set by hand): nothing the owner could have seen. Confirmed by hand, as no page
+    // offers it: only the missing verdicts hold the next run.
     engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ?').run(first);
-    expect(ledger.seenOf(first)).toEqual({ seen: 0, judged: 0 });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET seen_confirmed_at = 1 WHERE id = ?').run(first);
+    expect(ledger.seenOf(first)).toEqual({ seen: 0, judged: 0, confirmed: true });
     const second = await judgedRun(60, s);
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
@@ -4575,11 +4799,12 @@ describe('the first judged run on a host and form', () => {
     expect(keys).toEqual({ host: HOST, form: null, method: 'PATCH', kinds: ['/products/'] });
   });
   describe('the sample a later judged run is approved after', () => {
-    /** A first judged run of three on the host, every verdict seen and approved: what opens it. */
+    /** A first judged run of three on the host, every row on screen, confirmed and approved: what opens it. */
     async function opened(): Promise<void> {
       const first = await judgedRun(3, s);
       expect(ledger.sampleRequired(first)).toBe(false);
       expect(ledger.markSeen(first, allSeqs(3)).ok).toBe(true);
+      expect(ledger.confirmSeen(first)).toEqual({ ok: true });
       expect(approve(first).ok).toBe(true);
     }
     const sampled = (runId: string): number[] => ledger.sampleOf(runId, []).seqs;
@@ -4669,6 +4894,7 @@ describe('the first judged run on a host and form', () => {
       const first = await judgedRun(3, s);
       expect(ledger.approve(first, { checksum: ledger.computeChecksum(first)! }).ok).toBe(true);
       ledger.markSeen(first, allSeqs(3));
+      expect(ledger.confirmSeen(first)).toEqual({ ok: true });
       const later = await judgedRun(5, s);
       expect(ledger.markSeen(later, sampled(later)).ok).toBe(true);
       expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)! })).toEqual({ ok: false, reason: 'outliers_unknown' });
@@ -4709,8 +4935,9 @@ describe('the first judged run on a host and form', () => {
       const later = await judgedRun(60, s);
       expect(ledger.sampleRequired(later)).toBe(false);
       expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)!, maxTargets: 1 }).ok).toBe(true);
-      // The first run is seen in full now: the host is covered, and the later run needs its sample.
+      // The first run is on screen in full and confirmed now: the host is covered, and the later run needs its sample.
       expect(ledger.markSeen(first, allSeqs(3)).ok).toBe(true);
+      expect(ledger.confirmSeen(first)).toEqual({ ok: true });
       expect(ledger.sampleRequired(later)).toBe(true);
       expect(ledger.sampleRequiredForResume(later, 60)).toBe(true);
       expect(ledger.sampleRequiredForResume(later, 1)).toBe(false);
@@ -4754,6 +4981,7 @@ describe('the first judged run on a host and form', () => {
       const later = await judgedRun(60, s);
       expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)!, maxTargets: 1 }).ok).toBe(true);
       expect(ledger.markSeen(first, allSeqs(3)).ok).toBe(true);
+      expect(ledger.confirmSeen(first)).toEqual({ ok: true });
       expect(ledger.sampleRequired(later)).toBe(true);
       return later;
     }

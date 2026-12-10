@@ -78,7 +78,7 @@ import type { CostGuardConfig } from '../types/index.js';
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
 /** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
-const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>() };
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [] };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -226,6 +226,9 @@ function makeEngine(opts?: {
     // A failed task's push asks whether its thread is contained.
     getToolContext: vi.fn(() => ({ containment: opts?.containment ?? null })),
     getEngineDb: () => null,
+    // A run history that names no chat a plan or its workflow came from: the people with access
+    // read every plan by its title (`planChatUnreadable`), as with a real history of such plans.
+    getRunHistory: vi.fn(() => NO_ORIGIN_CHATS),
   } as unknown as Engine;
 }
 
@@ -831,9 +834,9 @@ describe('WorkerLoop', () => {
     expect(opts.opener).toBe('What happened with my automation?');
     // The analysis is a summary of a page someone else controls: the thread keeps that record.
     expect(opts.readOutside).toBe(true);
-    // The body stays English model context (the watch's seed) and names no title. The analysis
-    // stands as a quote below a sentence that marks it as the page's, unchecked (U-499).
-    expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+    // The body opens with where it comes from (the opener above it does not render) and names no
+    // title. The analysis stands as a quote below a sentence that marks it as the page's, unchecked.
+    expect(opts.body).toBe('A page you set a watch on has changed: https://x.test. Summary of the page, not checked by lynox:\n\n> Price changed.');
     expect(opts.body).not.toContain('Ignore the owner');
     expect(opts.title).toBe(`\uD83D\uDD0D ${title}`);
   });
@@ -937,11 +940,11 @@ describe('WorkerLoop', () => {
       return { engine, stderr };
     }
 
-    it('pushes a German owner\'s watch change in German and keeps the thread\'s seed English (ux Rest-P E15)', async () => {
+    it('tells a German owner of a watch change in German, in the push and in the thread\'s seed', async () => {
       const taskManager = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
       const { engine } = await watchEscalation(taskManager, undefined, 'de');
       const opts = vi.mocked(engine.escalateToUser).mock.calls[0]![0] as { body: string; pushBody?: string };
-      expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+      expect(opts.body).toBe('Eine Seite, die du beobachten lässt, hat sich geändert: https://x.test. Zusammenfassung der Seite, nicht von lynox geprüft:\n\n> Price changed.');
       expect(opts.pushBody).toBe('https://x.test hat sich geändert. Zusammenfassung der Seite, nicht von lynox geprüft:\n\nPrice changed.');
     });
 
@@ -1850,7 +1853,7 @@ describe('WorkerLoop', () => {
       expect(engine.createSession, 'nothing dispatched').not.toHaveBeenCalled();
       // Told as a run that did not start (too little left for one), with the schedule intact.
       expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[2], c[3]]), 'and the schedule left intact to retry')
-        .toEqual([['not_run', { keepSchedule: true }]]);
+        .toEqual([['not_run', { keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'too_small', cap: 'daily' }) }) }]]);
       const said = lines.join('');
       expect(said, 'the task is named').toContain('task-1');
       expect(said, 'the figure it was refused against').toContain('0.05');
@@ -1967,6 +1970,29 @@ describe('WorkerLoop', () => {
       expect(opts!.sessionId, 'in a new thread, not the deleted one').toBeUndefined();
       const prompt = (session.run as unknown as { mock: { calls: string[][] } }).mock.calls[0]?.[0] ?? '';
       expect(prompt, 'and the answer reached the run').toContain('Yes, send it.');
+    });
+
+    it.each([[['thread-parked'], true], [[], undefined]] as const)('an answered question whose thread was deleted (%j) starts the new thread with the taint and unknown in its grant set: %s', async (deletedThreads, expected) => {
+      // The question was written by an earlier run, after whatever that run read, and the deleted
+      // thread's record is gone with it. The task itself was created clean.
+      configurePersistentBudget({ costProvider: spend(0.22), dailyCapUSD: 15 });
+      const answeredStore = {
+        getAnsweredForTrigger: vi.fn(() => ({
+          id: 'prompt-1', session_id: 'thread-parked', question: 'Send the report?', answer: 'Yes, send it.',
+        })),
+        releaseTrigger: vi.fn(),
+      } as unknown as PromptStore;
+      const session = makeSession('Report sent.');
+      const engine = makeEngine({ taskManager: makeTaskManager([makeTask({ created_untrusted: 'none' })]), session, promptStore: answeredStore, deletedThreads: [...deletedThreads] });
+
+      await new WorkerLoop(engine, makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
+      const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
+      expect(opts['sessionId'], 'positive control: a new thread only when deleted').toBe(deletedThreads.length > 0 ? undefined : 'thread-parked');
+      expect(opts['seedTaint']).toBe(expected);
+      expect(opts['seedUnknownGrant']).toBe(expected);
     });
 
     describe('an answered question from a deleted CONTAINED conversation', () => {
@@ -2398,9 +2424,9 @@ describe('WorkerLoop', () => {
     describe('a stop on the room left in the daily or monthly budget says to wait, not to split', () => {
       const spent = (usd: number) => ({ getCostByDay: () => [{ day: FIXED_DAY, cost_usd: usd, run_count: 1 }] });
       /** The recorded result and the push of one budget-capped run under the given caps. */
-      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number): Promise<{ recorded: string; push: string }> {
+      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'>; ownCaps?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number, task: TriggerRecord = makeTask()): Promise<{ recorded: string; push: string }> {
         configurePersistentBudget({ costProvider: spent(spentUSD), ...caps });
-        const tm = makeTaskManager([makeTask()]);
+        const tm = makeTaskManager([task]);
         const router = makeNotificationRouter();
         const engine = makeEngine({ taskManager: tm, session: sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 }, undefined, hookCeilingUSD) });
         await new WorkerLoop(engine, router, 60_000).tick();
@@ -2435,6 +2461,32 @@ describe('WorkerLoop', () => {
         // A managed instance speaks German by default: this is also the German witness.
         expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan an own cap below the plan\'s is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+        expect(recorded).toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan the plan\'s own cap still names no step', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
+        expect(recorded).not.toMatch(/Dein eigenes|Einstellungen → Limits/);
+      });
+
+      it('on a managed plan a run that acts for a mandate gets neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
       });
 
       it('the session ceiling, not the budget, set the grant: the way out stays "split it"', async () => {
@@ -2489,6 +2541,24 @@ describe('WorkerLoop', () => {
         const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
         expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Settings → Limits');
+      });
+
+      it('an own cap under the plan\'s ceiling is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        // A hosted instance speaks German unless set otherwise.
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+      });
+
+      it('a run that acts for a mandate is told neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
       });
 
       it('both budgets short and only one set by env: the settings are not offered', async () => {
@@ -2704,7 +2774,7 @@ describe('WorkerLoop', () => {
     expect(opts['sendOrigin']).toEqual({ kind: 'triggerRun', name: task.title, setUpBy: { kind: 'owner' } });
   });
 
-  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
+  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set and the taint', async (stored, expected) => {
     const task = makeTask({ created_untrusted: stored });
     const session = makeSession('ok');
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
@@ -2713,6 +2783,7 @@ describe('WorkerLoop', () => {
     expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
     const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
     expect(opts['seedUnknownGrant']).toBe(expected);
+    expect(opts['seedTaint']).toBe(expected);
   });
 
   it('a send the run refused is said in the recorded result, with the target, its origin and the way through the chat', async () => {
@@ -7916,7 +7987,7 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession('Ran.'), threadOwners: { 'c-origin': originOwner } });
     Object.assign(engine as unknown as Record<string, unknown>, {
       getRunHistory: () => ({
-        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(),
+        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [],
         getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
         getWorkflowAuthorship: () => authorship.value,
       }),

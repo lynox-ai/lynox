@@ -46,6 +46,11 @@ import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
 import type { IAgent, PlannedPipeline, ToolEntry, TriggerRecord } from '../types/index.js';
 import type { Engine } from './engine.js';
 
+// A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
+beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+
 const endTurn = (text: string) => ({
   content: [{ type: 'text' as const, text }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 },
 });
@@ -707,6 +712,21 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       await fire(trigger);
       expect(posts().map((p) => p.url)).toEqual([TARGET]);
       expect(lastRun(trigger.id)).not.toMatch(/could not be recorded/);
+    });
+
+    it('with the request switch off, a run whose row cannot be written says the whole grant was dropped, not only its request part', async () => {
+      const trigger = accept(saveWorkflow('wf-unrecorded-off'));
+      void trigger;
+      vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '0');
+      const insert = vi.spyOn(history, 'insertPipelineRun').mockImplementationOnce(() => { throw new Error('SQLITE_FULL'); });
+      mockProcess.mockResolvedValueOnce(endTurn('done'));
+      const refused = await runGuardedSavedWorkflow(engine(), 'wf-unrecorded-off', undefined, { principal: OWNER_PRINCIPAL, origin: { kind: 'library', by: 'local' } });
+      insert.mockRestore();
+      expect(refused.grantNote).toMatch(/could not be recorded/);
+      // CONTROL: the row written, the switch still off — the note names the withheld request part.
+      mockProcess.mockResolvedValueOnce(endTurn('done'));
+      const ran = await runGuardedSavedWorkflow(engine(), 'wf-unrecorded-off', undefined, { principal: OWNER_PRINCIPAL, origin: { kind: 'library', by: 'local' } });
+      expect(ran.grantNote).toMatch(/Ran without its request grant/);
     });
 
     it('a run whose acceptance row is gone runs without the grant, and does not write', async () => {

@@ -21,7 +21,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
+		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen, type BulkSpreadGroup, type BulkSpreadPage,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
@@ -89,9 +89,10 @@
 		});
 	}
 
-	// The verdicts the owner's page showed: each row of a judged run's approval, probe or resume view that came on
-	// screen is reported once, a few at a time. The engine counts only what it was told, and a run
-	// past the first judged run's size on a host and form needs an earlier one whose verdicts all were.
+	// The verdict rows that came on screen: each row of a judged run's approval, probe or resume view that
+	// came on screen is reported once, a few at a time. The engine counts only what it was told; once all
+	// were, the owner may confirm having looked through them, and a run past the first judged run's size
+	// on a host and form needs an earlier one so confirmed.
 	const seenQueued = new Set<number>();
 	const seenSent = new Set<number>();
 	let seenRun: string | null = null;
@@ -110,7 +111,7 @@
 		if (id === null || seqs.length === 0) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
 		const asked = ++seenAsked;
-		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; sample?: unknown } } | null = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; confirmable?: boolean; sample?: unknown } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
 				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
@@ -124,12 +125,12 @@
 			else if (seenRun === id) seenQueued.clear();
 			return;
 		}
-		// The engine says whether the run is still held: with the last verdict in, the cap goes, and a
-		// most still at the old cap goes with it.
+		// The engine says whether the run is still held, and whether its confirmation can count: the cap
+		// goes once an earlier run, or this one, is confirmed, and a most still at the old cap goes with it.
 		if (asked === seenAsked && run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
 			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
 			const lifted = run.judgeSeen.capped && !capped;
-			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped };
+			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped, ...(typeof r.body.confirmed === 'boolean' ? { confirmed: r.body.confirmed } : {}), ...(typeof r.body.confirmable === 'boolean' ? { confirmable: r.body.confirmable } : {}) };
 			// And how much of the sample the approval waits for: none in the answer keeps what the page had.
 			const sample = bulkSampleOf(r.body.sample);
 			run = { ...run, judgeSeen, ...(sample !== null && run.judgeSample ? { judgeSample: sample } : {}) };
@@ -138,17 +139,79 @@
 		// Rows that came on screen while this report was out.
 		seenLater();
 	}
+	// The owner's confirmation of having looked through the verdicts, offered once every row came on
+	// screen: what lets the run count as a first judged run. Rows on screen alone do not.
+	// The run whose confirmation is on its way: another run's box stays free meanwhile. The box is drawn
+	// anew for each run (`{#key run.id}`), so a tick on one run does not stay on the next.
+	let seenConfirming = $state<string | null>(null);
+	// Runs confirmed on this page, each with the count of confirmations when it was confirmed: a load
+	// asked before that does not clear its box; one asked after it that finds no confirmation (an undo
+	// took the run back, and its confirmation with it) does.
+	let seenConfirmCount = 0;
+	const seenConfirmedRuns = new Map<string, number>();
+	const forgetCleared = (body: BulkRunDetailData, askedAt: number): void => {
+		const at = seenConfirmedRuns.get(body.id);
+		if (at !== undefined && askedAt >= at && body.judgeSeen?.confirmed !== true) seenConfirmedRuns.delete(body.id);
+	};
+	// A sentence under the box after a confirmation did not go through: `failed` where the request
+	// did not reach the engine (try again), `moot` where the engine says the run cannot count.
+	let seenConfirmNote = $state<{ id: string; key: 'failed' | 'moot' } | null>(null);
+	async function confirmSeen(box: HTMLInputElement): Promise<void> {
+		if (run === null || !run.judgeSeen || seenConfirming === run.id) return;
+		const id = run.id;
+		seenConfirming = id;
+		seenConfirmNote = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; code?: string } } | null = null;
+		try {
+			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }),
+			});
+		} catch { r = null; }
+		if (seenConfirming === id) seenConfirming = null;
+		if (run?.id !== id || !run.judgeSeen) return;
+		if (r !== null && r.ok && r.body.confirmed === true) {
+			seenConfirmedRuns.set(id, ++seenConfirmCount);
+			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
+			const lifted = run.judgeSeen.capped && !capped;
+			run = { ...run, judgeSeen: { ...run.judgeSeen, confirmed: true, capped } };
+			if (lifted && maxTargets === run.judgeSeen!.firstRunMax) maxTargets = bulkApproveMost(run);
+			return;
+		}
+		box.checked = false;
+		// Did not reach the engine, or the engine failed: the owner may tick the box again.
+		if (r === null || r.status >= 500) { seenConfirmNote = { id, key: 'failed' }; return; }
+		// Refused: the page shows the run as it now is. Only a run that cannot count is said in words,
+		// as the box goes away; the rest (a run gone, rows still to come, another reader) speak for themselves.
+		if (r.body.code === 'wrong_phase') seenConfirmNote = { id, key: 'moot' };
+		void load({ quiet: true });
+	}
+	const seenConfirmed = (r: BulkRunDetailData): boolean => r.judgeSeen?.confirmed === true || seenConfirmedRuns.has(r.id);
 	// Rows on screen before the server said whose page this is: the observer does not report them
 	// again, so they wait here and go to the queue once the reader is known to be the owner.
 	const seenEarly = new Set<number>();
+	// A row counts as on screen once each of its marks came on screen: one before its first cell's
+	// content and one after the last content of each cell. This is friction, not proof that the owner
+	// read the row: a jump or a clipped column can skip part of it. What counts for the first judged
+	// run is the owner's confirmation, offered once every row came on screen (`confirmSeen`).
+	// The marks of a row that came on screen so far.
+	const SEEN_MARKS = ['start', 'name-end', 'values-end'] as const;
+	const seenMarks = new Map<number, Set<string>>();
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
 		if (run === null || !run.judgeSeen) return;
 		const early = !isViewerKnown();
 		if (!early && !seenReports) return;
-		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); }
+		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); }
 		for (const e of entries) {
-			const seq = Number((e.target as HTMLElement).dataset['seq']);
-			if (e.isIntersecting && Number.isSafeInteger(seq) && !seenSent.has(seq)) (early ? seenEarly : seenQueued).add(seq);
+			// A mark of a row the page no longer shows (another run's, answered late) says nothing.
+			if (!e.isIntersecting || !e.target.isConnected) continue;
+			const el = e.target as HTMLElement;
+			const seq = Number(el.dataset['seq']);
+			const mark = el.dataset['seenMark'];
+			if (!Number.isSafeInteger(seq) || mark === undefined || seenSent.has(seq)) continue;
+			const marks = seenMarks.get(seq) ?? new Set<string>();
+			marks.add(mark);
+			seenMarks.set(seq, marks);
+			if (SEEN_MARKS.every((m) => marks.has(m))) (early ? seenEarly : seenQueued).add(seq);
 		}
 		seenLater();
 	}
@@ -164,10 +227,10 @@
 		if (seenTimer !== null) clearTimeout(seenTimer);
 		seenObserver?.disconnect();
 	});
-	/** Watch a target row for coming on screen; a no-op where the browser has no observer. */
-	function seenRow(node: HTMLElement): { destroy(): void } {
+	/** Watch a mark of a target row for coming on screen; a no-op where the browser has no observer. */
+	function seenMark(node: HTMLElement): { destroy(): void } {
 		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
-		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: 0.6 });
+		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: 0 });
 		seenObserver.observe(node);
 		return { destroy() { seenObserver?.unobserve(node); } };
 	}
@@ -285,10 +348,14 @@
 			// A load the owner set off asks the run anew: a cause lynox fixed meanwhile no longer
 			// keeps approving or writing on off, and the route answers again on the next press.
 			hopeless = null;
+			// So does a sentence about a confirmation: the quiet load after a refusal keeps it.
+			seenConfirmNote = null;
 		}
 		try {
+			const askedAt = seenConfirmCount;
 			const r = await json<BulkRunDetailData>(`/bulk/runs/${encodeURIComponent(id)}`);
 			if (left()) return false;
+			if (r.ok) forgetCleared(r.body, askedAt);
 			if (!r.ok) { if (!quiet) error = t(bulkLoadErrorKey([r.status])); loading = false; return false; }
 			// The run is shown only with its targets: a page that could not load them all shows
 			// the error, never a run whose approval covers more than it lists.
@@ -486,7 +553,9 @@
 	 *  checksum is that run plus this toggle, whoever else writes the database. */
 	async function afterToggle(id: string, seq: number, deselected: boolean, checksum: string | undefined): Promise<boolean> {
 		const before = run;
+		const askedAt = seenConfirmCount;
 		const r = await json<BulkRunDetailData>(`/bulk/runs/${encodeURIComponent(id)}`);
+		if (r.ok) forgetCleared(r.body, askedAt);
 		// A refused or failed ask carries no run, so no phase `previewed`.
 		if (id !== runId || run !== before || before === null || r.body.phase !== 'previewed' || r.body.total !== before.total) return false;
 		if (checksum === undefined || r.body.checksum !== checksum) return false;
@@ -908,18 +977,42 @@
 	// Every host behind a line that only counts some, on a click (U-580): which run and kinds are open.
 	let spreadAllOpen = $state<{ run: string; kinds: BulkMarkerKind[] } | null>(null);
 	const spreadAllKinds = $derived(run !== null && spreadAllOpen?.run === run.id ? spreadAllOpen.kinds : []);
-	const outlierSpreadAll = $derived(bulkOutlierSpreadAll(outliers, view, spreadAllKinds));
+	// The pages of hosts fetched since, by `kind:group`, for this run and the result the view holds.
+	let spreadPages = $state<{ run: string; digest: string; pages: Record<string, BulkSpreadPage> } | null>(null);
+	const spreadFetched = $derived(run !== null && outliers?.digest !== undefined && spreadPages?.run === run.id && spreadPages.digest === outliers.digest ? spreadPages.pages : {});
+	const outlierSpreadAll = $derived(bulkOutlierSpreadAll(outliers, view, spreadAllKinds, spreadFetched));
 	function toggleSpreadAll(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		const open = spreadAllKinds.includes(kind);
 		spreadAllOpen = { run: run.id, kinds: open ? spreadAllKinds.filter((k) => k !== kind) : [...spreadAllKinds, kind] };
 	}
-	// The groups whose rest past the first ones is shown, as `kind:group`, for this run.
-	let spreadAllRest = $state<{ run: string; keys: string[] } | null>(null);
-	const spreadAllRestKeys = $derived(run !== null && spreadAllRest?.run === run.id ? spreadAllRest.keys : []);
-	function showSpreadRest(key: string): void {
-		if (run === null) return;
-		spreadAllRest = { run: run.id, keys: [...spreadAllRestKeys, key] };
+	// The next hosts of a group, a page at a time. A page bound to another result than the one shown is
+	// dropped, and the run is loaded again: the engine serves pages of the result the view holds only.
+	let spreadFetching = $state(false);
+	async function showSpreadRest(kind: BulkMarkerKind, group: BulkSpreadGroup, offset: number): Promise<void> {
+		const digest = outliers?.digest;
+		if (run === null || digest === undefined || spreadFetching) return;
+		const id = run.id;
+		spreadFetching = true;
+		try {
+			const r = await json<{ digest?: string; offset?: unknown; hosts?: unknown; counts?: unknown }>(`/bulk/runs/${encodeURIComponent(id)}/spread-hosts?kind=${kind}&group=${group}&offset=${String(offset)}&limit=${String(BULK_SPREAD_ALL_FIRST)}&digest=${encodeURIComponent(digest)}`);
+			const hosts = r.body.hosts;
+			const counts = r.body.counts;
+			if (run?.id !== id || outliers?.digest !== digest) return;
+			if (!r.ok || r.body.digest !== digest || r.body.offset !== offset || !Array.isArray(hosts) || !Array.isArray(counts) || hosts.length !== counts.length
+				|| !hosts.every((h) => typeof h === 'string') || !counts.every((n) => typeof n === 'number')) {
+				if (r.status === 409 || (r.ok && r.body.digest !== digest)) await load({ quiet: true });
+				return;
+			}
+			const held = spreadPages?.run === id && spreadPages.digest === digest ? spreadPages.pages : {};
+			const key = `${kind}:${group}`;
+			const before = held[key] ?? { hosts: [], counts: [] };
+			spreadPages = { run: id, digest, pages: { ...held, [key]: { hosts: [...before.hosts, ...(hosts as string[])], counts: [...before.counts, ...(counts as number[])] } } };
+		} catch {
+			// The network failed: the list stays as it is, and the button can be clicked again.
+		} finally {
+			spreadFetching = false;
+		}
 	}
 	// The rows the table shows, not the server's count: the line over the table says what is in it.
 	const spreadCount = $derived(spreadSeqs === null ? 0 : shownTargets.length);
@@ -969,9 +1062,11 @@
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
 {#snippet sentence(parts: BulkSentencePart[], fields: readonly string[])}{#each parts as part, i (i)}{#if 'slot' in part}{@render fieldNames(fields)}{:else}{part.text}{/if}{/each}{/snippet}
 <!-- The way on after an undo refused as stale: the page of the run it takes back. -->
-<!-- Of a judged run's verdicts, how many the page has shown; until an earlier judged run on this host
-     and form had every one seen, the run goes to at most the first run's size. -->
-{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{run.judgeSeen.judged === 1 ? tf('bulk.approve.seen_single', { n: String(run.judgeSeen.seen) }) : tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>{/if}{/snippet}
+<!-- Of a judged run's verdict rows, how many came on screen, and the owner's confirmation of having looked
+     through them; until an earlier judged run on this host and form was confirmed, the run goes to at
+     most the first run's size. -->
+{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{run.judgeSeen.judged === 1 ? tf('bulk.approve.seen_single', { n: String(run.judgeSeen.seen) }) : tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
+{#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}{#key run.id}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{/key}{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'failed'}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_failed')}</p>{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
@@ -1044,6 +1139,11 @@
 					<li class="rounded-full px-2 py-0.5 {s === step ? 'bg-accent text-accent-fg' : 'bg-bg-muted text-text-muted'}" aria-current={s === step ? 'step' : undefined}>{t(bulkStepLabelKey(run, s))}</li>
 				{/each}
 			</ol>
+			<!-- Under the head, not under the box: a run that cannot count shows no box, often because it
+			     moved on (ended) since the page was loaded. -->
+			{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'moot'}
+				<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_moot')}</p>
+			{/if}
 			{#if undoneText}
 				<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-undone">
 					{undoneText}
@@ -1151,17 +1251,15 @@
 									{#if open}
 										<div class="space-y-2 pl-3 border-l border-warning/30" data-testid="bulk-outlier-spread-all">
 											{#each all.groups as group, g (g)}
-												{@const restKey = `${entry.kind}:${String(g)}`}
-												{@const whole = group.more === null || spreadAllRestKeys.includes(restKey)}
 												<div>
 													<p class="font-medium" data-testid="bulk-outlier-spread-all-group">{group.title}</p>
 													<ul class="space-y-1">
-														{#each whole ? group.hosts : group.hosts.slice(0, BULK_SPREAD_ALL_FIRST) as h, k (k)}
+														{#each group.hosts as h, k (k)}
 															<li class="[overflow-wrap:anywhere]" data-testid="bulk-outlier-spread-all-host"><bdi data-foreign-value dir="ltr" class="{VALUE_BOX} font-mono inline-block whitespace-normal max-w-full"><WholeValue value={h.host} kind="host" /></bdi> <span class="whitespace-nowrap" data-testid="bulk-outlier-spread-all-count">{h.count}</span></li>
 														{/each}
 													</ul>
-													{#if !whole}
-														<p><button type="button" class="whitespace-nowrap underline text-accent hover:opacity-80" data-testid="bulk-outlier-spread-all-more" onclick={() => showSpreadRest(restKey)}>{group.more}</button></p>
+													{#if group.more !== null}
+														<p><button type="button" class="whitespace-nowrap underline text-accent hover:opacity-80" data-testid="bulk-outlier-spread-all-more" disabled={spreadFetching} onclick={() => showSpreadRest(entry.kind, group.group, group.offset)}>{group.more}</button></p>
 													{/if}
 												</div>
 											{/each}
@@ -1196,13 +1294,16 @@
 								</tr>
 							</thead>
 							<tbody>
+								<!-- A new run gets new rows, so the rows it shares with the last one are watched afresh. -->
+								{#key run.id}
 								{#each orderedTargets as target (target.seq)}
 									{#if target.seq === firstAfterSample && sampleRest !== null}
 										<tr class="border-b border-border" data-testid="bulk-sample-rest"><td colspan="2" class="py-1 text-xs font-medium text-text-subtle">{sampleRest}</td></tr>
 									{/if}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
-									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq} use:seenRow>
+									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq}>
 										<td role="cell" class={undoApproving ? 'block sm:table-cell pt-1.5 sm:pb-1.5 pr-3' : 'py-1.5 pr-3'}>
+											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="start" use:seenMark></span>
 											{@render targetName(target)}
 											{#if undoApproving && target.undoOpen && !target.deselected}
 												<!-- Of this target it is open whether the source's change arrived: the undo reads it first. -->
@@ -1233,6 +1334,7 @@
 											{:else if bulkTakenBack(target)}
 												<span class="ml-1 inline-block rounded-full bg-bg-muted px-1.5 text-[11px] text-text-subtle" data-testid="bulk-taken-back">{t('bulk.target.taken_back')}</span>
 											{/if}
+											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="name-end" use:seenMark></span>
 										</td>
 										<td role="cell" class={undoApproving ? 'block sm:table-cell pb-1.5 pt-1 sm:pt-1.5' : 'py-1.5'}>
 											<!-- The column's head by the values on a narrow screen: only over a row that shows a pair of values. -->
@@ -1243,8 +1345,9 @@
 													<div class="[overflow-wrap:anywhere]">
 														<span class="text-text-subtle" data-testid="bulk-field-name">{@render fieldName(f.field, ':')}</span>
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
-														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before">{bulkValueText(f.before)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">{bulkValueText(f.before)}</del>{/if}
-														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</svelte:element>
+														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
+														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></del>{/if}
+														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
 															<div class="text-xs text-text-subtle" data-testid="bulk-unchecked">{view.t(uncheckedNoteKey(target))}</div>
@@ -1281,9 +1384,11 @@
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged)}</div>
 											{/if}
+											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
 									</tr>
 								{/each}
+								{/key}
 							</tbody>
 						</table>
 					</div>
@@ -1564,8 +1669,8 @@
 						<p class="text-sm">{t('bulk.approve.shopify_visible')}</p>
 					{/if}
 					{#if run.judgeSeen}
-						<!-- Of the verdicts, how many the page has shown; until an earlier judged run on this host
-						     and form had every one seen, the approval goes to at most the first run's size. -->
+						<!-- Of the verdict rows, how many came on screen; until an earlier judged run on this host
+						     and form was confirmed, the approval goes to at most the first run's size. -->
 						{@render judgeSeenLine()}
 					{/if}
 					{#if sample !== null && sample.total > 0}
