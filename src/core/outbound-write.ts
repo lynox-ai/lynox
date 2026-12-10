@@ -940,7 +940,7 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('customers'), fields: [], meta: 'any', effect: 'credential', says: 'WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included' },
   // A batch write saves each object in it as a single write would; a bulk run writes one target
   // per request, so none is read entry by entry.
-  { path: /\/wc(?:-[a-z0-9]+)?(?:\/v\d+)?\/(?:products(?:\/\d+\/variations)?|orders|customers)\/batch$/, fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status and sign-in fields included' },
+  { path: /\/wc(?:-[a-z0-9]+)?(?:\/v\d+)?\/(?:products(?:\/\d+\/variations)?|orders|customers|webhooks)\/batch$/, fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included' },
   { path: WOO('webhooks'), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices

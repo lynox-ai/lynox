@@ -746,6 +746,7 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v2/products/5/variations/batch`, { update: [] }, null, 'third_party_mail'],
     [`${SHOP}/wp-json/wc/v3/orders/batch/`, { update: [] }, null, 'third_party_mail'],
     [`${SHOP}/wp-json/wc/v1/customers/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { update: [] }, null, 'third_party_mail'],
     ['https://api.bexio.com/4.0/banking/payments/4', { message: 'x' }, null, 'money'],
     // bexio's payment ids are uuids.
     ['https://api.bexio.com/4.0/banking/payments/0b3e5f2a-1c4d-4e8f-9a7b-2c6d8e0f1a3b', { message: 'x' }, null, 'money'],

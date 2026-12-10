@@ -678,8 +678,9 @@ describe('applying an external run', () => {
       const customer = `https://${HOST}/wp-json/wc/v3/customers/5`;
       const batch = `https://${HOST}/wp-json/wc/v3/products/batch`;
       const v1product = `https://${HOST}/wp-json/wc/v1/products/1`;
+      const hooks = `https://${HOST}/wp-json/wc/v3/webhooks/batch`;
       // No connected account: these paths are held by the meta check, not by the measured forms.
-      const c = client({ contract: mintBulkContract(HOST, [product, order, variation, customer, batch, v1product]), connectedAccount: () => false });
+      const c = client({ contract: mintBulkContract(HOST, [product, order, variation, customer, batch, v1product, hooks]), connectedAccount: () => false });
       for (const [target, body] of [
         [product, { name: 'x', meta_data: [{ key: '_stock_status', value: 'instock' }] }],
         [product, { meta_data: [{ key: '_STOCK', value: '5' }] }],
@@ -698,6 +699,7 @@ describe('applying an external run', () => {
         [customer, { meta_data: [{ key: 'care_note', value: 'x' }] }],
         [batch, { update: [{ id: 1, meta_data: [{ key: '_stock', value: '5' }] }] }],
         [v1product, { variations: [{ id: 4, stock_quantity: 0 }] }],
+        [hooks, { update: [{ id: 3, delivery_url: 'https://elsewhere.example' }] }],
       ] as const) {
         expect(await c.write(target, 'PATCH', body), JSON.stringify(body)).toEqual({ kind: 'not_granted' });
       }
@@ -717,14 +719,12 @@ describe('applying an external run', () => {
   });
 
   it('a plan holds a meta list and a batch body as fields it cannot write', () => {
-    {
-      const product = `https://${HOST}/wp-json/wc/v3/products/1`;
-      const planned = planExternal([
-        { target: product, after: { meta_data: [{ key: 'care_note', value: 'x' }] } },
-        { target: `https://${HOST}/wp-json/wc/v3/products/batch`, after: { update: [{ id: 1, stock_status: 'instock' }] } },
-      ], HOST, detectSecretInContent);
-      expect(planned.map((t) => t.invalid)).toEqual(['field_not_scalar', 'field_not_scalar']);
-    }
+    const product = `https://${HOST}/wp-json/wc/v3/products/1`;
+    const planned = planExternal([
+      { target: product, after: { meta_data: [{ key: 'care_note', value: 'x' }] } },
+      { target: `https://${HOST}/wp-json/wc/v3/products/batch`, after: { update: [{ id: 1, stock_status: 'instock' }] } },
+    ], HOST, detectSecretInContent);
+    expect(planned.map((t) => t.invalid)).toEqual(['field_not_scalar', 'field_not_scalar']);
   });
 
   it('a plan refuses a target whose address looks like a secret: it is never requested', () => {
