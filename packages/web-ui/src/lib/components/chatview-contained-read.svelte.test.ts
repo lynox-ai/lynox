@@ -43,8 +43,8 @@ function serve(route: (url: string) => Response | undefined): void {
 		const r = route(url);
 		if (r) return r;
 		// The engine answers with the chat it opened, as `POST /sessions` does: a UUID in lower case,
-		// an escalation id as asked, and a fresh id when none was asked for. The engine refuses any
-		// other id; these tests use short names in its place.
+		// an escalation id as asked, and a fresh id when none was asked for. These tests use short names
+		// where a real chat would carry a UUID; the mock hands them back as asked.
 		if (url.endsWith('/sessions')) {
 			const asked = typeof init?.body === 'string' ? (JSON.parse(init.body) as { threadId?: string }).threadId : undefined;
 			return json({ sessionId: asked === undefined ? 'fresh' : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(asked) ? asked.toLowerCase() : asked });
