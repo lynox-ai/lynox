@@ -4,39 +4,50 @@
  * Search can fail without an error. A sidecar whose engines are suspended but one still
  * answers, or a backend that hands back links with no host, keeps returning results; the
  * health check of the sidecar only asks whether it answers. This verdict looks at the results
- * themselves, the same way for every provider.
+ * themselves: the same tests for every provider, and for the sidecar also how many of its web
+ * engines answered.
  *
  * `judgeSearchProbe` is pure: the caller runs the query and passes what came back.
  * `SearchProbeRunner` runs it on a timer and keeps the last verdict for the health body.
  */
-import { createHash } from 'node:crypto';
+import { hashQuery } from './search-provider.js';
 import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { SearchProbeState } from '../../contract/http.js';
 
-/** The fixed probe query and the hosts an answer to it must reach. Constants, never caller input. */
-export const SEARCH_PROBE_QUERY = 'Zürich Wikipedia';
-export const SEARCH_PROBE_EXPECTED_HOSTS: readonly string[] = ['wikipedia.org'];
+/**
+ * The fixed probe query and the hosts an answer to it must reach. Constants, never caller input.
+ * The expected site is one no engine of the search sidecar serves on its own (it runs wikipedia
+ * and wikidata engines next to the web engines), so only a working web engine can reach it.
+ */
+export const SEARCH_PROBE_QUERY = 'Stadt Zürich offizielle Website';
+export const SEARCH_PROBE_EXPECTED_HOSTS: readonly string[] = ['stadt-zuerich.ch'];
 
 /** Hosts of search providers themselves: a hit there is the provider's own page, not an answer. */
 const PROVIDER_HOSTS: readonly string[] = [
   'google.com', 'bing.com', 'brave.com', 'search.brave.com', 'duckduckgo.com', 'qwant.com', 'mojeek.com', 'startpage.com',
 ];
 
-/** More unresponsive engines than this reads as a sidecar running on its last engine. */
-export const SEARCH_PROBE_MAX_UNRESPONSIVE = 1;
+/**
+ * Engines of the search sidecar that are not general web search: their hits say nothing about
+ * whether web search still works. `<unattributed>` is a hit no engine was named for.
+ */
+const NON_WEB_ENGINES: ReadonlySet<string> = new Set(['wikipedia', 'wikidata', 'currency', '<unattributed>']);
+
+/** Fewer general web engines with hits than this reads as a sidecar running on its last engine. */
+export const SEARCH_PROBE_MIN_WEB_ENGINES = 2;
 
 export interface SearchProbeInput {
   results: readonly SearchResult[];
-  /** The provider configured as primary. */
-  expectedProvider: string;
-  /** The provider that answered; differs from the expected one when a fallback took over. */
-  answeredProvider: string;
-  /** Engines the backend reported as unresponsive; only a SearXNG backend reports them. */
-  unresponsiveEngines?: readonly string[] | undefined;
+  /**
+   * Hits per engine for the probe call, from a backend that names its engines (the SearXNG
+   * sidecar). Absent for a backend that is one engine itself (Brave): there the expected host
+   * among the results is the whole test.
+   */
+  engineHits?: Readonly<Record<string, number>> | undefined;
 }
 
-export type SearchProbeReason = 'no-results' | 'empty-host' | 'no-matching-hit' | 'fallback' | 'engines-unresponsive';
+export type SearchProbeReason = 'no-results' | 'empty-host' | 'no-matching-hit' | 'single-engine';
 
 export interface SearchProbeVerdict {
   status: 'ok' | 'degraded';
@@ -44,7 +55,8 @@ export interface SearchProbeVerdict {
   results: number;
   matching: number;
   emptyHost: number;
-  unresponsive: number;
+  /** General web engines with hits; undefined when the backend names no engines. */
+  webEngines: number | undefined;
 }
 
 /** True for a link that names no host, `http:///go/v1/...` among them, or does not parse at all. */
@@ -60,12 +72,14 @@ export function hasEmptyHost(url: string): boolean {
 
 function hostOf(url: string): string | undefined {
   try {
-    return new URL(url).hostname.toLowerCase();
+    // A fully qualified host may end in a dot (`stadt-zuerich.ch.`); it is the same host.
+    return new URL(url).hostname.toLowerCase().replace(/\.$/, '');
   } catch {
     return undefined;
   }
 }
 
+/** The domain itself or a subdomain of it, never a host that only contains its name. */
 function under(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
@@ -80,13 +94,14 @@ export function judgeSearchProbe(input: SearchProbeInput): SearchProbeVerdict {
     if (host === undefined || PROVIDER_HOSTS.some((d) => under(host, d))) continue;
     if (SEARCH_PROBE_EXPECTED_HOSTS.some((d) => under(host, d))) matching++;
   }
-  const unresponsive = input.unresponsiveEngines?.length ?? 0;
+  const webEngines = input.engineHits === undefined
+    ? undefined
+    : Object.entries(input.engineHits).filter(([name, hits]) => hits > 0 && !NON_WEB_ENGINES.has(name)).length;
 
   if (input.results.length === 0) reasons.push('no-results');
   if (emptyHost > 0) reasons.push('empty-host');
   if (input.results.length > 0 && matching === 0) reasons.push('no-matching-hit');
-  if (input.answeredProvider !== input.expectedProvider) reasons.push('fallback');
-  if (unresponsive > SEARCH_PROBE_MAX_UNRESPONSIVE) reasons.push('engines-unresponsive');
+  if (webEngines !== undefined && webEngines < SEARCH_PROBE_MIN_WEB_ENGINES) reasons.push('single-engine');
 
   return {
     status: reasons.length === 0 ? 'ok' : 'degraded',
@@ -94,7 +109,7 @@ export function judgeSearchProbe(input: SearchProbeInput): SearchProbeVerdict {
     results: input.results.length,
     matching,
     emptyHost,
-    unresponsive,
+    webEngines,
   };
 }
 
@@ -109,10 +124,11 @@ export const SEARCH_PROBE_FIRST_DELAY_MS = 2 * 60 * 1000;
 export interface SearchProbeRunnerDeps {
   /** The provider configured as primary; called directly, so a fallback cannot hide its failure. */
   provider: SearchProvider;
-  /** The name the configured primary goes by. */
-  expectedProvider: string;
-  /** Collects the unresponsive engines the provider reports for one call (SearXNG only). */
-  observeUnresponsive?: ((run: () => Promise<SearchResult[]>) => Promise<{ results: SearchResult[]; unresponsive: string[] }>) | undefined;
+  /**
+   * Collects what the provider reports about its engines for the probe call. Given only for a
+   * backend that names its engines (the SearXNG sidecar); without it the engine rule is off.
+   */
+  observeEngines?: ((run: () => Promise<SearchResult[]>) => Promise<ProbeObservation>) | undefined;
   ctx?: ToolContext | undefined;
   log?: ((line: string) => void) | undefined;
   random?: (() => number) | undefined;
@@ -153,21 +169,13 @@ export class SearchProbeRunner {
     const log = this.deps.log ?? ((line: string) => { process.stderr.write(`${line}\n`); });
     try {
       const call = () => this.deps.provider.search(SEARCH_PROBE_QUERY, { maxResults: 10 }, this.deps.ctx);
-      let results: SearchResult[];
-      let unresponsive: string[] = [];
-      if (this.deps.observeUnresponsive) {
-        ({ results, unresponsive } = await this.deps.observeUnresponsive(call));
-      } else {
-        results = await call();
-      }
-      const v = judgeSearchProbe({
-        results,
-        expectedProvider: this.deps.expectedProvider,
-        answeredProvider: this.deps.provider.name,
-        unresponsiveEngines: unresponsive,
-      });
+      const observed: ProbeObservation = this.deps.observeEngines
+        ? await this.deps.observeEngines(call)
+        : { results: await call(), engineHits: undefined, unresponsive: [] };
+      const v = judgeSearchProbe({ results: observed.results, engineHits: observed.engineHits });
       this._state = v.status;
-      log(`[lynox] search probe: ${v.status} provider=${this.deps.provider.name} results=${String(v.results)} matching=${String(v.matching)} empty_host=${String(v.emptyHost)} unresponsive=${String(v.unresponsive)}${v.reasons.length > 0 ? ` reasons=${v.reasons.join(',')}` : ''}`);
+      const engines = v.webEngines === undefined ? '' : ` web_engines=${String(v.webEngines)} unresponsive=${String(observed.unresponsive.length)}`;
+      log(`[lynox] search probe: ${v.status} provider=${this.deps.provider.name} results=${String(v.results)} matching=${String(v.matching)} empty_host=${String(v.emptyHost)}${engines}${v.reasons.length > 0 ? ` reasons=${v.reasons.join(',')}` : ''}`);
     } catch (err) {
       this._state = 'degraded';
       log(`[lynox] search probe: degraded provider=${this.deps.provider.name} error=${err instanceof Error ? err.name : 'error'}`);
@@ -191,6 +199,15 @@ export class SearchProbeRunner {
   }
 }
 
+/** What the provider reported about its engines for the probe call. */
+export interface ProbeObservation {
+  results: SearchResult[];
+  /** Hits per engine; undefined when no report for the probe call came. */
+  engineHits: Record<string, number> | undefined;
+  /** Engines the backend named unresponsive; for the log line only. */
+  unresponsive: string[];
+}
+
 /** The part of a diagnostics channel the observer needs. */
 export interface ProbeEventChannel {
   subscribe(fn: (message: unknown) => void): void;
@@ -198,21 +215,25 @@ export interface ProbeEventChannel {
 }
 
 /**
- * Collects the unresponsive engines the provider publishes for the probe's own call. Matched by
- * the hash of the probe query, so a search of a run at the same moment is not counted.
+ * Collects the engine report the provider publishes for the probe's own call. Matched by the
+ * hash of the probe query, the same hash the provider publishes, so a search of a run at the
+ * same moment is not counted.
  */
-export function observeProbeUnresponsive(ch: ProbeEventChannel): NonNullable<SearchProbeRunnerDeps['observeUnresponsive']> {
-  const probeHash = createHash('sha256').update(SEARCH_PROBE_QUERY).digest('hex').slice(0, 16);
+export function observeProbeEngines(ch: ProbeEventChannel): NonNullable<SearchProbeRunnerDeps['observeEngines']> {
+  const probeHash = hashQuery(SEARCH_PROBE_QUERY);
   return async (run) => {
+    let engineHits: Record<string, number> | undefined;
     let unresponsive: string[] = [];
     const listener = (message: unknown): void => {
       const e = message as Partial<WebSearchEvent> | null;
-      if (e?.queryHash === probeHash && Array.isArray(e.unresponsiveEngines)) unresponsive = [...e.unresponsiveEngines];
+      if (e?.queryHash !== probeHash) return;
+      if (e.engines !== undefined && typeof e.engines === 'object') engineHits = { ...e.engines };
+      if (Array.isArray(e.unresponsiveEngines)) unresponsive = [...e.unresponsiveEngines];
     };
     ch.subscribe(listener);
     try {
       const results = await run();
-      return { results, unresponsive };
+      return { results, engineHits, unresponsive };
     } finally {
       ch.unsubscribe(listener);
     }

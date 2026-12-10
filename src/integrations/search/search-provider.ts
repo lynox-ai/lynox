@@ -38,7 +38,7 @@ export interface WebSearchEvent {
 }
 
 /** Stable, opaque, GDPR-safe identifier for query grouping. Truncated for compactness. */
-function hashQuery(query: string): string {
+export function hashQuery(query: string): string {
   return createHash('sha256').update(query).digest('hex').slice(0, 16);
 }
 

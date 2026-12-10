@@ -391,7 +391,8 @@ export interface HealthBody {
     /**
      * Whether web search still returns useful results, from a fixed query the engine runs itself
      * every few hours: `ok`; `degraded` when it came back empty, with a link that names no host,
-     * with no hit on the expected site, or when the search backend runs on its last engine;
+     * with no hit on the expected site, or when fewer than two web engines of the search sidecar
+     * answered;
      * `pending` before the first run; `unconfigured` without a search backend of its own. One word,
      * no provider and no counts: this route answers without auth. Absent from older engines.
      */

@@ -2440,12 +2440,15 @@ export class Engine {
     // under tests: each run is a real query.
     if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
       try {
-        const { SearchProbeRunner, observeProbeUnresponsive } = await import('../integrations/search/search-probe.js');
+        const { SearchProbeRunner, observeProbeEngines } = await import('../integrations/search/search-probe.js');
         const { channels: probeChannels } = await import('./observability.js');
+        const provider = this._searchProvider;
+        this._searchProbe?.stop();
         this._searchProbe = new SearchProbeRunner({
-          provider: this._searchProvider,
-          expectedProvider: this._searchProvider.name,
-          observeUnresponsive: observeProbeUnresponsive(probeChannels.webSearch),
+          provider,
+          // The engine rule is for the sidecar, which names its engines; a backend that is one
+          // engine itself is judged by its results alone.
+          observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
           ctx: this._toolContext,
         });
         this._searchProbe.start();
