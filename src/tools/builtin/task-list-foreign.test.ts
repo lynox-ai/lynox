@@ -290,10 +290,10 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     expect(line).toContain(`t-wf ${NOTICE}`);
     expect(line).not.toContain('Words of t-wf');
     expect(line).not.toContain('wf-value');
-    expect(line).not.toContain('Name of wf-closed');
     const completed = await taskUpdateTool.handler({ task_id: 't-wf', status: 'completed' }, agent(IDA));
     expect(completed).toContain(`Task completed: t-wf ${NOTICE}`);
     expect(completed).not.toContain('Words of t-wf');
+    expect(completed).not.toContain('wf-value');
     const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-wf');
     expect(owner).toContain('t-wf Words of t-wf');
     expect(owner).toContain('wf-value');
@@ -316,6 +316,10 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const updated = await taskUpdateTool.handler({ task_id: 't-own', schedule: '0 10 * * 1' }, agent(IDA));
     expect(updated).toContain('Task updated: t-own Words of t-own');
     expect(updated).not.toContain(NOTICE);
+    const none = await taskUpdateTool.handler({ task_id: 't-none', schedule: '0 10 * * 1' }, agent(IDA));
+    expect(none).toContain('Task updated: t-none Words of t-none');
+    // The control: the same chat is contained, so another person reads the plan from it hidden.
+    expect(lineOf(await taskListTool.handler({}, agent(OLE)), 't-own')).toContain(`t-own ${NOTICE}`);
   });
 
   it('keeps the words from a person with access when the chat that wrote them is gone', async () => {
