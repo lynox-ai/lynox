@@ -4563,6 +4563,8 @@ export class BulkLedger {
         }
       }
       n += emptyRun.run(at, listForm, contractWithoutPaths(run.contract_json), id).changes;
+      // The outliers read from its verdicts hold its hosts in clear: they go with the run, not with a restart.
+      this.outlierCache.delete(id);
       triggers.remove(bulkPreviewTriggerId(id));
       triggers.remove(`bulk-${id}`);
     }

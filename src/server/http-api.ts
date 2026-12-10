@@ -12102,6 +12102,7 @@ export class LynoxHTTPApi {
       if (!ledger) return;
       const status = ledger.getStatus(params['id']!);
       if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const whole = (raw: string | null, fallback: number): number | null => {
         if (raw === null) return fallback;

@@ -194,6 +194,20 @@ describe('purgeIdleRuns: what stays', () => {
     expect(rawTargets(src).every((t) => t.target_key !== BULK_PURGED_TARGET_KEY && t['before'] !== null)).toBe(true);
   });
 
+  it('drops the outliers held for a judged run when it empties it', async () => {
+    const rule = normalizeJudgeRule({ rule: 'Write a better title for Anna.', schema: { title: { type: 'string', maxLength: 40 } } });
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(rule) }],
+      judge: rule,
+    }).id;
+    const held = (ledger as unknown as { outlierCache: Map<string, unknown> }).outlierCache;
+    await ledger.judgeOutliersOf(id);
+    expect(held.has(id)).toBe(true);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(held.has(id)).toBe(false);
+  });
+
   it('leaves a started, unapproved judged run to its own 30-day sweep', () => {
     const rule = normalizeJudgeRule({ rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } });
     const id = ledger.recordDryRun({

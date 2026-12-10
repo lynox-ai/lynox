@@ -15970,6 +15970,15 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('refuses a page of a spread line\'s hosts of an emptied run with the sentence', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const res = await jsonFetch(`/api/bulk/runs/${id}/spread-hosts?kind=link&group=marked&offset=0&limit=10`);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+      });
+
       it('refuses an undo of an emptied run from the owner\'s web UI session too, before any undo is planned', async () => {
         repayRateWindow();
         const id = writtenRun();
