@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ArtifactFileRefusedError, ArtifactStore, ArtifactVersionRefusedError } from './artifact-store.js';
@@ -272,7 +272,7 @@ describe('the held handle on the store directory', () => {
     symlinkSync(join(outside, 'planted'), join(dir, 'artifacts'));
     // Twice: the second attempt must meet the same refusal, not a descriptor closed by the first.
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect(() => store.save({ title: 'after', content: 'y' })).toThrow(/ENOTDIR|ELOOP/);
+      expect(() => store.save({ title: 'after', content: 'y' })).toThrow(/artifacts is a symlink/);
     }
     expect(readdirSync(join(outside, 'planted'))).toEqual([]);
   });
@@ -285,6 +285,150 @@ describe('the held handle on the store directory', () => {
     const a = store.save({ title: 'after', content: 'y' });
     expect(readFileSync(join(dir, 'artifacts', `${a.id}.html`), 'utf-8')).toBe('y');
     expect(new ArtifactStore(join(dir, 'artifacts')).list().map(m => m.title)).toEqual(['after']);
+  });
+});
+
+/** A store in `<dir>/data/artifacts` whose `data` folder is then renamed to `data.old` and replaced
+ *  by a link to `outside`: what a name-based access would now reach is below `outside`. */
+function storeWithFolderAboveSwapped(prepare?: (store: ArtifactStore) => void): ArtifactStore {
+  const base = join(dir, 'data');
+  mkdirSync(join(base, 'artifacts'), { recursive: true });
+  const store = new ArtifactStore(join(base, 'artifacts'));
+  prepare?.(store);
+  renameSync(base, join(dir, 'data.old'));
+  symlinkSync(outside, base);
+  return store;
+}
+
+describe('a deleted store directory, opened again', () => {
+  it('is made again in the folder the store was in, not through a folder above swapped for a link', () => {
+    const store = storeWithFolderAboveSwapped(s => {
+      s.save({ title: 'before', content: 'x' });
+      rmSync(join(dir, 'data', 'artifacts'), { recursive: true, force: true });
+    });
+    const a = store.save({ title: 'after', content: 'y' });
+    expect(existsSync(join(outside, 'artifacts'))).toBe(false);
+    expect(readFileSync(join(dir, 'data.old', 'artifacts', `${a.id}.html`), 'utf-8')).toBe('y');
+  });
+
+  it('is not made through a folder above swapped for a link by forgetAll', () => {
+    const store = storeWithFolderAboveSwapped(s => {
+      s.save({ title: 'before', content: 'x' });
+      rmSync(join(dir, 'data', 'artifacts'), { recursive: true, force: true });
+    });
+    store.forgetAll();
+    expect(existsSync(join(outside, 'artifacts'))).toBe(false);
+  });
+
+  it('is refused, and not made by name, when the folder it was in is gone too', () => {
+    const store = new ArtifactStore(join(dir, 'data', 'artifacts'));
+    store.save({ title: 'before', content: 'x' });
+    rmSync(join(dir, 'data'), { recursive: true, force: true });
+    expect(() => store.save({ title: 'after', content: 'y' })).toThrow(/removed while held open/);
+    expect(existsSync(join(dir, 'data'))).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('is refused by its own path, not by the process handle, when it cannot be made', () => {
+    const store = new ArtifactStore(join(dir, 'data', 'artifacts'));
+    store.save({ title: 'before', content: 'x' });
+    rmSync(join(dir, 'data', 'artifacts'), { recursive: true, force: true });
+    chmodSync(join(dir, 'data'), 0o500);
+    let err: (Error & { code?: string }) | undefined;
+    try { store.save({ title: 'after', content: 'y' }); } catch (e) { err = e as Error & { code?: string }; } finally { chmodSync(join(dir, 'data'), 0o700); }
+    expect(err?.message).toBe(`EACCES: ${join(dir, 'data', 'artifacts')}`);
+    expect(err?.code).toBe('EACCES');
+  });
+});
+
+describe('sizes and times', () => {
+  it('in history() are the store\'s own versions, not files reached through a folder above swapped for a link', () => {
+    let id = '';
+    const store = storeWithFolderAboveSwapped(s => {
+      id = s.save({ title: 't', content: 'first' }).id;
+      s.save({ id, title: 't', content: 'second' });
+    });
+    mkdirSync(join(outside, 'artifacts', 'versions'), { recursive: true });
+    writeFileSync(join(outside, 'artifacts', 'versions', `${id}.v1.html`), 'x'.repeat(4096));
+    expect(store.history(id).map(h => h.bytes)).toEqual([5]);
+  });
+
+  it('control: history() gives the size of each stored version', () => {
+    const store = new ArtifactStore(dir);
+    const a = store.save({ title: 't', content: 'first' });
+    store.save({ id: a.id, title: 't', content: 'second!' });
+    store.save({ id: a.id, title: 't', content: 'third' });
+    expect(store.history(a.id).map(h => [h.version, h.bytes])).toEqual([[2, 7], [1, 5]]);
+  });
+
+  it('of an indexed file are read through the handle: a newer file reached through a folder above swapped for a link bumps no version', () => {
+    let id = '';
+    const store = storeWithFolderAboveSwapped(s => { id = s.save({ title: 't', content: 'x' }).id; });
+    mkdirSync(join(outside, 'artifacts'));
+    writeFileSync(join(outside, 'artifacts', `${id}.html`), 'elsewhere');
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(outside, 'artifacts', `${id}.html`), later, later);
+    expect(store.list().map(m => m.version)).toEqual([1]);
+  });
+
+  it('control: an indexed file edited in the store bumps its version', () => {
+    const store = new ArtifactStore(dir);
+    const a = store.save({ title: 't', content: 'x' });
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(dir, `${a.id}.html`), later, later);
+    expect(store.list().map(m => m.version)).toEqual([2]);
+  });
+
+  it('adopt no file named like an artifact that is reached through a folder above swapped for a link', () => {
+    const store = storeWithFolderAboveSwapped();
+    mkdirSync(join(outside, 'artifacts'));
+    writeFileSync(join(outside, 'artifacts', 'abcdef12.html'), 'elsewhere');
+    expect(store.list()).toEqual([]);
+  });
+
+  it('mark a stored placeholder as lost by its own size, not by a larger file reached through a folder above swapped for a link', () => {
+    let id = '';
+    const store = storeWithFolderAboveSwapped(s => {
+      id = s.save({ title: 't', content: 'x' }).id;
+      writeFileSync(join(dir, 'data', 'artifacts', `${id}.html`), PLACEHOLDER);
+    });
+    mkdirSync(join(outside, 'artifacts'));
+    writeFileSync(join(outside, 'artifacts', `${id}.html`), 'x'.repeat(4096));
+    expect(store.list().map(m => m.lostOnSave)).toEqual([true]);
+  });
+
+  it('name an artifact in the log by its file in the store, not by what a folder above swapped for a link holds', () => {
+    let id = '';
+    const store = storeWithFolderAboveSwapped(s => { id = s.save({ title: 'kept', content: 'x' }).id; });
+    expect(store.titleOf(id)).toBe('kept');
+  });
+});
+
+/** The in-field placeholder form older threads carry: a stored file holding only it lost its document. */
+const PLACEHOLDER = '[evicted after successful save — 5251 chars. The artifact is persisted; its id and file path are in the tool result below. read_file that path if you need the content again.]';
+
+describe('a save under an id the index does not hold, over a file that stands there', () => {
+  it('keeps that file as version 1, dated when it was written, and says it replaced it', () => {
+    const store = new ArtifactStore(dir);
+    // Written after the index was read, as the file tools may: the store has not seen it.
+    writeFileSync(join(dir, 'abcdef12.html'), 'written by hand');
+    const written = new Date('2026-01-02T03:04:05.000Z');
+    utimesSync(join(dir, 'abcdef12.html'), written, written);
+    const a = store.save({ id: 'abcdef12', title: 't', content: 'saved' });
+    expect(a.createdAt).toBe(written.toISOString());
+    expect(a.overwrite?.previousVersion).toBe(1);
+    expect(readFileSync(a.overwrite!.backupPath, 'utf-8')).toBe('written by hand');
+    expect(a.version).toBe(2);
+    expect(readFileSync(join(dir, 'abcdef12.html'), 'utf-8')).toBe('saved');
+    expect(store.history('abcdef12').map(h => h.version)).toEqual([1]);
+    expect(new ArtifactStore(dir).list().map(m => [m.id, m.version])).toEqual([['abcdef12', 2]]);
+  });
+
+  it('control: with no file there, makes a new artifact and replaces nothing', () => {
+    const store = new ArtifactStore(dir);
+    const a = store.save({ id: 'abcdef12', title: 't', content: 'saved' });
+    expect(a.overwrite).toBeUndefined();
+    expect(a.version).toBe(1);
+    expect(store.history('abcdef12')).toEqual([]);
   });
 });
 

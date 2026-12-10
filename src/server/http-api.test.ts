@@ -29,7 +29,7 @@ import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
 import { reduceErrorTextForProcess, _resetErrorEgress } from '../core/error-egress.js';
-import { MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
+import { BULK_FIRST_JUDGED_RUN, MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs, markedVerdictsWithin, BULK_OUTLIERS_WAIT_MS } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -1836,6 +1836,20 @@ describe('LynoxHTTPApi', () => {
       // Positive control: the scan finds the route itself.
       expect(hits).toContain('src/server/http-api.ts');
       expect(hits).toEqual(['src/server/http-api.ts']);
+    });
+
+    it('takes the rows a page had on screen, and the confirmation, from the owner only', async () => {
+      repayRateWindow();
+      for (const body of [{ seqs: [0] }, { confirmed: true }]) {
+        const send = (token: string): Promise<Response> => fetch(`${baseUrl}/api/bulk/runs/TEST-RUN/seen`, {
+          method: 'POST', headers: { cookie: `lynox_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const asMandate = await send(webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token);
+        expect(asMandate.status).toBe(403);
+        expect(((await asMandate.json()) as { error: string }).error).toContain('Only the owner');
+        // The owner gets through to the ledger, which knows no such run.
+        expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).toBe(404);
+      }
     });
 
     it('takes a target out of a bulk run, or puts it back, for the owner only', async () => {
@@ -16212,6 +16226,15 @@ describe('LynoxHTTPApi', () => {
       if (!judged.ok) throw new Error('not planned');
       const judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
       expect([judgedShown['listForm'], judgedShown['judgesHtml']]).toEqual(['shopify_filtered', true]);
+      // A literal rule's formatted read fields, which confirm nothing: named so the page can say so.
+      const literal = normalizeJudgeRule({ rule: 'Read the weight.', schema: { seo_title: { type: 'string', maxLength: 70 } }, context: ['descriptionHtml', 'tags'], literal: ['seo_title'] }, { htmlFields: ['descriptionHtml'], contextFields: ['descriptionHtml', 'tags'] });
+      const literalSource = parseListSource(host, { form: 'shopify', after: judgeTemplate(literal) }, 'PATCH', () => null);
+      bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+      const literalRun = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source: literalSource, readContract: listReadContract(host, literalSource), judge: literal });
+      if (!literalRun.ok) throw new Error('not planned');
+      const literalShown = await (await jsonFetch(`/api/bulk/runs/${literalRun.status.id}`)).json() as Record<string, unknown>;
+      expect(literalShown['judgeRule']).toMatchObject({ literal: ['seo_title'], formattedContext: ['descriptionHtml'] });
+      expect(judgedShown['judgeRule']).not.toHaveProperty('formattedContext');
     });
 
     it('says in the runs list which run still reads its list, from the rows it lists, without reading a run on its own', async () => {
@@ -17223,6 +17246,275 @@ describe('LynoxHTTPApi', () => {
       // Confirmed, the probe stays this run's step, and only this run's.
       expect(await ownOf(id)).toBe(true);
       expect(await ownOf(planRun())).toBe(false);
+    });
+
+    it('stamps the rows the owner\'s page had on screen, counts them on the run, takes the owner\'s confirmation once all were, lifts the cap with it, and words the first-run refusal', async () => {
+      const host = 'shop.example.com';
+      // One past the first judged run's size, with no earlier run: the approval view is held to it.
+      const keys = Array.from({ length: 51 }, (_, i) => `https://${host}/products/${String(i)}`);
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+      if (!planned.ok) throw new Error('not planned');
+      const id = planned.status.id;
+      expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      for (let seq = 0; seq < keys.length; seq++) {
+        bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+        expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+      }
+      expect(bulkLedger.finishJudge(id)).toBe(true);
+      const seenOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSeen: unknown }).judgeSeen;
+      expect(await seenOf()).toEqual({ seen: 0, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
+      const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
+      const marked = await mark([0, 2]);
+      expect(marked.status).toBe(200);
+      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
+      expect(await seenOf()).toEqual({ seen: 2, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
+      for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
+      // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
+      expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
+      expect((await mark([1])).status).toBe(200);
+      expect(await seenOf()).toEqual({ seen: 3, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
+      const confirm = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
+      // Not every row on screen yet: the confirmation is refused, and the run stays held.
+      const early = await confirm({ confirmed: true });
+      expect(early.status).toBe(409);
+      expect(await early.json()).toMatchObject({ code: 'not_all_seen' });
+      // The last row on screen: still held, until the owner confirms having looked through them.
+      const last = await mark(Array.from({ length: 51 }, (_, i) => i));
+      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
+      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
+      const confirmed = await confirm({ confirmed: true });
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, confirmable: true, capped: false });
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: true, confirmable: true, firstRunMax: 50, capped: false, counts: true });
+      // Once the run is over, nothing is stamped.
+      bulkLedger.setPhase(id, ['approved'], 'writing');
+      bulkLedger.setPhase(id, ['writing'], 'done');
+      const over = await mark([4]);
+      expect(over.status).toBe(409);
+      expect(await over.json()).toMatchObject({ code: 'wrong_phase' });
+      // Nor confirmed: a run that ended is not asked.
+      const ended = await confirm({ confirmed: true });
+      expect(ended.status).toBe(409);
+      expect(await ended.json()).toMatchObject({ code: 'wrong_phase' });
+      expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ seqs: [0] }) })).status).toBe(404);
+      expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ confirmed: true }) })).status).toBe(404);
+      // The refusal carries the engine's block, so the page can say how far the run may go.
+      const firstRun = { max: 50, missing: ['/products/'] };
+      const spy = vi.spyOn(bulkLedger, 'approve').mockReturnValue({ ok: false, reason: 'first_judged_run', firstRun });
+      try {
+        const refused = await jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c', maxTargets: 51 }) });
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'first_judged_run', firstRun, error: BULK_FIRST_JUDGED_RUN });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('approves a later judged run against the marks the engine computed, never ones the request names, and refuses without them', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+      const sample = { seqs: [3, 7], seen: 1, total: 2 };
+      const approve = vi.spyOn(bulkLedger, 'approve').mockImplementation((_id, p) =>
+        p.marked === undefined ? { ok: false, reason: 'outliers_unknown' } : { ok: false, reason: 'sample_unseen', sample });
+      const send = (): Promise<Response> => jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c', marked: [99] }) });
+      try {
+        outliers.mockResolvedValue({ decided: 40, measured: true, flagged: [{ seq: 7, reasons: [] }], spread: [] });
+        const refused = await send();
+        expect(approve.mock.calls.at(-1)![1].marked).toEqual([7]);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'sample_unseen', sample });
+        // Marks that cannot be read: nothing goes to the ledger, and the approval is refused.
+        outliers.mockRejectedValue(new Error('reading failed'));
+        const unknown = await send();
+        expect(approve.mock.calls.at(-1)![1].marked).toBeUndefined();
+        expect(unknown.status).toBe(503);
+        expect(await unknown.json()).toMatchObject({ code: 'outliers_unknown' });
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); approve.mockRestore();
+      }
+    });
+
+    it('shows the page the sample a run needs seen, and counts it as the page reports verdicts', async () => {
+      const host = 'shop.example.com';
+      const keys = Array.from({ length: 40 }, (_, i) => `https://${host}/products/${String(i)}`);
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+      if (!planned.ok) throw new Error('not planned');
+      const id = planned.status.id;
+      expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      for (let seq = 0; seq < keys.length; seq++) {
+        bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+        expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+      }
+      expect(bulkLedger.finishJudge(id)).toBe(true);
+      const sampleOf = async (): Promise<{ seqs: number[]; seen: number; total: number } | null> =>
+        ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: { seqs: number[]; seen: number; total: number } | null }).judgeSample;
+      // The host's first run needs no sample.
+      expect(await sampleOf()).toBeNull();
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      try {
+        const shown = await sampleOf();
+        expect(shown).toMatchObject({ seen: 0, total: 30 });
+        expect(shown!.seqs).toHaveLength(30);
+        const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: shown!.seqs.slice(0, 4) }) });
+        expect(await seen.json()).toMatchObject({ marked: 4, sample: { seqs: shown!.seqs, seen: 4, total: 30 } });
+        expect(await sampleOf()).toEqual({ seqs: shown!.seqs, seen: 4, total: 30 });
+      } finally {
+        required.mockRestore();
+      }
+    });
+
+    it('reads the marks after the wait for them, so a planner whose access ended meanwhile is refused', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      let release!: () => void;
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockReturnValue(new Promise((resolve) => {
+        release = () => { resolve({ decided: 3, measured: true, flagged: [], spread: [] }); };
+      }));
+      let ended = false;
+      const planner = vi.spyOn(bulkLedger, 'endIfPlannerEnded').mockImplementation(() => ended);
+      const approve = vi.spyOn(bulkLedger, 'approve');
+      try {
+        const answer = jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c' }) });
+        await vi.waitFor(() => { expect(outliers).toHaveBeenCalled(); });
+        // The access ends while the marks are read.
+        ended = true;
+        release();
+        const refused = await answer;
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'mandate_ended' });
+        expect(approve).not.toHaveBeenCalled();
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); planner.mockRestore(); approve.mockRestore();
+      }
+    });
+
+    it('resumes a run past its approval against the marks the engine computed, and refuses without them', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequiredForResume').mockReturnValue(true);
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+      const resume = vi.spyOn(bulkLedger, 'resume').mockImplementation((_id, p) =>
+        p.marked === undefined ? { ok: false, reason: 'outliers_unknown' } : { ok: false, reason: 'sample_unseen', sample: { seqs: [7], seen: 0, total: 1 } });
+      const send = (): Promise<Response> => jsonFetch('/api/bulk/runs/no-such-run/resume', { method: 'POST', body: JSON.stringify({ checksum: 'c', maxTargets: 60, marked: [99] }) });
+      try {
+        outliers.mockResolvedValue({ decided: 40, measured: true, flagged: [{ seq: 7, reasons: [] }], spread: [] });
+        const refused = await send();
+        expect(resume.mock.calls.at(-1)![1].marked).toEqual([7]);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'sample_unseen', sample: { seqs: [7], seen: 0, total: 1 } });
+        outliers.mockRejectedValue(new Error('reading failed'));
+        const unknown = await send();
+        expect(resume.mock.calls.at(-1)![1].marked).toBeUndefined();
+        expect(unknown.status).toBe(503);
+        // A resume that keeps the cap reads no marks.
+        required.mockReturnValue(false);
+        outliers.mockClear();
+        await send();
+        expect(outliers).not.toHaveBeenCalled();
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); resume.mockRestore();
+      }
+    });
+
+    describe('the sample of a run with marks not yet in, and for a reader with delegated access', () => {
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      let cookieResolver: Resolver;
+      beforeEach(() => { cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver; });
+      afterEach(() => { api.setPrincipalResolverForTesting(cookieResolver); });
+      /** A judged run of 40 on a host, every target judged, standing previewed. */
+      function judgedRun(): string {
+        const host = 'shop.example.com';
+        const keys = Array.from({ length: 40 }, (_, i) => `https://${host}/products/${String(i)}`);
+        const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+        const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+        if (!planned.ok) throw new Error('not planned');
+        const id = planned.status.id;
+        expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+        for (let seq = 0; seq < keys.length; seq++) {
+          bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+          expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+          expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+        }
+        expect(bulkLedger.finishJudge(id)).toBe(true);
+        return id;
+      }
+
+      it('answers a seen report at once, without the sample, while the marks are not in', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+        try {
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+          expect(seen.status).toBe(200);
+          expect(await seen.json()).toMatchObject({ marked: 1, sample: null });
+          // Nothing was started for it, nor waited on.
+          expect(outliers).not.toHaveBeenCalled();
+        } finally {
+          required.mockRestore(); outliers.mockRestore();
+        }
+      });
+
+      it('answers a seen report with the sample once the marks are in', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        try {
+          await bulkLedger.judgeOutliersOf(id);
+          // One target of the sample, as the engine draws it.
+          const drawn = bulkLedger.sampleOf(id, bulkLedger.markedVerdictsHeld(id)!).seqs[0]!;
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [drawn] }) });
+          expect(seen.status).toBe(200);
+          const sample = ((await seen.json()) as { sample: { seqs: number[]; seen: number; total: number } }).sample;
+          expect(sample).toMatchObject({ seen: 1, total: 30 });
+          expect(sample.seqs).toContain(drawn);
+        } finally {
+          required.mockRestore();
+        }
+      });
+
+      it('shows the sample at a probe once the marks are in, and reads none for a run that writes on', async () => {
+        const id = judgedRun();
+        bulkDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'probe' WHERE id = ?").run(id);
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+        const sampleOf = async (): Promise<{ total: number } | null> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: { total: number } | null }).judgeSample;
+        try {
+          // Not in yet: none shown, and the reading is started for the next load.
+          expect(await sampleOf()).toBeNull();
+          expect(outliers).toHaveBeenCalledWith(id);
+          await outliers.mock.results[0]!.value;
+          expect(await sampleOf()).toMatchObject({ total: 30 });
+          // A run that writes on without a halt asks for no sample, and starts no reading.
+          bulkDb.getDb().prepare('UPDATE bulk_runs SET halt_reason = NULL WHERE id = ?').run(id);
+          outliers.mockClear();
+          expect(await sampleOf()).toBeNull();
+          expect(outliers).not.toHaveBeenCalled();
+        } finally {
+          required.mockRestore(); outliers.mockRestore();
+        }
+      });
+
+      it('shows the sample to the owner only, never to a reader with delegated access', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const sampleOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: unknown }).judgeSample;
+        try {
+          expect(await sampleOf()).toMatchObject({ seen: 0, total: 30 });
+          api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
+          expect(await sampleOf()).toBeNull();
+        } finally {
+          required.mockRestore();
+        }
+      });
+    });
+
+    it('waits for a judged run\'s marks only so long, and reads none from a run without a rule', async () => {
+      expect(BULK_OUTLIERS_WAIT_MS).toBe(60_000);
+      expect(await markedVerdictsWithin(new Promise(() => { /* never */ }), 20)).toBeUndefined();
+      expect(await markedVerdictsWithin(Promise.reject(new Error('x')), 20)).toBeUndefined();
+      expect(await markedVerdictsWithin(Promise.resolve(null), 20)).toEqual([]);
+      expect(await markedVerdictsWithin(Promise.resolve({ decided: 30, measured: true, flagged: [{ seq: 2, reasons: [] }, { seq: 5, reasons: [] }], spread: [] }), 20)).toEqual([2, 5]);
     });
 
     it("the page's way on after a run's one unprobed send was answered is the engine's, served at the maximum's halt", async () => {
@@ -28203,8 +28495,9 @@ describe('mandate stance of every user route', () => {
   // The customer texts of the Shopify and bexio presets say a bulk run writes without asking at each
   // change only after the OWNER confirmed its list. Every route that releases a run's writes —
   // approving it, confirming its probe, resuming it, planning its undo, whose approval is the same
-  // approve route — and every route that changes the list it confirms (taking a target out or
-  // putting it back) refuses everyone else. A new writing bulk route joins the set by its path.
+  // approve route, marking its verdicts seen, which lifts the first judged run's cap — and every
+  // route that changes the list it confirms (taking a target out or putting it back) refuses
+  // everyone else. A new writing bulk route joins the set by its path.
   it('lets only the owner release the writes of a bulk run, its undo included', () => {
     const writing = users().filter(r => WRITE.has(r.method) && r.path.startsWith('/api/bulk/'));
     expect(writing.map(name).sort()).toEqual([
@@ -28212,6 +28505,7 @@ describe('mandate stance of every user route', () => {
       'POST /api/bulk/runs/stance-probe/confirm-probe',
       'POST /api/bulk/runs/stance-probe/discard',
       'POST /api/bulk/runs/stance-probe/resume',
+      'POST /api/bulk/runs/stance-probe/seen',
       'POST /api/bulk/runs/stance-probe/targets/stance-probe/deselect',
       'POST /api/bulk/runs/stance-probe/targets/stance-probe/reselect',
       'POST /api/bulk/runs/stance-probe/undo',
