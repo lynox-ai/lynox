@@ -201,13 +201,16 @@ export const STORED_KEY_NOT_ANTHROPIC =
 
 /** What a request says when Google sign-in is set for an address that is not Google's. */
 export const GOOGLE_SIGN_IN_NOT_GOOGLE_BASE =
-  'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google address. '
-  + 'Use a Google endpoint (https://…googleapis.com) with Google sign-in, or switch this provider to an API key.';
+  'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google API address. '
+  + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) with Google sign-in, '
+  + 'or switch this provider to an API key.';
 
 /**
  * Whether `baseURL` names a Google API endpoint over https: the host is `googleapis.com` or a name
- * under it (Vertex AI serves `aiplatform.googleapis.com` and `<region>-aiplatform.googleapis.com`).
- * A missing or unparsable address, another scheme, or a host that only contains the name is not.
+ * under it (Vertex AI serves `aiplatform.googleapis.com` and `<region>-aiplatform.googleapis.com`),
+ * or a Vertex AI dedicated endpoint under `prediction.vertexai.goog` (`.goog` is Google's own
+ * top-level domain). A missing or unparsable address, another scheme, or a host that only contains
+ * one of these names is not.
  */
 export function isGoogleApiBase(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
@@ -215,7 +218,7 @@ export function isGoogleApiBase(baseURL: string | undefined): boolean {
   try { url = new URL(baseURL); } catch { return false; }
   if (url.protocol !== 'https:') return false;
   const host = url.hostname.toLowerCase();
-  return host === 'googleapis.com' || host.endsWith('.googleapis.com');
+  return host === 'googleapis.com' || host.endsWith('.googleapis.com') || host.endsWith('.prediction.vertexai.goog');
 }
 
 /** Get the currently active provider (set by initLLMProvider). */

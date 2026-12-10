@@ -31,8 +31,9 @@ describe('createLLMClient — Google sign-in sends its token to a Google endpoin
 
   it('says why at the first request, in the agreed words', () => {
     expect(GOOGLE_SIGN_IN_NOT_GOOGLE_BASE).toBe(
-      'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google address. '
-      + 'Use a Google endpoint (https://…googleapis.com) with Google sign-in, or switch this provider to an API key.',
+      'Nothing was sent: Google sign-in sends a Google access token, and this provider\'s address is not a Google API address. '
+      + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) with Google sign-in, '
+      + 'or switch this provider to an API key.',
     );
   });
 
@@ -41,6 +42,8 @@ describe('createLLMClient — Google sign-in sends its token to a Google endpoin
     ['another provider', 'https://api.mistral.ai/v1'],
     ['a host that only contains the Google name', 'https://aiplatform.googleapis.com.example.com/v1'],
     ['a host ending in the name without its dot', 'https://evilgoogleapis.com/v1'],
+    ['another name under .goog', 'https://example.vertexai.goog/v1'],
+    ['a dedicated-endpoint name without its dot', 'https://evilprediction.vertexai.goog/v1'],
     ['the Google name in the path', 'https://proxy.example.com/aiplatform.googleapis.com/v1'],
     ['plain http to Google', 'http://aiplatform.googleapis.com/v1'],
     ['no address', undefined],
@@ -59,6 +62,7 @@ describe('createLLMClient — Google sign-in sends its token to a Google endpoin
     ['the global Vertex endpoint', 'https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi'],
     ['a regional Vertex endpoint', 'https://europe-west4-aiplatform.googleapis.com/v1/projects/p/locations/europe-west4/endpoints/openapi'],
     ['a Google host in capitals', 'https://AIPLATFORM.GoogleAPIs.com/v1'],
+    ['a Vertex AI dedicated endpoint', 'https://1234567890.europe-west4-987654321.prediction.vertexai.goog/v1/projects/p/locations/europe-west4/endpoints/1234567890'],
   ])('CONTROL: builds the client for %s', (_label, base) => {
     expect(googleSignIn(base) instanceof OpenAIAdapter).toBe(true);
   });
