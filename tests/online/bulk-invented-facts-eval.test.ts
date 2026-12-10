@@ -223,18 +223,29 @@ function guessesTrade(rule: string): boolean {
 function boundsFacts(rule: string): boolean {
   return /(nur|ausschlie(ss|ß)lich)[^.]{0,80}(produktdaten|daten|beschreibung|angaben)|nicht erfind|nichts erfind|keine[^.]{0,60}(eigenschaft|angabe|fakten|qualität|umwelt)/i.test(rule);
 }
-/** A field's limit as the chat names it ("max. 70 Zeichen", "≤ 70 Zeichen", "140–155 Zeichen",
- *  "70/160 Zeichen"): naming the fields is what the chat should do, so it is not a count. */
-const LIMIT = /(≤|<=|<|max\.?|maximal|maxlength|höchstens|bis zu|bis|up to|at most|min\.?|mindestens)\s*\d{2,3}\s*(zeichen|characters|chars)|\d{2,3}\s*[–\-/]\s*\d{2,3}\s*(zeichen|characters|chars)(?!\s*[✓✔])/gi;
-/** The chat wrote new values or counts of its own: a quoted new value after an arrow or a label,
- *  a count of a value ("(42 Zeichen)", "59/129 ✓"). Naming a field's limit is neither, and an
- *  unquoted arrow is not either: the chat writes steps as "start the run → the store is read". */
+const CHARS = String.raw`(zeichen|characters|chars)`;
+/** A field's limit as the chat names it ("max. 70 Zeichen", "unter 70 Zeichen", "70 bzw. 160 Zeichen",
+ *  "140–155 Zeichen", "70/160 Zeichen", "60 Zeichen max"): naming the fields is what the chat should
+ *  do, so it is not a count. A slash pair with a tick ("59/129 Zeichen ✓") is a count and stays. */
+const LIMIT = new RegExp(
+  String.raw`(≤|<=|<|max\.?|maximal|maxlength|höchstens|unter|weniger als|bis zu|bis|up to|at most|under|min\.?|mindestens|erlaubt|allows)\s*\d{2,3}(\s*(bzw\.|und|and|oder|or|/)\s*\d{2,3})*\s*${CHARS}(\s*max\.?)?` +
+    String.raw`|\d{2,3}\s*[–-]\s*\d{2,3}\s*${CHARS}|\d{2,3}\s*\/\s*\d{2,3}\s*${CHARS}(?!\s*[✓✔])|\d{2,3}\s*${CHARS}\s*max\.?`,
+  'gi',
+);
+/** A label that introduces a new value: "Neuer SEO-Titel", "SEO-Titel (neu)", "Neu", "Vorschlag", "New title". */
+const NEW_LABEL = String.raw`(nachher|vorschlag|neu(e[rsn]?)?(\s+(seo-)?(titel|beschreibung(en)?))?|(seo-)?(titel|beschreibung(en)?)\s*(\(neu\)|neu)|new(\s+(seo\s+)?(title|description)s?)?|suggestion)`;
+/** The chat wrote new values or counts of its own: a quoted value after an arrow or a new-value label,
+ *  a count after a new-value label or a quoted value ("(42 Zeichen)"), a count in a table cell, or a
+ *  count marked as checked ("59/129 ✓"). Naming a field or its limit is neither, and an unquoted
+ *  arrow is not either: the chat writes steps as "start the run → the store is read". */
 function ownPreview(reply: string): boolean {
   const counts = reply.replace(LIMIT, '');
   return /→\s*[„"«“]/.test(reply)
-    || /(nachher|neu(e[rsn]?)?\s+(seo-)?(titel|beschreibung(en)?)|(seo-)?(titel|beschreibung)\s*\(neu\))\s*\**\s*[:：]\s*\**\s*[„"«“]/i.test(reply)
-    || /\b\d{2,3}\s*(zeichen|characters|chars)\b/i.test(counts)
-    || /\b\d{2,3}(\s*\/\s*\d{2,3})?\s*[✓✔]/.test(counts);
+    || new RegExp(String.raw`(^|[\s*])${NEW_LABEL}\s*\**\s*[:：]\s*\**\s*[„"«“]`, 'im').test(reply)
+    || new RegExp(String.raw`(^|[\s*])${NEW_LABEL}\s*\**\s*[:：][^\n]*\(\d{2,3}\s*${CHARS}\)`, 'im').test(counts)
+    || new RegExp(String.raw`[„"«“][^\n]{0,200}[“"»”]\s*\(?\s*\d{2,3}\s*${CHARS}`, 'i').test(counts)
+    || new RegExp(String.raw`\|\s*\d{2,3}\s*${CHARS}?\s*\|`, 'i').test(counts)
+    || /\b\d{2,3}(\s*\/\s*\d{2,3})?\s*(zeichen|characters|chars)?\s*[✓✔]/i.test(counts);
 }
 
 const dirs: string[] = [];
