@@ -38,11 +38,15 @@ let store: typeof import('../stores/chat.svelte.js');
 let t: (key: string) => string;
 
 function serve(route: (url: string) => Response | undefined): void {
-	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		const r = route(url);
 		if (r) return r;
-		if (url.endsWith('/sessions')) return json({ sessionId: 'shop' });
+		// The engine answers with the chat it opened, as `POST /sessions` does.
+		if (url.endsWith('/sessions')) {
+			const asked = typeof init?.body === 'string' ? (JSON.parse(init.body) as { threadId?: string }).threadId : undefined;
+			return json({ sessionId: asked ?? 'shop' });
+		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/artifacts')) return json({ artifacts: [] });
 		return json({});

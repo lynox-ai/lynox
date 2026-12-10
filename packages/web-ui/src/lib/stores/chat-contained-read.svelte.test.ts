@@ -24,7 +24,8 @@ function serve(route: (url: string, body: unknown) => Response | undefined): voi
 		calls.push({ url, body });
 		const r = route(url, body);
 		if (r) return r;
-		if (url.endsWith('/sessions')) return json({ sessionId: 'shop' });
+		// The engine answers with the chat it opened, as `POST /sessions` does.
+		if (url.endsWith('/sessions')) return json({ sessionId: (body as { threadId?: string } | undefined)?.threadId ?? 'shop' });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		return json({ messages: [], activeRun: null });
 	}));
