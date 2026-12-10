@@ -81,8 +81,9 @@ export function failureAccount(run: FailedRun, notices: WorkerNotices, positionO
         ? (rejected ? name.declined(recordedBy[0]!) : name.failed(recordedBy[0]!))
         : run.error;
     } else if (recordedBy.length > 0) {
-      // The step that ended the run recorded it last.
-      const by = recordedBy[recordedBy.length - 1]!;
+      // The step that ended the run recorded it first: a sibling that fails later with the same
+      // text does not overwrite the run's cause.
+      const by = recordedBy[0]!;
       if (reported.has(by)) {
         runError = name.reported(by);
       } else if (run.error.startsWith(`${new GateRejectedError(by).message}: `)) {

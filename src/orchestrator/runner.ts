@@ -20,7 +20,7 @@ import { computePhases } from './graph.js';
 import { channels } from '../core/observability.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -991,6 +991,17 @@ async function mapAllSettledWithConcurrency<T, R>(
  */
 const stoppedOnFailure = new WeakSet<RunState>();
 
+/**
+ * The runs whose cause an owner's rejection at a gate may still replace: a step's own failure under
+ * `on_failure: 'stop'` or a gate's expiry, neither of them a decision, as executeStep's catch wrote
+ * them. A rejection is a decision on consent, and readers of the run's status act on it. The mark
+ * goes once a cause that must stand is in force: the rejection that replaced it, and a sub-run's
+ * end for its makers' access (an ended access or a failed check of it) that a step's run reports
+ * after the run ended. A stop, a caller's end and an unanswered question stay in force through
+ * their signals, which the catch reads before a rejection; bounds are checked between phases.
+ */
+const replaceableCause = new WeakSet<RunState>();
+
 async function runParallel(
   manifest: Manifest,
   state: RunState,
@@ -1335,6 +1346,10 @@ async function executeStep(
 
     // Gate point check after step completes (real and mock paths)
     if (manifest.gate_points.includes(step.id) && options.gateAdapter) {
+      // A sibling in the same phase already ended the run (failed under `stop`, or rejected):
+      // nothing after this phase starts, so the owner is not asked to approve an output no step
+      // will use. The catch records what the step cost and leaves the run's cause as it is.
+      if (state.status !== 'running') throw new GateSkippedError(step.id);
       const gateContext = {
         ...buildStepContext(state.globalContext, step, state.outputs, config.pipeline_context_limit),
         [step.id]: { result: r.result, costUsd },
@@ -1429,6 +1444,8 @@ async function executeStep(
         state.error = err.runError;
         state.completedAt = new Date().toISOString();
       }
+      // A sub-run's end is in force from now on, whatever cause the run named first.
+      replaceableCause.delete(state);
       return 'halt';
     }
     // A sibling in the same phase already ended the run for its makers' access: the two branches
@@ -1439,20 +1456,41 @@ async function executeStep(
     const overwritesCause = err instanceof GateRejectedError || err instanceof GateExpiredError || manifest.on_failure === 'stop';
     if (overwritesCause && state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
 
+    // The run had already ended when this step reached its gate: its row is recorded above, and
+    // the run keeps the cause it ended with.
+    if (err instanceof GateSkippedError) return 'halt';
+
+    // Siblings of a phase run to the end, so several of them can end badly; the run names one
+    // cause, and a later one does not overwrite it. The one exception is the owner's rejection at
+    // a gate: it replaces a cause that is no decision (a step's own failure, a gate's expiry),
+    // since a run that names that cause would hide the decision — a nested run would not halt its
+    // caller, the model would put the declined gate to the owner again, the escalation would not
+    // name it. It replaces nothing while a stop, a caller's end, an unanswered question or a
+    // sub-run's end for its makers' access is in force (whichever came first), and never another
+    // rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      state.status = 'rejected';
-      state.error = error.message;
-      state.completedAt = new Date().toISOString();
+      const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
+      if (state.status === 'running' || outranks) {
+        if (err instanceof GateExpiredError) replaceableCause.add(state);
+        else replaceableCause.delete(state);
+        state.status = 'rejected';
+        state.error = error.message;
+        state.errorReportedBy = undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
-      state.status = 'failed';
-      state.error = error.message;
-      state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
-      state.completedAt = new Date().toISOString();
+      if (state.status === 'running') {
+        replaceableCause.add(state);
+        state.status = 'failed';
+        state.error = error.message;
+        state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
