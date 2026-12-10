@@ -241,6 +241,9 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
+  /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
+   *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
+  contentChat?: string | undefined;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
@@ -269,6 +272,9 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
+  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
+   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
+  contentChat?: string | undefined;
   /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
    *  with a title or description change on a trigger; a change without it leaves the writer
    *  unknown. */
@@ -447,6 +453,7 @@ export class TaskManager {
         createdBy: params.createdBy,
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
+        contentChat: params.contentChat,
         textBy: params.textBy,
       });
 
@@ -681,9 +688,11 @@ export class TaskManager {
         scheduleCron?: string | null | undefined;
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
+        contentChat?: string | undefined;
         textBy?: string | undefined;
       } = {};
       if (params.title !== undefined) triggerUpdate.title = params.title;
+      if (params.contentChat !== undefined) triggerUpdate.contentChat = params.contentChat;
       if (params.untrusted !== undefined && params.untrusted !== 'none') triggerUpdate.editedUntrusted = params.untrusted;
       if (params.modelTier !== undefined) {
         // Clearing is allowed on any trigger; setting only where a run would read it.
@@ -856,7 +865,12 @@ export class TaskManager {
     return { overdue, dueToday: todayTasks, dueThisWeek: weekTasks, inProgress };
   }
 
-  getBriefingSummary(scopes?: MemoryScopeRef[]): string {
+  /**
+   * The first-turn task overview. `titleOf` names a plan for the session's reader: a plan whose
+   * words that reader may not read is named by the notice its caller gives instead of its title
+   * (`Engine.getTaskBriefing`). Absent, every plan is named by its title, as the owner reads it.
+   */
+  getBriefingSummary(scopes?: MemoryScopeRef[], titleOf?: (t: TriggerRecord) => string): string {
     const summary = this.getWeekSummary(scopes);
     const lynoxTasks = this.getAssignedToLynox(scopes);
     const parts: string[] = [];
@@ -891,7 +905,7 @@ export class TaskManager {
         // scheduled fire instead when present.
         // A paused plan says so instead of a next run that will not come (`plan-pause.ts`).
         const next = isPaused(t) ? `, ${PAUSED_MODEL_TEXT}` : t.next_run_at ? `, next run ${t.next_run_at}` : '';
-        parts.push(`  - "${stripHidden(t.title)}" [${t.status}]${next}`);
+        parts.push(`  - "${stripHidden(titleOf ? titleOf(t) : t.title)}" [${t.status}]${next}`);
       }
     }
 

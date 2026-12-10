@@ -137,13 +137,14 @@ export interface PlannedPipeline {
   mode: PipelineMode;
   /**
    * Failure strategy of a stored workflow: `'stop'` halts at the first failed
-   * step, `'continue'` runs the rest, `'notify'` continues + flags. Round-trips
-   * for free (the whole pipeline is JSON-stringified by `insertPlannedPipeline`)
-   * and is backfilled to `'stop'` on read for legacy rows. It is part of the
-   * owner stamp. Headless runs (`runSavedWorkflow`) use it, and so does
-   * `run_workflow` with a `workflow_id` when the call gives no `on_failure`; an
-   * unattended caller cannot run it with a different value, while a chat may
-   * change it for one run. A producer that sets a non-`'stop'` value
+   * step, `'continue'` runs the rest. `'notify'`, which older workflows may
+   * carry, runs as `'continue'`. Round-trips for free (the whole pipeline is
+   * JSON-stringified by `insertPlannedPipeline`) and is backfilled to `'stop'`
+   * on read for legacy rows. It is part of the owner stamp. Headless runs
+   * (`runSavedWorkflow`) use it, and so does `run_workflow` with a
+   * `workflow_id` when the call gives no `on_failure`; an unattended caller
+   * cannot run it with a different value, while a chat may change it for one
+   * run. A producer that sets a non-`'stop'` value
    * (the edit-via-chat tool) lands in Slice C; the consumer is wired here so the
    * headless path stops hardcoding `'stop'`.
    */

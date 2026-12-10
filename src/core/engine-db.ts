@@ -1835,6 +1835,22 @@ const MIGRATIONS: string[] = [
   // workflow): nothing knows who wrote that text, so there is nothing to backfill.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
    ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
+  // v87: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
+  // `content-chats.ts`. A plan or workflow written from a chat carries that chat's words, also
+  // when it never ran from there, so the rule that keeps a chat's words from a reader who may not
+  // read it (`planChatUnreadable`) needs the chats that wrote it, not only the chats its runs
+  // started from. One row per chat and row; every write from a chat adds one, a write from no
+  // chat adds nothing, and the deletion of the plan or workflow removes them in its transaction.
+  // No foreign key: `thread_id` names a chat in history.db, like `last_escalation_thread_id`, and
+  // `row_id` names a row of either table. Empty on every existing database: an older plan is
+  // judged by its runs alone, as before.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   CREATE TABLE IF NOT EXISTS content_chats (
+     kind       TEXT NOT NULL CHECK (kind IN ('workflow', 'trigger')),
+     row_id     TEXT NOT NULL,
+     thread_id  TEXT NOT NULL,
+     PRIMARY KEY (kind, row_id, thread_id)
+   );`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
