@@ -951,8 +951,9 @@ async function runSequential(
  *
  * Mirrors `Promise.allSettled` semantics exactly: every item runs to
  * completion (no fast-fail), rejections land as `{status:'rejected'}`, and the
- * caller evaluates halts AFTER the full set settles — so a gate-rejected
- * step's siblings still finish + record (the existing runParallel contract).
+ * caller evaluates halts AFTER the full set settles — so the siblings already
+ * started when a step fails or a gate halts still finish + record. Which of the
+ * items still waiting start at all is `fn`'s decision (runParallel's pool).
  */
 async function mapAllSettledWithConcurrency<T, R>(
   items: readonly T[],
@@ -980,10 +981,11 @@ async function mapAllSettledWithConcurrency<T, R>(
 }
 
 /**
- * The runs a step ended under `on_failure: 'stop'` — read by runParallel's pool, which then starts
- * none of the steps it still holds. A latch, not `state.status`: a sibling's gate rejection that
- * settles later overwrites the status with 'rejected', and the held steps would start after all.
- * Only the stop branch of executeStep's catch adds to it. The other ways a run ends need no
+ * The runs a step ended under `on_failure: 'stop'`, or at a gate that was rejected or expired under
+ * any `on_failure` — read by runParallel's pool, which then starts none of the steps it still
+ * holds. A latch, not `state.status`: a sibling's gate rejection that settles later overwrites the
+ * status with 'rejected', and the held steps would start after all. Only the stop branch and the
+ * gate branch of executeStep's catch add to it. The other ways a run ends need no
  * entry, because executeStep's halt block reads them again for every step: the owner's stop and
  * the caller's end from their signals, an unanswered question from its wait, and the makers'
  * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
@@ -1044,9 +1046,11 @@ async function runParallel(
     // one outcome a limiter must never produce. `parallelStepCapFor` maps a
     // present-but-malformed value to the tightest bound (1) instead.
     const cap = parallelStepCapFor(options.limits?.maxParallelSteps, 1);
-    // Under `on_failure: 'stop'` a failed step ends the run, so the pool starts none of the steps
+    // Under `on_failure: 'stop'` a failed step ends the run, and under any `on_failure` so does a gate
+    // that was rejected or expired, so the pool starts none of the steps
     // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
-    // could write or send after the owner said to stop on failure. The first `cap` start
+    // could write or send after the owner said to stop on failure, or after the owner said no
+    // at a gate (or nobody answered it). The first `cap` start
     // together, as every step of an uncapped phase does, and finish: whether one of them starts
     // must not depend on whether a sibling happened to fail before its first await. Read when a
     // worker takes the step and before executeStep, so a held step does nothing at all. A step
@@ -1186,9 +1190,10 @@ async function executeStep(
   if (questionUnanswered(options, state)) return 'halt';
   // A run already ended for its makers' access — by a sibling's sub-run, or by a check that threw
   // once — starts no further step, even when reading the access again would now let it: the
-  // pool of a capped phase hands out every step it holds. Only that cause: a sibling's gate
-  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says
-  // (under `on_failure: 'stop'`, the pool of a capped phase starts none it still holds: runParallel).
+  // pool of a capped phase hands out every step it holds. Only that cause is read here: a
+  // sibling's failure leaves the steps of its phase to finish, as the parallel contract says (under
+  // `on_failure: 'stop'`, and after a gate was rejected or expired under any `on_failure`, the pool
+  // of a capped phase starts none it still holds: runParallel).
   if (state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
   if (stopForEndedAuthor(options, state)) return 'halt';
 
@@ -1469,6 +1474,9 @@ async function executeStep(
     // sub-run's end for its makers' access is in force (whichever came first), and never another
     // rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
+      // The owner's no (or a gate nobody answered) ends the run whatever `on_failure` says, so the
+      // pool of a capped phase starts none of the steps it still holds, as under a stop.
+      stoppedOnFailure.add(state);
       const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
       if (state.status === 'running' || outranks) {
         if (err instanceof GateExpiredError) replaceableCause.add(state);
