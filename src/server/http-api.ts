@@ -12489,6 +12489,30 @@ export class LynoxHTTPApi {
       }, ownerOnly(selected ? 'put a target back into a bulk run' : 'take a target out of a bulk run')));
     }
 
+    // Taking out every target the preview marks as stating a claim nothing it read carries, in one
+    // act (U-634). The engine decides which, from its own marks; the page sends only the checksum it saw.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/deselect-unsourced', async (_req, res, params, body) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      const checksum = checksumOf(body);
+      if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
+      const out = ledger.deselectUnsourced(params['id']!, { checksum });
+      if (!out.ok) {
+        if (out.reason === 'atomic_undo') {
+          const [status, message] = BULK_REFUSALS[out.reason]!;
+          errorResponse(res, status, message, out.reason);
+          return;
+        }
+        if (out.reason === 'not_writing') {
+          errorResponse(res, 409, 'No target of this run is marked now. Reload the run to see its current state.', 'none_marked');
+          return;
+        }
+        refuse(res, out.reason);
+        return;
+      }
+      jsonResponse(res, 200, { checksum: out.checksum, taken: out.taken });
+    }, ownerOnly('take the marked targets out of a bulk run')));
+
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (_req, res, params, body) => {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);

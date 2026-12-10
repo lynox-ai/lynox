@@ -10,8 +10,8 @@
 // marking: a mark says "lynox read this nowhere", never "this is wrong", and the owner checks it.
 
 /** One claim stem: the id it is compared and kept by, the lower-case forms a word starts with, and
- *  `not`, parts of a word that make it no such claim ("vielleicht" is not "leicht"); one written
- *  with a leading `^` only where the word starts with it ("erleichtert", but "federleicht" counts). */
+ *  `not`, parts of a word that make it no such claim ("Glasur" is no glass); one written with a
+ *  leading `^` only where the word starts with it ("wollen" is no wool, "Schafwollen" would be). */
 export interface ClaimStem {
   readonly id: string;
   readonly forms: readonly string[];
@@ -73,7 +73,8 @@ export const CLAIM_STEMS: readonly ClaimStem[] = [
   { id: 'waterproof', forms: ['wasserdicht', 'wasserfest', 'wasserabweisend', 'waterproof', 'waterresistant', 'waterrepellent'] },
   { id: 'breathable', forms: ['atmungsaktiv', 'breathable'] },
   { id: 'dishwasher_safe', forms: ['spülmaschinen', 'dishwasher'] },
-  { id: 'lightweight', forms: ['leicht', 'lightweight', 'ultralight'], inner: true, not: ['vielleicht', '^erleicht', 'leichtsinn', 'gleicht', 'kinderleicht'] },
+  // Not "leicht" alone: it says "easy" as often as "light" ("leicht zu reinigen").
+  { id: 'lightweight', forms: ['lightweight', 'ultralight', 'ultraleicht', 'federleicht', 'leichtgewicht'] },
   { id: 'scratch_resistant', forms: ['kratzfest', 'scratchresistant', 'scratchproof'] },
   { id: 'non_slip', forms: ['rutschfest', 'rutschhemmend', 'nonslip', 'antislip'] },
   { id: 'unbreakable', forms: ['bruchsicher', 'bruchfest', 'unzerbrechlich', 'shatterproof', 'unbreakable'] },

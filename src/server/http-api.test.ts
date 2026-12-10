@@ -28487,13 +28487,15 @@ describe('mandate stance of every user route', () => {
   // change only after the OWNER confirmed its list. Every route that releases a run's writes —
   // approving it, confirming its probe, resuming it, planning its undo, whose approval is the same
   // approve route, marking its verdicts seen, which lifts the first judged run's cap — and every
-  // route that changes the list it confirms (taking a target out or putting it back) refuses
+  // route that changes the list it confirms (taking a target out or putting it back, the marked ones
+  // all at once included) refuses
   // everyone else. A new writing bulk route joins the set by its path.
   it('lets only the owner release the writes of a bulk run, its undo included', () => {
     const writing = users().filter(r => WRITE.has(r.method) && r.path.startsWith('/api/bulk/'));
     expect(writing.map(name).sort()).toEqual([
       'POST /api/bulk/runs/stance-probe/approve',
       'POST /api/bulk/runs/stance-probe/confirm-probe',
+      'POST /api/bulk/runs/stance-probe/deselect-unsourced',
       'POST /api/bulk/runs/stance-probe/discard',
       'POST /api/bulk/runs/stance-probe/resume',
       'POST /api/bulk/runs/stance-probe/seen',

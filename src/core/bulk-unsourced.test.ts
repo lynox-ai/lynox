@@ -76,6 +76,11 @@ describe('a number without a unit stands behind a measure only from a field that
     expect(looksLikeAddress('kanne-300x300.jpg')).toBe(true);
     expect(looksLikeAddress('/products/kanne-300')).toBe(true);
     expect(looksLikeAddress('Kanne 300 g')).toBe(false);
+    // A text that holds an address is text: its numbers outside the tag count.
+    const html = '<p>Kanne, 300 g</p><img src="https://shop.example.com/kanne.jpg?v=2">';
+    expect(looksLikeAddress(html)).toBe(false);
+    expect(looksLikeAddress('Siehe https://shop.example.com/kanne.jpg?v=2')).toBe(false);
+    expect(sourceTokensOf({ body_html: html })).toEqual(['300|g']);
     const source = sourceTokensOf({ images: [{ src: 'https://shop.example.com/kanne-300x300.jpg' }], size_chart: '/sizes/300' });
     expect(source).toEqual([]);
     expect(targetUnsourced({ d: 'x' }, { d: 'Wiegt 300 g' }, source)[0]!.claims).toEqual(['300|g']);

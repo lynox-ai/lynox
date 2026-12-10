@@ -1404,13 +1404,19 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
     if (f.field !== '') return [f];
     const kept = f.spans.filter(([a, b]) => a >= base && b <= end);
     const spans = kept.map(([a, b]): [number, number] => [a - base, b - base]);
+    const movedWords = (f.words ?? []).filter(([a, b]) => a >= base && b <= end).map(([a, b]): [number, number] => [a - base, b - base]);
+    const words = movedWords.length > 0 ? { words: movedWords } : {};
+    const { words: _was, ...rest } = f;
     // Places cut at the most a field names keep its count whole, as the field's own count does.
-    if (f.spans.length >= UNSOURCED_SPANS_MAX) return [{ ...f, spans }];
+    if (f.spans.length >= UNSOURCED_SPANS_MAX) return [{ ...rest, spans, ...words }];
     // Otherwise the count follows the places that stay, read as the engine read them, so a chip never
     // names a claim no line marks.
     const at = new Set(kept.map(([a, b]) => `${String(a)}:${String(b)}`));
-    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))].sort();
-    return claims.length === 0 ? [] : [{ ...f, spans, claims }];
+    // Only the claims the field named: a word the engine left out (no read kept) stays out here too.
+    const named = new Set(f.claims);
+    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))]
+      .filter((k) => named.has(k)).sort();
+    return claims.length === 0 ? [] : [{ ...rest, spans, ...words, claims }];
   });
 }
 
@@ -2268,16 +2274,23 @@ export class BulkLedger {
    * targets), so the page says "product data" there and "data" for a file or a data store.
    */
   unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean } {
+    const { seqs, of, read, products } = this.unsourcedTargets(runId);
+    return { targets: seqs.length, of, read, products };
+  }
+
+  /** {@link unsourcedCounts} with the targets it counts, by `seq`: the marked ones the approval's
+   *  sentence names, and the ones {@link deselectUnsourced} takes out. */
+  private unsourcedTargets(runId: string): { seqs: number[]; of: number; read: boolean; products: boolean } {
     const runRow = this.runRow(runId);
     const judged = (runRow?.judge_rule ?? null) !== null;
     let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
     const htmlFields = this.htmlFieldsOf(runId);
     const compared = this.comparedAsHtml(runId);
     const rows = this.engineDb.getDb().prepare(
-      `SELECT target_key, before, after_planned, judged_at, source_numbers FROM bulk_targets
-       WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create')`,
-    ).iterate(runId) as IterableIterator<{ target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null }>;
-    let targets = 0;
+      `SELECT seq, target_key, before, after_planned, judged_at, source_numbers FROM bulk_targets
+       WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create') ORDER BY seq`,
+    ).iterate(runId) as IterableIterator<{ seq: number; target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null }>;
+    const seqs: number[] = [];
     let of = 0;
     let read = false;
     for (const r of rows) {
@@ -2291,9 +2304,34 @@ export class BulkLedger {
       const found = targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields);
       // Counted as the preview shows it: a target that is one text by its changed lines.
       const shown = found.length > 0 && typeof after === 'string' && before !== null ? inChangedLines(found, after, diffTarget(before, after, compared), htmlFields) : found;
-      if (shown.length > 0) targets++;
+      if (shown.length > 0) seqs.push(r.seq);
     }
-    return { targets, of, read, products };
+    return { seqs, of, read, products };
+  }
+
+  /**
+   * Take every target out of a previewed run that the approval's sentence counts as stating a claim
+   * nothing it read carries ({@link unsourcedCounts}), in one write: the owner's one act for all of
+   * them (U-634), each put back one by one as before ({@link reselectTarget}). Which targets is the
+   * engine's own reading at this moment, never a list the page sends. A compare-and-set on the
+   * checksum the owner saw, like {@link deselectTarget}; `taken` is how many it took out.
+   */
+  deselectUnsourced(runId: string, params: { checksum: string; now?: number | undefined }): { ok: true; checksum: string; taken: number } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'atomic_undo' | 'checksum' | 'not_writing' } {
+    const db = this.engineDb.getDb();
+    return db.transaction(() => {
+      const run = this.runRow(runId);
+      if (!run) return { ok: false as const, reason: 'not_found' as const };
+      if (run.phase !== 'previewed') return { ok: false as const, reason: 'wrong_phase' as const };
+      if (run.kind === 'undo' && run.atomic === 1) return { ok: false as const, reason: 'atomic_undo' as const };
+      if (params.checksum !== this.computeChecksum(runId)) return { ok: false as const, reason: 'checksum' as const };
+      const { seqs } = this.unsourcedTargets(runId);
+      if (seqs.length === 0) return { ok: false as const, reason: 'not_writing' as const };
+      const at = new Date(params.now ?? Date.now()).toISOString();
+      const take = db.prepare(`UPDATE bulk_targets SET deselected_at = ? WHERE run_id = ? AND seq = ? AND ${WRITING_SQL}`);
+      let taken = 0;
+      for (const seq of seqs) taken += take.run(at, runId, seq).changes;
+      return { ok: true as const, checksum: this.computeChecksum(runId)!, taken };
+    }).immediate();
   }
 
   /**

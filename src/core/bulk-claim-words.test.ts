@@ -63,6 +63,9 @@ describe('claimIdsOf', () => {
     expect(claimIdsOf('wollen')).toEqual([]);
     expect(claimIdsOf('Schafschurwolle')).toEqual(['wool']);
     expect(claimIdsOf('kinderleicht')).toEqual([]);
+    // "leicht" alone says "easy" as often as "light": not read.
+    expect(claimIdsOf('leicht')).toEqual([]);
+    expect(claimIdsOf('leichte')).toEqual([]);
     expect(claimIdsOf('Brassica')).toEqual([]);
   });
 
@@ -98,8 +101,26 @@ describe('a claim word in the new text', () => {
     const after = 'Hochwertiger Becher, spülmaschinenfest.';
     const [f] = targetUnsourced('Becher', after, []);
     expect(marked(after, f)).toEqual(['Hochwertiger', 'spülmaschinenfest']);
+    expect(f!.words).toEqual(f!.spans);
     expect(f!.claims).toEqual(['dishwasher_safe|#w', 'premium|#w']);
     expect(unsourcedCount([f!])).toBe(2);
+  });
+
+  it('is not marked where the run kept no read, while a number there still is', () => {
+    const after = 'Hochwertiger Becher, 300 ml.';
+    const [f] = targetUnsourced('Becher', after, null);
+    expect(f!.claims).toEqual(['300|ml']);
+    expect(marked(after, f)).toEqual(['300 ml']);
+    expect(f!.words).toBeUndefined();
+  });
+
+  it('names a word apart from a number, and a word of two stems at one place once', () => {
+    const after = 'Shirt aus Bio-Baumwolle, 200 g.';
+    const [f] = targetUnsourced('Shirt', after, []);
+    expect(marked(after, f)).toEqual(['Bio-Baumwolle', '200 g']);
+    expect(f!.words!.map(([a, b]) => after.slice(a, b))).toEqual(['Bio-Baumwolle']);
+    expect(f!.claims).toEqual(['200|g', 'cotton|#w', 'organic|#w']);
+    expect(unsourcedCount([f!])).toBe(3);
   });
 
   it('is not marked when the read carries the stem in another form', () => {

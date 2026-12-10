@@ -11,7 +11,7 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 
-import { claimWordsIn } from './bulk-claim-words.js';
+import { CLAIM_UNIT, claimWordsIn } from './bulk-claim-words.js';
 
 /** Units a measure may carry, lower case, longest first so `ml` is not read as `m`. Each maps to
  *  the form it is compared in. */
@@ -148,8 +148,10 @@ export function namesMeasure(name: string): boolean {
 }
 
 /** A value that is an address, a path or a file name ("kanne-300x300.jpg"): its numbers are part of
- *  a name and carry nothing. */
+ *  a name and carry nothing. Only a value that is one: a text with a blank or a tag in it is read as
+ *  text, so a description that holds an image's address still carries its own numbers and words. */
 export function looksLikeAddress(value: string): boolean {
+  if (/[\s<]/.test(value.trim())) return false;
   return /^\s*(?:[a-z][a-z\d+.-]*:\/\/|\/|www\.)/i.test(value) || /\.(?:jpe?g|png|gif|webp|avif|svg|pdf|html?|php)(?:[?#]|\s*$)/i.test(value);
 }
 
@@ -212,12 +214,15 @@ export function isHtml(field: string, value: string, htmlFields: readonly string
 /** The most marked places one field names. The count is never cut. */
 export const UNSOURCED_SPANS_MAX = 100;
 
-/** One changed text field's numbers and measures read nowhere. `spans`: every place one stands in
- *  the value as the page shows it (UTF-16 offsets into the raw value, end excluded), repeated ones
- *  included, at most {@link UNSOURCED_SPANS_MAX}. `claims`: the distinct ones, `value|unit`. */
+/** One changed text field's numbers, measures and claim words read nowhere. `spans`: every place
+ *  one stands in the value as the page shows it (UTF-16 offsets into the raw value, end excluded),
+ *  repeated ones included, at most {@link UNSOURCED_SPANS_MAX}. `words`: those of `spans` that are a
+ *  claim word, which the page marks in a shape of their own; absent where there is none. `claims`:
+ *  the distinct ones, `value|unit`. */
 export interface FieldUnsourced {
   field: string;
   spans: [number, number][];
+  words?: [number, number][] | undefined;
   claims: string[];
 }
 
@@ -244,11 +249,17 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
     if (typeof next !== 'string' || next === before || !/\p{L}/u.test(next)) return [];
     // A number as the page shows it, at its place: one in an attribute is no part of the text, and
     // one written as references is marked over them.
-    const found = placesOf(next, isHtml(field, next, htmlFields)).filter((t) => !carried(t, known, values));
+    // A claim word only where the run kept what it read: compared with the old text alone, nearly
+    // every word a new text adds would be marked, and a mark that is mostly wrong is learnt away.
+    const found = placesOf(next, isHtml(field, next, htmlFields))
+      .filter((t) => (source !== null || t.unit !== CLAIM_UNIT) && !carried(t, known, values));
     if (found.length === 0) return [];
     const claims = [...new Set(found.map(tokenKey))];
-    const spans = found.slice(0, UNSOURCED_SPANS_MAX).map((t): [number, number] => [t.start, t.end]);
-    return [{ field, spans, claims: claims.sort() }];
+    // A word that names two stems stands twice at one place: one place, marked once.
+    const placed = found.filter((t, i) => i === 0 || t.start !== found[i - 1]!.start || t.end !== found[i - 1]!.end).slice(0, UNSOURCED_SPANS_MAX);
+    const spans = placed.map((t): [number, number] => [t.start, t.end]);
+    const words = placed.filter((t) => t.unit === CLAIM_UNIT).map((t): [number, number] => [t.start, t.end]);
+    return [{ field, spans, ...(words.length > 0 ? { words } : {}), claims: claims.sort() }];
   };
   if (after === null || typeof after !== 'object' || Array.isArray(after)) return one('', prior, after);
   const was = prior !== null && typeof prior === 'object' && !Array.isArray(prior) ? prior as Record<string, unknown> : {};

@@ -248,3 +248,50 @@ describe('a run of files, each one text: the preview and the approval count alik
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: marked.length, of: 3, products: false });
   });
 });
+
+describe('taking out every marked target at once', () => {
+  /** A run over two products: the first gets a volume its read does not carry, the second none. */
+  async function twoTargets(): Promise<string> {
+    const restore = serve(new Map([['/wp-json/wc/v3/products/11', KANNE], ['/wp-json/wc/v3/products/12', { ...KANNE, id: 12 }]]));
+    try {
+      const runId = planRun([
+        { target: WOO(11), after: { description: '<p>Eine Kanne aus Glas, 9 l.</p>' } },
+        { target: WOO(12), after: { description: '<p>Eine Kanne aus Glas, 1,3 l.</p>' } },
+      ]);
+      expect((await runBulkPreview(runId, deps(client([WOO(11), WOO(12)])))).status).toBe('done');
+      return runId;
+    } finally {
+      restore();
+    }
+  }
+
+  it('takes out exactly the targets the approval sentence counts, and each comes back one by one', async () => {
+    const runId = await twoTargets();
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, of: 2 });
+    const out = ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! });
+    expect(out).toMatchObject({ ok: true, taken: 1 });
+    const [first, second] = ledger.getPreview(runId);
+    expect(first!.deselected).toBe(true);
+    expect(second!.deselected).toBe(false);
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 0, of: 1 });
+    // The answer's checksum is the run as the write left it: the next act goes on it.
+    expect(out.ok && out.checksum).toBe(ledger.computeChecksum(runId));
+    expect(ledger.reselectTarget(runId, first!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, of: 2 });
+  });
+
+  it('counter: refuses on a checksum the owner did not see, and takes nothing out', async () => {
+    const runId = await twoTargets();
+    expect(ledger.deselectUnsourced(runId, { checksum: 'stale' })).toEqual({ ok: false, reason: 'checksum' });
+    expect(ledger.getPreview(runId).map((t) => t.deselected)).toEqual([false, false]);
+  });
+
+  it('refuses where nothing is marked, and on a run that is not waiting for approval', async () => {
+    const runId = await twoTargets();
+    expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
+    expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toEqual({ ok: false, reason: 'not_writing' });
+    expect(ledger.deselectUnsourced('no-such-run', { checksum: 'x' })).toEqual({ ok: false, reason: 'not_found' });
+    expect(ledger.discardRun(runId)).toBe(true);
+    expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId) ?? 'x' })).toEqual({ ok: false, reason: 'wrong_phase' });
+  });
+});
