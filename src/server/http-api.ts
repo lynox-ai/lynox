@@ -7,7 +7,7 @@
  */
 
 import { recipientConfirmDigest, recipientsConfirmable } from '../core/recipient-confirm.js';
-import { errorText, errorTextReduced, processErrorText } from '../core/error-egress.js';
+import { errorText, errorTextReduced, isErrorTextReducedForProcess, processErrorText } from '../core/error-egress.js';
 import { liveIn } from '../core/mandate-ends.js';
 import { jsonFault } from '../core/json-fault.js';
 import { mayAnswerReview } from '../core/changeset.js';
@@ -16932,7 +16932,7 @@ export class LynoxHTTPApi {
         try {
           scan = scanDataDir(dataDir, { acknowledged: new Set(acknowledged.map(a => a.name)), ...(wsErasure === undefined ? {} : { workspace: wsErasure }) });
         } catch (err) {
-          process.stderr.write(`⚠ /api/data: data dir scan failed: ${err instanceof Error ? err.message : String(err)}\n`);
+          process.stderr.write(`⚠ /api/data: data dir scan failed: ${processErrorText(err)}\n`);
           jsonResponse(res, 500, { deleted: false, failed: ['data_dir#scan'], error: 'Erasure incomplete — the data directory could not be read, so nothing was erased' });
           return;
         }
@@ -17028,14 +17028,24 @@ export class LynoxHTTPApi {
         //
         // ⚠ It suppresses the LOG line too, first-wins: a second, different failure of
         // the same key is never written.
+        //
+        // `logKey` is what the log line names in place of `key`: on an instance with an
+        // exact connection a per-item key names the item by its place (`#n`: the n-th item
+        // of a store's list in `attemptEach`, the n-th failed entry for `data_dir:`), not by its name,
+        // because someone other than lynox may have chosen that name: the model chooses
+        // collection names (`attemptEach`), and a top-level entry of the data dir that
+        // failed to go (`data_dir:`) can be an unknown one the owner acknowledged, named
+        // by whoever put it there, bash included where it runs without the sidecar. The
+        // body keeps the name; it goes to the owner. A `backups:` key keeps its name:
+        // only names of lynox's own backup shape are removed there.
         const noted = new Set<string>();
-        const note = (key: string, err: unknown, list: string[] = failed): void => {
+        const note = (key: string, err: unknown, list: string[] = failed, logKey: string = key): void => {
           if (noted.has(key)) return;
           noted.add(key);
           list.push(key);
           const mask = (t: string): string => maskSecretPatterns(t, { includeGeneric: true });
           // A failed step can name workspace files or quote a store; reduced on an exact instance.
-          process.stderr.write(`⚠ /api/data: ${mask(key)} failed: ${mask(processErrorText(err))}\n`);
+          process.stderr.write(`⚠ /api/data: ${mask(logKey)} failed: ${mask(processErrorText(err))}\n`);
         };
         const attempt = (key: string, fn: () => void): void => {
           try {
@@ -17076,12 +17086,14 @@ export class LynoxHTTPApi {
         // reports the same number twice while the wipe is working perfectly.
         const attemptEach = <T>(key: string, items: readonly T[], fn: (item: T) => void, name: (item: T) => string): number => {
           let done = 0;
+          let place = 0;
           for (const item of items) {
+            place++;
             try {
               fn(item);
               done++;
             } catch (err) {
-              note(`${key}:${name(item)}`, err);
+              note(`${key}:${name(item)}`, err, failed, isErrorTextReducedForProcess() ? `${key}:#${place}` : undefined);
             }
           }
           return done;
@@ -17333,7 +17345,11 @@ export class LynoxHTTPApi {
           });
         }
         const files = removeOwedEntries(scan, ackStillValid ? acknowledged.map(a => a.name) : [], undefined, wsErasure);
-        for (const f of files.failures) note(`data_dir:${f.name}`, new Error(f.reason));
+        // Numbered without exception: the one name here that is no entry (`.`, the data
+        // dir itself could not be listed) is then the only failure, `#1`, and the answer says it.
+        files.failures.forEach((f, i) => {
+          note(`data_dir:${f.name}`, new Error(f.reason), failed, isErrorTextReducedForProcess() ? `data_dir:#${i + 1}` : undefined);
+        });
         // What the engine still holds in memory of the files just removed: the artifact
         // index, the API profiles (listed by the API and sent to the model), the batch index.
         engine.getArtifactStore()?.forgetAll();
