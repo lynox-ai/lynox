@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
+import { dropContentChats, readContentChatRows, readContentChats, recordContentChat } from './content-chats.js';
 import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
@@ -129,6 +129,17 @@ export interface ContentMigrationCounts {
   scanned: number;
   /** Rows whose blob was forward-migrated and rewritten. */
   migrated: number;
+}
+
+/** The chats the runs of the workflow `workflowId` started from, as the run history reads them. Throws what the read throws. */
+export type WorkflowOriginChats = (workflowId: string) => readonly string[];
+
+/** What a workflow's delete reads from the run history ({@link WorkflowStore._delete}). */
+export interface WorkflowRunReads {
+  /** The chats the workflow's runs started from. */
+  readonly originChats: WorkflowOriginChats;
+  /** Whether the run history holds a run of the workflow. Throws what the read throws. */
+  readonly hasRuns: (workflowId: string) => boolean;
 }
 
 export class WorkflowStore {
@@ -470,25 +481,70 @@ export class WorkflowStore {
     };
   }
 
-  /** Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}). */
-  remove(id: string): boolean {
+  /**
+   * Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}).
+   * `runs` reads the chats the workflow's runs started from and whether it has runs (both live in
+   * the run history, not here; {@link _delete}).
+   */
+  remove(id: string, runs: WorkflowRunReads): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
-    return this._delete(target);
+    return this._delete(target, runs);
   }
 
-  /** Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
-   *  under the same id starts without them. */
-  private _delete(id: string): boolean {
+  /**
+   * Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
+   * under the same id starts without them. Unless the workflow has runs: its runs keep its words
+   * (the name, the steps' results) after the row is gone, and they are judged by the chats that
+   * wrote it as before (`planChatUnreadable` reads them by the id, the row or not). So a workflow
+   * that has a run when it is deleted keeps its chats until a delete under that id finds no run: nothing drops them when its runs
+   * are deleted later, and a later workflow under the same id is judged by them too: stricter,
+   * never looser. A read of the runs that fails fails the delete.
+   *
+   * A plan on the workflow keeps its words after it: the title it was given from the workflow's
+   * name, its instruction. Once the row is gone its plans name no workflow any more (the foreign
+   * key sets their target to null), so the chats that wrote the workflow and the chats it ran
+   * from would no longer count for them (`planChatUnreadable`). Before the row goes, each of its
+   * plans takes those chats as its own, in the same transaction, so a reader who could not read
+   * the plan's words before the delete cannot read them after it. A plan keeps the chats it had;
+   * a chat it already has is not added twice. A saved workflow's chats do not count for its plans
+   * (it is the tenant's), so its plans take none; nor do they for a plan that only names the
+   * workflow and does not run it (an effect other than `run_workflow`), which takes none either.
+   *
+   * Once copied, the chats the workflow ran from count as chats that wrote the plan: a reader who
+   * may not read one, or one that is gone, keeps the plan's words from that reader. Before the
+   * delete, a run's chat that is gone did not hide them. This widening is on purpose: after the
+   * delete nothing tells the two kinds apart any more, and the stricter rule holds for both.
+   */
+  private _delete(id: string, runs: WorkflowRunReads): boolean {
     return this.db.transaction(() => {
-      dropContentChats(this.db, 'workflow', id);
+      this._keepChatsOnPlans(id, runs.originChats);
+      if (!runs.hasRuns(id)) dropContentChats(this.db, 'workflow', id);
       return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
     })();
+  }
+
+  /** Record on every plan that runs the workflow `id` the chats that wrote it and the chats it ran from ({@link _delete}). */
+  private _keepChatsOnPlans(id: string, originChats: WorkflowOriginChats): void {
+    const row = this.db.prepare('SELECT is_template FROM workflows WHERE id = ?').get(id) as { is_template: number } | undefined;
+    if (row === undefined || row.is_template === 1) return;
+    // Only the plans that run it: `planChatUnreadable` counts a workflow's chats for those alone.
+    const plans = (this.db.prepare("SELECT id FROM triggers WHERE target_workflow_id = ? AND effect = 'run_workflow'").all(id) as Array<{ id: string }>).map((r) => r.id);
+    if (plans.length === 0) return;
+    const chats = new Set([...readContentChats(this.db, 'workflow', id), ...originChats(id)]);
+    for (const plan of plans) {
+      for (const chat of chats) recordContentChat(this.db, 'trigger', plan, chat);
+    }
   }
 
   /** The chats that wrote into the workflow with exactly this id (`content-chats.ts`). Throws what the read throws. */
   contentChats(id: string): string[] {
     return readContentChats(this.db, 'workflow', id);
+  }
+
+  /** The workflows some chat wrote into (`content-chats.ts`). Throws what the read throws. */
+  writtenFromChats(): string[] {
+    return readContentChatRows(this.db, 'workflow');
   }
 
   /**
@@ -513,8 +569,8 @@ export class WorkflowStore {
    * history.db). Templates never reach this path (`markPipelineExecuted` fires
    * only for `!isTemplate`), so this never removes a library template.
    */
-  dropExecuted(id: string): boolean {
-    return this._delete(id);
+  dropExecuted(id: string, runs: WorkflowRunReads): boolean {
+    return this._delete(id, runs);
   }
 
   /**

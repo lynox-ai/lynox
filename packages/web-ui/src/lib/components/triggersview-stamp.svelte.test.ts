@@ -25,6 +25,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let viewer = 'owner';
+let viewerTag: string | undefined;
 let rows: Record<string, unknown>[] = [];
 let previewAnswers: Record<string, unknown>[] = [];
 let confirmAnswers: Array<{ status: number; body: Record<string, unknown> }> = [];
@@ -50,6 +51,7 @@ const json = (status: number, body: unknown): Response => new Response(JSON.stri
 beforeEach(() => {
 	setLocale('de');
 	viewer = 'owner';
+	viewerTag = undefined;
 	rows = [HELD];
 	previewAnswers = [];
 	confirmAnswers = [];
@@ -57,7 +59,7 @@ beforeEach(() => {
 	posts.length = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
-		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer });
+		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer, ...(viewerTag !== undefined ? { viewer_tag: viewerTag } : {}) });
 		if (u.endsWith('/triggers/paused-count')) return json(200, { viewer, count: 0 });
 		if (u.endsWith('/stamp-preview')) { previews++; return json(200, previewAnswers.shift() ?? PREVIEW); }
 		if (u.endsWith('/confirm')) {
@@ -524,5 +526,37 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...HELD, stamp_listed: LISTED }];
 		await render();
 		expect(q('[data-stamp-listed]')).toBeNull();
+	});
+});
+
+describe('the heading over the instruction a person with access reads', () => {
+	const EVA = 'mandate:eva@kanzlei.example';
+	const heading = (): string | undefined => q('[data-consent-label="instruction"]')?.textContent ?? undefined;
+
+	it('reads "entered by you" over a text the reader entered, with no line naming them', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: EVA }];
+		await render();
+		expect(heading()).toBe('Auftrag (von dir eingegeben):');
+		expect(q('[data-consent-text-by]')).toBeNull();
+	});
+
+	it('reads "entered by the owner" over the owner\'s text', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'owner' }];
+		await render();
+		expect(heading()).toBe('Auftrag (vom Inhaber eingegeben):');
+	});
+
+	it('names another person with access on a line of its own, in a box', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'mandate:ole@kanzlei.example' }];
+		await render();
+		expect(heading()).toBe('Auftrag (von einer Person mit Zugang eingegeben):');
+		expect(q('[data-consent-text-by]')?.textContent).toBe('Eingegeben von ole@kanzlei.example');
+		expect(boxes('[data-consent-text-by]')).toEqual(['ole@kanzlei.example']);
 	});
 });

@@ -137,8 +137,8 @@ export interface PlannedPipeline {
   mode: PipelineMode;
   /**
    * Failure strategy honoured by headless runs (`runSavedWorkflow`): `'stop'`
-   * halts at the first failed step, `'continue'` runs the rest, `'notify'`
-   * continues + flags. Round-trips for free (the whole pipeline is
+   * halts at the first failed step, `'continue'` runs the rest. `'notify'`,
+   * which older workflows may carry, runs as `'continue'`. Round-trips for free (the whole pipeline is
    * JSON-stringified by `insertPlannedPipeline`) and is backfilled to `'stop'`
    * on read for legacy rows. The in-session `run_workflow` tool still honours
    * its per-call `on_failure` input; this is the stored default for unattended
@@ -390,6 +390,13 @@ export interface TriggerRecord {
   edited_by?: string | undefined;
   /** Who stamped `confirmed_at`. Only the owner stamps. */
   confirmed_by?: string | undefined;
+  /** Who wrote this trigger's own text (its title and description), set only where that text is
+   *  written: `lynox` when the model wrote it through a tool, the writer's principal tag (`owner`,
+   *  `mandate:<address>`) when a person entered it over the API. Absent for rows from before
+   *  engine.db v86 and wherever no text was written (a workflow plan named by its workflow).
+   *  Unlike {@link created_by} and {@link edited_by}, it says who formulated the text, not who
+   *  asked; a stamp, an enable or a takeover leaves it as it is. Not part of the stamp digest. */
+  text_by?: string | undefined;
   /** The grant id of the mandate in {@link created_by}, set with it and never after. Absent
    *  for the owner's triggers and for a mandate's from before engine.db v44: such a mandate
    *  cannot be told live, so it counts as ended. */

@@ -164,6 +164,13 @@ describe('keyed digests never leave the instance', () => {
     expect([...removed, 'store_binding'].map(k => `$.oauth_grant.${k}`).sort()).toEqual([...GRANT_RECORD_PATHS].sort());
   });
 
+  it('a profile whose grant record is not an object is handed out unchanged', () => {
+    for (const grant of [null, 5, 'x']) {
+      const profile = { id: 'p', name: 'p', oauth_grant: grant } as unknown as ApiProfile;
+      expect(withoutFingerprints(profile), String(grant)).toBe(profile);
+    }
+  });
+
   it('the files that compute a keyed digest are exactly the ones accounted for', () => {
     const root = join(__dirname, '..', '..');
     // A call, not a definition or signature: those name a typed parameter (`keyedHash(parts: …`).

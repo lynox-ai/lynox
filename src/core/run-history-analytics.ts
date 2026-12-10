@@ -128,8 +128,11 @@ export function getToolStats(db: Database.Database, contextId: string, days: num
  * them here either. As a JSON array, so the list is one parameter whatever its length.
  */
 const notFromChats = (col: string): string => `(${col} IS NULL OR ${col} NOT IN (SELECT value FROM json_each(?)))`;
+/** Runs of these workflows are left out too: a workflow that ran from such a chat carries its
+ *  words into every run of it, a scheduled one included, which names no chat. */
+const notOfWorkflows = (col: string): string => `(${col} IS NULL OR ${col} NOT IN (SELECT value FROM json_each(?)))`;
 
-export function getPipelineStepStats(db: Database.Database, days: number, hiddenChats: readonly string[] = []): Array<{
+export function getPipelineStepStats(db: Database.Database, days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []): Array<{
   step_id: string; manifest_name: string; avg_duration_ms: number;
   total_runs: number; fail_count: number; avg_cost_usd: number;
 }> {
@@ -147,14 +150,15 @@ export function getPipelineStepStats(db: Database.Database, days: number, hidden
       -- sub-pipeline (parent_run_id set) would add synthetic step-sub buckets.
       AND pr.parent_run_id IS NULL
       AND ${notFromChats('pr.origin_thread_id')}
+      AND ${notOfWorkflows('pr.workflow_id')}
     GROUP BY psr.step_id, pr.manifest_name
-  `).all(`-${days} days`, JSON.stringify(hiddenChats)) as Array<{
+  `).all(`-${days} days`, JSON.stringify(hiddenChats), JSON.stringify(hiddenWorkflows)) as Array<{
     step_id: string; manifest_name: string; avg_duration_ms: number;
     total_runs: number; fail_count: number; avg_cost_usd: number;
   }>;
 }
 
-export function getPipelineCostStats(db: Database.Database, days: number, hiddenChats: readonly string[] = []): Array<{
+export function getPipelineCostStats(db: Database.Database, days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []): Array<{
   manifest_name: string; run_count: number; avg_cost_usd: number;
   total_cost_usd: number; avg_duration_ms: number;
 }> {
@@ -183,8 +187,9 @@ export function getPipelineCostStats(db: Database.Database, days: number, hidden
       -- a synthetic per-manifest bucket. Matches getRecentPipelineRuns.
       AND parent_run_id IS NULL
       AND ${notFromChats('origin_thread_id')}
+      AND ${notOfWorkflows('workflow_id')}
     GROUP BY manifest_name
-  `).all(`-${days} days`, JSON.stringify(hiddenChats)) as Array<{
+  `).all(`-${days} days`, JSON.stringify(hiddenChats), JSON.stringify(hiddenWorkflows)) as Array<{
     manifest_name: string; run_count: number; avg_cost_usd: number;
     total_cost_usd: number; avg_duration_ms: number;
   }>;

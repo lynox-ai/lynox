@@ -1827,7 +1827,15 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
-  // v86: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
+  // v86: who wrote a plan's own text (its title and description), set only where that text is
+  // written. `lynox` when the model wrote it through a tool; the writer's principal tag (`owner`,
+  // `mandate:<email>`) when a person entered it over the API. `created_by` and `edited_by` cannot
+  // answer this: they name who asked, not who formulated, and the stamp overwrites `edited_by`.
+  // NULL on every existing row and wherever no text was written (a workflow plan named by its
+  // workflow): nothing knows who wrote that text, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+   ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
+  // v87: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
   // `content-chats.ts`. A plan or workflow written from a chat carries that chat's words, also
   // when it never ran from there, so the rule that keeps a chat's words from a reader who may not
   // read it (`planChatUnreadable`) needs the chats that wrote it, not only the chats its runs
@@ -1836,18 +1844,18 @@ const MIGRATIONS: string[] = [
   // No foreign key: `thread_id` names a chat in history.db, like `last_escalation_thread_id`, and
   // `row_id` names a row of either table. Empty on every existing database: an older plan is
   // judged by its runs alone, as before.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
    CREATE TABLE IF NOT EXISTS content_chats (
      kind       TEXT NOT NULL CHECK (kind IN ('workflow', 'trigger')),
      row_id     TEXT NOT NULL,
      thread_id  TEXT NOT NULL,
      PRIMARY KEY (kind, row_id, thread_id)
    );`,
-  // v87: what the chat that wrote or edited a saved workflow had read (`UntrustedCause`), as
+  // v88: what the chat that wrote or edited a saved workflow had read (`UntrustedCause`), as
   // triggers keep it in `created_untrusted` (v19). A run of the workflow has no conversation of
   // its own to take that from, so every start seeds its run from this mark. Once set it stays
   // (a later clean save does not clear it). NULL on every existing row: read as 'none', as before.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
    ALTER TABLE workflows ADD COLUMN created_untrusted TEXT;`,
 ];
 

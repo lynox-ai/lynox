@@ -2440,9 +2440,22 @@ export interface BulkJudgeOutliers {
 	/** `marked`: how many of `hosts`, at its start, mark a row; absent counts as none. `seqs`: the
 	 *  verdicts that add the kind, in plan order; absent, the line offers no way to show them.
 	 *  `hostCounts`: how many verdicts add each of `hosts`, in its order; absent, the view offers no list
-	 *  of all hosts, since without the counts the one a single verdict adds does not stand out. */
-	spread: { kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[] }[];
+	 *  of all hosts, since without the counts the one a single verdict adds does not stand out.
+	 *  `markedTotal`, `othersTotal`: how many hosts each group holds, where `hosts` carries only the first
+	 *  of them; `othersFirst`: the others' first page in the list's order. The rest of a group comes a page
+	 *  at a time ({@link BulkSpreadPage}), bound to `digest`. */
+	spread: {
+		kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[];
+		markedTotal?: number; othersTotal?: number; othersFirst?: BulkSpreadPage;
+	}[];
+	/** What every page of hosts the view fetches is bound to: a page with another is not shown. */
+	digest?: string;
 }
+
+/** The two groups of a line's hosts: those that mark a row, then the others. */
+export type BulkSpreadGroup = 'marked' | 'others';
+/** A part of a group's hosts in the list's order, with how many verdicts add each. */
+export interface BulkSpreadPage { hosts: string[]; counts: number[] }
 
 /** How many flagged verdicts the view lists first; the count line names the rest (U-387). */
 export const BULK_OUTLIERS_FIRST = 50;
@@ -2499,10 +2512,12 @@ export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | unde
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
 		const others = s.hosts.slice(marked);
 		const shownMarked = Math.min(marked, BULK_SPREAD_MARKED_SHOWN);
-		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, BULK_SPREAD_UNMARKED_SHOWN)].map((h) => visibleText(h, { inPlace: false }));
+		const shownOthers = Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
+		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, shownOthers)].map((h) => visibleText(h, { inPlace: false }));
 		const listed = shown.map((_, i) => SPREAD_HOST(i));
-		const rest = others.length - Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
-		const markedRest = marked - shownMarked;
+		// The engine sends the first hosts of each group only; the counts are of the whole group.
+		const rest = Math.max(s.othersTotal ?? others.length, others.length) - shownOthers;
+		const markedRest = Math.max(s.markedTotal ?? marked, marked) - shownMarked;
 		const hosts = s.kind === 'link' || s.kind === 'email'
 			? (rest > 0
 				? i18n.tf(`bulk.outliers.spread.${s.kind}_hosts_more`, { hosts: listed.join(', '), k: String(rest) })
@@ -2533,41 +2548,62 @@ export interface BulkSpreadHost { host: string; count: string }
 export interface BulkSpreadAll {
 	show: string;
 	hide: string;
-	/** `more`: the button under the first {@link BULK_SPREAD_ALL_FIRST} hosts of a longer group, which
-	 *  shows the whole rest of it; null for a group no longer than that. */
-	groups: { title: string; hosts: BulkSpreadHost[]; more: string | null }[];
+	/** `more`: the button under the hosts of a group shown so far, which fetches the next
+	 *  {@link BULK_SPREAD_ALL_FIRST} of it from `offset` on; null once the group is shown whole. */
+	groups: { group: BulkSpreadGroup; title: string; hosts: BulkSpreadHost[]; more: string | null; offset: number }[];
 }
 
-/** How many hosts a group of {@link bulkOutlierSpreadAll} shows before its button for the rest: a run can
- *  carry tens of thousands, and the page stays usable. The button names how many and shows them all. */
+/** How many hosts of a group the engine sends at once, and the view shows before its button for the
+ *  next ones: a run can carry tens of thousands, and the answer and the page stay bounded. */
 export const BULK_SPREAD_ALL_FIRST = 200;
 
 /** The list of all hosts for each line of {@link bulkOutlierSpreadParts}, in the same order, or null for a
  *  line that names every host it has already, has no hosts, or comes without the count of each. The
  *  groups are built only for the kinds in `open`: a run may carry many hosts, and a line nobody opened
- *  costs the page nothing but its button. */
-export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = []): (BulkSpreadAll | null)[] {
+ *  costs the page nothing but its button. `fetched`: the pages fetched since, by `kind:group`, shown
+ *  after the hosts the engine sent. */
+export function bulkOutlierSpreadAll(
+	outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = [],
+	fetched: Readonly<Record<string, BulkSpreadPage>> = {},
+): (BulkSpreadAll | null)[] {
 	if (!outliers) return [];
 	return outliers.spread.map((s) => {
 		if (s.kind !== 'link' && s.kind !== 'email') return null;
 		const counts = s.hostCounts;
 		if (counts === undefined || counts.length !== s.hosts.length) return null;
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
-		const others = s.hosts.length - marked;
+		// What the engine sent of each group, in the list's order, and how many the group holds.
+		const sent: Record<BulkSpreadGroup, { page: BulkSpreadPage; total: number }> = {
+			marked: { page: { hosts: s.hosts.slice(0, marked), counts: counts.slice(0, marked) }, total: Math.max(s.markedTotal ?? marked, marked) },
+			others: s.othersFirst !== undefined
+				? { page: s.othersFirst, total: Math.max(s.othersTotal ?? 0, s.othersFirst.hosts.length) }
+				: { page: { hosts: s.hosts.slice(marked), counts: counts.slice(marked) }, total: s.hosts.length - marked },
+		};
 		// The same test as the line: it names up to so many of each, and counts the rest.
-		if (marked <= BULK_SPREAD_MARKED_SHOWN && others <= BULK_SPREAD_UNMARKED_SHOWN) return null;
-		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(s.hosts.length) });
+		if (sent.marked.total <= BULK_SPREAD_MARKED_SHOWN && sent.others.total <= BULK_SPREAD_UNMARKED_SHOWN) return null;
+		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(sent.marked.total + sent.others.total) });
 		const hide = i18n.t(`bulk.outliers.spread.all_hide_${s.kind}`);
 		if (!open.includes(s.kind)) return { show, hide, groups: [] };
-		const entries = s.hosts.map((host, i) => ({ host: visibleText(host, { inPlace: false }), n: counts[i] ?? 0, i }));
-		// The rarest first in each group; hosts added as often keep the engine's order.
-		const rarest = (list: typeof entries): BulkSpreadHost[] => [...list].sort((a, b) => a.n - b.n || a.i - b.i)
-			.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
-		const more = (n: number): string | null => n <= BULK_SPREAD_ALL_FIRST ? null
-			: i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, n - BULK_SPREAD_ALL_FIRST), { n: String(n - BULK_SPREAD_ALL_FIRST) });
 		const groups: BulkSpreadAll['groups'] = [];
-		if (marked > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_marked', { m: String(marked) }), hosts: rarest(entries.slice(0, marked)), more: more(marked) });
-		if (others > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_others', { k: String(others) }), hosts: rarest(entries.slice(marked)), more: more(others) });
+		for (const group of ['marked', 'others'] as const) {
+			const { page, total } = sent[group];
+			if (total === 0) continue;
+			const more = fetched[`${s.kind}:${group}`];
+			const entries = [...page.hosts, ...(more?.hosts ?? [])].map((host, i) => ({
+				host: visibleText(host, { inPlace: false }), n: (i < page.hosts.length ? page.counts[i] : more?.counts[i - page.hosts.length]) ?? 0, i,
+			}));
+			// The rarest first; hosts added as often keep the engine's order.
+			const hosts = entries.sort((a, b) => a.n - b.n || a.i - b.i)
+				.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
+			const next = Math.min(total - hosts.length, BULK_SPREAD_ALL_FIRST);
+			groups.push({
+				group,
+				title: group === 'marked' ? i18n.tf('bulk.outliers.spread.all_marked', { m: String(total) }) : i18n.tf('bulk.outliers.spread.all_others', { k: String(total) }),
+				hosts,
+				more: next > 0 ? i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, next), { n: String(next) }) : null,
+				offset: hosts.length,
+			});
+		}
 		return { show, hide, groups };
 	});
 }

@@ -693,6 +693,7 @@ const PROFILE_FIELDS = {
   provenance: 'inert',
   custom_endpoint_ack: 'inert',
   owner_clean_host: 'inert', // the engine's, rewritten on every save; decides which reads are asked, not where a secret goes
+  endpoint_from_mandate: 'inert', // the engine's; decides whether a refusal starts an erasure, not where a secret goes
   oauth_grant: 'inert',
 } as const satisfies Record<keyof ApiProfile, FieldBearing>;
 
@@ -1297,7 +1298,9 @@ export type ProfileForReader = Omit<ApiProfile, 'oauth_grant'> & {
 export function profileForReader(profile: ApiProfile, reader: RequestPrincipal): ProfileForReader {
   const shown = withoutFingerprints(profile);
   const grant = shown.oauth_grant;
-  if (grant === undefined) {
+  // A stored row is not re-checked: a grant that is not an object reads as none.
+  const shape: unknown = grant;
+  if (grant === undefined || shape === null || typeof shape !== 'object') {
     const { oauth_grant: _none, ...rest } = shown;
     return rest;
   }

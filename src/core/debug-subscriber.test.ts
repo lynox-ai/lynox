@@ -18,17 +18,16 @@ describe('parseDebugFilter', () => {
       expect(result!.has('mode')).toBe(true);
       expect(result!.has('memory')).toBe(true);
       expect(result!.has('secret')).toBe(true);
-      expect(result!.has('dag')).toBe(true);
     }
   });
 
   it('parses comma-separated groups', () => {
-    const result = parseDebugFilter('tool,spawn,dag');
+    const result = parseDebugFilter('tool,spawn,goal');
     expect(result).not.toBeNull();
     expect(result!.size).toBe(3);
     expect(result!.has('tool')).toBe(true);
     expect(result!.has('spawn')).toBe(true);
-    expect(result!.has('dag')).toBe(true);
+    expect(result!.has('goal')).toBe(true);
     expect(result!.has('mode')).toBe(false);
   });
 

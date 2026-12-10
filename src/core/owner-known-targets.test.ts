@@ -96,8 +96,9 @@ describe('the reader has no way to add a target', () => {
   it('exposes known() and typedHosts() and nothing that writes', () => {
     const reader: OwnerKnownReader = typed('anna@firma.ch');
     const members = Object.getOwnPropertyNames(Object.getPrototypeOf(reader)).filter((n) => n !== 'constructor').sort();
-    // `typedHosts` reads the same sources as `known`; nothing it returns feeds back into them.
-    expect(members).toEqual(['known', 'typedHosts', 'withInstruction']);
+    // `typedHosts` and `namedInInstruction` read the same sources as `known`; nothing they return
+    // feeds back into them.
+    expect(members).toEqual(['known', 'namedInInstruction', 'typedHosts', 'withInstruction']);
     // `withInstruction` returns a new reader; the one it was called on is unchanged.
     (reader as OwnerKnownTargets).withInstruction('bob@firma.ch');
     expect(reader.known(mail('bob@firma.ch'))).toBe('foreign');

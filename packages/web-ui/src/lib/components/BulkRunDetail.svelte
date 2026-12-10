@@ -21,7 +21,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
+		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, type BulkSpreadGroup, type BulkSpreadPage, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkHopelessKey } from './bulk-runs.js';
@@ -776,18 +776,42 @@
 	// Every host behind a line that only counts some, on a click (U-580): which run and kinds are open.
 	let spreadAllOpen = $state<{ run: string; kinds: BulkMarkerKind[] } | null>(null);
 	const spreadAllKinds = $derived(run !== null && spreadAllOpen?.run === run.id ? spreadAllOpen.kinds : []);
-	const outlierSpreadAll = $derived(bulkOutlierSpreadAll(outliers, view, spreadAllKinds));
+	// The pages of hosts fetched since, by `kind:group`, for this run and the result the view holds.
+	let spreadPages = $state<{ run: string; digest: string; pages: Record<string, BulkSpreadPage> } | null>(null);
+	const spreadFetched = $derived(run !== null && outliers?.digest !== undefined && spreadPages?.run === run.id && spreadPages.digest === outliers.digest ? spreadPages.pages : {});
+	const outlierSpreadAll = $derived(bulkOutlierSpreadAll(outliers, view, spreadAllKinds, spreadFetched));
 	function toggleSpreadAll(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		const open = spreadAllKinds.includes(kind);
 		spreadAllOpen = { run: run.id, kinds: open ? spreadAllKinds.filter((k) => k !== kind) : [...spreadAllKinds, kind] };
 	}
-	// The groups whose rest past the first ones is shown, as `kind:group`, for this run.
-	let spreadAllRest = $state<{ run: string; keys: string[] } | null>(null);
-	const spreadAllRestKeys = $derived(run !== null && spreadAllRest?.run === run.id ? spreadAllRest.keys : []);
-	function showSpreadRest(key: string): void {
-		if (run === null) return;
-		spreadAllRest = { run: run.id, keys: [...spreadAllRestKeys, key] };
+	// The next hosts of a group, a page at a time. A page bound to another result than the one shown is
+	// dropped, and the run is loaded again: the engine serves pages of the result the view holds only.
+	let spreadFetching = $state(false);
+	async function showSpreadRest(kind: BulkMarkerKind, group: BulkSpreadGroup, offset: number): Promise<void> {
+		const digest = outliers?.digest;
+		if (run === null || digest === undefined || spreadFetching) return;
+		const id = run.id;
+		spreadFetching = true;
+		try {
+			const r = await json<{ digest?: string; offset?: unknown; hosts?: unknown; counts?: unknown }>(`/bulk/runs/${encodeURIComponent(id)}/spread-hosts?kind=${kind}&group=${group}&offset=${String(offset)}&limit=${String(BULK_SPREAD_ALL_FIRST)}&digest=${encodeURIComponent(digest)}`);
+			const hosts = r.body.hosts;
+			const counts = r.body.counts;
+			if (run?.id !== id || outliers?.digest !== digest) return;
+			if (!r.ok || r.body.digest !== digest || r.body.offset !== offset || !Array.isArray(hosts) || !Array.isArray(counts) || hosts.length !== counts.length
+				|| !hosts.every((h) => typeof h === 'string') || !counts.every((n) => typeof n === 'number')) {
+				if (r.status === 409 || (r.ok && r.body.digest !== digest)) await load({ quiet: true });
+				return;
+			}
+			const held = spreadPages?.run === id && spreadPages.digest === digest ? spreadPages.pages : {};
+			const key = `${kind}:${group}`;
+			const before = held[key] ?? { hosts: [], counts: [] };
+			spreadPages = { run: id, digest, pages: { ...held, [key]: { hosts: [...before.hosts, ...(hosts as string[])], counts: [...before.counts, ...(counts as number[])] } } };
+		} catch {
+			// The network failed: the list stays as it is, and the button can be clicked again.
+		} finally {
+			spreadFetching = false;
+		}
 	}
 	// The rows the table shows, not the server's count: the line over the table says what is in it.
 	const spreadCount = $derived(spreadSeqs === null ? 0 : shownTargets.length);
@@ -1016,17 +1040,15 @@
 									{#if open}
 										<div class="space-y-2 pl-3 border-l border-warning/30" data-testid="bulk-outlier-spread-all">
 											{#each all.groups as group, g (g)}
-												{@const restKey = `${entry.kind}:${String(g)}`}
-												{@const whole = group.more === null || spreadAllRestKeys.includes(restKey)}
 												<div>
 													<p class="font-medium" data-testid="bulk-outlier-spread-all-group">{group.title}</p>
 													<ul class="space-y-1">
-														{#each whole ? group.hosts : group.hosts.slice(0, BULK_SPREAD_ALL_FIRST) as h, k (k)}
+														{#each group.hosts as h, k (k)}
 															<li class="[overflow-wrap:anywhere]" data-testid="bulk-outlier-spread-all-host"><bdi data-foreign-value dir="ltr" class="{VALUE_BOX} font-mono inline-block whitespace-normal max-w-full"><WholeValue value={h.host} kind="host" /></bdi> <span class="whitespace-nowrap" data-testid="bulk-outlier-spread-all-count">{h.count}</span></li>
 														{/each}
 													</ul>
-													{#if !whole}
-														<p><button type="button" class="whitespace-nowrap underline text-accent hover:opacity-80" data-testid="bulk-outlier-spread-all-more" onclick={() => showSpreadRest(restKey)}>{group.more}</button></p>
+													{#if group.more !== null}
+														<p><button type="button" class="whitespace-nowrap underline text-accent hover:opacity-80" data-testid="bulk-outlier-spread-all-more" disabled={spreadFetching} onclick={() => showSpreadRest(entry.kind, group.group, group.offset)}>{group.more}</button></p>
 													{/if}
 												</div>
 											{/each}
@@ -1101,8 +1123,9 @@
 													<div class="[overflow-wrap:anywhere]">
 														<span class="text-text-subtle" data-testid="bulk-field-name">{@render fieldName(f.field, ':')}</span>
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
-														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before">{bulkValueText(f.before)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">{bulkValueText(f.before)}</del>{/if}
-														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</svelte:element>
+														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
+														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></del>{/if}
+														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
 															<div class="text-xs text-text-subtle" data-testid="bulk-unchecked">{view.t(uncheckedNoteKey(target))}</div>

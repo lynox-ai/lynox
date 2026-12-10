@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -74,11 +74,11 @@ describe('the chats that wrote a plan or a workflow', () => {
       const path = join(dir, 'old.db');
       new EngineDb(path, '').close();
       const raw = new Database(path);
-      raw.exec('DROP TABLE content_chats; ALTER TABLE workflows DROP COLUMN created_untrusted; DELETE FROM schema_version WHERE version >= 86;');
+      raw.exec('ALTER TABLE workflows DROP COLUMN created_untrusted; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
       raw.close();
       const e = new EngineDb(path, '');
       try {
-        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(87);
+        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(88);
         expect(e.getDb().prepare('SELECT * FROM content_chats').all()).toEqual([]);
       } finally {
         e.close();
@@ -128,7 +128,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       ]);
     });
 
-    it('removes its chats when it is deleted and when a one-shot ran it, and a new one under the same id starts without them', () => {
+    it('removes its chats when it is deleted or marked as run while no run of it is recorded, and a new one under the same id starts without them', () => {
       workflow('wf-del', 'c-a');
       workflow('wf-ran', 'c-a');
       workflow('wf-keep', 'c-a');
@@ -137,6 +137,34 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(rows()).toEqual([{ kind: 'workflow', row_id: 'wf-keep', thread_id: 'c-a' }]);
       workflow('wf-del');
       expect(history.getContentChats('workflow', 'wf-del')).toEqual([]);
+    });
+
+    it('keeps its chats when it is deleted or a one-shot is marked as run while a run of it is recorded, and lists it as written still', () => {
+      workflow('wf-del', 'c-a');
+      workflow('wf-ran', 'c-b');
+      for (const [run, wf] of [['run-del', 'wf-del'], ['run-ran', 'wf-ran']] as const) {
+        history.insertPipelineRun({ id: run, manifestName: `Name of ${wf}`, status: 'completed', manifestJson: '{}', workflowId: wf });
+      }
+      expect(history.deletePlannedPipeline('wf-del')).toBe(true);
+      expect(history.markPipelineExecuted('wf-ran')).toBe(true);
+      expect(history.getWorkflowExact('wf-del')).toBeUndefined();
+      expect(history.getWorkflowExact('wf-ran')).toBeUndefined();
+      expect(rows()).toEqual([
+        { kind: 'workflow', row_id: 'wf-del', thread_id: 'c-a' },
+        { kind: 'workflow', row_id: 'wf-ran', thread_id: 'c-b' },
+      ]);
+      expect(history.getWorkflowsWrittenFromChats()).toEqual(['wf-del', 'wf-ran']);
+    });
+
+    it('lists each workflow a chat wrote into once, and none a chat only wrote a trigger of the same id into', () => {
+      workflow('wf-b', 'c-a');
+      workflow('wf-b', 'c-b');
+      workflow('wf-a', 'c-a');
+      workflow('wf-none');
+      trigger('wf-trigger-only', 'c-a');
+      expect(history.getWorkflowsWrittenFromChats()).toEqual(['wf-a', 'wf-b']);
+      expect(history.deletePlannedPipeline('wf-a')).toBe(true);
+      expect(history.getWorkflowsWrittenFromChats()).toEqual(['wf-b']);
     });
   });
 
@@ -204,17 +232,38 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(history.workflowTakenIn(await plan(agent({ current: 'c-clean' })))).toBe('none');
     });
 
-    it('every other tool that saves a workflow passes the chat it runs in', () => {
-      // One call each, its arguments holding nested calls one level deep.
-      const CALL = /insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;
-      const src = (file: string): string => readFileSync(new URL(`../tools/builtin/${file}`, import.meta.url), 'utf8');
-      // save_workflow, both ways: from an existing workflow and from what the session did.
-      expect(src('process.ts').match(CALL)).toEqual([
-        'insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent, existing))',
-        'insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))',
-      ]);
-      expect(src('import-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))']);
-      expect(src('update-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))']);
+    it('every other caller that saves a workflow passes the chat it runs in', () => {
+      // Every call in the engine's sources, its arguments nested at most one call deep. A call
+      // this cannot read (deeper nesting) fails the count below rather than slipping past.
+      const CALL = /\.insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;
+      // Files whose calls save a workflow from no chat, each with the reason. None today: a new
+      // caller that has no chat to pass is added here, by name, with why.
+      const EXEMPT: Readonly<Record<string, string>> = {};
+      const SRC = join(process.cwd(), 'src');
+      const calls: Array<[string, string]> = [];
+      const callers = new Set<string>();
+      for (const entry of readdirSync(SRC, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.ts') || entry.name.endsWith('.test.ts')) continue;
+        const full = join(entry.parentPath, entry.name);
+        const rel = full.slice(SRC.length + 1);
+        const text = readFileSync(full, 'utf8');
+        const found = text.match(CALL) ?? [];
+        expect(found.length, `${rel}: a call to insertPlannedPipeline this test cannot read`).toBe(text.split('.insertPlannedPipeline(').length - 1);
+        if (found.length > 0) callers.add(rel);
+        for (const call of found) calls.push([rel, call]);
+      }
+      // Each also passes what that chat had read (`instructionTakenIn`), so a run of the saved
+      // workflow starts from it. The scan reads the tools it is known to cover: save_workflow (both ways), import, update, plan.
+      for (const file of ['tools/builtin/process.ts', 'tools/builtin/import-workflow.ts', 'tools/builtin/update-workflow.ts', 'tools/builtin/plan-task.ts']) {
+        expect(callers.has(file), file).toBe(true);
+      }
+      expect(calls.length).toBeGreaterThanOrEqual(5);
+      // An exempt file that no longer calls it leaves the list.
+      for (const file of Object.keys(EXEMPT)) expect(callers.has(file), file).toBe(true);
+      for (const [file, call] of calls) {
+        if (EXEMPT[file] !== undefined) continue;
+        expect(call, file).toMatch(/, chatThreadOf\(([A-Za-z_$][\w$]*)\), instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)\)$/);
+      }
     });
   });
 });

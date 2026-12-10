@@ -103,7 +103,7 @@ afterEach(() => {
 describe('the library marks a workflow that waits for the owner\'s stamp', () => {
 	it('shows the marker to every reader, and the button to the owner only', async () => {
 		await open('owner');
-		expect(q('stamp-badge')?.textContent?.trim()).toBe('Läuft erst nach Prüfung');
+		expect(q('stamp-badge')?.textContent?.trim()).toBe('Pläne erst nach Prüfung');
 		expect(q('stamp-review')?.textContent?.trim()).toBe('Schritte prüfen');
 	});
 
@@ -842,6 +842,50 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 		expect(q('stamp-contract-none')).toBeNull();
 	});
 
+	const targetLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-target"]')].map((el) => el.textContent!.replace(/\s+/g, ' ').trim());
+	const offLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-off"]')].map((el) => el.textContent!.trim());
+
+	it('a contract that names only fixed targets lists them under the same title, and never says it grants nothing', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: ['team@group.calendar.google.com'] } });
+		expect(q('stamp-contract-none')).toBeNull();
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij', 'Kalender: team@group.calendar.google.com']);
+		expect(offLines()).toEqual([]);
+	});
+
+	it('requests and targets are listed together', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] } });
+		expect(target.textContent).toContain('POST https://api.example.com/upload');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij']);
+		expect(q('stamp-contract-none')).toBeNull();
+	});
+
+	it('with every listed part switched off: still listed, one sentence for all, under the title of what is saved', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: false } });
+		expect(target.textContent).toContain('POST https://api.example.com/upload');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij']);
+		expect(offLines()).toEqual(['Für alle Aktionen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Gespeicherte ausgehende Aktionen dieses Workflows:');
+		expect(target.textContent).not.toContain('Ohne Rückfrage darf dieser Workflow');
+	});
+
+	it('with one listed part switched off: a sentence for that part, under the title of what it may do', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } });
+		expect(offLines()).toEqual(['Für die Anfragen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+	});
+
+	it('CONTROL: a switch that is off for a part not listed says nothing', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } });
+		expect(offLines()).toEqual([]);
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+	});
+
+	it('CONTROL: with both switches on there is no such sentence', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: true, targets: true } });
+		expect(offLines()).toEqual([]);
+	});
+
 	it('CONTROL: without a contract there is no list and no sentence', async () => {
 		await openStamp(withParams('d1', [], null));
 		expect(q('stamp-contract-none')).toBeNull();
@@ -870,7 +914,9 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 
 		it('lists only the writes the engine grants, and no other tool', async () => {
 			await openPlan(GRANT);
-			expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+			// The library sends no switch state here, so the request grant reads as off: the list is
+			// what the workflow keeps, under that title.
+			expect(target.textContent).toContain('Gespeicherte ausgehende Aktionen dieses Workflows:');
 			expect(target.textContent).toContain('POST https://h.example/p');
 			expect(target.textContent).not.toMatch(/\bbash\b/);
 			expect(q('schedule-contract-none')).toBeNull();

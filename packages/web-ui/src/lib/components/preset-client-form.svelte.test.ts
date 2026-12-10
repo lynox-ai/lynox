@@ -219,6 +219,16 @@ describe('PresetClientForm', () => {
 	});
 
 	it.each([
+		[429, 'Too many requests in a short time. Wait a moment, then reload the page.'],
+		[503, 'Failed to load. Is the engine reachable?'],
+	])('names the cause of a failed load by its status (%i)', async (status, text) => {
+		getStatus = status;
+		await open();
+
+		expect(target.querySelector('.text-danger')?.textContent).toBe(text);
+	});
+
+	it.each([
 		['the owner-only note', 403, 'Only the owner of this instance can enter the app credentials.'],
 		['a failed load', 500, 'Failed to load. Is the engine reachable?'],
 	])('drops %s when it loads another profile that it can read', async (_label, status, text) => {

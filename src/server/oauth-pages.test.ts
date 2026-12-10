@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
   OAUTH_BACK_PATHS, OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_PAGE_CSS, OAUTH_PAGE_STYLE_HASH, OAUTH_RESULT_TEXTS,
-  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, type OAuthBack,
+  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, SHOWN_PROFILE_NAME_MAX, type OAuthBack, type OAuthText,
 } from './oauth-pages.js';
 
 describe('the OAuth page frame', () => {
@@ -273,9 +273,146 @@ describe('the owner\'s page when another profile reads the client id\'s fixed na
   }
 
   it('escapes the other profile\'s name, and keeps it in one paragraph', () => {
-    const html = oauthResultHtml('en', 409, clientIdOnFixedNameText('<b>x</b>\n\ny'), 'apis');
-    expect(html).toContain('another profile &quot;&lt;b&gt;x&lt;/b&gt;');
+    const html = oauthResultHtml('en', 409, clientIdOnFixedNameText('<b>x</b> \n\n  y'), 'apis');
+    expect(html).toContain('another profile &quot;&lt;b&gt;x&lt;/b&gt; y&quot;');
     expect(html.match(/<p>/g)?.length).toBe(1);
+  });
+
+  // The name can be one a person with access chose for a profile of theirs.
+  const RLO = String.fromCodePoint(0x202e);
+  const ZWSP = String.fromCodePoint(0x200b);
+  const TAG_A = String.fromCodePoint(0xe0041);
+
+  it('shows a name with characters that reorder or hide text without them, and a long one cut to the limit', () => {
+    const long = `Books ${RLO}cod.exe${ZWSP} ${'x'.repeat(SHOWN_PROFILE_NAME_MAX)}${TAG_A}`;
+    const shown = `Books cod.exe ${'x'.repeat(SHOWN_PROFILE_NAME_MAX - 'Books cod.exe '.length - 1)}…`;
+    expect(Array.from(shown)).toHaveLength(SHOWN_PROFILE_NAME_MAX);
+    const text = clientIdOnFixedNameText(long);
+    expect(text.en).toBe(`The client id of this profile is stored under a name that another profile "${shown}" reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`);
+    expect(text.de).toContain(`ein anderes Profil „${shown}“ als Zugangsschlüssel`);
+    for (const t of [text.en, text.de]) {
+      expect(t).not.toContain(RLO);
+      expect(t).not.toContain(ZWSP);
+      expect(t).not.toContain(TAG_A);
+    }
+  });
+
+  it('keeps a name at the limit whole, and names no profile when nothing visible is left of the name', () => {
+    const atLimit = 'y'.repeat(SHOWN_PROFILE_NAME_MAX);
+    expect(clientIdOnFixedNameText(atLimit).en).toContain(`another profile "${atLimit}" reads`);
+    expect(clientIdOnFixedNameText(`${RLO}${ZWSP} \n`)).toEqual(clientIdOnFixedNameText(undefined));
+  });
+});
+
+// Every text built around a name or id from outside lynox shows it through the one filter.
+describe('a name or id from outside lynox on a page', () => {
+  const cp = (...points: number[]): string => String.fromCodePoint(...points);
+  const RLO = cp(0x202e);
+  const ISOLATE = cp(0x2067);
+  const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  const BUILDERS: Record<string, (name: string) => OAuthText> = {
+    clientIdOnFixedNameText: (n) => clientIdOnFixedNameText(n),
+    connectedText: (n) => connectedText(n),
+    connectedWithMoreText: (n) => connectedWithMoreText([n]),
+  };
+
+  it('every text builder that takes a name or an id leaves no bidi control or hidden character in its text', () => {
+    for (const [builder, build] of Object.entries(BUILDERS)) {
+      const text = build(`Books ${RLO}tsil${ISOLATE} PAT`);
+      for (const t of [text.en, text.de]) expect(HIDDEN.test(t), `${builder}: ${t}`).toBe(false);
+    }
+    expect(connectedText(`Books ${RLO}PAT`).en).toBe('Books PAT is connected to lynox.');
+  });
+
+  // Every export is either a text builder called here or named as something else, so a new
+  // export fails this test until it is sorted: a builder joins BUILDERS, anything else joins OTHER.
+  // What it does not catch: a name builder put into OTHER, or an export in OTHER that later takes
+  // a name. Both are a change to this list or to a signature, which review sees.
+  const OTHER = [
+    'ENGINE_LESS_PAGE_CLOSE', 'OAUTH_BACK_PATHS', 'OAUTH_CONSENT_CSP', 'OAUTH_HELPER_TEXTS', 'OAUTH_PAGE_CSP', 'OAUTH_PAGE_CSS',
+    'OAUTH_PAGE_STYLE_HASH', 'OAUTH_RESULT_TEXTS', 'SHOWN_PROFILE_NAME_MAX',
+    'engineLessPageClose', 'engineLessPageText', 'escapeOAuthHtml', 'exchangeRefusedText', 'oauthLangOf',
+    'oauthPageHtml', 'oauthResultHtml', 'oauthResultText', 'shownOneLine', 'shownProfileName',
+  ];
+
+  it('sorts every export of the page module into a text builder that takes a name or id, or something else', async () => {
+    const mod = await import('./oauth-pages.js') as Record<string, unknown>;
+    expect(Object.keys(mod).sort()).toEqual([...Object.keys(BUILDERS), ...OTHER].sort());
+  });
+
+  it('removes default-ignorable characters and the blank braille pattern that are not format characters', () => {
+    expect(connectedText(`Bo${cp(0x3164)}oks${cp(0xfe0f)} ${cp(0x2800)}PAT`).en).toBe('Books PAT is connected to lynox.');
+  });
+
+  it('keeps at most eight combining marks on one character, and four as a real script stacks them', () => {
+    const flood = `e${cp(0x301).repeat(40)}x`;
+    expect(connectedText(flood).en).toBe(`e${cp(0x301).repeat(8)}x is connected to lynox.`);
+    const syllable = cp(0x1000, 0x103c, 0x102d, 0x102f, 0x1037);
+    expect(connectedText(syllable).en).toBe(`${syllable} is connected to lynox.`);
+  });
+
+  it('reads no more of a name than its bound, however its characters join', () => {
+    const jamo = cp(0x1100).repeat(5000);
+    expect(connectedText(jamo).en).toBe(`${cp(0x1100).repeat(16)}… is connected to lynox.`);
+    const modifiers = `a${cp(0x1f3fb).repeat(5000)}`;
+    expect(connectedText(modifiers).en).toBe(`a${cp(0x1f3fb).repeat(15)}… is connected to lynox.`);
+  });
+
+  it('names the profile in general when nothing visible is left of its name', () => {
+    expect(connectedText(`${RLO}${cp(0x200b)} \n`)).toEqual({ en: 'The profile is connected to lynox.', de: 'Das Profil ist mit lynox verbunden.' });
+  });
+
+  it('leaves out an id of the provider that is only hidden characters, counts it among the more, and names none when none is left', () => {
+    expect(connectedWithMoreText(['read_orders', cp(0x200b), 'write_orders']).en).toContain('asks for: read_orders, write_orders, and 1 more. The token');
+    expect(connectedWithMoreText([cp(0x200b), RLO])).toEqual({
+      en: 'The provider granted more access than this connection asks for. The token the provider issued holds all of it. If that is not what you want, narrow the app\'s permissions at the provider and connect again.',
+      de: 'Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.',
+    });
+  });
+
+  it('keeps a cut name with its ellipsis within the limit', () => {
+    const exact = 'v'.repeat(SHOWN_PROFILE_NAME_MAX);
+    const shown = connectedText(`${exact}${cp(0x200b).repeat(300)}`).en.replace(' is connected to lynox.', '');
+    expect(shown).toBe(`${'v'.repeat(SHOWN_PROFILE_NAME_MAX - 1)}…`);
+    expect(Array.from(shown)).toHaveLength(SHOWN_PROFILE_NAME_MAX);
+    const long = `a${cp(0x1f3fb).repeat(20)}`;
+    const clustered = connectedText(`${long}${'u'.repeat(SHOWN_PROFILE_NAME_MAX - 1)}`).en.replace(' is connected to lynox.', '');
+    expect(clustered).toBe(`a${cp(0x1f3fb).repeat(15)}${'u'.repeat(SHOWN_PROFILE_NAME_MAX - 2)}…`);
+  });
+
+  it('names visible ids of the provider that come after ten hidden ones', () => {
+    const hidden = Array.from({ length: 10 }, () => cp(0x200b));
+    expect(connectedWithMoreText([...hidden, 'admin', 'write_all']).en).toContain('asks for: admin, write_all, and 10 more. The token');
+  });
+
+  it('marks a name cut at its read bound, at the length limit or inside one long character with one ellipsis', () => {
+    const zw = cp(0x200b);
+    expect(connectedText(`a${zw.repeat(239)}`).en).toBe('a is connected to lynox.');
+    expect(connectedText(`a${zw.repeat(240)}`).en).toBe('a… is connected to lynox.');
+    expect(connectedText(`a${cp(0x1f3fb).repeat(20)}`).en).toBe(`a${cp(0x1f3fb).repeat(15)}… is connected to lynox.`);
+    expect(connectedText(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}……${'z'.repeat(10)}`).en).toBe(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… is connected to lynox.`);
+    expect(connectedText(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… ${'z'.repeat(10)}`).en).toBe(`${'w'.repeat(SHOWN_PROFILE_NAME_MAX - 3)}… is connected to lynox.`);
+  });
+
+  it('cuts a long name between characters: a flag at the cut stays whole, and no space stands before the ellipsis', () => {
+    const flag = cp(0x1f1e9, 0x1f1ea);
+    const before = 'a'.repeat(SHOWN_PROFILE_NAME_MAX - 2);
+    expect(connectedText(`${before}${flag}${'b'.repeat(10)}`).en).toBe(`${before}${flag}… is connected to lynox.`);
+    const spaced = `${'c'.repeat(SHOWN_PROFILE_NAME_MAX - 2)} ${'d'.repeat(10)}`;
+    expect(connectedText(spaced).en).toBe(`${'c'.repeat(SHOWN_PROFILE_NAME_MAX - 2)}… is connected to lynox.`);
+  });
+
+  it('keeps a long id the provider sent whole, in one line', () => {
+    const scope = `https://www.googleapis.com/auth/${'drive.'.repeat(12)}readonly`;
+    expect(connectedWithMoreText([`${scope}\n`]).en).toContain(`asks for: ${scope}. The token`);
+  });
+
+  it('keeps a lone surrogate half as it is, without failing', () => {
+    expect(connectedText(`Books ${String.fromCharCode(0xd800)} PAT`).en).toBe(`Books ${String.fromCharCode(0xd800)} PAT is connected to lynox.`);
+  });
+
+  it('lets a paragraph of the page break inside a long unbroken word (the style rule)', () => {
+    expect(OAUTH_PAGE_CSS).toContain('p{margin:0 0 12px;overflow-wrap:anywhere}');
   });
 });
 
@@ -283,11 +420,11 @@ describe('the page for an exchange a store got no pass for', () => {
   // The German text of each cause, word for word: only the one lynox could not confirm says to try
   // again, and none says to start the connection again, which is the plain failure's advice.
   it.each([
-    ['switched_off', 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.'],
+    ['switched_off', 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.'],
     ['self_hosted', 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.'],
-    ['not_set_up', 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt lynox, nicht du; bis dahin ändert ein neuer Versuch nichts.'],
+    ['not_set_up', 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt das lynox-Team, nicht du; bis dahin ändert ein neuer Versuch nichts.'],
     ['unconfirmed', 'lynox konnte gerade nicht bestätigen, dass diese Instanz Shopify erreichen darf. Es wurde nichts gespeichert. Versuch es in ein paar Minuten noch einmal.'],
-    ['not_cleared', 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur lynox.'],
+    ['not_cleared', 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur das lynox-Team.'],
   ] as const)('%s reads in German as written, and does not say to start again', (cause, de) => {
     const text = exchangeRefusedText(cause);
     expect(text.de).toBe(de);

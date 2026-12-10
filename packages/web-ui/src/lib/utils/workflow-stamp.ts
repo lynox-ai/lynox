@@ -92,6 +92,12 @@ export interface StampPreview {
   /** The contract tuples, one line per (method, URL), or null without a contract. Empty for a
    *  contract that grants nothing (no `http_request`, no host or no path). */
   contract: string[] | null;
+  /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none. A
+   *  contract that names targets writes to them without asking, so it never reads as granting nothing. */
+  targets: { documents: string[]; calendars: string[] } | null;
+  /** Whether each part counts on this instance now; a part whose switch is off lifts nothing. Null
+   *  from an engine that does not send it. */
+  contractOn: { requests: boolean; targets: boolean } | null;
   steps: StampStep[];
 }
 
@@ -107,6 +113,19 @@ const optOneOf = <T extends string>(v: unknown, values: readonly T[]): T | null 
 const optMs = (v: unknown): number | null | typeof BAD =>
   v === undefined || v === null ? null : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : BAD;
 /** `asks` read whole: absent or null is none; one person with an address (empty: a person a person erasure took it of, named "deleted person"), or two and more with none; anything else is BAD. */
+function readTargets(v: unknown): { documents: string[]; calendars: string[] } | null | typeof BAD {
+  if (v === undefined || v === null) return null;
+  if (!isRecord(v)) return BAD;
+  const documents = optStrings(v['documents']);
+  const calendars = optStrings(v['calendars']);
+  if (documents === BAD || calendars === BAD) return BAD;
+  return documents.length + calendars.length === 0 ? null : { documents, calendars };
+}
+function readContractOn(v: unknown): { requests: boolean; targets: boolean } | null | typeof BAD {
+  if (v === undefined || v === null) return null;
+  if (!isRecord(v) || typeof v['requests'] !== 'boolean' || typeof v['targets'] !== 'boolean') return BAD;
+  return { requests: v['requests'], targets: v['targets'] };
+}
 function readAsks(v: unknown): StampAsks | null | typeof BAD {
   if (v === undefined || v === null) return null;
   if (!isRecord(v) || typeof v['count'] !== 'number' || !Number.isInteger(v['count'])) return BAD;
@@ -190,6 +209,12 @@ export function parseStampPreview(body: unknown): StampPreview | null {
   }
   const contract = body['contract'] === undefined || body['contract'] === null ? null : optStrings(body['contract']);
   if (contract === BAD) return null;
+  // What the contract names is part of what the owner consents to: present in any other shape
+  // refuses the preview, so a fault never reads as "grants nothing".
+  const targets = readTargets(body['targets']);
+  if (targets === BAD) return null;
+  const contractOn = readContractOn(body['contractOn']);
+  if (contractOn === BAD) return null;
   const rawParams = body['parameters'] ?? [];
   if (!Array.isArray(rawParams)) return null;
   const parameters: StampParameter[] = [];
@@ -223,6 +248,8 @@ export function parseStampPreview(body: unknown): StampPreview | null {
     onFailure,
     limits: body['limits'] ?? null,
     contract,
+    targets,
+    contractOn,
     steps,
   };
 }
@@ -295,7 +322,9 @@ export function stampChanges<P extends StampPreview>(before: P, after: P, stepKe
   const settingsOf = (p: P): string => JSON.stringify([
     p.mode === null ? null : shown(modeKey(p.mode), p.mode),
     p.onFailure === null ? null : shown(onFailureKey(p.onFailure), p.onFailure),
-    p.limits, p.parameters, p.contract, p.asks,
+    // The fixed targets are in the stamp's checksum like the rest of the contract; whether a part is
+    // switched off (`contractOn`) is not, so a change there is no change to what is stamped.
+    p.limits, p.parameters, p.contract, p.targets, p.asks,
   ]);
   const was = new Map<string, string>();
   before.steps.forEach((s, i) => { if (!was.has(s.id)) was.set(s.id, stepKey(before, i)); });
@@ -382,4 +411,27 @@ export function confirmOutcome(status: number, code: string | undefined): Confir
  */
 export function awaitsStampRefusal(status: number, body: unknown, pipelineId: string): boolean {
   return status === 409 && isRecord(body) && body['code'] === 'workflow_awaits_stamp' && body['pipelineId'] === pipelineId;
+}
+
+/** The sentence for each part a listed contract has switched off. */
+export const CONTRACT_OFF_KEY = {
+  requests: 'workflow_library.contract_requests_off',
+  targets: 'workflow_library.contract_targets_off',
+  all: 'workflow_library.contract_all_off',
+} as const;
+
+/**
+ * How a listed contract reads while switches are off: which sentence says so, and whether the list
+ * still claims to be allowed. A part counts only when listed; with every listed part off, the
+ * list is what the workflow keeps, not what it may do now. Both parts off is one sentence.
+ */
+export function contractOffState(listed: { requests: boolean; targets: boolean }, on: { requests: boolean; targets: boolean }): {
+  off: 'requests' | 'targets' | 'all' | null;
+  allOff: boolean;
+} {
+  const requestsOff = listed.requests && !on.requests;
+  const targetsOff = listed.targets && !on.targets;
+  const off = requestsOff && targetsOff ? 'all' : requestsOff ? 'requests' : targetsOff ? 'targets' : null;
+  const allOff = (listed.requests || listed.targets) && (!listed.requests || requestsOff) && (!listed.targets || targetsOff);
+  return { off, allOff };
 }

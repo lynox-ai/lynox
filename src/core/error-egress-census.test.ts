@@ -332,7 +332,6 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
     { marker: 'mandate end not recorded', count: 1, why: 'an INSERT with bound values; the plan-pause listener reports through processErrorText' },
     { marker: 'withdrawing the questions of deleted thread', count: 1, why: 'an UPDATE by thread id' },
     { marker: 'stopping the run of deleted schedule', count: 1, why: 'map lookups and an abort; nothing that throws carries run text' },
-    { marker: 'data dir scan failed', count: 1, why: 'fs errno naming entries of the configured data directory, an operator path, not workspace content' },
     { marker: 'Grant for the credential write to', count: 1, why: 'secretWritten mints a grant locally after the vault write' },
     { marker: 'TLS setup failed', count: 1, why: 'fs errno on the env-set cert and key paths, or the TLS code for a PEM it cannot load; no key material is quoted' },
     { marker: 'migration: a request to the target', count: 1, why: 'unsent is a boolean from startsWith; the line prints only the error name' },
@@ -444,7 +443,7 @@ const FROZEN: Record<string, number> = {
   'integrations/microsoft/microsoft-auth.ts': 1,
   'integrations/push/web-push-channel.ts': 1,
   'scripts/subject-sweep.ts': 3,
-  'server/http-api.ts': 9,
+  'server/http-api.ts': 8,
   'shell-sidecar/exec-daemon.ts': 2,
   'tools/builtin/http.ts': 1,
 };

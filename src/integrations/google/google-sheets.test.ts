@@ -74,7 +74,7 @@ describe('google_sheets tool', () => {
 
       const result = await tool.handler({
         action: 'read',
-        spreadsheet_id: 'test-id',
+        spreadsheet_id: 'Test_sheet_0123',
         range: 'Sheet1!A1:C3',
       }, createMockAgent());
 
@@ -101,7 +101,7 @@ describe('google_sheets tool', () => {
 
       const result = await tool.handler({
         action: 'read',
-        spreadsheet_id: 'test-id',
+        spreadsheet_id: 'Test_sheet_0123',
         range: 'Sheet1!A1:A1',
       }, createMockAgent());
 
@@ -115,7 +115,7 @@ describe('google_sheets tool', () => {
       let result = await tool.handler({ action: 'read' }, createMockAgent());
       expect(result).toContain('spreadsheet_id');
 
-      result = await tool.handler({ action: 'read', spreadsheet_id: 'id' }, createMockAgent());
+      result = await tool.handler({ action: 'read', spreadsheet_id: 'Sheet_0123456789' }, createMockAgent());
       expect(result).toContain('range');
     });
   });

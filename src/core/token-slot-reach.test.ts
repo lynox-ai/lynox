@@ -75,6 +75,7 @@ import { apiSetupTool } from '../tools/builtin/api-setup.js';
 import type { ToolEntry } from '../types/index.js';
 import { slotMayReach } from './profile-secret-view.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
+import { RUN_SHM_ENV } from '../../scripts/test-run-tmpdir.js';
 /** Destinations the owner confirmed for a vault name, as an interactive save would; reset per test. */
 const ownerConfirmed = new Map<string, string[]>();
 beforeEach(() => { ownerConfirmed.clear(); });
@@ -126,8 +127,11 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+// Tests that load through the connection store open a database each: on the run's tmpfs root an
+// fsync costs nothing, on a busy disk one store load took seconds. Every directory is removed after
+// its test.
 const tmp = (prefix: string): string => {
-  const d = mkdtempSync(join(tmpdir(), prefix));
+  const d = mkdtempSync(join(process.env[RUN_SHM_ENV] ?? tmpdir(), prefix));
   dirs.push(d);
   return d;
 };

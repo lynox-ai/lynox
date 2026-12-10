@@ -316,6 +316,7 @@
 						class="rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1.5 text-[11px] text-text-muted hover:text-text hover:border-border-hover min-h-[36px]"
 						onclick={() => void onArchive()}
 						aria-label={t('inbox.action_archive')}
+						title={t('inbox.hide_mailbox_note')}
 					>{t('inbox.action_archive')}</button>
 					<div class="relative" use:clickOutside={() => (snoozeOpen = false)}>
 						<button
@@ -379,6 +380,7 @@
 						class="flex-1 rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-2 text-[12px] text-text-muted hover:text-text hover:border-border-hover min-h-[44px]"
 						onclick={() => void onArchive()}
 						aria-label={t('inbox.action_archive')}
+						title={t('inbox.hide_mailbox_note')}
 					>{t('inbox.action_archive')}</button>
 					<div class="relative flex-1" use:clickOutside={() => (snoozeOpen = false)}>
 						<button

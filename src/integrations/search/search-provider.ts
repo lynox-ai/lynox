@@ -142,6 +142,11 @@ export function searxngPolicyRefusal(baseUrl: string, ctx: ToolContext | undefin
  */
 export interface PolicyRefusal { rule: 'https' | 'deny' | 'allowlist' | 'policy'; message: string }
 
+/** The code a SearXNG refused by policy is reported with: \`policy-<rule>\`, or \`policy\` for no named rule. */
+export function policyRefusalCode(refusal: PolicyRefusal): string {
+  return refusal.rule === 'policy' ? 'policy' : `policy-${refusal.rule}`;
+}
+
 function policyRefusal(url: string, ctx: ToolContext | undefined): PolicyRefusal | undefined {
   try {
     assertEgressAllowed(url, ctx);
@@ -180,7 +185,8 @@ function validateSearxngUrl(url: string): void {
 
 export class SearXNGProvider implements SearchProvider {
   readonly name = 'searxng';
-  constructor(private readonly baseUrl: string) {
+  /** The SearXNG base URL, as configured: the prompt reads it against the network settings of the moment. */
+  constructor(readonly baseUrl: string) {
     validateSearxngUrl(baseUrl);
   }
 

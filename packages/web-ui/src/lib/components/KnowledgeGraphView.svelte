@@ -97,9 +97,10 @@
 	async function selectEntity(e: Entity) {
 		selected = e;
 		// A failed read must not look like an entity without relations.
-		const loaded = await fetchEntityRelations<Relation>(getApiBase(), e.id);
+		let failure: unknown;
+		const loaded = await fetchEntityRelations<Relation>(getApiBase(), e.id, (cause) => { failure = cause; });
 		relations = loaded ?? [];
-		if (loaded === null) addToast(loadFailedText(), 'error');
+		if (loaded === null) addToast(loadFailedText(failure), 'error');
 	}
 
 	async function loadGraph() {

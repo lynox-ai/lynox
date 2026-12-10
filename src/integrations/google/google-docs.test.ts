@@ -99,7 +99,7 @@ describe('google_docs tool', () => {
         }),
       });
 
-      const result = await tool.handler({ action: 'read', document_id: 'doc1' }, createMockAgent());
+      const result = await tool.handler({ action: 'read', document_id: 'Doc_0123456789' }, createMockAgent());
 
       expect(result).toContain('My Document');
       expect(result).toContain('# Hello World');
