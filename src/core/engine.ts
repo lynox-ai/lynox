@@ -551,6 +551,8 @@ export class Engine {
   /** The bulk sweep (ended mandates, judged-run retention), run again when bulk runs go on. */
   private _bulkSweep: (() => void) | null = null;
   private _erasureSweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** The timed search probe (`search-probe.ts`); null without a search backend of its own, and under tests. */
+  private _searchProbe: import('../integrations/search/search-probe.js').SearchProbeRunner | null = null;
   private _runSweepTimer: ReturnType<typeof setInterval> | null = null;
   /** The approval queue's sweep and executor ticks; see `_startApprovalQueue`. */
   private _approvalSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -2432,6 +2434,26 @@ export class Engine {
       }
     }
 
+    // The search probe: a fixed query every few hours, so a backend that still answers but with
+    // nothing useful shows in the health body (`engine.search`). Only on a backend of its own (the
+    // DuckDuckGo scrape is the no-config fallback, not something an operator set up), and never
+    // under tests: each run is a real query.
+    if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
+      try {
+        const { SearchProbeRunner, observeProbeUnresponsive } = await import('../integrations/search/search-probe.js');
+        const { channels: probeChannels } = await import('./observability.js');
+        this._searchProbe = new SearchProbeRunner({
+          provider: this._searchProvider,
+          expectedProvider: this._searchProvider.name,
+          observeUnresponsive: observeProbeUnresponsive(probeChannels.webSearch),
+          ctx: this._toolContext,
+        });
+        this._searchProbe.start();
+      } catch (err) {
+        process.stderr.write(`[lynox] search probe init failed: ${err instanceof Error ? err.name : 'error'}\n`);
+      }
+    }
+
     // Google Workspace tools (conditional — requires client ID + secret)
     // Resolved as a PAIR, from ONE source — see google-client-pair.ts for why
     // resolving the halves independently produced a mixed credential.
@@ -3570,6 +3592,8 @@ export class Engine {
   /** The web-search provider (SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }
+  /** The health body's search word: the last probe verdict, `pending` before the first, `unconfigured` without a probe. */
+  getSearchProbeState(): import('../contract/http.js').SearchProbeState { return this._searchProbe?.state() ?? 'unconfigured'; }
   getNotificationRouter(): NotificationRouter { return this._notificationRouter; }
   getWorkerLoop(): WorkerLoop | null { return this._workerLoop; }
   /**
@@ -3839,6 +3863,8 @@ export class Engine {
       clearInterval(this._bulkSweepTimer);
       this._bulkSweepTimer = null;
     }
+    this._searchProbe?.stop();
+    this._searchProbe = null;
     if (this._erasureSweepTimer) {
       clearInterval(this._erasureSweepTimer);
       this._erasureSweepTimer = null;

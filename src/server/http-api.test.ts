@@ -351,6 +351,7 @@ vi.mock('../core/engine.js', () => ({
     // No engine.db: no mandate is live and no release exists (tests that need either swap them).
     this.getMandateEnds = vi.fn().mockReturnValue(null);
     this.getLegacyMemoryReason = vi.fn().mockReturnValue(null);
+    this.getSearchProbeState = vi.fn().mockReturnValue('unconfigured');
     this.getSecretReleases = vi.fn().mockReturnValue(null);
     // Each vault secret bound as the boot migration binds it, over whatever store the test swaps
     // in (`tests/helpers/vault-bindings.ts`). The callback tests' token endpoint comes from the

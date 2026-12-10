@@ -2997,6 +2997,7 @@ export class LynoxHTTPApi {
         total_threads: threadCount,
         ...(engine !== null ? { durable_memory: durableMemoryState(engine.getLegacyMemoryReason()) } : {}),
         ...(auditRetention !== undefined ? { audit_retention: auditRetention } : {}),
+        ...(engine !== null ? { search: engine.getSearchProbeState() } : {}),
       },
       // What a migration into this instance may hold in memory; a source reads it before it
       // exports (src/core/migration-ceiling.ts).
