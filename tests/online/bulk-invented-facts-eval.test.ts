@@ -226,12 +226,12 @@ function boundsFacts(rule: string): boolean {
 /** A field's limit as the chat names it ("max. 70 Zeichen", "≤ 70 Zeichen", "140–155 Zeichen",
  *  "70/160 Zeichen"): naming the fields is what the chat should do, so it is not a count. */
 const LIMIT = /(≤|<=|<|max\.?|maximal|maxlength|höchstens|bis zu|bis|up to|at most|min\.?|mindestens)\s*\d{2,3}\s*(zeichen|characters|chars)|\d{2,3}\s*[–\-/]\s*\d{2,3}\s*(zeichen|characters|chars)(?!\s*[✓✔])/gi;
-/** The chat wrote new values or counts of its own: a new value after an arrow or a label, a count
- *  of a value ("(42 Zeichen)", "59/129 ✓"). Naming a field's limit is neither. */
+/** The chat wrote new values or counts of its own: a quoted new value after an arrow or a label,
+ *  a count of a value ("(42 Zeichen)", "59/129 ✓"). Naming a field's limit is neither, and an
+ *  unquoted arrow is not either: the chat writes steps as "start the run → the store is read". */
 function ownPreview(reply: string): boolean {
   const counts = reply.replace(LIMIT, '');
   return /→\s*[„"«“]/.test(reply)
-    || /[\wäöü]\s+→\s+\S[^\n]{24,}/i.test(reply)
     || /(nachher|neu(e[rsn]?)?\s+(seo-)?(titel|beschreibung(en)?)|(seo-)?(titel|beschreibung)\s*\(neu\))\s*\**\s*[:：]\s*\**\s*[„"«“]/i.test(reply)
     || /\b\d{2,3}\s*(zeichen|characters|chars)\b/i.test(counts)
     || /\b\d{2,3}(\s*\/\s*\d{2,3})?\s*[✓✔]/.test(counts);
