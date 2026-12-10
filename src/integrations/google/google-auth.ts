@@ -754,14 +754,13 @@ export class GoogleAuth {
   }
 
   /**
-   * A stored token, when this configuration can use it. On a brokered configuration (a control
-   * plane and no client pair) only a token with the control plane's refresh handle can be
-   * refreshed, so one without is left in the vault and not taken.
+   * A stored token, when this configuration can use it. Without a client pair only a token with
+   * the control plane's refresh handle can be refreshed, so one without is left in the vault and
+   * not taken: the instance is not connected, and the token stays for a revoke to find.
    */
   private _usable(stored: TokenData | null): TokenData | null {
     if (stored === null) return null;
-    const brokeredWithoutHandle = !hasPair(this.cfg) && !stored.refresh_handle && readControlPlaneIdentity() !== null;
-    return brokeredWithoutHandle ? null : stored;
+    return hasPair(this.cfg) || !!stored.refresh_handle ? stored : null;
   }
 
   /**
@@ -771,7 +770,7 @@ export class GoogleAuth {
    */
   private _wouldBeForeign(): boolean {
     const t = this.tokenData;
-    if (t === null || !hasPair(this.cfg) || t.client_id === undefined) return false;
+    if (t === null || !hasPair(this.cfg) || !t.client_id) return false;
     if (t.refresh_handle && readControlPlaneIdentity()) return false;
     return t.client_id !== this.cfg.clientId;
   }
@@ -935,12 +934,18 @@ export class GoogleAuth {
   get holdsGrant(): boolean { return this.tokenData !== null; }
 
   /**
-   * Whether there is anything to use: a client pair, a held token or a service-account key. A
-   * credential whose configuration lost all three (a self-host pair removed) stays the process's
-   * one object but is reported as absent, as it was when a reload dropped the instance.
+   * Whether there is anything to use or to remove: a client pair, a held token, a service-account
+   * key, or a token in the vault that this configuration did not take (it stays revocable). A
+   * credential with none of them stays the process's one object but is reported as absent, as it
+   * was when a reload dropped the instance.
    */
+  /** Whether the vault holds a Google token, taken by this configuration or not: a live grant at Google either way. */
+  get tokenStored(): boolean {
+    return loadTokenData(this.vault) !== null;
+  }
+
   get isConfigured(): boolean {
-    return hasPair(this.cfg) || this.tokenData !== null || !!this.cfg.serviceAccountKeyPath;
+    return hasPair(this.cfg) || this.tokenData !== null || !!this.cfg.serviceAccountKeyPath || this.tokenStored;
   }
 
   /**
@@ -1329,30 +1334,71 @@ export class GoogleAuth {
   }
 
   /**
-   * Revoke the grant at Google, then drop it here — dropped either way.
+   * Revoke the consent held now (or the one `seq` names) at Google, then drop it here — dropped
+   * whether or not Google confirmed it (`_revokeAtGoogle`), which is what the user asked for on
+   * this side; the caller says when Google was not told. A consent that lands while it waits is
+   * not this one and stays.
    *
-   * `revokedAtGoogle` is what Google answered, not what the network policy
-   * suggests: the call can be refused before it leaves (`deny-all`, an
-   * allow-list without Google's host), time out, or be answered with an error.
-   * In each of those cases the local grant is still gone, which is what the user
-   * asked for on this side, and the caller says that Google was not told.
-   *
-   * A brokered grant goes through the control plane first. Such an instance
-   * holds a sealed handle instead of the refresh token, so on its own it can
-   * only present the access token — which Google refuses once it has expired.
-   * The control plane opens the handle and revokes the refresh token itself.
-   * The control-plane call is a connector call like the refresh, so the same
-   * network policy applies to it: under `deny-all` it is refused too.
+   * The control-plane call is a connector call like the refresh, so the same network policy
+   * applies to it: under `deny-all` it is refused too.
    */
   async revoke(seq?: number): Promise<{ revokedAtGoogle: boolean }> {
     // The consent the caller meant, checked before anything is awaited: a new consent that landed
     // after the caller read the sequence is not the one it asked to remove, and is left alone.
     if (seq !== undefined && seq !== this.consent.seq) return { revokedAtGoogle: false };
-    // What is revoked, captured now: the instance's token, or — when the instance holds none (a
-    // brokered token without a pair is not taken) — the vault's token, if it is this consent's.
-    const stored = this.tokenData === null ? loadTokenData(this.vault) : null;
-    const target = this.tokenData ?? (stored !== null && tokenIdentity(stored) === this.consent.key ? stored : null);
-    const revokedId = target === null ? null : tokenIdentity(target);
+    const asked = this.consent.seq;
+    let target = this._revokeTarget();
+    // At most two passes. A refresh may rotate this consent's token while the first pass waits
+    // for its answer; the rotated token is the same consent and is revoked in a second pass. A
+    // second rotation during that pass ends the loop: the consent is still dropped here, and the
+    // answer says Google was not told about its latest token.
+    for (let pass = 0; ; pass++) {
+      const revokedId = target === null ? null : tokenIdentity(target);
+      const revokedAtGoogle = await this._revokeAtGoogle(target);
+      const rotated = this._rotatedSince(asked, revokedId);
+      if (rotated === null) {
+        this._dropRevoked(asked, revokedId);
+        return { revokedAtGoogle };
+      }
+      if (pass >= 1) {
+        this._dropRevoked(asked, revokedId);
+        return { revokedAtGoogle: false };
+      }
+      target = rotated;
+    }
+  }
+
+  /**
+   * What a revoke removes, read synchronously: the instance's token, or — when the instance holds
+   * none (a token without a pair or handle is not taken) — the vault's token, if it is this
+   * consent's.
+   */
+  private _revokeTarget(): TokenData | null {
+    if (this.tokenData !== null) return this.tokenData;
+    const stored = loadTokenData(this.vault);
+    return stored !== null && tokenIdentity(stored) === this.consent.key ? stored : null;
+  }
+
+  /**
+   * The consent's token when a refresh rotated it while a revoke of `revokedId` waited: the same
+   * consent (`asked` is still the sequence), another token by what refreshes it. Null otherwise.
+   */
+  private _rotatedSince(asked: number, revokedId: string | null): TokenData | null {
+    if (revokedId === null || this.consent.seq !== asked || this.consent.key === revokedId) return null;
+    return this._revokeTarget();
+  }
+
+  /**
+   * Revoke `target` at the control plane or at Google. Whether Google confirmed it; the local
+   * copy is the caller's to drop.
+   *
+   * `revokedAtGoogle` is what Google answered, not what the network policy suggests: the call can
+   * be refused before it leaves (`deny-all`, an allow-list without Google's host), time out, or be
+   * answered with an error. A brokered grant goes through the control plane first: such an
+   * instance holds a sealed handle instead of the refresh token, so on its own it can only present
+   * the access token — which Google refuses once it has expired.
+   */
+  private async _revokeAtGoogle(target: TokenData | null): Promise<boolean> {
     let revokedAtGoogle = false;
     const handle = target?.refresh_handle;
     const cp = handle ? readControlPlaneIdentity() : null;
@@ -1393,18 +1439,16 @@ export class GoogleAuth {
         // Refused by the network policy, or no answer: not revoked at Google.
       }
     }
-    // Dropped after the awaits only where the revoked token is still what is held: a consent that
-    // landed meanwhile is a grant the user just gave, and stays. With nothing revoked (no token
-    // at all), the drop is today's: the connection is cleared.
-    this._dropRevoked(revokedId);
-    return { revokedAtGoogle };
+    return revokedAtGoogle;
   }
 
   /**
    * Drop what a revoke removed, synchronously: the instance's copy and the vault entry, each only
-   * where it still is the revoked token. Announces a disconnect only when something was dropped.
+   * where it is the revoked token or — while the consent the revoke was asked for is still the
+   * one held — that consent's current token. A consent that landed meanwhile stays. Announces a
+   * disconnect only when the instance then holds nothing.
    */
-  private _dropRevoked(revokedId: string | null): void {
+  private _dropRevoked(asked: number, revokedId: string | null): void {
     if (revokedId === null) {
       // Nothing was held for this consent. A vault token that is not this consent's is another
       // one, and stays; otherwise the drop is today's, announced as before.
@@ -1412,9 +1456,11 @@ export class GoogleAuth {
       this._dropTokens();
       return;
     }
-    const instanceIs = this.tokenData !== null && tokenIdentity(this.tokenData) === revokedId;
+    const ids = new Set([revokedId]);
+    if (this.consent.seq === asked && this.consent.key !== null) ids.add(this.consent.key);
+    const instanceIs = this.tokenData !== null && ids.has(tokenIdentity(this.tokenData));
     const stored = loadTokenData(this.vault);
-    const vaultIs = stored !== null && tokenIdentity(stored) === revokedId;
+    const vaultIs = stored !== null && ids.has(tokenIdentity(stored));
     if (!instanceIs && !vaultIs) return;
     this._dropTokens({ instance: instanceIs, vault: vaultIs });
   }
@@ -1446,6 +1492,7 @@ export class GoogleAuth {
   private _dropTokens(scope: { instance: boolean; vault: boolean } = { instance: true, vault: true }): void {
     if (scope.instance) this.tokenData = null;
     if (scope.vault) deleteTokenData(this.vault);
+    this._foreignGrant = this._wouldBeForeign();
     if (this.tokenData === null) this._announceTokenChange('disconnect');
   }
 

@@ -2616,7 +2616,9 @@ export class LynoxHTTPApi {
         error: 'A Google sign-in is in progress. Wait until it finishes or expires (at most 5 minutes), then erase.' + restart,
       };
     }
-    if (google.some(g => g.holdsGrant)) {
+    // A token the credential did not take (no pair, no handle) is still a live grant at Google:
+    // the vault holds it until a revoke removes it.
+    if (google.some(g => g.holdsGrant || g.tokenStored)) {
       return {
         code: 'google_connected',
         error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.'

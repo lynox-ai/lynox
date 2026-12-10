@@ -20940,6 +20940,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('reports a token minted by another client as foreign_grant', async () => {
+      repayRateWindow();
       override('getGoogleClientSource', () => 'vault');
       mockGoogleAuth.foreignGrant = true;
       try {
@@ -21241,6 +21242,7 @@ describe('LynoxHTTPApi', () => {
         order.push('drive');
         // A new consent lands during the deletion: the revoke must still name the earlier one.
         mockGoogleAuth.consentSeq = 8;
+        onTestFinished(() => { mockGoogleAuth.consentSeq = 7; });
         // The shim asks for a USER scope: a service account's Drive is its own,
         // not where this user's backups were uploaded.
         shim.hasScope('https://www.googleapis.com/auth/drive.file');
@@ -21256,7 +21258,6 @@ describe('LynoxHTTPApi', () => {
       expect(order).toEqual(['record', 'pause', 'drive', 'revoke', 'release']);
       // The revoke is asked for the consent held when the removal was recorded, before any await.
       expect(mockGoogleRevoke).toHaveBeenLastCalledWith(7);
-      mockGoogleAuth.consentSeq = 7;
       expect(mockGoogleHasUserScope).toHaveBeenCalledWith('https://www.googleapis.com/auth/drive.file');
       // A throw is reported as degraded with its reason, never as nothing to delete,
       // and the disconnect the user asked for still happens.

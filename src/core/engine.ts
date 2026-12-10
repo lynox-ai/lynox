@@ -443,8 +443,11 @@ export class Engine {
    * callers that both find none share this creation instead of building two.
    */
   private _googleAuthCreating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | null = null;
-  /** Set when the claim path asked for the credential (`ensureGoogleAuth`), cleared by a reload; see `getGoogleAuth`. */
-  private _googleAuthForClaim = false;
+  /**
+   * Set when the credential was built or handed to the claim path, cleared by a reload, which
+   * re-reads the vault; see `getGoogleAuth`.
+   */
+  private _googleAuthHeld = false;
   /** Which source supplied the Google client pair — the UI routes the card on it. */
   private _googleClientSource: ClientPairSource | null = null;
 
@@ -3232,11 +3235,10 @@ export class Engine {
    */
   async ensureGoogleAuth(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (this._googleAuth) {
-      if (process.env['LYNOX_MANAGED_INSTANCE_ID']) this._googleAuthForClaim = true;
+      if (process.env['LYNOX_MANAGED_INSTANCE_ID']) this._googleAuthHeld = true;
       return this._googleAuth;
     }
     if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
-    this._googleAuthForClaim = true;
     return this._googleAuthSlot(null, 'any');
   }
 
@@ -3256,7 +3258,12 @@ export class Engine {
     keep: 'any' | 'broker-handle',
   ): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (this._googleAuth) return this._googleAuth;
-    if (this._googleAuthCreating) return this._googleAuthCreating;
+    if (this._googleAuthCreating) {
+      // A creation for another purpose may have kept nothing (a broker build that found no
+      // handle); a caller that keeps anything then creates its own.
+      const joined = await this._googleAuthCreating;
+      return joined === null && keep === 'any' ? this._googleAuthSlot(pair, keep) : joined;
+    }
     let creating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | undefined;
     creating = (async () => {
       try {
@@ -3268,6 +3275,7 @@ export class Engine {
         }
         if (built !== null && keep === 'broker-handle' && !built.hasBrokerRefreshHandle()) built = null;
         if (this._googleAuth === null && built !== null) this._googleAuth = built;
+        if (built !== null && this._googleAuth === built) this._googleAuthHeld = true;
         return this._googleAuth;
       } finally {
         // Only this creation's own entry: a caller that started a new one after it keeps its own.
@@ -3414,12 +3422,13 @@ export class Engine {
   /**
    * The Google credential, or null when there is none to use. The process keeps one object across
    * configuration changes (`reloadGoogle`); one left with no pair, no token and no key reads as
-   * absent here, as it did when a reload dropped it — unless the claim path asked for it
-   * (`ensureGoogleAuth`), which installs it for the claim that fills it.
+   * absent here after a reload, as it did when a reload dropped it. Until a reload it stays, as
+   * the built instance did: a revoke empties it without making it disappear, and the claim path
+   * (`ensureGoogleAuth`) installs it for the claim that fills it.
    */
   getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null {
     const google = this._googleAuth;
-    return google !== null && (google.isConfigured || this._googleAuthForClaim) ? google : null;
+    return google !== null && (google.isConfigured || this._googleAuthHeld) ? google : null;
   }
   getMailContext(): import('../integrations/mail/context.js').MailContext | null { return this._mailContext; }
   /** The mail-state.db handle, for the Art. 17 erasure; `null` when mail never initialised. */
@@ -3529,7 +3538,7 @@ export class Engine {
     const existing = this._googleAuth ?? (this._googleAuthCreating ? await this._googleAuthCreating : null);
     // A reload re-reads the vault: a credential the claim path asked for reads as absent again
     // until it holds something, as it did when the reload rebuilt it from the vault.
-    this._googleAuthForClaim = false;
+    this._googleAuthHeld = false;
     if (existing) {
       existing.reconfigure(this._googleAuthConfig(pair));
       return existing.isAuthenticated();

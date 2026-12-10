@@ -317,6 +317,16 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     expect(await expectRefused('google_connected')).toContain('{"delete_drive_backups": true}');
     expect((await call('POST', '/api/google/revoke')).status).toBe(200);
     expect(google().isAuthenticated()).toBe(false);
+
+    // A token in the vault that the credential did not take (a pair removed, no handle) is a live
+    // grant at Google all the same: the erasure waits until a revoke removes it.
+    vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-not-taken-xxxxxxxx' }));
+    expect(google().holdsGrant).toBe(false);
+    try {
+      await expectRefused('google_connected');
+    } finally {
+      vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+    }
   }, 60_000);
 
   it('refuses while the inbox classifies, reads in an account, or backfills', async () => {

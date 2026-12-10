@@ -59,6 +59,7 @@ vi.mock('../integrations/google/index.js', () => ({
     return {
       isAuthenticated: () => paired,
       get isConfigured() { return paired; },
+      hasBrokerRefreshHandle: () => false,
       reconfigure: (cfg: Record<string, unknown>) => {
         captured.reconfigs.push({ ...cfg });
         paired = typeof cfg['clientId'] === 'string';
@@ -683,6 +684,20 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
     expect(b).toBeNull();
     captured.explode = false;
     expect(await engine.ensureGoogleAuth()).not.toBeNull();
+  });
+
+  it('a claim that joins a broker build which kept nothing creates its own', async () => {
+    // The broker build keeps a credential only when it loaded a token with the control plane's
+    // handle; the claim keeps whatever it builds. Joined to the first, the claim must not be
+    // handed the first's empty answer.
+    freshDataDir('cp-slot-join');
+    setEnv('LYNOX_VAULT_KEY', 'test-vault-key-for-boot-0000000000');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst_slot');
+    new SecretVault().set('GOOGLE_OAUTH_TOKENS', '{"stored":"without a handle"}');
+    const engine = await boot();
+    expect(engine.getGoogleAuth(), 'the broker build at boot kept nothing').toBeNull();
+    const [, claimed] = await Promise.all([engine.reloadGoogle(), engine.ensureGoogleAuth()]);
+    expect(claimed, 'the claim gets a credential').not.toBeNull();
   });
 
   it('boot, claim, two reloads and a pair change keep the same object throughout', async () => {

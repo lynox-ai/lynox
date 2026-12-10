@@ -346,6 +346,33 @@ describe('a token minted by another client (P5)', () => {
     expect(v.read()?.client_id).toBe('client-b');
   });
 
+  it('a disconnect clears the flag with the token', async () => {
+    const v = makeVault();
+    v.write(token('t1', { client_id: 'client-a' }));
+    const { auth } = build(v, PAIR_B);
+    expect(auth.foreignGrant).toBe(true);
+    auth.disconnect();
+    expect(auth.foreignGrant).toBe(false);
+  });
+
+  it('a stored client id that is empty is not known, so not foreign', () => {
+    const v = makeVault();
+    v.write(token('t1', { client_id: '' }));
+    expect(build(v, PAIR_B).auth.foreignGrant).toBe(false);
+  });
+
+  it('a self-host reconfigure without a pair does not take the token either: not connected, still revocable', () => {
+    const v = makeVault();
+    v.write(token('t1', { expires_at: Date.now() + 3_600_000 }));
+    const { auth, changes } = build(v, PAIR_A);
+    auth.reconfigure({});
+    expect(auth.isAuthenticated()).toBe(false);
+    expect(auth.holdsGrant).toBe(false);
+    expect(auth.isConfigured, 'the stored token keeps it revocable').toBe(true);
+    expect(v.read()?.refresh_token).toBe('refresh-t1-xxxxxxxx');
+    expect(changes).toEqual([]);
+  });
+
   it('a control-plane token is never flagged', () => {
     brokered();
     const v = makeVault();
@@ -486,6 +513,53 @@ describe('a revoke and the consent it was asked for (P9)', () => {
     expect(presented(0).get('token')).toBe('refresh-t1-xxxxxxxx');
     expect(auth.holdsGrant).toBe(false);
     expect(v.read()?.refresh_token).toBe('refresh-other-xxxxxxxx');
+  });
+
+  it('a rotation during revoke()\'s own await is the same consent: the rotated token is revoked too and dropped', async () => {
+    const v = makeVault();
+    v.write(token('t1'));
+    const { auth, changes } = build(v, PAIR_A);
+    const seq = auth.consentSeq;
+    const first = deferred();
+    answer(() => first.promise);
+    const revoking = auth.revoke(seq);
+    await settle();
+    // A poll's refresh rotates the refresh token while the revoke waits for Google.
+    answer(granted('access-rotated', { refresh_token: 'refresh-rotated-xxxxxxxx' }));
+    await auth.getAccessToken();
+    answer(json(200, {}));
+    first.resolve(json(200, {}));
+    await expect(revoking).resolves.toEqual({ revokedAtGoogle: true });
+    expect(seen.map((r) => r.url.includes('revoke') ? new URLSearchParams(r.body).get('token') : 'refresh'))
+      .toEqual(['refresh-t1-xxxxxxxx', 'refresh', 'refresh-rotated-xxxxxxxx']);
+    expect(v.store.has(KEY)).toBe(false);
+    expect(auth.holdsGrant).toBe(false);
+    expect(changes.at(-1)).toBe('disconnect');
+  });
+
+  it('a second rotation during the extra pass ends the revoke: no third pass, dropped here, and Google is reported as not told', async () => {
+    const v = makeVault();
+    v.write(token('t1'));
+    const { auth } = build(v, PAIR_A);
+    const seq = auth.consentSeq;
+    const first = deferred();
+    const second = deferred();
+    answer(() => first.promise);
+    const revoking = auth.revoke(seq);
+    await settle();
+    answer(granted('access-r2', { refresh_token: 'refresh-r2-xxxxxxxx', expires_in: 1 }));
+    await auth.getAccessToken();
+    answer(() => second.promise);
+    first.resolve(json(200, {}));
+    await settle();
+    await settle();
+    answer(granted('access-r3', { refresh_token: 'refresh-r3-xxxxxxxx' }));
+    await auth.getAccessToken();
+    second.resolve(json(200, {}));
+    await expect(revoking).resolves.toEqual({ revokedAtGoogle: false });
+    expect(seen.filter((r) => r.url.includes('revoke'))).toHaveLength(2);
+    expect(v.store.has(KEY)).toBe(false);
+    expect(auth.holdsGrant).toBe(false);
   });
 
   it('a refresh does not move the sequence; a re-read of another token does', async () => {
