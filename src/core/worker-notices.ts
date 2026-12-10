@@ -466,6 +466,8 @@ export interface WorkerNotices {
   resetToday(time: string): string;
   resetTomorrow(time: string): string;
   resetOn(date: string, time: string): string;
+  /** A past date after "since" ("Waiting since June 12 at …"): English takes no "on" there. */
+  sinceOn(date: string, time: string): string;
 }
 
 /** The sentence that marks a watch's analysis as the page's, unchecked (U-499). */
@@ -699,6 +701,7 @@ const EN: WorkerNotices = Object.freeze({
   resetToday: (time: string) => `today at ${time}`,
   resetTomorrow: (time: string) => `tomorrow at ${time}`,
   resetOn: (date: string, time: string) => `on ${date} at ${time}`,
+  sinceOn: (date: string, time: string) => `${date} at ${time}`,
 });
 
 /** A resumed run whose new chat could not be contained, in English (ux U-089). */
@@ -911,6 +914,7 @@ const DE: WorkerNotices = Object.freeze({
   resetTomorrow: (time: string) => `morgen um ${time}`,
   // "ab dem 1. Dezember", not "ab am": the slot follows "ab".
   resetOn: (date: string, time: string) => `dem ${date} um ${time}`,
+  sinceOn: (date: string, time: string) => `dem ${date} um ${time}`,
 });
 
 /** A cause no new attempt changes: the owner has to change the watch's address or delete it. */
@@ -1027,11 +1031,18 @@ export function resetAt(at: Date, now: Date, lang: NoticeLanguage, timeZone?: st
   return { day: 'on', date, time };
 }
 
-/** {@link resetAt} after a preposition: "Next try tomorrow at …", "seit heute um …". */
+/** {@link resetAt} after a preposition that looks ahead: "Next try tomorrow at …". After "since": {@link sinceWhen}. */
 export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
   const n = WORKER_NOTICES[lang];
   const r = resetAt(at, now, lang, timeZone);
   return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/** {@link resetAt} after "since": a moment that has passed, so today or a date ("since June 12 at …"). */
+export function sinceWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  const r = resetAt(at, now, lang, timeZone);
+  return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.sinceOn(r.date, r.time);
 }
 
 /** What the notice of a run that never started needs to know about the instance. */
@@ -1082,7 +1093,7 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
     case 'hold': return n.holdExhausted;
     // The check's reason is in the instance's log, which only a self-hosted owner reads.
     case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
-    case 'waiting': return `${n.waitingForOthers(resetWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
+    case 'waiting': return `${n.waitingForOthers(sinceWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
       const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));

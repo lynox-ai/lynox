@@ -318,7 +318,7 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   // A run that never started: the task's title, the budget's amounts, the times it names.
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
   'notRunTitle', 'capReached', 'ownCapReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
-  'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn',
+  'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn', 'sinceOn',
   // A run held by a locked tier: it names the tier.
   'slotLocked',
 ]);

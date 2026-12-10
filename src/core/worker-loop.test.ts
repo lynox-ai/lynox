@@ -1850,7 +1850,7 @@ describe('WorkerLoop', () => {
       expect(engine.createSession, 'nothing dispatched').not.toHaveBeenCalled();
       // Told as a run that did not start (too little left for one), with the schedule intact.
       expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[2], c[3]]), 'and the schedule left intact to retry')
-        .toEqual([['not_run', { keepSchedule: true }]]);
+        .toEqual([['not_run', { keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'too_small', cap: 'daily' }) }) }]]);
       const said = lines.join('');
       expect(said, 'the task is named').toContain('task-1');
       expect(said, 'the figure it was refused against').toContain('0.05');
