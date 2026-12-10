@@ -442,7 +442,7 @@ vi.mock('./run-history.js', () => ({
     this.insertWireSnapshot = mockInsertWireSnapshot;
     // @ts-expect-error mock constructor
     this.updateRun = vi.fn();
-    // @ts-expect-error mock constructor — per-thread rollup source (session.ts:776).
+    // @ts-expect-error mock constructor — per-thread rollup source (session.ts, `getThreadTotals`).
     // Without it the first-run rollup throws before the title path, so the
     // fast-tier title metering never fires.
     this.getThreadTotals = vi.fn().mockReturnValue({ tokens_in: 0, tokens_out: 0, cost_usd: 0 });

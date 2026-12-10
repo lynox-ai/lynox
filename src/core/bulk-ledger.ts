@@ -696,6 +696,9 @@ export interface BulkDroppedRun {
 /** A run just recorded, with the runs its planning dropped (empty when none was). */
 export type BulkRecordedRun = BulkRunStatus & { dropped: readonly BulkDroppedRun[] };
 
+/** Of {@link PRUNABLE_RUNS}, the runs already given up: replaced by another start, or discarded. */
+const GIVEN_UP_RUNS = `phase = 'aborted' AND halt_reason IN ('${BULK_HALT_REASONS.superseded}', '${BULK_HALT_REASONS.discarded}')`;
+
 /** The runs {@link BULK_MAX_PREVIEWED_RUNS} counts and a new planning may drop: unapproved apply
  *  runs, previewed or still to be read, and ones replaced by another judged start. A run whose
  *  judge was started holds paid verdicts: not dropped for a newer plan (PRD bulk-loop §3.1) — its
@@ -704,19 +707,26 @@ export type BulkRecordedRun = BulkRunStatus & { dropped: readonly BulkDroppedRun
  *  is in flight has spent nothing yet. */
 const PRUNABLE_RUNS = `kind = 'apply' AND (
      (phase IN ('previewed','planned') AND NOT (judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL))
-     OR (phase = 'aborted' AND halt_reason IN ('${BULK_HALT_REASONS.superseded}', '${BULK_HALT_REASONS.discarded}')))`;
+     OR (${GIVEN_UP_RUNS}))`;
 
 /**
- * A planning by someone other than the owner that the cap of unapproved runs refuses (660b): the
- * runs over it are not its own to drop. `waiting` counts the previews waiting for the owner's
+ * A planning the cap of unapproved runs refuses (660b): by someone other than the owner, when the
+ * runs over it are not its own to drop, or by the owner where the owner does not watch, when too
+ * few runs over it are already given up. `waiting` counts the previews waiting for the owner's
  * approval, whoever planned them — a number, never which runs. The text is ux's (U-052); the model
  * reads it.
  */
 export class BulkPreviewCapError extends Error {
-  constructor(readonly waiting: number) {
-    super((waiting > 0
-      ? `${String(waiting)} previews are already waiting for approval. A new one is possible only once the owner approves some.`
-      : 'Too many bulk runs are being prepared on this instance right now. A new one is possible only once the owner starts or approves waiting runs, or plans a new one. Ask the owner.')
+  /** `forOwner`: the refused planning is the owner's own, so the text speaks to the owner and names
+   *  discarding, which frees room for it; a mandate only frees room by the owner's approval. */
+  constructor(readonly waiting: number, forOwner = false) {
+    super((forOwner
+      ? (waiting > 0
+        ? `${String(waiting)} previews are already waiting for approval. A new one is possible once some of them are approved or discarded.`
+        : 'Too many bulk runs are being prepared on this instance right now. A new one is possible once waiting runs are started, approved or discarded.')
+      : (waiting > 0
+        ? `${String(waiting)} previews are already waiting for approval. A new one is possible only once the owner approves some.`
+        : 'Too many bulk runs are being prepared on this instance right now. A new one is possible only once the owner starts or approves waiting runs, or plans a new one. Ask the owner.'))
       + ' Tell the user that in one sentence; do not try again in this run.');
     this.name = 'BulkPreviewCapError';
   }
@@ -982,11 +992,11 @@ interface RunRow {
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null;
-  /** When the run's contents were emptied (v86); NULL: never. */
+  /** When the run's contents were emptied (v88); NULL: never. */
   purged_at: string | null;
-  /** The form its list read, kept once `list_source` is emptied (v86). */
+  /** The form its list read, kept once `list_source` is emptied (v88). */
   list_form: string | null;
-  /** The owner's last start of its read or judge (v86). */
+  /** The owner's last start of its read or judge (v88). */
   started_at: string | null;
 }
 
@@ -1515,6 +1525,10 @@ export class BulkLedger {
     planningThread?: string | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
+     *  Anything else the owner plans drops only given-up runs to stay under
+     *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
+    ownerWatching?: boolean | undefined;
     targetSystem: BulkTargetSystem;
     scope: string;
     targets: readonly PlannedTarget[];
@@ -1561,7 +1575,7 @@ export class BulkLedger {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const dropped = db.transaction((): BulkDroppedRun[] => {
-      const own = this.capRoomFor(params.principal);
+      const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       // Contained before the row it governs, in the same transaction (`containment.ts`).
       containRunFromThread(db, this.mirror, params.planningThread, id);
       insertRun.run(
@@ -1591,7 +1605,7 @@ export class BulkLedger {
           grantsCell(t.beforeGrants),
         );
       });
-      return this.pruneUnapproved(params.principal, own, id);
+      return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
     return { ...this.getStatus(id)!, dropped };
   }
@@ -1610,21 +1624,33 @@ export class BulkLedger {
    * only runs of its own planner, so it throws {@link BulkPreviewCapError} when those are too few
    * to make room — only the owner discards a preview by hand, so dropping the owner's for it would
    * leave the owner nothing to approve. Returns how many of its own the planning will drop.
+   * The owner's planning that the owner does not watch (`unattended`: anything but the owner's
+   * own chat — a workflow step, a task, a spawned child) drops only runs already given up
+   * (superseded, discarded): a run steered by what it read must not clear a preview the owner
+   * meant to check. When those are too few, it is refused like anyone else's.
    */
-  private capRoomFor(principal: RequestPrincipal): number {
-    if (isOwnerPrincipal(principal)) return 0;
+  private capRoomFor(principal: RequestPrincipal, unattended = true): number {
+    if (isOwnerPrincipal(principal) && !unattended) return 0;
     const db = this.engineDb.getDb();
     const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;
     const over = total + 1 - BULK_MAX_PREVIEWED_RUNS;
     if (over <= 0) return 0;
+    if (isOwnerPrincipal(principal)) {
+      const given = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS}`).get() as { n: number }).n;
+      if (given >= over) return over;
+      throw new BulkPreviewCapError(this.waitingForApproval(), true);
+    }
     const [tag, mandateId] = planner(principal);
     const own = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ?`)
       .get(tag, mandateId) as { n: number }).n;
     if (own >= over) return over;
-    // The runs that wait on the owner's approval, not the whole set the cap counts: that also
-    // holds runs still to be started and ones replaced by another start.
-    const waiting = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE kind = 'apply' AND phase = 'previewed'`).get() as { n: number }).n;
-    throw new BulkPreviewCapError(waiting);
+    throw new BulkPreviewCapError(this.waitingForApproval());
+  }
+
+  /** The runs that wait on the owner's approval, not the whole set the cap counts: that also
+   *  holds runs still to be started and ones replaced by another start. */
+  private waitingForApproval(): number {
+    return (this.engineDb.getDb().prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE kind = 'apply' AND phase = 'previewed'`).get() as { n: number }).n;
   }
 
   /**
@@ -1632,16 +1658,23 @@ export class BulkLedger {
    * previewed ones, and `planned` external ones whose preview is still reading. A dropped
    * planned run's preview trigger goes with it, in the caller's transaction (plan §6
    * Q3(b)); an effect already running finds no run on its next target and stops.
-   * The owner's planning drops over all planners; anyone else's drops `own` runs of its own
-   * planner, which {@link capRoomFor} counted before the new run was inserted (never that one).
+   * The owner's planning in the owner's chat drops over all planners; one the owner does not watch
+   * (`unattended`) drops `own` given-up runs, and anyone else's `own` runs of its own planner —
+   * both counted by {@link capRoomFor} before the new run was inserted (never that one).
    * Returns the dropped runs, oldest first, so the planning can name them: nothing else keeps them.
    * A run the owner discarded is dropped too but not returned: it was already gone for the user.
    */
-  private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null): BulkDroppedRun[] {
+  private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null, unattended = true): BulkDroppedRun[] {
     const db = this.engineDb.getDb();
     const [tag, mandateId] = planner(principal);
     type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
-    const doomed = isOwnerPrincipal(principal)
+    const doomed = isOwnerPrincipal(principal) && unattended
+      // The owner's planning the owner does not watch: the given-up runs {@link capRoomFor} counted.
+      ? own <= 0 ? [] : db.prepare(
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS} AND id IS NOT ?
+         ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+      ).all(newRun, own) as Doomed[]
+      : isOwnerPrincipal(principal)
       ? db.prepare(
         `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
            SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS}
@@ -1686,6 +1719,10 @@ export class BulkLedger {
     planningThread?: string | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
+     *  Anything else the owner plans drops only given-up runs to stay under
+     *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
+    ownerWatching?: boolean | undefined;
     host: string;
     targets: readonly ExternalPlanned[];
     contract: CapabilityContract;
@@ -1711,7 +1748,7 @@ export class BulkLedger {
         `SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`,
       ).get() as { n: number };
       if (reading.n > 0) return null;
-      const own = this.capRoomFor(params.principal);
+      const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
@@ -1738,7 +1775,7 @@ export class BulkLedger {
         // `update` until the preview reads the target; `unread` in the status says so.
         insertTarget.run(id, seq, key, 'update', 'restorable', this.engineDb.enc(JSON.stringify(t.after)), null);
       });
-      return this.pruneUnapproved(params.principal, own, id);
+      return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
     if (recorded === null) return { ok: false, reason: 'external_in_progress' };
     return { ok: true, status: { ...this.getStatus(id)!, dropped: recorded } };
@@ -1759,6 +1796,10 @@ export class BulkLedger {
      *  is contained for the same connections in the transaction that inserts it. */
     planningThread?: string | undefined;
     principal: RequestPrincipal;
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
+     *  Anything else the owner plans drops only given-up runs to stay under
+     *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
+    ownerWatching?: boolean | undefined;
     host: string;
     source: BulkListSource;
     readContract: CapabilityContract;
@@ -1775,7 +1816,7 @@ export class BulkLedger {
         `SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`,
       ).get() as { n: number };
       if (reading.n > 0) return null;
-      const own = this.capRoomFor(params.principal);
+      const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
@@ -1790,7 +1831,7 @@ export class BulkLedger {
         ...planner(params.principal), this.engineDb.enc(sourceJson),
         ...this.judgeColumns(params.judge),
       );
-      return this.pruneUnapproved(params.principal, own, id);
+      return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
     if (recorded === null) return { ok: false, reason: 'external_in_progress' };
     return { ok: true, status: { ...this.getStatus(id)!, dropped: recorded } };
@@ -2262,20 +2303,45 @@ export class BulkLedger {
   judgeOutliersOf(runId: string): Promise<OutlierResult | null> {
     const run = this.runRow(runId);
     if (run === undefined || run.judge_rule === null) return Promise.resolve(null);
-    const decided = (this.engineDb.getDb().prepare(
-      `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
-    ).get(runId) as { n: number }).n;
-    const key = `${String(decided)}:${run.judge_rule_hash ?? ''}`;
+    const key = this.outlierKeyOf(runId, run);
     const held = this.outlierCache.get(runId);
-    if (held !== undefined && held.key === key) return held.result;
-    const result = this.computeJudgeOutliers(runId, run);
+    // A run looked at again moves to the back: the one nobody looked at longest goes first.
     this.outlierCache.delete(runId);
+    if (held !== undefined && held.key === key) {
+      this.outlierCache.set(runId, held);
+      return held.result;
+    }
+    const result = this.computeJudgeOutliers(runId, run);
     this.outlierCache.set(runId, { key, result });
     // A failed reading is not held: the next caller tries again.
     result.catch(() => { if (this.outlierCache.get(runId)?.result === result) this.outlierCache.delete(runId); });
-    // A few runs at most are approved at a time; the oldest goes first.
+    // A few runs at most are approved at a time; the one looked at longest ago goes first.
     if (this.outlierCache.size > 8) this.outlierCache.delete(this.outlierCache.keys().next().value!);
     return result;
+  }
+
+  /**
+   * What {@link judgeOutliersOf} holds for the run's verdicts as they stand, never computed here: a page of
+   * a spread line's hosts is served from the result the view was given, and where that is gone (a restart,
+   * a verdict since) the view loads the run again. Null for a run without a rule or with nothing held.
+   */
+  heldJudgeOutliersOf(runId: string): Promise<OutlierResult> | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.judge_rule === null) return null;
+    const held = this.outlierCache.get(runId);
+    if (held === undefined || held.key !== this.outlierKeyOf(runId, run)) return null;
+    // A page read is a look at the run too: it moves to the back.
+    this.outlierCache.delete(runId);
+    this.outlierCache.set(runId, held);
+    return held.result;
+  }
+
+  /** The key a run's outliers are held under: how many verdicts are decided, and the rule they follow. */
+  private outlierKeyOf(runId: string, run: RunRow): string {
+    const decided = (this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
+    ).get(runId) as { n: number }).n;
+    return `${String(decided)}:${run.judge_rule_hash ?? ''}`;
   }
 
   /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for. */
@@ -3353,7 +3419,7 @@ export class BulkLedger {
    * finds a target someone else changed in between by that expectation: a conflict,
    * shown, not overwritten. An undo of an undo is the same mechanism.
    */
-  planUndo(sourceRunId: string, params: { createdBy?: string | undefined } = {}):
+  planUndo(sourceRunId: string, params: { createdBy?: string | undefined; ownerWatching?: boolean } = {}):
     { ok: true; status: BulkRunStatus } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' | 'purged' } {
     const src = this.runRow(sourceRunId);
     if (!src) return { ok: false, reason: 'not_found' };
@@ -3466,8 +3532,15 @@ export class BulkLedger {
           grantsCell(t.beforeGrants), grantsCell(t.writeGrants),
         );
       });
-      // An undo is the owner's: the owner's rule, over all planners.
-      this.pruneUnapproved(OWNER_PRINCIPAL);
+      // An undo is the owner's, planned on the owner's own route. Where the owner plans it
+      // signed in by cookie (the web UI), the owner's rule, over all planners; otherwise (a token) only
+      // runs already given up go, and runs over the cap stay rather than lose a preview nobody
+      // gave up. The undo itself is not an apply run and does not count.
+      if (params.ownerWatching === true) this.pruneUnapproved(OWNER_PRINCIPAL, 0, null, false);
+      else {
+        const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;
+        this.pruneUnapproved(OWNER_PRINCIPAL, Math.max(0, total - BULK_MAX_PREVIEWED_RUNS), null, true);
+      }
     })();
     return { ok: true, status: this.getStatus(id)! };
   }

@@ -409,6 +409,11 @@ export interface IAgent {
   /** What this run files with when nobody watches it (`approval-filing.ts`). Set by its runner,
    *  inherited by its children; never set in an attended session. */
   readonly approvalFiling?: import('../core/approval-filing.js').ApprovalFilingContext | undefined;
+  /** Whether the owner's own chat started this run, signed in by cookie: set by the chat route
+   *  through its session at the start of every run, and kept until the next one, also when a run
+   *  goes on after its stream dropped. Never inherited by a child, a workflow step or a task. Absent
+   *  reads as not watched, so a run that forgets it stays on the narrower rule (`bulk_plan`). */
+  readonly ownerWatching?: boolean | undefined;
   /** File a mail for the owner's approval from a handler's consent step. Refuses unless the
    *  danger check marked the current call slot `filing`. */
   fileApproval?(filing: import('../core/approval-store.js').ApprovalFiling): import('../core/approval-filing.js').FilingOutcome;
@@ -499,6 +504,12 @@ export interface IAgent {
   readonly autonomy?: AutonomyLevel | undefined;
   /** The language this agent asks its confirmation questions in (`'de' | 'en'`). */
   readonly dialogLanguage?: 'de' | 'en' | undefined;
+  /**
+   * Whether a person named exactly this file or calendar as a fixed target of the reviewed
+   * contract this run holds (`CapabilityContract.targets`). Optional: an agent without it names
+   * none, and a handler reads `=== true`.
+   */
+  contractNamesTarget?(target: import('../core/send-target.js').SendTarget): boolean;
   /**
    * The capability contract that governs a tool call dispatched now, or why none does.
    * The one question both readers ask — the danger check in the agent loop and the

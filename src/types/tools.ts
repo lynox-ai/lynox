@@ -20,10 +20,14 @@ export type ToolHandler<TInput = unknown> =
  * judged this file, so the handler writes exactly it and does not resolve the path again (a link
  * set between the two would otherwise redirect the write to a file nobody judged). `null`: the
  * path resolved to nothing writable, and the handler refuses. Absent: nothing was resolved for
- * this call (a direct call), and the handler resolves the path itself.
+ * this call (a direct call), and the handler resolves the path itself. `readTarget` is the same
+ * for the file a tool with `ToolEntry.readTarget` reads: the handler reads exactly the file the
+ * guard judged, so a link set in between cannot hand it a file the sensitive-path question never saw
+ * (on Linux; what other platforms still follow is said at `openResolvedRead` in the file tools).
  */
 export interface ToolCallContext {
   readonly writeTarget?: string | null | undefined;
+  readonly readTarget?: string | null | undefined;
 }
 
 /**
@@ -124,6 +128,13 @@ export interface ToolEntry<TInput = unknown> {
    * it once per call and hands the result to the guard and to the handler (`ToolCallContext`).
    */
   writeTarget?: ((path: string) => string | null) | undefined;
+  /**
+   * For a tool that reads a file named by its `path` field: the file it would read for that path,
+   * resolved as its handler resolves it, or `null` when the handler would refuse the path. As for
+   * `writeTarget`, the engine calls it once per call, the Permission Guard reads its sensitive-path
+   * rules against it, and the handler reads exactly it (`ToolCallContext.readTarget`).
+   */
+  readTarget?: ((path: string) => string | null) | undefined;
   /**
    * Declares this tool as destructive. The Permission Guard warns in
    * interactive mode and BLOCKS in autonomous mode based on this flag.
@@ -237,6 +248,16 @@ export interface ToolEntry<TInput = unknown> {
    */
   writeTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * The one file or calendar this call writes to, when the call has the narrow form a fixed target
+   * of a reviewed contract may lift (`CapabilityContract.targets`), else `null`. Only that form: a
+   * call with any other action, field or recipient returns `null` and stays asked or refused. The
+   * agent skips this tool's own `destructive` rule for the call only when the run's contract names
+   * the target (`Agent.contractNamesTarget`), and tells the handler which target it lifted
+   * (`currentCallLiftedTarget`); the handler checks the same form again and refuses on any
+   * difference. Absent: the tool is never lifted. A declaration that throws lifts nothing.
+   */
+  contractTargetOf?: ((input: TInput) => SendTarget | null) | undefined;
+  /**
    * The Google file a call reads, as the input names it; `null` for a call that reads none. The
    * agent notes it for the conversation (`CreatedDocuments.noteRead`) when the call has run, whatever
    * it returned, and again from the history when a thread is loaded. A write to that file after
@@ -244,6 +265,16 @@ export interface ToolEntry<TInput = unknown> {
    * Must not throw; one that does notes nothing.
    */
   documentRead?: ((input: TInput) => string | null) | undefined;
+  /**
+   * Whether a fixed contract target is, right now, a file or a calendar the connected account owns
+   * and shares (or publishes) with no one, read again from Google at the moment of the call. Asked
+   * for every call the agent would lift for that target (`contractTargetOf`), after the guard found
+   * nothing else: only `true` lifts it, and a lifted write to a file this conversation read is then
+   * not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a failed
+   * read or a throw included, leaves the call unlifted. Absent: never lifted. `stop` is the run's
+   * own stop: once it fires, nothing more is read and the answer is not `true`.
+   */
+  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal) => Promise<boolean>) | undefined;
   /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
