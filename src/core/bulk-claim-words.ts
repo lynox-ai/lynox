@@ -53,13 +53,14 @@ export const CLAIM_STEMS: readonly ClaimStem[] = [
   { id: 'silicone', forms: ['silikon', 'silicone'] },
   { id: 'cashmere', forms: ['kaschmir', 'cashmere'] },
   { id: 'plastic', forms: ['kunststoff', 'plastik', 'plastic'], not: ['kunststofffrei', 'plastikfrei', 'plasticfree'] },
-  // Origin
+  // Origin, by the country: a language's name ("Französisch", "Italienisch") says more often
+  // which languages a manual has than where the product comes from.
   { id: 'swiss', forms: ['schweiz', 'swiss', 'switzerland'] },
   { id: 'germany', forms: ['deutschland', 'germany'] },
-  { id: 'italy', forms: ['italien', 'italy', 'italian'] },
+  { id: 'italy', forms: ['italien', 'italy'], not: ['italienisch'] },
   { id: 'austria', forms: ['österreich', 'austria'] },
-  { id: 'france', forms: ['frankreich', 'französisch', 'france', 'french'] },
-  { id: 'japan', forms: ['japan'] },
+  { id: 'france', forms: ['frankreich', 'france'] },
+  { id: 'japan', forms: ['japan'], not: ['japanisch'] },
   { id: 'europe', forms: ['europa', 'europäisch', 'europe', 'european'] },
   { id: 'regional', forms: ['regional'] },
   // Seals, tests, guarantees

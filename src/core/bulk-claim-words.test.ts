@@ -67,6 +67,10 @@ describe('claimIdsOf', () => {
     expect(claimIdsOf('leicht')).toEqual([]);
     expect(claimIdsOf('leichte')).toEqual([]);
     expect(claimIdsOf('Brassica')).toEqual([]);
+    // A language's name is no origin: "Anleitung in Deutsch, Französisch, Italienisch".
+    for (const w of ['Französisch', 'Italienisch', 'japanisch', 'French', 'Italian', 'Deutsch', 'Englisch']) expect(claimIdsOf(w), w).toEqual([]);
+    expect(claimIdsOf('Italien')).toEqual(['italy']);
+    expect(claimIdsOf('Frankreich')).toEqual(['france']);
   });
 
   it('reads no word that is on no stem', () => {

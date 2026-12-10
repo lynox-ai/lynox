@@ -122,7 +122,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced).toEqual([{ field: 'description', spans: [[24, 29], [35, 40]], claims: ['1.5|l'] }]);
     expect(t!.unsourcedCount).toBe(1);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true, seen: 0 });
   });
 
   it('counter: marks nothing where the numbers stand in fields of the read the run does not write', async () => {
@@ -131,7 +131,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced).toBeUndefined();
     expect(t!.unsourcedCount).toBeUndefined();
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
   });
 
   it('compares a target read before the read was kept with its before-image alone, and says so for the run', async () => {
@@ -139,7 +139,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     db().prepare('UPDATE bulk_targets SET source_numbers = NULL WHERE run_id = ?').run(runId);
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourced?.[0]?.claims).toEqual(['1.3|l']);
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true, seen: 0 });
   });
 
   it('leaves out a target the owner took out, of the count and of the marks the filter shows', async () => {
@@ -147,7 +147,7 @@ describe('the preview marks a number nothing the run read carries', () => {
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourcedCount).toBe(1);
     expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
-    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false, seen: 0 });
     const [out] = ledger.getPreview(runId);
     expect(out!.deselected).toBe(true);
     expect(out!.unsourced).toBeUndefined();
@@ -293,5 +293,40 @@ describe('taking out every marked target at once', () => {
     expect(ledger.deselectUnsourced('no-such-run', { checksum: 'x' })).toEqual({ ok: false, reason: 'not_found' });
     expect(ledger.discardRun(runId)).toBe(true);
     expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId) ?? 'x' })).toEqual({ ok: false, reason: 'wrong_phase' });
+  });
+});
+
+describe('approving a run with marked targets', () => {
+  async function twoTargets(): Promise<string> {
+    const restore = serve(new Map([['/wp-json/wc/v3/products/11', KANNE], ['/wp-json/wc/v3/products/12', { ...KANNE, id: 12 }]]));
+    try {
+      const runId = planRun([
+        { target: WOO(11), after: { description: '<p>Eine Kanne aus Glas, 9 l.</p>' } },
+        { target: WOO(12), after: { description: '<p>Eine Kanne aus Glas, 1,3 l.</p>' } },
+      ]);
+      expect((await runBulkPreview(runId, deps(client([WOO(11), WOO(12)])))).status).toBe('done');
+      return runId;
+    } finally {
+      restore();
+    }
+  }
+  const approve = (runId: string) => ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets: 1, unmeasuredConfirmed: true });
+
+  it('counter: refuses until every marked target came on screen, and says how many did', async () => {
+    const runId = await twoTargets();
+    const [marked, plain] = ledger.getPreview(runId);
+    // The unmarked target on screen is not enough.
+    expect(ledger.markSeen(runId, [plain!.seq]).ok).toBe(true);
+    expect(approve(runId)).toEqual({ ok: false, reason: 'unsourced_unseen', unsourced: { seen: 0, targets: 1 } });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
+    expect(ledger.markSeen(runId, [marked!.seq])).toEqual({ ok: true, marked: 1 });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
+    expect(approve(runId).ok).toBe(true);
+  });
+
+  it('approves without a look once the marked targets are taken out', async () => {
+    const runId = await twoTargets();
+    expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
+    expect(approve(runId).ok).toBe(true);
   });
 });

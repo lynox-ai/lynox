@@ -2273,24 +2273,25 @@ export class BulkLedger {
    * whether the run writes a shop's products (a Shopify run, or a WooCommerce product among its
    * targets), so the page says "product data" there and "data" for a file or a data store.
    */
-  unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean } {
-    const { seqs, of, read, products } = this.unsourcedTargets(runId);
-    return { targets: seqs.length, of, read, products };
+  unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean; seen: number } {
+    const { seqs, of, read, products, seen } = this.unsourcedTargets(runId);
+    return { targets: seqs.length, of, read, products, seen };
   }
 
   /** {@link unsourcedCounts} with the targets it counts, by `seq`: the marked ones the approval's
    *  sentence names, and the ones {@link deselectUnsourced} takes out. */
-  private unsourcedTargets(runId: string): { seqs: number[]; of: number; read: boolean; products: boolean } {
+  private unsourcedTargets(runId: string): { seqs: number[]; of: number; read: boolean; products: boolean; seen: number } {
     const runRow = this.runRow(runId);
     const judged = (runRow?.judge_rule ?? null) !== null;
     let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
     const htmlFields = this.htmlFieldsOf(runId);
     const compared = this.comparedAsHtml(runId);
     const rows = this.engineDb.getDb().prepare(
-      `SELECT seq, target_key, before, after_planned, judged_at, source_numbers FROM bulk_targets
+      `SELECT seq, target_key, before, after_planned, judged_at, source_numbers, seen_at FROM bulk_targets
        WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create') ORDER BY seq`,
-    ).iterate(runId) as IterableIterator<{ seq: number; target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null }>;
+    ).iterate(runId) as IterableIterator<{ seq: number; target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null; seen_at: number | null }>;
     const seqs: number[] = [];
+    let seen = 0;
     let of = 0;
     let read = false;
     for (const r of rows) {
@@ -2304,9 +2305,12 @@ export class BulkLedger {
       const found = targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields);
       // Counted as the preview shows it: a target that is one text by its changed lines.
       const shown = found.length > 0 && typeof after === 'string' && before !== null ? inChangedLines(found, after, diffTarget(before, after, compared), htmlFields) : found;
-      if (shown.length > 0) seqs.push(r.seq);
+      if (shown.length > 0) {
+        seqs.push(r.seq);
+        if (r.seen_at !== null) seen++;
+      }
     }
-    return { seqs, of, read, products };
+    return { seqs, of, read, products, seen };
   }
 
   /**
@@ -2774,17 +2778,19 @@ export class BulkLedger {
   }
 
   /**
-   * Record that these targets' rows came on screen on the owner's page. Only judged targets of a run that
+   * Record that these targets' rows came on screen on the owner's page. Only targets of a run that
    * is previewed, approved or writing are stamped, each once; returns how many were new. A verdict
    * is written only while its run is planned ({@link recordJudgement}), so what is stamped after
-   * the approval is the verdict that was approved.
+   * the approval is the verdict that was approved. Every target, judged or not: a target the preview
+   * marks as stating a claim nothing it read carries is approved only once it came on screen
+   * ({@link approve}); what counts for a judged run reads judged targets alone.
    */
   markSeen(runId: string, seqs: readonly number[], now: number = Date.now()): { ok: true; marked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (!SEEN_PHASES.includes(run.phase)) return { ok: false, reason: 'wrong_phase' };
     const db = this.engineDb.getDb();
-    const stamp = db.prepare(`UPDATE bulk_targets SET seen_at = ? WHERE run_id = ? AND seq = ? AND judged_at IS NOT NULL AND seen_at IS NULL`);
+    const stamp = db.prepare(`UPDATE bulk_targets SET seen_at = ? WHERE run_id = ? AND seq = ? AND seen_at IS NULL`);
     let marked = 0;
     db.transaction(() => { for (const seq of new Set(seqs)) marked += stamp.run(now, runId, seq).changes; })();
     return { ok: true, marked };
@@ -3484,6 +3490,7 @@ export class BulkLedger {
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
     | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
+    | { ok: false; reason: 'unsourced_unseen'; unsourced: { seen: number; targets: number } }
     | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'nothing_to_apply' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
@@ -3513,6 +3520,12 @@ export class BulkLedger {
       if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
       const sample = this.sampleOf(runId, params.marked);
       if (sample.seen < sample.total) return { ok: false, reason: 'sample_unseen', sample };
+    }
+    // Nothing marked goes out unseen (U-638): every target the approval's sentence counts as stating
+    // a claim nothing it read carries came on screen on the owner's page, or the owner took it out.
+    if (run.kind === 'apply') {
+      const marked = this.unsourcedTargets(runId);
+      if (marked.seen < marked.seqs.length) return { ok: false, reason: 'unsourced_unseen', unsourced: { seen: marked.seen, targets: marked.seqs.length } };
     }
     // An atomic run capped below its size could only ever stop half written.
     if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };

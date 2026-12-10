@@ -1753,6 +1753,9 @@ export const BULK_FIRST_JUDGED_RUN =
 /** Why a judged run is not approved yet: its page has not shown the verdicts drawn for the owner to read. */
 export const BULK_SAMPLE_UNSEEN =
   `A judged run is approved once its page has shown ${String(JUDGED_SAMPLE_SIZE)} of its verdicts that lynox drew at random (all of them in a smaller run) and every verdict marked as different from the rest. Open the run and read them, then approve it.`;
+/** Why a run is not approved yet: a target its preview marks as stating a claim nothing it read carries has not been on screen. */
+export const BULK_UNSOURCED_UNSEEN =
+  'A run is approved once every target its preview marks as stating a claim lynox read nowhere has been on screen on its page, or was taken out. Open the run and look at them, or take them out, then approve it.';
 /** Why a judged run is not approved now: the marks of the verdicts that differ could not be read in time. */
 export const BULK_OUTLIERS_UNKNOWN =
   'lynox could not finish comparing this run\'s verdicts in time, so it cannot tell which ones you have to read. Try the approval again in a minute.';
@@ -11857,6 +11860,7 @@ export class LynoxHTTPApi {
       probe_required: [409, BULK_PROBE_REQUIRED],
       first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
       sample_unseen: [409, BULK_SAMPLE_UNSEEN],
+      unsourced_unseen: [409, BULK_UNSOURCED_UNSEEN],
       outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
@@ -11986,7 +11990,12 @@ export class LynoxHTTPApi {
       return held;
     };
 
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock }): void => {
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock; unsourced?: { seen: number; targets: number } }): void => {
+      if (out.reason === 'unsourced_unseen' && out.unsourced !== undefined) {
+        const [code, msg] = BULK_REFUSALS['unsourced_unseen']!;
+        errorResponse(res, code, msg, 'unsourced_unseen', { unsourced: out.unsourced });
+        return;
+      }
       if (out.reason === 'sample_unseen' && out.sample !== undefined) {
         const [code, msg] = BULK_REFUSALS['sample_unseen']!;
         errorResponse(res, code, msg, 'sample_unseen', { sample: out.sample });
