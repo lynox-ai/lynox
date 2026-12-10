@@ -14,7 +14,7 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const { default: PromptQuestionField } = await import('./PromptQuestionField.svelte');
 const { setLocale } = await import('../i18n.svelte.js');
-const { VALUE_BOX_CLASS, VALUE_PIECE_CLASS } = await import('../utils/value-box.js');
+const { VALUE_BOX_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS } = await import('../utils/value-box.js');
 const { splitPromptHead } = await import('../utils/prompt-head.js');
 const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 
@@ -387,6 +387,15 @@ describe('a value in the field of a confirmation', () => {
 		for (const m of c.querySelectorAll('.sr-only')) m.remove();
 		return c.textContent ?? '';
 	}
+	/** An element as a list of what it holds, element by element, all the way down: a hidden escape
+	 *  in a piece is part of the shape. Text next to text is one run, whatever comment (a framework's
+	 *  anchor) stood between. */
+	const shape = (el: Element): string[] => [...el.childNodes].reduce<string[]>((out, n) => {
+		if (n.nodeType === 8 || (n.nodeType === 3 && n.textContent === '')) return out;
+		if (n.nodeType !== 3) return [...out, `${(n as Element).tagName}.${(n as Element).className}[${shape(n as Element).join('|')}]`];
+		const last = out.at(-1);
+		return last?.startsWith('#') ? [...out.slice(0, -1), last + (n.textContent ?? '')] : [...out, `#${n.textContent}`];
+	}, []);
 	const host_ = 'api.tracking-beispiel.ch';
 	const guard = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request: send data — “' }, { kind: 'value', text: value }, { kind: 'frame', text: '” — to an outside host' }];
 
@@ -524,17 +533,41 @@ describe('a value in the field of a confirmation', () => {
 			const field = boxes().at(-1)!;
 			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
 			const marked = doc.querySelector('bdi[data-foreign-value]')!;
-			// Element by element, all the way down: a hidden escape in a piece is part of the shape.
-			// Text next to text is one run, whatever comment (a framework's anchor) stood between.
-			const shape = (el: Element): string[] => [...el.childNodes].reduce<string[]>((out, n) => {
-				if (n.nodeType === 8 || (n.nodeType === 3 && n.textContent === '')) return out;
-				if (n.nodeType !== 3) return [...out, `${(n as Element).tagName}.${(n as Element).className}[${shape(n as Element).join('|')}]`];
-				const last = out.at(-1);
-				return last?.startsWith('#') ? [...out.slice(0, -1), last + (n.textContent ?? '')] : [...out, `#${n.textContent}`];
-			}, []);
 			expect(shape(field), v).toEqual(shape(marked));
 			expect(field.className).toBe(marked.className);
 			expect(field.getAttribute('dir')).toBe(marked.getAttribute('dir'));
+		}
+	});
+
+	it('draws a full stop or question mark right after a value\'s box with the box in one row, in the field as in the markup', async () => {
+		const long = 'zentrale-buchhaltung-und-lohnabrechnung.kunden-crm-export.example';
+		const cases: Array<{ segments: Seg[]; row: string | null }> = [
+			{ segments: [{ kind: 'frame', text: 'Daten senden an ' }, { kind: 'value', text: long }, { kind: 'frame', text: '?' }], row: `${long}?` },
+			{ segments: [{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'x.example' }, { kind: 'frame', text: '”? Then stop.' }], row: 'x.example?' },
+			{ segments: [{ kind: 'frame', text: 'Copy ' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '.' }], row: 'a.txt.' },
+			{ segments: [{ kind: 'frame', text: 'Copy ' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: ' now' }], row: null },
+		];
+		for (const { segments, row } of cases) {
+			if (app) unmount(app);
+			app = null;
+			host.replaceChildren();
+			await ask(segments);
+			const inField = host.querySelector('[data-value-tail]');
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const inMarkup = doc.querySelector('[data-value-tail]');
+			const label = segments.map((x) => x.text).join('');
+			if (row === null) {
+				expect(inField, label).toBeNull();
+				expect(inMarkup, label).toBeNull();
+				continue;
+			}
+			expect(inField, label).not.toBeNull();
+			expect(seen(inField!), label).toBe(row);
+			expect(inField!.className, label).toBe(VALUE_TAIL_CLASS);
+			expect(inField!.firstElementChild!.matches('bdi[data-prompt-value]'), label).toBe(true);
+			// The same row, element by element, as the markup draws it.
+			expect(shape(inField!), label).toEqual(shape(inMarkup!));
+			expect(inField!.className, label).toBe(inMarkup!.className);
 		}
 	});
 });

@@ -27,7 +27,6 @@ export const channels = {
    *   { tier, provider, model_id }
    */
   llmCall:      channel('lynox:llm:call'),
-  dagNotify:            channel('lynox:dag:notify'),
 
   memoryStore:          channel('lynox:memory:store'),
   memoryExtraction:     channel('lynox:memory:extraction'),

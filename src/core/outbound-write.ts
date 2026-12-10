@@ -987,6 +987,15 @@ interface OutboundEffectField {
   readonly path: RegExp;
   /** The top-level body fields that set it off, lower-case, or `any` for every write. */
   readonly fields: readonly string[] | 'any';
+  /**
+   * WooCommerce also reads the body's `meta_data` entries, and a key its data store keeps for itself
+   * reaches the object's own setter or is stored as the object's own field (`WC_Data::update_meta_data`,
+   * the order store's `_customer_user`). `reserved`: such a key (a leading `_`), or one that names a
+   * field above, counts; `any`: every entry counts, where the store's own keys carry no mark (a
+   * customer's role and sign-in sessions). An entry or a `meta_data` the check cannot read counts too.
+   * Read only after every entry's fields, so a field of the body names its own effect.
+   */
+  readonly meta?: 'reserved' | 'any';
   readonly effect: OutboundEffectClass;
   /** What it does, in the refusal. A fixed text: it reaches the model. */
   readonly says: string;
@@ -998,14 +1007,13 @@ interface OutboundEffectField {
 // behind a flag) or not (`wc-analytics` inherits the orders controller with its write route).
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
-// The batch route of a resource (`<resource>/batch`) writes many items in one call, each item an
-// element of a list in the body (`jsonFieldNames`), so it matches here too. `collection` matches
-// the route that creates one as well (`POST orders`): a new order, customer or webhook sets off
-// the same effect as a changed one. A new product's stock sends no back-in-stock notice.
+// `collection` matches the route that creates one as well (`POST orders`): a new order, customer
+// or webhook sets off the same effect as a changed one. A new product's stock sends no
+// back-in-stock notice. A batch route (`<resource>/batch`) has an entry of its own below.
 const WOO = (resource: string, collection = false): RegExp =>
-  new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}(?:/(?:\\d+|batch))${collection ? '?' : ''}$`);
+  new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}(?:/\\d+)${collection ? '?' : ''}$`);
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
-const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
+const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
 
 /**
@@ -1020,14 +1028,22 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders', true), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
   { path: WOO('orders', true), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
   { path: WOO('customers', true), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  // The order store keeps the order's customer, key and payment date under `_` keys of its own,
+  // and the customer store keeps a user's role and sign-in sessions under keys with no mark at all.
+  { path: WOO('orders', true), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
+  { path: WOO('customers', true), fields: [], meta: 'any', effect: 'credential', says: 'WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included' },
+  // A batch write saves each object in it as a single write would; a bulk run writes one target
+  // per request, so none is read entry by entry.
+  { path: /\/wc(?:-[a-z0-9]+)?(?:\/v\d+)?\/(?:products(?:\/\d+\/variations)?|orders|customers|webhooks)\/batch$/, fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included' },
   { path: WOO('webhooks', true), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices
   // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
   // name; `in_stock` sets the status in the older API versions; `type` sets it for external and
-  // grouped products. A variation is saved the same way and runs its own hook.
-  { path: WOO('products'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
-  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  // grouped products. A variation is saved the same way and runs its own hook; the oldest API also
+  // saves a product's `variations` list, each with its own stock fields.
+  { path: WOO('products'), fields: WOO_STOCK_FIELDS, meta: 'reserved', effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, meta: 'reserved', effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or
@@ -1097,6 +1113,13 @@ interface WriteRequestReading {
   readonly fields: ReadonlySet<string>;
   /** A part of it was not read (too large, or too costly): every field of the table counts. */
   readonly everyField: boolean;
+  /**
+   * Each `meta_data` value it may carry, as WooCommerce reads it ({@link OutboundEffectField.meta}):
+   * a JSON body's value as it is; a form's or query's entries
+   * rebuilt from their `meta_data[<n>][key]` names; a name of another shape, or a multipart part
+   * whose value is not read, as `null`, which reads as an entry that cannot be read.
+   */
+  readonly metaValues: readonly unknown[];
 }
 
 /** WordPress's own path segments, or a WooCommerce namespace: a path a WordPress site serves. */
@@ -1109,7 +1132,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  * - routes: the path, and the value of every `rest_route` parameter in the query, a form body or
  *   a JSON body (WordPress dispatches by that parameter over the path, `?rest_route=/wc/v3/…`);
  * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
- *   each body reading as JSON (on a batch route the items of each list or object in it too), as a
+ *   each body reading as JSON (its own keys), as a
  *   form and as multipart; a form, query or part name as PHP names it ({@link phpFieldNames});
  * - unclear: a path that does not normalize cleanly, or holds a character a query parser splits
  *   on once WordPress rewrites the path into `rest_route=` (`&`, `=`, `+`, `;`, a line break),
@@ -1117,7 +1140,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, fields: new Set(), everyField: true }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, fields: new Set(), everyField: true, metaValues: [] }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1128,17 +1151,27 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const routes = [path];
   const fields = new Set<string>();
   const jsonBodies: unknown[] = [];
+  const metaValues: unknown[] = [];
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
     if (route.ambiguous || /[&=+;\r\n]/.test(value)) unclear = true;
   };
   const readNamed = (params: URLSearchParams): void => {
+    const entries = new Map<string, Record<string, unknown>>();
     for (const [key, value] of params) {
       const names = phpFieldNames(key);
       for (const name of names) fields.add(name);
       if (names.includes('rest_route')) addRoute(value);
+      if (!names.includes('meta_data')) continue;
+      // `meta_data[<n>][key]` names an entry's key; `[value]` and `[id]` carry nothing the table reads.
+      const entry = /^meta_data\[([^\]]*)\]\[(key|value|id)\]$/i.exec(key.split('\0', 1)[0]!.trim());
+      if (entry === null) { metaValues.push(null); continue; }
+      const item = entries.get(entry[1]!) ?? {};
+      if (entry[2]!.toLowerCase() === 'key') item['key'] = value;
+      entries.set(entry[1]!, item);
     }
+    if (entries.size > 0) metaValues.push([...entries.values()]);
   };
   for (const search of urlQueryStrings(url)) {
     if (search === UNREAD_QUERY) { everyField = true; routeUnread = true; continue; }
@@ -1169,6 +1202,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
       const names = phpFieldNames(name);
       for (const n of names) fields.add(n);
       if (names.includes('rest_route')) routeUnread = true;
+      if (names.includes('meta_data')) metaValues.push(null);
     }
   }
   for (const json of jsonBodies) {
@@ -1177,8 +1211,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
       if (key.toLowerCase() === 'rest_route' && typeof value === 'string') addRoute(value);
     }
   }
-  const batch = routes.some((r) => r.endsWith('/batch'));
-  for (const json of jsonBodies) for (const name of jsonFieldNames(json, batch)) fields.add(name);
+  for (const json of jsonBodies) for (const name of jsonFieldNames(json)) fields.add(name);
+  for (const json of jsonBodies) metaValues.push(...jsonMetaValues(json));
   // Only a request that may reach WordPress is unclear for these reasons: elsewhere a `+` or `;`
   // in a path is plain data, and a write there keeps its grant.
   // A path that does not normalize cleanly is read every way a server may decode it: WordPress
@@ -1187,27 +1221,20 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
     (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
   unclear = (unclear || routeUnread) && wordpress;
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField };
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField, metaValues };
 }
 
 const isObjectValue = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/**
- * The field names a parsed JSON body sets, lower case: its own keys, and on a batch route the
- * keys of each item of its lists. PHP decodes a JSON object into the same array a JSON list
- * becomes, and WooCommerce walks `create` and `update` without asking which it was, so an object
- * of items counts like a list of them.
- */
-function jsonFieldNames(body: unknown, batch: boolean): string[] {
+/** The `meta_data` values of a parsed JSON body, under any case of the name. */
+function jsonMetaValues(body: unknown): unknown[] {
   if (!isObjectValue(body)) return [];
-  const names = Object.keys(body);
-  if (batch) {
-    for (const value of Object.values(body)) {
-      if (value === null || typeof value !== 'object') continue;
-      for (const item of Object.values(value as Record<string, unknown>)) if (isObjectValue(item)) names.push(...Object.keys(item));
-    }
-  }
-  return names.map((n) => n.toLowerCase());
+  return Object.keys(body).filter((k) => k.toLowerCase() === 'meta_data').map((k) => body[k]);
+}
+
+/** The field names a parsed JSON body sets, lower case: its own keys. */
+function jsonFieldNames(body: unknown): string[] {
+  return isObjectValue(body) ? Object.keys(body).map((n) => n.toLowerCase()) : [];
 }
 
 /**
@@ -1232,17 +1259,50 @@ const UNCLEAR_ROUTE_SAYS = 'WordPress may route this request to another resource
 
 /** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
 function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
-  for (const entry of OUTBOUND_EFFECT_FIELDS) {
-    if (entry.host !== undefined && entry.host !== reading.host) continue;
-    // A path that does not normalize cleanly counts for the entries bound to its host, as in
-    // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
-    if (!reading.routes.some((route) => entry.path.test(route)) && !(reading.ambiguous && entry.host !== undefined)) continue;
+  // A path that does not normalize cleanly counts for the entries bound to its host, as in
+  // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
+  const onPath = OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
+    && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+  for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
     const field = reading.everyField ? fields[0] : fields.find((f) => reading.fields.has(f));
     if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
   }
+  for (const entry of onPath) {
+    const meta = entry.meta;
+    if (meta === undefined || entry.fields === 'any') continue;
+    const fields = entry.fields;
+    // A part not read may carry an entry too.
+    const metaField = reading.everyField ? 'meta_data' : reading.metaValues.map((v) => metaDataField(v, fields, meta)).find((f) => f !== null);
+    if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
+  }
   if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_ROUTE_SAYS };
+  return null;
+}
+
+/**
+ * The field a WooCommerce `meta_data` value sets, as {@link OutboundEffectField.meta} reads it, or
+ * null. A key with a leading `_` is one the data store may keep for itself (the order store reads
+ * `_customer_user` as the order's customer, and `_stock` is the product's quantity), so every such
+ * key counts, as `meta_data`; a key that names one of `fields` counts as that field. What the check
+ * cannot read counts as `meta_data` too: a value that is not a list, an entry that is not an
+ * object, a key that is not text.
+ */
+function metaDataField(value: unknown, fields: readonly string[], meta: 'reserved' | 'any'): string | null {
+  if (!Array.isArray(value)) return 'meta_data';
+  if (meta === 'any' && value.length > 0) return 'meta_data';
+  for (const item of value as unknown[]) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'meta_data';
+    const key = (item as Record<string, unknown>)['key'];
+    if (typeof key !== 'string') return 'meta_data';
+    const name = key.trim().toLowerCase();
+    const bare = name.replace(/^_+/, '');
+    // The table's own name where the key names one of its fields, never the caller's text.
+    const named = fields.find((f) => f === bare);
+    if (named !== undefined) return named;
+    if (bare !== name) return 'meta_data';
+  }
   return null;
 }
 

@@ -230,6 +230,43 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
       .toBe('imap port 993, 99999 left, until 1767225600000, ratio 1234567.5');
   });
 
+  it('a long integer is masked in the digits it is stored in, also where parsing would change them', () => {
+    // Written as stored text: JSON.stringify of a parsed number would already have lost the digits.
+    const store = storeWith('{"account": 12345678901234567890123, "near": 9007199254740993, "written": 4.5e21}');
+    expect(hidden(store, '12345678901234567890123')).toBe(true);
+    expect(hidden(store, '9007199254740993')).toBe(true);
+    expect(hidden(store, '4.5e21')).toBe(true);
+  });
+
+  it('a long integer is masked also as parsing writes it', () => {
+    const store = storeWith('{"account": 12345678901234567890123, "written": 4.5e21}');
+    expect(hidden(store, '1.2345678901234568e+22')).toBe(true);
+    expect(hidden(store, '4.5e+21')).toBe(true);
+  });
+
+  it('CONTROL: a number stored as the whole value, and a long integer under a listed field, stay as before', () => {
+    const whole = storeWith('12345678901234567890123');
+    expect(hidden(whole, '12345678901234567890123')).toBe(true);
+    expect(hidden(whole, '1.2345678901234568e+22')).toBe(false);
+    const listed = storeWith('{"expires_at": 12345678901234567890123, "pin": 482913}');
+    expect(hidden(listed, '12345678901234567890123')).toBe(false);
+    expect(hidden(listed, '482913')).toBe(true);
+  });
+
+  it('a value nested deeper than a reviver can parse still yields its parts', () => {
+    const nested = (depth: number): string => `{"a":${'['.repeat(depth)}{"pin":4829130}${']'.repeat(depth)}}`;
+    const reviverParses = (depth: number): boolean => {
+      try { JSON.parse(nested(depth), (_k: string, v: unknown) => v); return true; } catch { return false; }
+    };
+    let depth = 100;
+    while (reviverParses(depth)) depth *= 2;
+    // The first depth past the reviver's limit that a plain parse still takes.
+    let low = depth / 2;
+    while (depth - low > 1) { const mid = Math.floor((low + depth) / 2); if (reviverParses(mid)) low = mid; else depth = mid; }
+    expect(reviverParses(depth)).toBe(false);
+    expect(storedValueForms([nested(depth)])).toContain('4829130');
+  });
+
   it('a descriptive name under any parent stays', () => {
     const store = storeWith(JSON.stringify({ credentials: { token_uri: 'https://oauth2.example.com/token', token: 'tok-placeholder' } }));
     expect(hidden(store, 'https://oauth2.example.com/token')).toBe(false);
