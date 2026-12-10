@@ -12449,8 +12449,11 @@ export class LynoxHTTPApi {
       const seenPhase = ledger.getStatus(params['id']!)?.phase;
       const sampleMarks = (seenPhase === 'previewed' || seenPhase === 'approved' || seenPhase === 'writing') && ledger.sampleRequired(params['id']!)
         ? ledger.markedVerdictsHeld(params['id']!) : undefined;
+      // And, while the run waits for its approval, how many of its marked targets came on screen: read
+      // only when this report stamped one, since the count reads every target the run writes.
+      const unsourced = seenPhase === 'previewed' && out.marked > 0 ? { seen: ledger.unsourcedCounts(params['id']!).seen } : null;
       jsonResponse(res, 200, {
-        marked: out.marked, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
+        marked: out.marked, unsourced, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
         sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
       });
     }, ownerOnly('mark verdicts of a bulk run as seen')));
@@ -12499,7 +12502,7 @@ export class LynoxHTTPApi {
     }
 
     // Taking out every target the preview marks as stating a claim nothing it read carries, in one
-    // act (U-634). The engine decides which, from its own marks; the page sends only the checksum it saw.
+    // act (U-638). The engine decides which, from its own marks; the page sends only the checksum it saw.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/deselect-unsourced', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;

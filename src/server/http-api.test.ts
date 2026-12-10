@@ -16016,6 +16016,54 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    describe('the targets marked for a claim nothing the run read carries (U-638)', () => {
+      // The first target states a volume its old text does not: marked. The second keeps its own.
+      const markedRun = (): string => bulkLedger.recordDryRun({
+        createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+        targets: [
+          { key: 'k0', before: { absent: false, value: 'Fasst 1 l.' }, after: 'Fasst 9 l.' },
+          { key: 'k1', before: { absent: false, value: 'Fasst 2 l.' }, after: 'Fasst nun 2 l.' },
+        ],
+      }).id;
+
+      it('takes them out in one act against the checksum seen, and says so by code once none is left', async () => {
+        repayRateWindow();
+        const id = markedRun();
+        expect(bulkLedger.unsourcedCounts(id)).toMatchObject({ targets: 1, of: 2 });
+        const stale = await jsonFetch(`/api/bulk/runs/${id}/deselect-unsourced`, { method: 'POST', body: JSON.stringify({ checksum: 'stale' }) });
+        expect(stale.status).toBe(409);
+        expect((await jsonFetch(`/api/bulk/runs/${id}/deselect-unsourced`, { method: 'POST', body: '{}' })).status).toBe(400);
+        expect(bulkLedger.getStatus(id)!.deselected).toBe(0);
+        const off = await jsonFetch(`/api/bulk/runs/${id}/deselect-unsourced`, { method: 'POST', body: JSON.stringify({ checksum: bulkLedger.computeChecksum(id) }) });
+        expect(off.status).toBe(200);
+        const out = await off.json() as { checksum: string; taken: number };
+        expect(out).toEqual({ checksum: bulkLedger.computeChecksum(id), taken: 1 });
+        expect(bulkLedger.getPreview(id).map((t) => t.deselected)).toEqual([true, false]);
+        const again = await jsonFetch(`/api/bulk/runs/${id}/deselect-unsourced`, { method: 'POST', body: JSON.stringify({ checksum: out.checksum }) });
+        expect(again.status).toBe(409);
+        expect(await again.json()).toMatchObject({ code: 'none_marked' });
+        expect((await jsonFetch('/api/bulk/runs/no-such-run/deselect-unsourced', { method: 'POST', body: JSON.stringify({ checksum: 'x' }) })).status).toBe(404);
+      });
+
+      it('refuses the approval by code with the counts until the marked target was on screen; the page\'s report answers the count', async () => {
+        repayRateWindow();
+        const id = markedRun();
+        const approve = async (): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/approve`, { method: 'POST', body: JSON.stringify({ checksum: bulkLedger.computeChecksum(id) }) });
+        const refused = await approve();
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'unsourced_unseen', unsourced: { seen: 0, targets: 1 } });
+        // The unmarked target on screen: the count stays.
+        const plain = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [1] }) });
+        expect(await plain.json()).toMatchObject({ marked: 1, unsourced: { seen: 0 } });
+        const shown = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+        expect(await shown.json()).toMatchObject({ marked: 1, unsourced: { seen: 1 } });
+        // A report that stamps nothing new does not read the count.
+        const repeat = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+        expect(await repeat.json()).toMatchObject({ marked: 0, unsourced: null });
+        expect((await approve()).status).toBe(200);
+      });
+    });
+
     describe('a run whose planner has ended (§3.13 B7)', () => {
       const GRANT = { kind: 'mandate' as const, email: 'helper@example.invalid', mandateId: 'grant-1' };
       const live = (...ids: string[]): BulkOwnership => ({ isLive: (id) => ids.includes(id), threadCreator: () => undefined, threadsKnown: true });

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
-import { bulkClaimPieces, bulkLineSpans, bulkUnsourcedFilteredText, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedLegendKey, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkClaimPieces, bulkLineSpans, bulkUnsourcedFilteredText, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedLegendKey, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // Numbers and measures a target's new text states that nothing the run read carries (U-532): marked
 // where they stand, counted per target and for the run, and a filter to see only those targets.
@@ -101,6 +101,17 @@ describe('bulkClaimPieces', () => {
 	});
 });
 
+describe('a claim word', () => {
+	it('is a piece of its own kind where the engine names its place a word, and only there', () => {
+		const text = 'Hochwertige Kanne, 2 l.';
+		expect(bulkClaimPieces(text, [[0, 11], [19, 22]], [[0, 11]])).toEqual([
+			{ text: 'Hochwertige', unsourced: true, word: true }, { text: ' Kanne, ' }, { text: '2 l', unsourced: true }, { text: '.' },
+		]);
+		// Counter: a word place the engine does not list among its places is not marked.
+		expect(bulkClaimPieces(text, [[19, 22]], [[0, 11]])).toEqual([{ text: 'Hochwertige Kanne, ' }, { text: '2 l', unsourced: true }, { text: '.' }]);
+	});
+});
+
 describe('bulkLineSpans', () => {
 	it('moves the places of the changed lines into each line', () => {
 		const lines = ['Aus Glas, 1,5 l.', 'Fasst 2 kg.'];
@@ -130,6 +141,52 @@ describe('the counts', () => {
 		expect(bulkUnsourcedLegendKey({ targets: 1, of: 1, read: false, products: true })).toBe('bulk.unsourced.legend_unread');
 		expect(bulkUnsourcedLegendKey({ targets: 1, of: 1, read: true, products: false })).toBe('bulk.unsourced.legend_data');
 		expect(bulkUnsourcedLegendKey({ targets: 1, of: 1, read: false, products: false })).toBe('bulk.unsourced.legend_data_unread');
+	});
+
+	it('says how many marked targets came on screen, never more than there are, and nothing uncounted', () => {
+		expect(bulkUnsourcedSeenText({ targets: 3, of: 9, read: true, seen: 1 }, i18n)).toBe(tf('bulk.unsourced.seen', { n: '1', x: '3' }));
+		expect(bulkUnsourcedSeenText({ targets: 3, of: 9, read: true, seen: 7 }, i18n)).toBe(tf('bulk.unsourced.seen', { n: '3', x: '3' }));
+		expect(bulkUnsourcedSeenText({ targets: 3, of: 9, read: true }, i18n)).toBeNull();
+		expect(bulkUnsourcedSeenText({ targets: 0, of: 9, read: true, seen: 0 }, i18n)).toBeNull();
+	});
+
+	it('gives the hint only past half of the targets the run writes', () => {
+		expect(bulkUnsourcedManyText({ targets: 5, of: 9, read: true }, i18n)).toBe(t('bulk.unsourced.many'));
+		// Counter: exactly half is not more than half.
+		expect(bulkUnsourcedManyText({ targets: 4, of: 8, read: true }, i18n)).toBeNull();
+		expect(bulkUnsourcedManyText({ targets: 0, of: 0, read: true }, i18n)).toBeNull();
+		expect(bulkUnsourcedManyText(null, i18n)).toBeNull();
+	});
+
+	it('names the button with the sentence\'s count, and one target on its own', () => {
+		expect(bulkUnsourcedDeselectText({ targets: 4, of: 9, read: true }, i18n)).toBe(tf('bulk.unsourced.deselect', { x: '4' }));
+		expect(bulkUnsourcedDeselectText({ targets: 1, of: 9, read: true }, i18n)).toBe(t('bulk.unsourced.deselect_one'));
+		expect(bulkUnsourcedDeselectText({ targets: 0, of: 9, read: true }, i18n)).toBeNull();
+	});
+
+	it('puts the marked targets still written first, each part in its order', () => {
+		const order = bulkUnsourcedOrder([
+			{ seq: 1 }, { seq: 2, unsourcedCount: 1 }, { seq: 3, unsourcedCount: 2, deselected: true }, { seq: 4, unsourcedCount: 1 }, { seq: 5 },
+		]).map((x) => x.seq);
+		expect(order).toEqual([2, 4, 1, 3, 5]);
+	});
+
+	it('says the refusal with the engine\'s counts', () => {
+		expect(bulkUnsourcedRefusedText({ seen: 1, targets: 3 }, i18n)).toBe(tf('bulk.approve.refused.unsourced_unseen', { n: '1', x: '3' }));
+		expect(bulkUnsourcedRefusedText({ seen: 0, targets: 1 }, i18n)).toBe(t('bulk.approve.refused.unsourced_unseen_single'));
+	});
+
+	it('words the German button, counter and hint as U-638 set them', () => {
+		const before = getLocale();
+		setLocale('de');
+		onTestFinished(() => setLocale(before));
+		expect(bulkUnsourcedDeselectText({ targets: 3, of: 9, read: true }, i18n)).toBe('Die 3 markierten Ziele nicht schreiben');
+		expect(bulkUnsourcedDeselectText({ targets: 1, of: 9, read: true }, i18n)).toBe('Das markierte Ziel nicht schreiben');
+		expect(bulkUnsourcedSeenText({ targets: 3, of: 9, read: true, seen: 2 }, i18n)).toBe('Davon im Bild bisher: 2 von 3.');
+		expect(bulkUnsourcedManyText({ targets: 5, of: 9, read: true }, i18n)).toBe('Mehr als die Hälfte der Ziele enthält Angaben ohne Quelle. Bitte lynox im Chat, die Regel zu schärfen, zum Beispiel mit „nur Angaben aus den Produktdaten“, und den Lauf neu zu planen.');
+		setLocale('en');
+		expect(bulkUnsourcedDeselectText({ targets: 3, of: 9, read: true }, i18n)).toBe("Don't write the 3 marked targets");
+		expect(bulkUnsourcedSeenText({ targets: 3, of: 9, read: true, seen: 2 }, i18n)).toBe('On screen so far: 2 of 3.');
 	});
 
 	it('says one target on its own as the target, not as one of one', () => {
@@ -207,6 +264,85 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		// Files, not a shop: the legend says data, the sentence names the one target.
 		expect(byId('bulk-unsourced-legend')!.textContent).toBe(t('bulk.unsourced.legend_data'));
 		expect(byId('bulk-unsourced-count')!.textContent).toBe(t('bulk.unsourced.count_single'));
+	});
+
+	it('marks a claim word with its own mark, apart from a number', async () => {
+		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true } });
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: [{
+				...TARGETS()[0]!,
+				diff: { kind: 'fields', fields: [{ field: 'seo_description', before: 'Kanne.', after: 'Hochwertige Kanne, 2 l.' }] },
+				unsourced: [{ field: 'seo_description', spans: [[0, 11], [19, 22]], words: [[0, 11]], claims: ['2|l', 'premium|#w'] }], unsourcedCount: 2,
+			}] });
+			return reply(run);
+		}));
+		await render();
+		const [word, number] = [...rows()[0]!.querySelectorAll<HTMLElement>('[data-testid="bulk-unsourced-mark"]')];
+		expect(word!.textContent).toBe(`Hochwertige${t('bulk.unsourced.mark')}`);
+		expect(word!.className).toContain('decoration-dotted');
+		expect(word!.className).not.toContain('bg-warning');
+		expect(number!.className).toContain('decoration-solid');
+		expect(number!.className).toContain('bg-warning/15');
+	});
+
+	it('lists the marked targets first', async () => {
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: [{ ...TARGETS()[1]!, seq: 0 }, TARGETS()[0]!] });
+			return reply(run);
+		}));
+		await render();
+		expect(rows().map((r) => r.dataset['seq'])).toEqual(['1', '0']);
+	});
+
+	it('says how many marked targets were on screen, and past half the hint', async () => {
+		run = makeRun({ unsourced: { targets: 2, of: 3, read: true, seen: 1 } });
+		await render();
+		expect(byId('bulk-unsourced-seen')!.textContent).toBe(tf('bulk.unsourced.seen', { n: '1', x: '2' }));
+		expect(byId('bulk-unsourced-many')!.textContent).toBe(t('bulk.unsourced.many'));
+	});
+
+	it('counter: no hint at half or below', async () => {
+		run = makeRun({ unsourced: { targets: 1, of: 2, read: true, seen: 0 } });
+		await render();
+		expect(byId('bulk-unsourced-many')).toBeNull();
+	});
+
+	it('takes every marked target out in one act, against the checksum shown, and loads the run anew', async () => {
+		const calls: { url: string; body: unknown }[] = [];
+		let taken = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (init?.method === 'POST') calls.push({ url: u, body: JSON.parse(String(init.body ?? 'null')) });
+			if (u.endsWith('/deselect-unsourced')) { taken = true; return reply({ checksum: 'c2', taken: 1 }); }
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: TARGETS().map((x) => (taken && x.seq === 1 ? { ...x, deselected: true } : x)) });
+			return reply(taken ? { ...run, checksum: 'c2', deselected: 1, unsourced: { targets: 0, of: 1, read: true, seen: 0 } } : run);
+		}));
+		await render();
+		const button = byId('bulk-unsourced-deselect')!;
+		expect(button.textContent).toBe(t('bulk.unsourced.deselect_one'));
+		button.click();
+		await settle();
+		const post = calls.find((c) => c.url.endsWith('/deselect-unsourced'));
+		expect(post?.url).toContain('/bulk/runs/r1/deselect-unsourced');
+		expect(post?.body).toEqual({ checksum: 'c1' });
+		expect(byId('bulk-unsourced-deselect')).toBeNull();
+		expect(byId('bulk-unsourced-count')).toBeNull();
+		expect(rows().find((r) => r.dataset['seq'] === '1')!.className).toContain('opacity-60');
+	});
+
+	it('counter: offers the button to the owner only', async () => {
+		viewerOf = 'mandate';
+		await render();
+		expect(byId('bulk-unsourced-legend')).not.toBeNull();
+		expect(byId('bulk-unsourced-deselect')).toBeNull();
 	});
 
 	it('shows no legend, sentence or filter where no target is marked', async () => {
