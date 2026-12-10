@@ -42,10 +42,11 @@ function serve(route: (url: string) => Response | undefined): void {
 		const url = String(input);
 		const r = route(url);
 		if (r) return r;
-		// The engine answers with the chat it opened, as `POST /sessions` does.
+		// The engine answers with the chat it opened, as `POST /sessions` does: a UUID in lower case,
+		// any other id as asked, and a fresh id when none was asked for.
 		if (url.endsWith('/sessions')) {
 			const asked = typeof init?.body === 'string' ? (JSON.parse(init.body) as { threadId?: string }).threadId : undefined;
-			return json({ sessionId: asked ?? 'shop' });
+			return json({ sessionId: asked === undefined ? 'fresh' : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(asked) ? asked.toLowerCase() : asked });
 		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/artifacts')) return json({ artifacts: [] });
