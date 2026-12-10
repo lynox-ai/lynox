@@ -812,6 +812,11 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
     expect(mockRunManifest).toHaveBeenCalledTimes(3);
     expect((mockRunManifest.mock.calls[2]![0] as Record<string, unknown>)['on_failure']).toBe('continue');
+    // An older workflow stored with `notify`: a run that names no value takes it, unattended too.
+    if (stored) stored.on_failure = 'notify';
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(4);
+    expect((mockRunManifest.mock.calls[3]![0] as Record<string, unknown>)['on_failure']).toBe('notify');
   });
 
   it('runs a stored workflow with its own failure handling in a chat, and with a changed one only when the chat asks', async () => {
