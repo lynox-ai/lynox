@@ -128,6 +128,19 @@ export function calendarTargets(id: unknown): SendTarget[] {
   return [{ kind: 'calendar', value: asAddress.value }];
 }
 
+/** Whether `id` is a document ID as written: the one shape {@link documentTargets} reads. */
+export function isLiteralDocumentId(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  try { return documentTargets(id)[0]?.value === id; } catch (err: unknown) { if (err instanceof UnknownSendTargetError) return false; throw err; }
+}
+
+/** Whether `id` is a calendar ID in its normal form, as {@link calendarTargets} reads it; never `primary`. */
+export function isLiteralCalendarId(id: unknown): boolean {
+  // Not a string is no ID: `calendarTargets` reads no ID as the account's own calendar.
+  if (typeof id !== 'string') return false;
+  try { return calendarTargets(id)[0]?.value === id; } catch (err: unknown) { if (err instanceof UnknownSendTargetError) return false; throw err; }
+}
+
 /**
  * Whether a read's address carries another address: `http:` or `https:`, in any case, in its path
  * or query, as written or decoded up to {@link CARRY_DECODE_ROUNDS} times. A service that fetches

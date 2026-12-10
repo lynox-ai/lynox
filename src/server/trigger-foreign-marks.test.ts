@@ -181,7 +181,8 @@ describe('a mandate reads another mandate\'s schedules without its address, gran
   it('answers a mandate\'s change of another mandate\'s schedule with the row as its list shows it', async () => {
     (api as unknown as Inner).rateCounts.clear();
     const res = await fetch(`${base}/api/tasks/t-ole-patch`, {
-      method: 'PATCH', headers: { ...asMandate(), 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }),
+      // An edit of its content: switching it off would not mark it (plan-switch-foreign.test.ts).
+      method: 'PATCH', headers: { ...asMandate(), 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Renamed by Ida' }),
     });
     expect(res.status).toBe(200);
     const row = await res.json() as Row;

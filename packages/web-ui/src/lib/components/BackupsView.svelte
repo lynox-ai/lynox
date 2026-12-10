@@ -63,11 +63,12 @@
 		configError = '';
 		// Both directions go through pickBackupConfig (see backup-config.ts). On a failed read the
 		// form stays hidden: shown with defaults, a save would overwrite the real settings.
-		const loaded = await fetchBackupConfig(getApiBase());
+		let failure: unknown;
+		const loaded = await fetchBackupConfig(getApiBase(), (cause) => { failure = cause; });
 		if (loaded) {
 			config = loaded;
 			neverDelete = loaded.backup_retention_days === 0;
-		} else configError = loadFailedText();
+		} else configError = loadFailedText(failure);
 		configLoading = false;
 	}
 

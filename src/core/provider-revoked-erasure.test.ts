@@ -15,8 +15,8 @@ import { AuditLog } from './audit-log.js';
  * A provider's own removal of an `api` grant (a token exchange answered `grant-revoked`): the
  * record it writes, its hold, its cancel, and what it must leave alone. Written before the logic.
  *
- * The record is an erasure only while `providerErasureEnabled()` is on, a switch of its own that
- * stays off until the owner is told on the record's start; off, a revocation writes `closing`.
+ * The record is an erasure only while `providerErasureEnabled()` is on, a switch of its own, on
+ * since the owner is told on the record's start; off, a revocation writes `closing`.
  * A held record is not swept before `hold_until`; a reconnect or a lifted revocation inside the
  * hold cancels it; an owner's delete inside the hold supersedes it.
  */
@@ -171,7 +171,7 @@ describe('T2 — a provider record ends no grant, so a later owner delete still 
   });
 
   it('a closing provider record (switch off) does not make a later owner delete cover nothing', () => {
-    e5On();
+    e5On(); providerOn(false);
     store.save(profile());
     expect(markRevoked(store, 'shop', T0)).toBe('closing');
     reconnect();
@@ -394,13 +394,20 @@ describe('T9/T15 — after the hold the erasure is bounded by day X, and the own
 });
 
 describe('T10 — the record is the notice: the switch decides, both directions', () => {
-  it('on → erasure with a hold; off → closing without one', () => {
+  it('on → erasure with a hold', () => {
     providerOn(true);
     store.save(profile());
     expect(markRevoked(store, 'shop', T0)).toBe('erasure');
     expect(providerRecords()[0]?.holdUntil).not.toBeNull();
     restoreSwitches.pop()!();
-    expect(api.providerErasureEnabled()).toBe(false);
+    expect(api.providerErasureEnabled(), 'the restore puts the default back, which is on').toBe(true);
+  });
+
+  it('off → closing without a hold', () => {
+    providerOn(false);
+    store.save(profile());
+    expect(markRevoked(store, 'shop', T0)).toBe('closing');
+    expect(providerRecords()[0]?.holdUntil).toBeNull();
   });
 });
 
@@ -469,6 +476,7 @@ describe('T17 — a broken insert throws instead of vanishing', () => {
 
 describe('T18 — a closing record written while the switch was off blocks nothing', () => {
   it('off → closing; on → the same grant\'s next refusal writes erasure', () => {
+    providerOn(false);
     store.save(profile());
     expect(markRevoked(store, 'shop', T0)).toBe('closing');
     providerOn();
@@ -546,10 +554,19 @@ describe('the Shopify condition and the open-record check carry weight of their 
   });
 
   it('with the switch off, a second refusal of the same grant writes no second closing record', () => {
+    providerOn(false);
     store.save(profile());
     markRevoked(store, 'shop', T0);
     markRevoked(store, 'shop', at(1000));
-    expect(providerRecords()).toHaveLength(1);
+    expect(providerRecords().map((r) => r.kind)).toEqual(['closing']);
+  });
+
+  it('with the switch on, a second refusal of the same grant writes no second erasure', () => {
+    providerOn(true);
+    store.save(profile());
+    markRevoked(store, 'shop', T0);
+    markRevoked(store, 'shop', at(1000));
+    expect(providerRecords().map((r) => r.kind)).toEqual(['erasure']);
   });
 });
 
@@ -557,7 +574,7 @@ describe('F7 — the v52 migration keeps every record written before it', () => 
   it('a record from before v52 keeps its fields and becomes an owner_delete without a hold', () => {
     const path = join(dir, 'old.db');
     const before = new EngineDb(path);
-    before.getDb().exec(`ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; DROP INDEX IF EXISTS idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; ALTER TABLE inbound_events DROP COLUMN attempt_id; ALTER TABLE inbound_events DROP COLUMN reported_at; ALTER TABLE inbound_events DROP COLUMN unknown_reported_at; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; ALTER TABLE bulk_targets DROP COLUMN deselected_at; ALTER TABLE triggers DROP COLUMN paused_db_at; ALTER TABLE triggers DROP COLUMN covered_created_by; ALTER TABLE triggers DROP COLUMN covered_created_id; ALTER TABLE triggers DROP COLUMN covered_created_at; ALTER TABLE triggers DROP COLUMN covered_edited_by; ALTER TABLE triggers DROP COLUMN covered_edited_id; ALTER TABLE triggers DROP COLUMN covered_edited_at; ALTER TABLE triggers DROP COLUMN covered_at; ALTER TABLE workflows DROP COLUMN covered_created_by; ALTER TABLE workflows DROP COLUMN covered_created_id; ALTER TABLE workflows DROP COLUMN covered_created_at; ALTER TABLE workflows DROP COLUMN covered_edited_by; ALTER TABLE workflows DROP COLUMN covered_edited_id; ALTER TABLE workflows DROP COLUMN covered_edited_at; ALTER TABLE workflows DROP COLUMN covered_at; ALTER TABLE bulk_runs DROP COLUMN start_domains; ALTER TABLE triggers DROP COLUMN paused_at; ALTER TABLE triggers DROP COLUMN paused_due_at; ALTER TABLE triggers DROP COLUMN paused_for; ALTER TABLE triggers DROP COLUMN pause_noticed_at; DROP INDEX IF EXISTS idx_audit_log_plan_run; ALTER TABLE audit_log DROP COLUMN trail_form; ALTER TABLE audit_log DROP COLUMN plan_run; ALTER TABLE bulk_targets DROP COLUMN unknown_sends; ALTER TABLE bulk_runs DROP COLUMN list_last_id; DROP TABLE connection_records; DELETE FROM schema_version WHERE version > 51; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;
+    before.getDb().exec(`ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; DROP INDEX IF EXISTS idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; ALTER TABLE inbound_events DROP COLUMN attempt_id; ALTER TABLE inbound_events DROP COLUMN reported_at; ALTER TABLE inbound_events DROP COLUMN unknown_reported_at; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; ALTER TABLE bulk_targets DROP COLUMN deselected_at; ALTER TABLE triggers DROP COLUMN paused_db_at; ALTER TABLE triggers DROP COLUMN covered_created_by; ALTER TABLE triggers DROP COLUMN covered_created_id; ALTER TABLE triggers DROP COLUMN covered_created_at; ALTER TABLE triggers DROP COLUMN covered_edited_by; ALTER TABLE triggers DROP COLUMN covered_edited_id; ALTER TABLE triggers DROP COLUMN covered_edited_at; ALTER TABLE triggers DROP COLUMN covered_at; ALTER TABLE workflows DROP COLUMN covered_created_by; ALTER TABLE workflows DROP COLUMN covered_created_id; ALTER TABLE workflows DROP COLUMN covered_created_at; ALTER TABLE workflows DROP COLUMN covered_edited_by; ALTER TABLE workflows DROP COLUMN covered_edited_id; ALTER TABLE workflows DROP COLUMN covered_edited_at; ALTER TABLE workflows DROP COLUMN covered_at; ALTER TABLE bulk_runs DROP COLUMN start_domains; ALTER TABLE triggers DROP COLUMN paused_at; ALTER TABLE triggers DROP COLUMN paused_due_at; ALTER TABLE triggers DROP COLUMN paused_for; ALTER TABLE triggers DROP COLUMN pause_noticed_at; DROP INDEX IF EXISTS idx_audit_log_plan_run; ALTER TABLE audit_log DROP COLUMN trail_form; ALTER TABLE audit_log DROP COLUMN plan_run; ALTER TABLE bulk_targets DROP COLUMN unknown_sends; ALTER TABLE bulk_runs DROP COLUMN list_last_id; DROP TABLE connection_records; DELETE FROM schema_version WHERE version > 51; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;
       CREATE TABLE connection_records (
         id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('erasure', 'closing')), connection_id TEXT NOT NULL, label TEXT,
         covered_grants_json TEXT NOT NULL DEFAULT '[]', ended_grants_json TEXT NOT NULL DEFAULT '[]', runs_active_json TEXT,

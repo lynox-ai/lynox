@@ -136,13 +136,15 @@ export interface PlannedPipeline {
    */
   mode: PipelineMode;
   /**
-   * Failure strategy honoured by headless runs (`runSavedWorkflow`): `'stop'`
-   * halts at the first failed step, `'continue'` runs the rest, `'notify'`
-   * continues + flags. Round-trips for free (the whole pipeline is
+   * Failure strategy of a stored workflow: `'stop'` halts at the first failed
+   * step, `'continue'` runs the rest. `'notify'`, which older workflows may
+   * carry, runs as `'continue'`. Round-trips for free (the whole pipeline is
    * JSON-stringified by `insertPlannedPipeline`) and is backfilled to `'stop'`
-   * on read for legacy rows. The in-session `run_workflow` tool still honours
-   * its per-call `on_failure` input; this is the stored default for unattended
-   * runs that have no caller input. A producer that sets a non-`'stop'` value
+   * on read for legacy rows. It is part of the owner stamp. Headless runs
+   * (`runSavedWorkflow`) use it, and so does `run_workflow` with a
+   * `workflow_id` when the call gives no `on_failure`; an unattended caller
+   * cannot run it with a different value, while a chat may change it for one
+   * run. A producer that sets a non-`'stop'` value
    * (the edit-via-chat tool) lands in Slice C; the consumer is wired here so the
    * headless path stops hardcoding `'stop'`.
    */
@@ -390,6 +392,13 @@ export interface TriggerRecord {
   edited_by?: string | undefined;
   /** Who stamped `confirmed_at`. Only the owner stamps. */
   confirmed_by?: string | undefined;
+  /** Who wrote this trigger's own text (its title and description), set only where that text is
+   *  written: `lynox` when the model wrote it through a tool, the writer's principal tag (`owner`,
+   *  `mandate:<address>`) when a person entered it over the API. Absent for rows from before
+   *  engine.db v86 and wherever no text was written (a workflow plan named by its workflow).
+   *  Unlike {@link created_by} and {@link edited_by}, it says who formulated the text, not who
+   *  asked; a stamp, an enable or a takeover leaves it as it is. Not part of the stamp digest. */
+  text_by?: string | undefined;
   /** The grant id of the mandate in {@link created_by}, set with it and never after. Absent
    *  for the owner's triggers and for a mandate's from before engine.db v44: such a mandate
    *  cannot be told live, so it counts as ended. */

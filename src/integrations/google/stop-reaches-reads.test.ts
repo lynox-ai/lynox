@@ -71,9 +71,9 @@ describe('a stop of the run reaches Google reads', () => {
     ['drive search', () => createDriveTool(() => auth()).handler({ action: 'search', query: 'name contains "a"' } as never, agent())],
     ['drive read', () => createDriveTool(() => auth()).handler({ action: 'read', file_id: 'File_0123456789' } as never, agent())],
     ['drive list', () => createDriveTool(() => auth()).handler({ action: 'list' } as never, agent())],
-    ['sheets read', () => createSheetsTool(() => auth()).handler({ action: 'read', spreadsheet_id: 's1', range: 'A1:B2' } as never, agent())],
+    ['sheets read', () => createSheetsTool(() => auth()).handler({ action: 'read', spreadsheet_id: 'Sheet_0123456789', range: 'A1:B2' } as never, agent())],
     ['sheets list', () => createSheetsTool(() => auth()).handler({ action: 'list' } as never, agent())],
-    ['docs read', () => createDocsTool(() => auth()).handler({ action: 'read', document_id: 'd1' } as never, agent())],
+    ['docs read', () => createDocsTool(() => auth()).handler({ action: 'read', document_id: 'Doc_0123456789' } as never, agent())],
   ];
 
   for (const [name, run] of reads) {
@@ -181,7 +181,7 @@ describe('a stop of the run reaches Google reads', () => {
   it('outside a call a read still carries its own limit', async () => {
     mockFetch.mockReset();
     mockFetch.mockImplementation(async () => anyAnswer());
-    await createDocsTool(() => auth()).handler({ action: 'read', document_id: 'd1' } as never, agent());
+    await createDocsTool(() => auth()).handler({ action: 'read', document_id: 'Doc_0123456789' } as never, agent());
     const s = (mockFetch.mock.calls[0]![1] as RequestInit).signal;
     expect(s).toBeInstanceOf(AbortSignal);
   });
