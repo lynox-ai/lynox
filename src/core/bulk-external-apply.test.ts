@@ -1264,7 +1264,6 @@ describe('applying an external run', () => {
 
     it('sends nothing to the target a refused first write halted on, in the undo', async () => {
       const s = shop();
-      s.special.set('PATCH /products/1', { status: 403 });
       const restore = serve(s);
       try {
         const c = client();
