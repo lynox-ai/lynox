@@ -300,7 +300,7 @@ export function bulkStartKind(run: Pick<BulkRunDetailData, 'phase' | 'haltKey' |
  *  (`bulk.halt.<key>`). The waiting halts (`awaitingStart`, `listed`) are starts, not restarts. */
 const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
-	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
+	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
 	// Turned off by the lynox team: the page opens only once bulk runs are on again, so going on helps.
 	'bulkRunsOff',
@@ -376,7 +376,7 @@ export function bulkHaltText(
 ): { cause: string; before: string | null } | null {
 	const key = run.haltKey;
 	if (run.phase !== 'planned' || key === null || !(BULK_RESTART_AS_IS.has(key) || BULK_RESTART_NONE.has(key))) return null;
-	if (key === 'judgeModel') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+	if (key === 'judgeModel' || key === 'judgeProvider') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
 	// An external run's name is its host, so `{provider}` and `{host}` read the same there.
 	const name = bulkSystemName(run.targetSystem, i18n);
 	const vars = {

@@ -737,6 +737,7 @@ describe('Google epochs', () => {
       raw.exec(`ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
         ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values;
         ALTER TABLE bulk_host_probes DROP COLUMN target_measured;
+        ALTER TABLE audit_log DROP COLUMN target_named;
         ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at;
         ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at;
         DROP TABLE content_chats; ALTER TABLE triggers DROP COLUMN text_by;
@@ -744,9 +745,9 @@ describe('Google epochs', () => {
         DELETE FROM schema_version WHERE version >= 85;`);
       expect(raw.prepare('SELECT MAX(version) AS v FROM schema_version').get()).toEqual({ v: 84 });
     };
-    // After the reopen: v85 to v90 are recorded again, and v85's tables are back.
+    // After the reopen: v85 to v91 are recorded again, and v85's tables are back.
     const expectRanAgain = (): void => {
-      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }]);
+      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }]);
       expect(raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connection_epochs', 'connection_epoch_grants') ORDER BY name`).all())
         .toEqual([{ name: 'connection_epoch_grants' }, { name: 'connection_epochs' }]);
     };

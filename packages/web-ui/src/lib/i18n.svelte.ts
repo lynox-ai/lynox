@@ -2547,6 +2547,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.note.no-result': { de: 'Ein Ergebnis ist nicht festgehalten.', en: 'No result is recorded.' },
 	'access_trail.decided_by_owner': { de: 'von dir', en: 'by you' },
 	'access_trail.decided_by': { de: 'von {who}', en: 'by {who}' },
+	'access_trail.target_unnamed': { de: 'Ziel nicht von dir genannt', en: 'Target not named by you' },
 	// PRD-LIGHT-MODE (2026-05-19) — Appearance: theme preference
 	'settings.account.appearance': { de: 'Darstellung', en: 'Appearance' },
 	'settings.account.appearance_desc': { de: 'Theme wählen — System, Hell oder Dunkel.', en: 'Choose theme — System, Light or Dark.' },

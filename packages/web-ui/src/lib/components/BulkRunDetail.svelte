@@ -1537,7 +1537,7 @@
 					{:else if restartKind === 'judge_own_key'}
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.judge_own_key')}</p>
 					{:else if restartKind === 'no_judge'}
-						{#if run.haltKey !== 'judgeModel'}
+						{#if run.haltKey !== 'judgeModel' && run.haltKey !== 'judgeProvider'}
 							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">{t('bulk.start.no_judge_model')}</p>
 						{/if}
 					{:else}

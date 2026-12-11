@@ -17,12 +17,15 @@ import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRul
 import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, type callForStructuredJson,
 } from './llm-helper.js';
-import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, JUDGE_MODELS, runBulkJudge, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
+import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
 import { getPricing } from './pricing.js';
 import { abortedCallCounts } from './aborted-call.js';
 import { modelCapability, type IAgent, type MemoryScopeRef } from '../types/index.js';
+import type { TierSet } from '../types/index.js';
+import { setTierSetResolver } from './tier-resolver.js';
+import { TIER_PRESETS } from './tier-presets.js';
 import { createManagedHook } from './managed-hook.js';
 import { fireBeforeRunGate, reportMeteredCost, type MeteredGateResult } from './metered-request.js';
 import { SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
@@ -481,7 +484,8 @@ describe('runBulkJudge over data-store rows', () => {
   it('calls the resolved judge model, with a budget a thinking-only model answers within', async () => {
     const id = await plan(['A'], { rule: 'Pick a label.', schema: { title: { type: 'string', enum: ['short', 'long'] } } });
     expect(start(id).ok).toBe(true);
-    const fireworks = JUDGE_MODELS.fireworks;
+    // A thinking-only model, as a decided judge may be.
+    const fireworks = 'accounts/fireworks/models/glm-5p3';
     const h = harness(() => ({ data: change({ title: 'short' }), costUsd: 0.01 }), {
       resolveModel: (tier) => ({ tier, modelId: fireworks, client: {} as Anthropic }),
     });
@@ -743,6 +747,24 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
   });
 
+  // The judge model the provider no longer serves (a model in preview can go): the run is not
+  // judged by it, nor by anything in its place. It halts with the judging run's general sentence
+  // (model or target system not reachable), the same one a timeout gets.
+  it.each([
+    ['as the OpenAI-compatible wire reports it', () => new Error('OpenAI-compatible API error 404: {"error":{"code":"model_not_found"}}')],
+    ['with an HTTP status', () => Object.assign(new Error('model not found'), { status: 404 })],
+  ])('a judge model the provider answers 404 for, %s: halts the run, judges nothing, writes no verdict and says so', async (_name, failure) => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => { throw failure(); });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    expect(h.calls).toHaveLength(1);
+    const s = ledger.getStatus(id)!;
+    expect([s.phase, s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual(['planned', BULK_HALT_REASONS.unavailable, 2, 0]);
+    expect(out.summary).toContain('AI model or target system not reachable');
+  });
+
   // A timeout, and a connection the network dropped: no status, no reply — the provider may have
   // billed it. The SDK's own errors, as its client throws them: the dropped connection carries the
   // failed fetch as its cause.
@@ -955,6 +977,36 @@ describe('runBulkJudge over data-store rows', () => {
     const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: () => null });
     await runBulkJudge(id, h.deps);
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModel);
+  });
+
+  it('a run on an endpoint without a judge halts judgeProvider before its first model call: nothing judged, nothing booked', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), {
+      resolveModel: (tier) => resolveJudgeModel({ account_tier: undefined, max_tier: 'deep', blocked_model_ids: undefined, api_base_url: 'https://llm.example.invalid/v1' }, tier, {} as Anthropic, 'openai'),
+    });
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeProvider);
+    expect(h.calls).toHaveLength(0);
+    expect(h.booked).toHaveLength(0);
+  });
+
+  it('a run on the Fireworks axis is judged on its decided model', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const set = Object.fromEntries(Object.entries(TIER_PRESETS.efficient.tier_set).map(([t, s]) => [t, { ...s, api_key: 'k' }])) as TierSet;
+    setTierSetResolver({ routingMode: 'hybrid', tierSet: set });
+    try {
+      const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
+        resolveModel: (tier) => resolveJudgeModel({ account_tier: undefined, max_tier: 'deep', blocked_model_ids: undefined, api_base_url: undefined }, tier, {} as Anthropic, 'anthropic'),
+      });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
+      expect(h.calls.length).toBeGreaterThan(0);
+      expect(h.calls.every((c) => c.model === 'accounts/fireworks/models/nemotron-3-ultra-nvfp4')).toBe(true);
+    } finally {
+      setTierSetResolver({ routingMode: 'standard', tierSet: null });
+    }
   });
 
   it('a loop that no longer holds its trigger\'s run lease writes no halt and says it was displaced', async () => {

@@ -74,6 +74,11 @@ export interface JudgeModel {
   client: Anthropic;
 }
 
+/** No judge because the provider or endpoint that serves the run has no decided judge model, or
+ *  an instance's provider list refuses it — not because the operator blocked the model. */
+export const NO_JUDGE_FOR_PROVIDER = 'no-judge-for-provider' as const;
+export type NoJudgeForProvider = typeof NO_JUDGE_FOR_PROVIDER;
+
 export interface BulkJudgeDeps {
   ledger: BulkLedger;
   /** Reads an external run's unread targets (the preview's read); asked while any are unread. */
@@ -81,8 +86,9 @@ export interface BulkJudgeDeps {
   /** Runs a halt's write under the trigger's run lease; false when the loop no longer holds it,
    *  and the write does not happen. Without it a halt is written as it comes. */
   underLease?: ((write: () => void) => boolean) | undefined;
-  /** The run's tier to a model the operator allows, or null when there is none. */
-  resolveModel: (tier: ModelTier) => JudgeModel | null;
+  /** The run's tier to a model the operator allows; {@link NO_JUDGE_FOR_PROVIDER} when the
+   *  provider has none, null when the operator allows none. */
+  resolveModel: (tier: ModelTier) => JudgeModel | NoJudgeForProvider | null;
   /** The managed gate, per call (`fireBeforeRunGate`), told the call's worst case in cents
    *  (undefined when it is no finite amount: the gate's default then holds). */
   gate: (tier: ModelTier, maxCostCents: number | undefined) => Promise<MeteredGateResult>;
@@ -120,12 +126,16 @@ export interface BulkJudgeDeps {
  * the context into the verdict on part of the targets, Sonnet held the rule on the same sample.
  * Sonnet is also the `balanced` chat model, so two operator settings now reach the judge: an
  * instance capped at `fast` gets no judge there, and a blocklist entry for Sonnet blocks it too.
+ * On Fireworks the judge is Nemotron 3 Ultra (decided 2026-12-10, after the earlier one stopped
+ * being served): measured as a judge it held the rules about as well as Sonnet, and its weights
+ * do not come from China, which ruled out the other candidate. A provider or endpoint without a
+ * judge halts before its first model call (`judgeProvider`) instead of failing at each call.
  */
 export const JUDGE_MODELS = {
   anthropic: 'claude-sonnet-4-6',
   vertex: 'claude-sonnet-4-6',
   mistral: 'mistral-medium-2604',
-  fireworks: 'accounts/fireworks/models/gpt-oss-120b',
+  fireworks: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4',
 } as const;
 
 export type JudgeAxis = keyof typeof JUDGE_MODELS;
@@ -134,17 +144,32 @@ export type JudgeAxis = keyof typeof JUDGE_MODELS;
 export const THINKING_JUDGE_HEADROOM = 4;
 
 /**
+ * Room to reason on top of the schema's bound, for a judge model that reasons by default but can
+ * be told not to (`defaultReasoningEffort`). Its verdict call is made above the adapter's
+ * suppression bound, so it keeps reasoning, and the reasoning counts against the same budget.
+ * Nemotron 3 Ultra, measured 2026-12-10: with a cap of 1,424, answers on a text rule used up to
+ * 1,381 and 3 of 120 came back without a valid verdict; with this room, on the 16 injection cases
+ * three times on both rules, 96 of 96 were valid and the longest took 1,607.
+ */
+export const JUDGE_REASONING_ROOM: Readonly<Record<string, number>> = {
+  'accounts/fireworks/models/nemotron-3-ultra-nvfp4': 2048,
+};
+
+/**
  * Output tokens a verdict call on `modelId` may take: the schema's bound, and for a model that
  * only answers after thinking, room to think on top of it. Such a model comes back empty at or
  * below its measured bound and the adapter refuses that request, so a small schema's bound alone
  * would halt the run at its first target; and its thinking counts against the same budget, so the
- * room is added, not a floor. Four times the bound is 1024 for `gpt-oss-120b`, a budget it was
- * never empty at. A reply cut off anyway is refused per target (`cut_off`), never recorded.
+ * room is added, not a floor. Four times the bound was 1024 for the earlier Fireworks judge, a budget it was
+ * never empty at. A model that reasons by default but can be told not to gets its measured room
+ * ({@link JUDGE_REASONING_ROOM}) instead. A reply cut off anyway is refused per target
+ * (`cut_off`), never recorded.
  */
 export function judgeOutputBudget(modelId: string, schema: ExtractSchema): number {
   const base = judgeMaxOutputTokens(schema);
   const silent = modelCapability(modelId)?.thinkingOnly?.emptyAtOrBelow;
-  return silent === undefined ? base : base + silent * THINKING_JUDGE_HEADROOM;
+  if (silent !== undefined) return base + silent * THINKING_JUDGE_HEADROOM;
+  return base + (JUDGE_REASONING_ROOM[modelId] ?? 0);
 }
 
 type JudgeUserConfig = Pick<LynoxUserConfig, 'account_tier' | 'max_tier' | 'blocked_model_ids' | 'api_base_url'>;
@@ -190,7 +215,9 @@ export function judgeAxisOf(
  * the tenant's `max_tier`); the model is that provider's judge model ({@link JUDGE_MODELS}), with
  * the snapshot's credentials and endpoint. The judge model then goes through `resolveRunModel` as
  * a specific id: over `max_tier` or on the operator's blocklist it is refused, never swapped for
- * a cheaper one. Null when no allowed model is left.
+ * a cheaper one. Null when the operator allows no model (the run halts as `judgeModel`);
+ * {@link NO_JUDGE_FOR_PROVIDER} when the provider or endpoint has no judge, or the instance's
+ * provider list refuses it (`judgeProvider`).
  * Not the helper's own fallback: that is an Anthropic id whatever the provider, unchecked.
  */
 export function resolveJudgeModel(
@@ -198,9 +225,9 @@ export function resolveJudgeModel(
   tier: ModelTier,
   ambient: Anthropic,
   provider: LLMProvider,
-): JudgeModel | null {
+): JudgeModel | NoJudgeForProvider | null {
   const pick = judgeModelPick(uc, tier, provider);
-  if (pick === null) return null;
+  if (pick === null || pick === NO_JUDGE_FOR_PROVIDER) return pick;
   return { tier: pick.tier, modelId: pick.snap.modelId, client: clientForTierSnapshot(pick.snap, ambient, provider) };
 }
 
@@ -211,14 +238,15 @@ export function judgeModelId(
   tier: ModelTier,
   provider: LLMProvider,
 ): string | null {
-  return judgeModelPick(uc, tier, provider)?.snap.modelId ?? null;
+  const pick = judgeModelPick(uc, tier, provider);
+  return pick === null || pick === NO_JUDGE_FOR_PROVIDER ? null : pick.snap.modelId;
 }
 
 function judgeModelPick(
   uc: JudgeUserConfig,
   tier: ModelTier,
   provider: LLMProvider,
-): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel> } | null {
+): { tier: ModelTier; snap: ReturnType<typeof resolveTierModel> } | NoJudgeForProvider | null {
   let resolved: ModelTier;
   try {
     // The tier only places the call — no blocklist here, whose fallback to `fast` would move it
@@ -232,13 +260,13 @@ function judgeModelPick(
   }
   const slot = resolveTierModel(resolved, provider);
   const axis = judgeAxisOf(slot, uc.api_base_url);
-  if (axis === null) return null;
+  if (axis === null) return NO_JUDGE_FOR_PROVIDER;
   // On an instance connected to a Shopify store the judge runs only at a provider on the list
   // (`contained-providers.ts`): otherwise no model can judge, and the run says so before it starts.
   // The base URL is the one the judge's client uses (`clientForTierSnapshot`): the instance's own
   // only where the slot reuses the instance's client, the slot's own everywhere else.
   const reusesAmbient = slot.apiBaseURL === undefined && slot.apiKey === undefined && slot.provider === provider;
-  if (providerListApplies() && refusedSnapshotClass(reusesAmbient ? { ...slot, apiBaseURL: uc.api_base_url } : slot) !== null) return null;
+  if (providerListApplies() && refusedSnapshotClass(reusesAmbient ? { ...slot, apiBaseURL: uc.api_base_url } : slot) !== null) return NO_JUDGE_FOR_PROVIDER;
   const modelId = JUDGE_MODELS[axis];
   try {
     resolveRunModel({
@@ -763,6 +791,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
 
   const model = deps.resolveModel(run.rule.tier);
   if (model === null) return halt(BULK_HALT_REASONS.judgeModel);
+  if (model === NO_JUDGE_FOR_PROVIDER) return halt(BULK_HALT_REASONS.judgeProvider);
   const fields = judgeFields(run.rule);
   const contextFields = run.rule.context ?? [];
   const system = judgeSystemPrompt(run.rule);

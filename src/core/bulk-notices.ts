@@ -308,6 +308,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   superseded: 'Another run with judging was started in its place. This one wrote nothing.',
   discarded: 'You discarded this run. lynox wrote nothing.',
   judgeModel: 'The AI provider of this run has no model for judging, or the operator does not allow it.',
+  judgeProvider: 'The AI provider of this run has no model for judging. A run on an Anthropic model can be judged.',
 });
 let enHaltByText: ReadonlyMap<string, string> | undefined;
 function enHaltReason(reason: string): string | undefined {
@@ -391,6 +392,7 @@ function deHaltReason(reason: string): string | undefined {
     // Said to the owner, on whose device a push lands (U-324).
     [BULK_HALT_REASONS.discarded]: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
     [BULK_HALT_REASONS.judgeModel]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+    [BULK_HALT_REASONS.judgeProvider]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen. Ein Lauf mit einem Modell von Anthropic lässt sich beurteilen.',
   });
   return deHaltReasons[reason];
 }

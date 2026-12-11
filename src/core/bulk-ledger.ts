@@ -543,6 +543,8 @@ export const BULK_HALT_REASONS = {
   spendLimit: 'the daily or monthly spending limit is reached',
   creditRefused: 'the model call was refused: no credit, or the control plane could not be reached',
   judgeModel: 'the provider or endpoint that serves this run has no judge model, or the operator does not allow it',
+  // Since 2026-12-10 `judgeModel` stands for the operator's refusal only; its stored words stay.
+  judgeProvider: 'the provider or endpoint that serves this run has no judge model',
 } as const;
 export type BulkHaltReason = (typeof BULK_HALT_REASONS)[keyof typeof BULK_HALT_REASONS];
 
@@ -1030,11 +1032,11 @@ interface RunRow {
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null;
-  /** When the run's contents were emptied (v90); NULL: never. */
+  /** When the run's contents were emptied (v91); NULL: never. */
   purged_at: string | null;
-  /** The form its list read, kept once `list_source` is emptied (v90). */
+  /** The form its list read, kept once `list_source` is emptied (v91). */
   list_form: string | null;
-  /** The owner's last start of its read or judge (v90). */
+  /** The owner's last start of its read or judge (v91). */
   started_at: string | null;
   /** The cap the run was first approved with (v88); a resume that widens `max_targets` leaves it. */
   first_approved_max: number | null;
