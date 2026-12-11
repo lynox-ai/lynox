@@ -153,11 +153,11 @@ describe('failureAccount — the escalation thread names failures in lynox\'s ow
     expect(failureAccount({ error: `${THIRD} ${bound}`, stepErrors: [] }, de).runError).toBe('Der Lauf ist fehlgeschlagen.');
   });
 
-  it('two steps recorded the run\'s error: the one that ended the run (the last) is named, in its own kind', () => {
-    const a = failureAccount({ error: THIRD, stepErrors: [{ stepId: 'a', error: THIRD, reported: true }, { stepId: 'b', error: THIRD }] }, de);
-    expect(a.runError).toBe('Schritt „b“ ist fehlgeschlagen.');
-    const b = failureAccount({ error: THIRD, stepErrors: [{ stepId: 'a', error: THIRD }, { stepId: 'b', error: THIRD, reported: true }] }, de);
-    expect(b.runError).toBe('Schritt „b“ hat gemeldet, dass er seine Aufgabe nicht erfüllen konnte.');
+  it('two steps recorded the run\'s error: the one that ended the run (the first) is named, in its own kind', () => {
+    const a = failureAccount({ error: THIRD, stepErrors: [{ stepId: 'a', error: THIRD }, { stepId: 'b', error: THIRD, reported: true }] }, de);
+    expect(a.runError).toBe('Schritt „a“ ist fehlgeschlagen.');
+    const b = failureAccount({ error: THIRD, stepErrors: [{ stepId: 'a', error: THIRD, reported: true }, { stepId: 'b', error: THIRD }] }, de);
+    expect(b.runError).toBe('Schritt „a“ hat gemeldet, dass er seine Aufgabe nicht erfüllen konnte.');
   });
 
   it('a run error no step recorded and lynox did not write: the run failed, and it counts as an error', () => {

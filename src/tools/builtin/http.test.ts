@@ -10648,15 +10648,45 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('a grant sends no stock change on the batch route; CONTROL: it sends a batch of ordinary fields', async () => {
+    it('a grant sends nothing on the batch route, ordinary fields included; CONTROL: it sends an ordinary field to one product', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
       vi.stubGlobal('fetch', fetchMock);
       const agent = unattended(grantFor('POST', '/wp-json/wc/v3/products/batch'));
       expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"stock_quantity":0}]}' }, agent)).toContain(REFUSED);
       expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'update[0][id]=1&update[0][stock_status]=outofstock' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"name":"Mug"}]}' }, agent)).toContain(REFUSED);
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"name":"Mug"}]}' }, agent)).not.toContain('Blocked');
+      const single = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      expect(await visible({ url: `${SHOP}/products/1`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, single)).not.toContain('Blocked');
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant sends no meta entry as a form, query or multipart, and none in JSON the store keeps for itself; CONTROL: a JSON meta entry of the shop\'s own and a form without one go out', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"meta_data":[{"key":"_stock_status","value":"instock"}]}' }, agent)).toContain(REFUSED);
+      // A form or query meta entry is not read entry by entry, whatever its key: PHP's bracket names
+      // have more shapes than a reading can follow.
+      for (const body of [
+        'meta_data[0][key]=_stock&meta_data[0][value]=5',
+        'meta_data[][key]=_stock&meta_data[][key]=care_note',
+        'meta_data[0][key]=_stock&meta_data[0][KEY]=care_note',
+        'meta_data%5B0%5D%5Bkey%5D=_stock',
+        'meta.data[0][key]=_stock',
+        'meta+data[0][key]=_stock',
+        'META_DATA[0][key]=_stock',
+        'meta_data[0][key]=care_note&meta_data[0][value]=x',
+      ]) {
+        expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body }, agent), body).toContain(REFUSED);
+      }
+      expect(await visible({ url: `${SHOP}/products/5?meta_data[0][key]=_stock`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=x' }, body: '--x\r\nContent-Disposition: form-data; name="meta_data[0][key]"\r\n\r\ncare_note\r\n--x--' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"meta_data":[{"key":"care_note","value":"x"}]}' }, agent)).not.toContain('Blocked');
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'name=Mug&description=x' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('a grant sends no status change routed by rest_route, named with a dot, or sent as multipart', async () => {

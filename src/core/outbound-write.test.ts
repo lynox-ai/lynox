@@ -764,6 +764,11 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v3/customers/9`, { password: 'x' }, 'password', 'credential'],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { email: 'a@example.test' }, 'email', 'credential'],
     [`${SHOP}/wp-json/wc/v3/webhooks/3`, { name: 'x' }, null, 'data_to_third_party'],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v2/products/5/variations/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v1/customers/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { update: [] }, null, 'third_party_mail'],
     ['https://api.bexio.com/4.0/banking/payments/4', { message: 'x' }, null, 'money'],
     // bexio's payment ids are uuids.
     ['https://api.bexio.com/4.0/banking/payments/0b3e5f2a-1c4d-4e8f-9a7b-2c6d8e0f1a3b', { message: 'x' }, null, 'money'],
@@ -777,7 +782,7 @@ describe('outboundEffectField', () => {
 
   // WooCommerce sets a product's stock status from each of these on save, and a change of status
   // can mail customers who signed up for a back-in-stock notice; a variation the same way.
-  const STOCK = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'] as const;
+  const STOCK = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'] as const;
   it.each(STOCK.flatMap((field) => [
     [`${SHOP}/wp-json/wc/v3/products/5`, field],
     [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, field],
@@ -785,6 +790,17 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v1/products/5`, field],
   ] as const))('%s with %s sets off a customer mail', (url, field) => {
     expect(outboundEffectField(url, { name: 'x', [field]: field === 'manage_stock' || field === 'in_stock' ? true : '5' })).toMatchObject({ field, effect: 'third_party_mail' });
+  });
+
+  it('names the effect of the field a body sets, then the effect of a meta entry the store keeps', () => {
+    // A field of the body names its own effect, whichever entry of the path comes first.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: '_customer_user', value: 9 }] })).toMatchObject({ field: 'meta_data', effect: 'data_to_third_party' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { set_paid: true, meta_data: [{ key: '_x', value: 1 }] })).toMatchObject({ field: 'set_paid', effect: 'money' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { meta_data: [{ key: 'wp_capabilities', value: 'x' }] })).toMatchObject({ field: 'meta_data', effect: 'credential' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: '_stock', value: 5 }] })).toMatchObject({ field: 'meta_data', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: 'Stock_Status', value: 'instock' }] })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x', meta_data: [] })).toBeNull();
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: 'care_note', value: 'x' }] })).toBeNull();
   });
 
   it('holds a stock field written in another letter case, and says what it sets off', () => {
@@ -815,27 +831,42 @@ describe('outboundEffectField', () => {
     expect(outboundEffectField(url, body)).toBeNull();
   });
 
-  // The batch route writes each item of its `create` and `update` lists as its own write.
+  // A batch route is held as a whole, whatever its items set: a bulk run writes one target per
+  // request, so no batch is read item by item.
+  const BATCH_SAYS = 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included';
   it.each([
-    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 1, note: 'x' }, { id: 2, status: 'completed' }] }, 'status', 'third_party_mail'],
-    [`${SHOP}/wp-json/wc/v3/orders/batch`, { create: [{ set_paid: true }] }, 'set_paid', 'money'],
-    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, Stock_Quantity: 0 }] }, 'stock_quantity', 'third_party_mail'],
-    [`${SHOP}/wp-json/wc/v3/products/5/variations/batch`, { create: [{ manage_stock: true }] }, 'manage_stock', 'third_party_mail'],
-    [`${SHOP}/wp-json/wc/v3/customers/batch`, { update: [{ id: 9, email: 'a@example.test' }] }, 'email', 'credential'],
-    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { delete: [3] }, null, 'data_to_third_party'],
-    // PHP decodes a JSON object into the array a list becomes, and the batch walks either.
-    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }, 'status', 'third_party_mail'],
-    // The route that creates one sets off the same as a change: a new order, customer or webhook.
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 1, note: 'x' }, { id: 2, status: 'completed' }] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { create: [{ set_paid: true }] }],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, Stock_Quantity: 0 }] }],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/batch`, { create: [{ manage_stock: true }] }],
+    [`${SHOP}/wp-json/wc/v3/customers/batch`, { update: [{ id: 9, email: 'a@example.test' }] }],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { delete: [3] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }],
+    // Items of ordinary fields only: held all the same.
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, name: 'Mug' }], delete: [4] }],
+  ] as const)('the batch route %s with %j is held as a whole', (url, body) => {
+    expect(outboundEffectField(url, body)).toEqual({ field: null, effect: 'third_party_mail', says: BATCH_SAYS });
+  });
+
+  it('names the batch block for a batch route, not the field an item sets', () => {
+    // A top-level field the orders entry reads, on the orders batch route: the batch block answers.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/batch`, { status: 'completed' })).toEqual({ field: null, effect: 'third_party_mail', says: BATCH_SAYS });
+    // CONTROL: the same field on a single order is the orders entry's.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { status: 'completed' })).toMatchObject({ field: 'status', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { status: 'completed' })?.says).not.toBe(BATCH_SAYS);
+  });
+
+  // The route that creates one sets off the same as a change: a new order, customer or webhook.
+  it.each([
     [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }, 'status', 'third_party_mail'],
     [`${SHOP}/wp-json/wc/v3/customers`, { email: 'a@example.test' }, 'email', 'credential'],
     [`${SHOP}/wp-json/wc/v3/webhooks`, { delivery_url: 'https://x.example' }, null, 'data_to_third_party'],
-  ] as const)('the batch route %s with %j sets off %s (%s)', (url, body, field, effect) => {
+  ] as const)('the collection route %s with %j sets off %s (%s)', (url, body, field, effect) => {
     expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
   });
 
   it.each([
-    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, name: 'Mug' }], delete: [4] }],
-    // Outside the batch route a list's items are not writes of their own.
+    // A list's items are not writes of their own.
     [`${SHOP}/wp-json/wc/v3/products/5`, { attributes: [{ stock_status: 'x' }] }],
     [`${SHOP}/wp-json/wc/v3/orders/batch/5`, { status: 'completed' }],
   ] as const)('%s with %j sets off nothing', (url, body) => {
@@ -851,8 +882,8 @@ describe('isOutboundEffectFieldWrite', () => {
     ['the query string split on a semicolon', `${ORDER}?x=1;status=completed`, undefined],
     ['the query string with a key in brackets', `${ORDER}?STATUS[]=completed`, undefined],
     ['a form body', ORDER, 'note=x&set_paid=1'],
-    ['a form body with an item in brackets', 'https://shop.example.com/wp-json/wc/v3/orders/batch', 'update[0][id]=5&update[0][status]=completed'],
-    ['a JSON batch body', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
+    ['a form body with a field in brackets', ORDER, 'x[0][id]=5&x[0][status]=completed'],
+    ['a JSON batch body, held as a whole', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
     ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
     // PHP names a form or query field with `.`, whitespace or an unclosed `[` in it with `_`.
     ['a query name with a dot', `${ORDER}?set.paid=1`, undefined],

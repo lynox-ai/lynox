@@ -1827,6 +1827,63 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
+  // v86: who wrote a plan's own text (its title and description), set only where that text is
+  // written. `lynox` when the model wrote it through a tool; the writer's principal tag (`owner`,
+  // `mandate:<email>`) when a person entered it over the API. `created_by` and `edited_by` cannot
+  // answer this: they name who asked, not who formulated, and the stamp overwrites `edited_by`.
+  // NULL on every existing row and wherever no text was written (a workflow plan named by its
+  // workflow): nothing knows who wrote that text, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+   ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
+  // v87: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
+  // `content-chats.ts`. A plan or workflow written from a chat carries that chat's words, also
+  // when it never ran from there, so the rule that keeps a chat's words from a reader who may not
+  // read it (`planChatUnreadable`) needs the chats that wrote it, not only the chats its runs
+  // started from. One row per chat and row; every write from a chat adds one, a write from no
+  // chat adds nothing, and the deletion of the plan or workflow removes them in its transaction.
+  // No foreign key: `thread_id` names a chat in history.db, like `last_escalation_thread_id`, and
+  // `row_id` names a row of either table. Empty on every existing database: an older plan is
+  // judged by its runs alone, as before.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   CREATE TABLE IF NOT EXISTS content_chats (
+     kind       TEXT NOT NULL CHECK (kind IN ('workflow', 'trigger')),
+     row_id     TEXT NOT NULL,
+     thread_id  TEXT NOT NULL,
+     PRIMARY KEY (kind, row_id, thread_id)
+   );`,
+  // v88: when a target's verdict row first came on screen on the owner's page (`bulk_targets.seen_at`,
+  // NULL until then), and the cap a run was first approved with
+  // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it), and when the owner
+  // confirmed having looked through a run's verdicts (`bulk_runs.seen_confirmed_at`, offered once each
+  // of its rows came on screen). A judged run above the first-run size on a host and form needs an
+  // earlier one there, approved within it, whose rows all carry the stamp and which the owner
+  // confirmed (`BulkLedger.firstJudgedRunMissing`). A run approved wide
+  // before this step (no cap, or one above the first-run size of 50) is marked -1, which no approval
+  // writes: the rule does not hold it when it writes on, and it is never an earlier run that opens a
+  // host and form for others. A run approved within 50 before this step stays empty: held like a new
+  // one past 50, and no earlier run either.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
+   ALTER TABLE bulk_targets ADD COLUMN seen_at INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN seen_confirmed_at INTEGER;
+   UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
+  // v89: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
+  // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
+  // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
+  // the same address among the editor's, the creator's and the covered ones, the address after the
+  // `mandate:` prefix compared trimmed and in lower case on both sides. SQLite's trim() takes only
+  // spaces and its lower() folds only ASCII, where the erasure's comparison takes all white space
+  // and folds every letter: a mark that differs from the writer only there gets no id here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (89);
+   ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
+   UPDATE triggers SET text_by_mandate_id = CASE
+       WHEN substr(mandate_editor, 1, 8) = 'mandate:' AND lower(trim(substr(mandate_editor, 9))) = lower(trim(substr(text_by, 9))) THEN mandate_editor_id
+       WHEN substr(created_by, 1, 8) = 'mandate:' AND lower(trim(substr(created_by, 9))) = lower(trim(substr(text_by, 9))) THEN created_mandate_id
+       WHEN substr(covered_edited_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_edited_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_edited_id
+       WHEN substr(covered_created_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_created_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_created_id
+     END
+     WHERE substr(text_by, 1, 8) = 'mandate:';`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

@@ -357,3 +357,14 @@ describe('readPreview', () => {
 		expect(bad.map((b) => readPreview(b))).toEqual(bad.map(() => null));
 	});
 });
+
+describe('a connection of a person a person erasure took the address of', () => {
+	afterEach(() => setLocale('de'));
+	it('names "gelöschte Person" in the box, never "someone with access" and never an address', () => {
+		setLocale('de');
+		const parts = connectionsParts(preview({ by: '', connections: [{ id: 'a', profile: 'CRM', provider: 'api.crm.example', account: null }] }))!;
+		expect(parts.lead).toContain(v('gelöschte Person'));
+		expect(parts.lead).not.toContain('Jemand mit Zugang');
+		expect(parts.lead + parts.items.join(' ')).not.toMatch(/@|~/);
+	});
+});

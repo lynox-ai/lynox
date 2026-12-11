@@ -34,6 +34,20 @@ export function runTaskPrompt(rawTitle: string, rawDescription: string | null | 
 }
 
 /**
+ * The task's own words when `text` opens with a scheduled run's turn (its title and description,
+ * the text of the `scheduled_task` fence), else `null`. Leaves out the engine's lead and, on a turn
+ * that resumes after an answered question, the question and the answer that follow the fence.
+ */
+export function runTaskWords(text: string): string | null {
+  if (runTaskTitle(text) === null) return null;
+  // The fence opens in the lead `runTaskTitle` checked; its end is the first closing tag after it.
+  const open = '<scheduled_task>\n';
+  const from = text.indexOf(open) + open.length;
+  const end = text.indexOf('\n</scheduled_task>', from);
+  return end === -1 ? null : text.slice(from, end).replace(/^Task: /, '');
+}
+
+/**
  * The task's title when `text` opens with a scheduled run's turn, else `null`: what a thread's
  * title, a history row or a briefing line names, instead of the engine's lead.
  */
