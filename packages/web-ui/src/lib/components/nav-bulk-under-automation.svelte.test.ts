@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
-import { t } from '../i18n.svelte.js';
+import { getLocale, setLocale, t } from '../i18n.svelte.js';
 
 // Bulk runs are a section of Automation; Activity & Cost keeps the run lists of chats and workflows.
 // The former address of the Bulk runs tab leads to the new place, the run carried along, with a note
@@ -91,12 +91,36 @@ async function loadAt(query: string): Promise<string | null> {
 }
 
 describe('the former address of the Bulk runs tab', () => {
-	it('leads to Automation before the page renders, with the open run, and says so once per tab', async () => {
+	it('leads to Automation before the page renders, with the open run, and marks the note once per tab', async () => {
 		expect(await loadAt(`?tab=bulk&run=${RUN}`)).toBe(`/app/hub?section=bulk&run=${RUN}`);
+		expect(sessionStorage.getItem('moved_bulk_runs_to_automation')).toBe('pending');
+		await render('AutomationHub', `http://localhost/app/hub?section=bulk&run=${RUN}`);
 		expect(addToast).toHaveBeenCalledTimes(1);
 		expect(addToast).toHaveBeenCalledWith(t('hub.bulk_moved_toast'), 'info', 6000);
+
+		unmount(component!);
+		component = undefined;
 		expect(await loadAt('?tab=bulk')).toBe('/app/hub?section=bulk');
+		await render('AutomationHub', 'http://localhost/app/hub?section=bulk');
 		expect(addToast).toHaveBeenCalledTimes(1);
+	});
+
+	it('says it in the language the interface has once Automation renders, not the one before', async () => {
+		const before = getLocale();
+		setLocale('de');
+		try {
+			expect(await loadAt('?tab=bulk')).toBe('/app/hub?section=bulk');
+			setLocale('en');
+			await render('AutomationHub', 'http://localhost/app/hub?section=bulk');
+			expect(addToast).toHaveBeenCalledWith('Bulk runs are now under Automation.', 'info', 6000);
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('shows no note on Automation reached any other way', async () => {
+		await render('AutomationHub', 'http://localhost/app/hub?section=bulk');
+		expect(addToast).not.toHaveBeenCalled();
 	});
 
 	it('carries nothing but a run id along', async () => {

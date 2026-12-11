@@ -7,6 +7,8 @@
 	import WorkflowLibraryView from './WorkflowLibraryView.svelte';
 	import BulkRunsView from './BulkRunsView.svelte';
 	import { scrollFade } from '../utils/scroll-fade.js';
+	import { addToast } from '../stores/toast.svelte.js';
+	import { BULK_MOVED_NOTE } from '../stores/planned-bulk-run.js';
 
 	// PRD-IA-V2 P2-PR-D — Activity tab stripped. AutomationHub is now Builder-only.
 	// `/app/hub?section=activity*` is redirected SSR-side by
@@ -22,6 +24,13 @@
 	// Bulk runs moved here from Activity & Cost: they are planned and approved work, not a cost view.
 	// Their former address (`/app/activity?tab=bulk`) leads here (`routes/app/activity/+page.ts`).
 	type Tab = 'workflows' | 'triggers' | 'tasks' | 'bulk';
+
+	// The note marked by the former address: shown here, once, in the interface's language.
+	$effect(() => {
+		if (typeof sessionStorage === 'undefined' || sessionStorage.getItem(BULK_MOVED_NOTE) !== 'pending') return;
+		sessionStorage.setItem(BULK_MOVED_NOTE, 'shown');
+		addToast(t('hub.bulk_moved_toast'), 'info', 6000);
+	});
 
 	// `?section=` (not `?tab=`) is intentional — historic collision-avoidance
 	// with the embedded ActivityHub which used `?tab=`. Now that Activity is

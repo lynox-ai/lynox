@@ -31,6 +31,10 @@ export function bulkRunHref(runId: string): string {
  * without `&run=<id>`) now leads, or null for any other Activity address. The run is carried only
  * in the ledger's form, so nothing from the old query but a run id reaches the new address.
  */
+/** The note that Bulk runs moved: once per browser tab. The former address marks it `pending`, and
+ *  Automation shows it once it renders, in the interface's language (set after a route's load). */
+export const BULK_MOVED_NOTE = 'moved_bulk_runs_to_automation';
+
 export function formerBulkRunsTarget(search: URLSearchParams): string | null {
 	if (search.get('tab') !== 'bulk') return null;
 	const run = search.get('run');
