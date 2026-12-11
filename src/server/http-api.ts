@@ -3842,8 +3842,8 @@ export class LynoxHTTPApi {
 
   /**
    * {@link _runWorkflowUnreadable} for the workflows above a run (`getPipelineRunWorkflows`): one
-   * that `principal` may not read is enough. `null`, a run whose top cannot be found, is one no one
-   * but the owner may read; no entry is a run under no workflow.
+   * that `principal` may not read is enough. `null`, a run whose top cannot be found or whose id
+   * the lookup cannot carry, is one no one but the owner may read; no entry is a run under no workflow.
    */
   private _runWorkflowsUnreadable(principal: RequestPrincipal, workflowIds: readonly string[] | null | undefined): boolean {
     if (isOwnerPrincipal(principal) || workflowIds === undefined) return false;
