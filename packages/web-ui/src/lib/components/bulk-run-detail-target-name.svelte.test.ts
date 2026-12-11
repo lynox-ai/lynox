@@ -403,6 +403,24 @@ describe('a target key in the preview', () => {
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
 
+	// The row stacks on a narrow screen in the preview and in an undo alike, and in both it carries its number and
+	// the mark of its start as the first thing in the name's cell.
+	for (const mode of ['preview', 'undo'] as const) {
+		it(`stacks the row in the ${mode}, numbers it, and starts its name's cell with the start mark`, async () => {
+			run = makeRun({ ...(mode === 'undo' ? { kind: 'undo', sourceRunId: 'r0' } : {}), phase: 'previewed', undone: 0, undoneBy: null,
+				targetSystem: 'workspace', total: 1, applied: 0, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+			targets = [{ seq: 7, key: 'k7', change: 'update', diff: fieldsDiff('Alt', 'Neu'), error: null, deselected: false } as BulkTarget];
+			await render();
+			const row = target.querySelector('[data-testid="bulk-target-row"]');
+			expect(row?.getAttribute('data-seq')).toBe('7');
+			expect(row?.classList.contains('block')).toBe(true);
+			expect(row?.classList.contains('sm:table-row')).toBe(true);
+			const start = row?.querySelector('[data-testid="bulk-target-cell"]')?.firstElementChild;
+			expect(start?.getAttribute('data-seen-mark')).toBe('start');
+			expect(start?.getAttribute('data-seq')).toBe('7');
+		});
+	}
+
 	// In the list of what an undo deletes, which does not scroll, a key with no hyphen, dot or underscore gets
 	// no break point of its own, but its class lets the browser cut it where it would leave its box. Where a
 	// browser then breaks the key needs a layout and is not checked here.
