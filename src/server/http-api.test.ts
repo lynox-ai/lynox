@@ -16201,6 +16201,17 @@ describe('LynoxHTTPApi', () => {
         expect(late.status).toBe(200);
         expect(await late.json()).toMatchObject({ marked: 0, unsourced: null });
       });
+
+      it('reads the count only for a report that acknowledged a list, not for one that stamped rows', async () => {
+        repayRateWindow();
+        const id = markedRun();
+        // Rows with verdicts: the report stamps them, and acknowledges no list.
+        bulkDb.getDb().prepare('UPDATE bulk_targets SET judged_at = ? WHERE run_id = ?').run(new Date().toISOString(), id);
+        const seen = async (body: unknown): Promise<unknown> => (await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) })).json();
+        expect(await seen({ seqs: [0, 1] })).toMatchObject({ marked: 2, unsourced: null });
+        const hash = bulkLedger.getPreview(id)[0]!.unsourcedHash!;
+        expect(await seen({ acks: [{ seq: 0, hash }] })).toMatchObject({ marked: 0, unsourced: { seen: 1 } });
+      });
     });
 
     describe('a run whose planner has ended (§3.13 B7)', () => {
