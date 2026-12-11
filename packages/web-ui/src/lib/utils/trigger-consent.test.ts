@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { EngineDb } from '../../../../../src/core/engine-db.js';
 import { TriggerStore, type TriggerRow } from '../../../../../src/core/trigger-store.js';
 import {
-	awaitsConfirmation, displaySafe, instructionOf, offersConfirmation, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf,
+	awaitsConfirmation, displaySafe, instructionOf, markHidden, marksHidden, offersConfirmation, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf,
 } from './trigger-consent.js';
 
 describe('awaitsConfirmation', () => {
@@ -451,3 +451,36 @@ describe('showsWatchAddress — a confirmed watch names its page', () => {
 	});
 });
 
+describe('markHidden: the typed text of a printed code point', () => {
+	const c = (point: number): string => String.fromCodePoint(point);
+	const OPEN = c(0x27E8);
+	const CLOSE = c(0x27E9);
+	const typed = (hex: string): string => `${OPEN}U+${hex}${CLOSE}`;
+
+	it('prints the typed text apart from the real character, so the two never read alike', () => {
+		const real = markHidden(`pay ${c(0x202E)}rof`);
+		const asTyped = markHidden(`pay ${typed('202E')}rof`);
+		expect(real).toBe(`pay ${typed('202E')}rof`);
+		expect(asTyped).toBe(`pay ${typed('27E8')}U+202E${CLOSE}rof`);
+		expect(asTyped).not.toBe(real);
+	});
+
+	it('prints a typed start in lower case and with five or six digits, and leaves a bracket that starts nothing of the kind', () => {
+		expect(markHidden(typed('202e'))).toBe(`${typed('27E8')}U+202e${CLOSE}`);
+		expect(markHidden(typed('E0041'))).toBe(`${typed('27E8')}U+E0041${CLOSE}`);
+		expect(markHidden(typed('10FFFF'))).toBe(`${typed('27E8')}U+10FFFF${CLOSE}`);
+		for (const plain of [`${OPEN}U+20${CLOSE}`, `${OPEN}U+1234567${CLOSE}`, `${OPEN}U+202E`, `${OPEN}x${CLOSE}`, `a ${OPEN} b`]) expect(markHidden(plain)).toBe(plain);
+	});
+
+	it('reads the typed text after the dropped characters are gone, so a soft hyphen or a CR inside cannot hide it', () => {
+		expect(markHidden(`${OPEN}U+20${c(0xAD)}2E${CLOSE}`)).toBe(`${typed('27E8')}U+202E${CLOSE}`);
+		expect(markHidden(`${OPEN}U+20\r2E${CLOSE}`)).toBe(`${typed('27E8')}U+202E${CLOSE}`);
+	});
+
+	it('does not count the typed text as hidden, so a pasted marked line does not refuse a plan, and still counts a real one', () => {
+		expect(marksHidden(`pay ${typed('202E')}rof`)).toBe(false);
+		expect(marksHidden(`${OPEN}U+20${c(0xAD)}2E${CLOSE}`)).toBe(false);
+		expect(marksHidden(`pay ${c(0x202E)}rof`)).toBe(true);
+		expect(marksHidden(`${typed('202E')} ${c(0x200B)}`)).toBe(true);
+	});
+});

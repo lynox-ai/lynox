@@ -141,9 +141,21 @@ export function markHidden(text: string): string {
 	// space for `\s`, and are marked all the same). Inside text with something visible they stay as
 	// written: Korean spells decomposed syllables with the fillers, an emoji needs its joiner. A soft
 	// hyphen and a CR go without a mark here too (`DROPPED_SILENTLY`).
-	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return text.replace(/[^ \t\n]/gu, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
-	return text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
+	// The dropped characters go first, so a typed piece cannot hide behind one: `⟨U+20` + soft
+	// hyphen + `2E⟩` would otherwise read as a printed U+202E once the hyphen is gone.
+	const kept = text.replace(DROPPED_SILENTLY, '');
+	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return kept.replace(/[^ \t\n]/gu, codePoint);
+	return kept.replace(MARKED_OR_TYPED, codePoint);
 }
+
+/**
+ * A `⟨` that starts what reads as a printed code point (`⟨U+202E⟩`) in the text as written. It is
+ * printed as its own code point, so the typed text and the real character never read alike. A `⟨`
+ * that starts nothing of the kind stays as written.
+ */
+const TYPED_START = /\u27E8(?=U\+[0-9A-Fa-f]{4,6}\u27E9)/u;
+const MARKED_OR_TYPED = new RegExp(`${MARKED.source}|${TYPED_START.source}`, 'gu');
+const TYPED_STARTS = new RegExp(TYPED_START.source, 'gu');
 
 const codePoint = (c: string): string => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
 /**
@@ -163,9 +175,12 @@ export function markedInstruction(trigger: { title: string; description?: string
 	return instructionOf({ title: markHidden(trigger.title), description: trigger.description === undefined ? undefined : markHidden(trigger.description) });
 }
 
-/** Whether `markHidden` marks anything in this text. */
+/**
+ * Whether `markHidden` marks a hidden character in this text. A typed `⟨U+XXXX⟩` it prints apart is
+ * no hidden character: someone may have pasted text the block showed, and it does not refuse a plan.
+ */
 export function marksHidden(text: string): boolean {
-	return markHidden(text) !== text.replace(DROPPED_SILENTLY, '');
+	return markHidden(text) !== text.replace(DROPPED_SILENTLY, '').replace(TYPED_STARTS, codePoint);
 }
 
 /**
