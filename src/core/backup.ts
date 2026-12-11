@@ -31,13 +31,6 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
 }
 
 /**
- * Suffix of the empty file beside a backup taken as the safety copy before a restore
- * (`<backup dir>/<name>.pre-restore`). Outside the backup, so its manifest and its MAC stay as
- * every engine version reads them.
- */
-const PRE_RESTORE_MARK = '.pre-restore';
-
-/**
  * At startup: when the version in `versionFile` differs from `currentVersion`, take the
  * pre-update backup (which also applies the retention period, see `backupBeforeUpdate`), then
  * record the current version. An unknown current version does neither.
@@ -869,12 +862,15 @@ export class BackupManager {
    * a scheduled backup task, so an instance without one kept a full copy per update. The prune
    * runs only after a successful backup: a failed one leaves every earlier backup in place.
    *
-   * Besides the newest, this prune keeps the way back to `previousVersion` whatever its age (see
-   * `pruneBackups`). The engine takes this backup after the database migrations have run, so the
-   * one just taken already carries the new version's schema and is not the way back; the last
-   * good backup the previous version took is. Without this it would go once past the retention
-   * period, e.g. on an update after a long pause. The scheduled backup task's prune does not
-   * keep it.
+   * Besides the newest, this prune keeps the one before it and every backup `previousVersion`
+   * took, whatever their age. The engine takes this backup after the database migrations have
+   * run, so the one just taken already carries the new version's schema and is not the way
+   * back; a backup the previous version took is. Without this they would go once past the
+   * retention period, e.g. on an update after a long pause.
+   *
+   * What it does not cover: a backup of an older version that was restored under the previous
+   * version is not protected as such (with a newer backup of that older version, the restored
+   * one can go), and the scheduled backup task's prune keeps only the newest.
    */
   async backupBeforeUpdate(previousVersion: string): Promise<BackupResult & { pruned: number }> {
     const result = await this.createBackup();
@@ -1394,8 +1390,6 @@ export class BackupManager {
       const safetyBackup = await this.createBackup();
       if (safetyBackup.success) {
         safetyPath = safetyBackup.path;
-        // Its state is the one this restore replaces: never the way back from an update.
-        try { writeFileSync(safetyPath + PRE_RESTORE_MARK, '', { mode: 0o600 }); } catch { /* it is then kept as a candidate */ }
       }
       // If safety backup fails (e.g. corrupted DB from previous failed restore), proceed anyway
     } catch { /* safety backup is best-effort */ }
@@ -1645,11 +1639,9 @@ export class BackupManager {
 
   /**
    * Remove backups older than the retention period. The most recent backup always stays. With
-   * `keepLastOf`, so does the way back to that version: walking that version's backups from the
-   * newest, every one stays up to and including the first that is not a pre-restore safety copy
-   * and passes `verifyBackup`. A newer one that failed its check or holds a state a restore
-   * replaced is kept as well, never taken for the way back. When that version has no such
-   * backup, the newest one of another version (not the newest backup's) that passes stays.
+   * `keepLastOf`, so do the one before the most recent and every backup whose manifest names
+   * that version, whatever their age: the way back from an update to it (see
+   * `backupBeforeUpdate`).
    */
   pruneBackups(retentionDays?: number | undefined, keepLastOf?: string | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
@@ -1692,24 +1684,10 @@ export class BackupManager {
     const newest = backups[backups.length - 1];
     if (newest) keep.add(newest.name);
     if (keepLastOf !== undefined) {
-      const wayBack = (backup: { name: string }): boolean => {
-        const path = join(this.backupDir, backup.name);
-        return !existsSync(path + PRE_RESTORE_MARK) && this.verifyBackup(path).valid;
-      };
-      let found = false;
-      for (let i = backups.length - 1; i >= 0 && !found; i--) {
-        const backup = backups[i]!;
-        if (backup.version !== keepLastOf) continue;
-        keep.add(backup.name);
-        found = wayBack(backup);
-      }
-      // No good backup of that version: the newest good one of any earlier version is the state
-      // that version last ran on (a backup restored under it, or the one it was updated from).
-      for (let i = backups.length - 1; i >= 0 && !found; i--) {
-        const backup = backups[i]!;
-        if (backup.version === newest!.version || backup.version === keepLastOf) continue;
-        if (wayBack(backup)) { keep.add(backup.name); found = true; }
-      }
+      // The one before the newest, and every backup that version took.
+      const beforeNewest = backups[backups.length - 2];
+      if (beforeNewest) keep.add(beforeNewest.name);
+      for (const backup of backups) if (backup.version === keepLastOf) keep.add(backup.name);
     }
     let pruned = 0;
     for (const backup of backups) {
@@ -1717,8 +1695,7 @@ export class BackupManager {
       try {
         rmSync(join(this.backupDir, backup.name), { recursive: true, force: true });
         pruned++;
-      } catch { continue; }
-      try { rmSync(join(this.backupDir, backup.name) + PRE_RESTORE_MARK, { force: true }); } catch { /* it stays */ }
+      } catch { /* best effort */ }
     }
     return pruned;
   }
