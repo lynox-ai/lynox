@@ -3569,13 +3569,14 @@ export class RunHistory {
    * cannot be found: a parent run that is not recorded, or a chain of parents deeper than
    * {@link PIPELINE_RUN_CHAIN_LIMIT} (a cycle among the rows ends there too). A caller reads `null`
    * as a run no one but the owner may read. `null` too for an id the JSON list may not carry byte
-   * for byte (a lone surrogate, a NUL): it would match no row, and no entry would read as a run
-   * under no workflow. Throws what the read throws.
+   * for byte (a lone surrogate, which the list reads back as other bytes than the row holds): it
+   * would match no row, and no entry would read as a run under no workflow. A NUL comes through
+   * unchanged. Throws what the read throws.
    */
   getPipelineRunWorkflows(ids: readonly string[]): Map<string, readonly string[] | null> {
     const out = new Map<string, readonly string[] | null>();
     const asked = [...new Set(ids)].filter((id) => {
-      if (!/[\p{Cs}\0]/u.test(id)) return true;
+      if (!/\p{Cs}/u.test(id)) return true;
       out.set(id, null);
       return false;
     });

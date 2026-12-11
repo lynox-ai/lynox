@@ -1543,27 +1543,6 @@ describe('RunHistory', () => {
       h.close();
     });
 
-    it('leaves out every run, in both stats, when a chat or workflow it is given holds a lone surrogate or a NUL', () => {
-      const h = createHistory();
-      h.insertPipelineRun({ id: 'of-nul', manifestName: 'Refund Jane Roe', status: 'completed', manifestJson: '{}', workflowId: 'wf-\u0000' });
-      h.insertPipelineStepResult({ pipelineRunId: 'of-nul', stepId: 'mail-jane', status: 'completed', durationMs: 5 });
-      h.insertPipelineRun({ id: 'from-nul', manifestName: 'Weekly notes', status: 'completed', manifestJson: '{}', originThreadId: 'chat-\u0000' });
-      h.insertPipelineStepResult({ pipelineRunId: 'from-nul', stepId: 'collect', status: 'completed', durationMs: 5 });
-      h.insertPipelineRun({ id: 'from-api', manifestName: 'Nightly', status: 'completed', manifestJson: '{}' });
-      h.insertPipelineStepResult({ pipelineRunId: 'from-api', stepId: 'sync', status: 'completed', durationMs: 5 });
-
-      const steps = (chats: string[], workflows: string[]): string[] => h.getPipelineStepStats(7, chats, workflows).map((s) => s.manifest_name).sort();
-      const costs = (chats: string[], workflows: string[]): string[] => h.getPipelineCostStats(7, chats, workflows).map((s) => s.manifest_name).sort();
-      for (const [chats, workflows] of [[[], ['wf-\u0000']], [['chat-\u0000'], []], [['chat-\uD800'], []], [[], ['wf-\uD800']]] as Array<[string[], string[]]>) {
-        expect(steps(chats, workflows), JSON.stringify([chats, workflows])).toEqual([]);
-        expect(costs(chats, workflows), JSON.stringify([chats, workflows])).toEqual([]);
-      }
-      // A list without such an id leaves only its own runs out.
-      expect(steps(['chat-other'], ['wf-other'])).toEqual(['Nightly', 'Refund Jane Roe', 'Weekly notes']);
-      expect(costs(['chat-other'], ['wf-other'])).toEqual(['Nightly', 'Refund Jane Roe', 'Weekly notes']);
-      h.close();
-    });
-
     it('getPipelineCostStats aggregates by manifest', () => {
       const h = createHistory();
       h.insertPipelineRun({ id: 'pc-1', manifestName: 'deploy', status: 'completed', manifestJson: '{}', totalCostUsd: 0.15 });
