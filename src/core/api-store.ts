@@ -430,6 +430,14 @@ function sameShops(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
+ * Why {@link shopBindingRefusal} refused, for a surface that names the reason in its own words:
+ * `rebind` — the connection is bound to another shop (or to one the step does not name); `held` —
+ * nothing is bound and chats or runs still hold a store's data under the id; `unknown` — which shop
+ * the connection belongs to cannot be told (the unknown binding, or a host that cannot be read).
+ */
+export type ShopBindingRefusalKind = 'rebind' | 'held' | 'unknown';
+
+/**
  * The one decision on an id's shop binding, which every path that stores a profile or a token
  * asks: a profile save, the connect callback (before it stores the token, and again in its
  * save), and the boot. `stored` is the profile stored under the id (registered or held back, or
@@ -448,14 +456,6 @@ function sameShops(a: readonly string[], b: readonly string[]): boolean {
  * shop and no other (a save that names none is refused too, or a second save could name another
  * one). Returns the refusal, or the binding the stored profile carries after the step.
  */
-/**
- * Why {@link shopBindingRefusal} refused, for a surface that names the reason in its own words:
- * `rebind` — the connection is bound to another shop (or to one the step does not name); `held` —
- * nothing is bound and chats or runs still hold a store's data under the id; `unknown` — which shop
- * the connection belongs to cannot be told (the unknown binding, or a host that cannot be read).
- */
-export type ShopBindingRefusalKind = 'rebind' | 'held' | 'unknown';
-
 export function shopBindingRefusal(
   stored: ApiProfile | undefined, contained: () => boolean, source: ShopBindingSource, next: ApiProfile | undefined,
   signed?: string, readHost: StoreHostReader = storeSpecificHost,

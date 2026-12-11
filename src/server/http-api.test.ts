@@ -25919,6 +25919,9 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       const page = await res.text();
       expect(page).toContain('lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved.');
       expect(page).not.toContain('already belongs to another shop');
+      // This instance is self-hosted: its version, not the one that names lynox support.
+      expect(page).toContain('Nothing was saved. Use another name.');
+      expect(page).not.toContain('Use another name, or ask lynox support');
       expect(mockSecretSet).not.toHaveBeenCalled();
       expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
     });
@@ -25932,6 +25935,9 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       const page = await res.text();
       expect(page).toContain('lynox can no longer tell which shop this connection belongs to, so nothing was stored.');
       expect(page).not.toContain('already belongs to another shop');
+      // This instance is self-hosted: its version, not the one that names lynox support.
+      expect(page).toContain('Connect the shop under a new name.');
+      expect(page).not.toContain('then connect the shop again');
       expect(mockSecretSet).not.toHaveBeenCalled();
       expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
     });
