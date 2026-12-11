@@ -349,7 +349,9 @@ describe('reading a judged metafield run', () => {
     const types = (): unknown => (engineDb.getDb().prepare('SELECT metafield_types FROM bulk_runs WHERE id = ?').get(id) as { metafield_types: string }).metafield_types;
     const bound = types();
     const setTypes = (v: unknown): void => { engineDb.getDb().prepare('UPDATE bulk_runs SET metafield_types = ? WHERE id = ?').run(v, id); };
-    setTypes(JSON.stringify({ care: 'date', material: 'single_line_text_field' }));
+    // The stored form of a binding (`canonicalMetafieldBindings`), so the run reads it as bound, to a date.
+    setTypes(JSON.stringify([{ namespace: 'custom', key: 'care', type: 'date' }, { namespace: 'custom', key: 'material', type: 'single_line_text_field' }]));
+    expect(ledger.metafieldTypesOf(id)).toEqual({ care: 'date', material: 'single_line_text_field' });
     expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toEqual({ ok: false, reason: 'wrong_phase' });
     setTypes(bound);
     expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
@@ -453,7 +455,6 @@ describe('the model\'s view of a rule', () => {
     expect(judgeRefusalDetail(refused, view.rule, view.fieldOf)).toEqual({ field: MATERIAL, kind: 'maxLength', limit: 50 });
     expect(judgeRefusalDetail(new SchemaValueError('x', 'after.colour', 'x', { kind: 'maxLength', limit: 1 }), view.rule, view.fieldOf)).toBeUndefined();
   });
-
 
   it('is the rule itself for a rule that decides no metafield', () => {
     const rule = normalizeJudgeRule({ rule: 'r', schema: { title: { type: 'string', maxLength: 20 } } });
