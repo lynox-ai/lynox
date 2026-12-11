@@ -24,7 +24,8 @@ import { EngineDb } from './engine-db.js';
 import { isProtectedSecretWrite } from './secret-store.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { OAUTH_PRESETS, presetClientKeys, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
-import { SHOP_ID_HELD_TEXT, SHOP_REBIND_TEXT, isShopifyAdminHost, isShopifyAdminUrl, normalizeHostForMatch, shopRebindRefusal } from './shopify-host.js';
+import { isShopifyAdminHost, isShopifyAdminUrl, normalizeHostForMatch } from './shopify-host.js';
+import { shopIdHeldText, shopRebindRefusal, shopRebindText } from './shop-binding-text.js';
 import type { SecretStoreLike } from '../types/index.js';
 import { MANDATE_TAG_PREFIX, isMandateTag, principalTag } from './request-principal.js';
 import { normalizeHostName, normalizeHostTarget } from './send-target.js';
@@ -393,7 +394,7 @@ export function namedShopHosts(profile: ApiProfile): string[] {
 export function shopRebindOfSave(bound: string | null, next: ApiProfile): string | null {
   if (bound === null) return null;
   const named = namedShopHosts(next);
-  if (named.length === 0) return SHOP_REBIND_TEXT;
+  if (named.length === 0) return shopRebindText();
   for (const host of named) {
     const refusal = shopRebindRefusal(bound, host);
     if (refusal !== null) return refusal;
@@ -3098,7 +3099,7 @@ export class ApiStore {
     // hold a store's data: no shop is connected under it until that data is erased.
     if (prev === undefined && heldBefore === undefined && options?.boundShopHost === undefined
       && namedShopHosts(profile).length > 0 && this.containedNames?.(profile.id) === true) {
-      return { ok: false, reason: SHOP_ID_HELD_TEXT };
+      return { ok: false, reason: shopIdHeldText() };
     }
     profile = withBoundShop(profile, options?.boundShopHost !== undefined ? normalizeHostForMatch(options.boundShopHost) : keptBound);
     // The endpoint mark compares against the profile itself, registered or held back, whatever

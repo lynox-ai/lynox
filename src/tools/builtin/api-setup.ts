@@ -51,7 +51,7 @@ import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled, mayCancelProviderErasure } from '../../core/connection-erasure.js';
-import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, STORE_REMOVAL_SUPPORT_TEXT, STORE_UNREADABLE_TEXT } from '../../core/containment-erasure.js';
+import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -2254,7 +2254,7 @@ function autonomousDeleteRefusal(id: unknown): string {
  * The answer names the erasure's id.
  */
 async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProfile | undefined): Promise<string> {
-  if (!containmentErasureEnabled()) return `Error: ${STORE_REMOVAL_SUPPORT_TEXT}`;
+  if (!containmentErasureEnabled()) return `Error: ${storeRemovalSupportText()}`;
   if (!isOwnerPrincipal(agent.principal)) return `Error: ${STORE_REMOVAL_OWNER_ONLY_TEXT}`;
   const erasure = agent.toolContext?.containmentErasure;
   if (!erasure) return `Error: store connection "${id}" was not removed: this engine has no database to record its erasure in. Nothing was changed.`;
@@ -2285,9 +2285,9 @@ async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProf
   if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
   const begun = erasure.begin(id);
   switch (begun.kind) {
-    case 'off': return `Error: ${STORE_REMOVAL_SUPPORT_TEXT}`;
+    case 'off': return `Error: ${storeRemovalSupportText()}`;
     case 'refused': return `Error: ${begun.text}`;
-    case 'unreadable': return `Error: ${STORE_UNREADABLE_TEXT} (record ${begun.id})`;
+    case 'unreadable': return `Error: ${storeUnreadableText()} (record ${begun.id})`;
     case 'existing': return `The erasure of store connection "${id}" is already under way (erasure ${begun.id}). Nothing new was started.`;
     case 'started': return `Started erasing store connection "${id}" (erasure ${begun.id}): what lynox read from the store is being erased, and the connection goes once that is done. Tell the user the erasure has started.`;
     case 'not_store': return `Error: "${id}" is not a store connection any more. Nothing was changed; ask for the delete again.`;

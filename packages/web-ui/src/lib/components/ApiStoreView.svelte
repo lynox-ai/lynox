@@ -3,7 +3,8 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
-	import { apiDeleteNotice } from '../utils/api-delete-notice.js';
+	import { apiDeleteNotice, storeDeleteRefusalKey } from '../utils/api-delete-notice.js';
+	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import Icon from '../primitives/Icon.svelte';
@@ -188,7 +189,7 @@
 				// not deleted here; each says so with a code.
 				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
 				error = t(body?.code === 'engine_less' ? 'apis.delete_engine_less'
-					: body?.code === 'store_erasure_support' ? 'apis.delete_store_support' : 'apis.delete_failed');
+					: body?.code === 'store_erasure_support' ? storeDeleteRefusalKey(managedWayOut()) : 'apis.delete_failed');
 				deleting = null;
 				return;
 			}
@@ -221,7 +222,7 @@
 		void goto('/app');
 	}
 
-	$effect(() => { void loadProfiles(); /* catches and sets its error */ void loadNotices(); void loadSettingsViewer(); });
+	$effect(() => { void loadProfiles(); /* catches and sets its error */ void loadNotices(); void loadSettingsViewer(); void loadManagedStatus(); /* never rejects; picks the sentence of a refused store delete */ });
 </script>
 
 <div class="p-6 max-w-4xl mx-auto">

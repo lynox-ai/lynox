@@ -8762,11 +8762,11 @@ describe('LynoxHTTPApi', () => {
     });
 
     // A store connection is not removed here: removing it erases what its chats and runs hold,
-    // which this route does not. Switched on or off, it refuses the same and names lynox support.
+    // which this route does not. Switched on or off, it refuses the same, in the text for this kind of instance.
     for (const on of [false, true]) {
-      it(`refuses a store connection with the way to lynox support and changes nothing (erasure switched ${on ? 'on' : 'off'})`, async () => {
+      it(`refuses a store connection with the text for this kind of instance and changes nothing (erasure switched ${on ? 'on' : 'off'})`, async () => {
         const { ApiStore } = await import('../core/api-store.js');
-        const { setContainmentErasureForTests, STORE_REMOVAL_SETTINGS_TEXT } = await import('../core/containment-erasure.js');
+        const { setContainmentErasureForTests, storeRemovalSettingsText } = await import('../core/containment-erasure.js');
         const restore = setContainmentErasureForTests(on);
         const store = new ApiStore();
         expect(store.register({
@@ -8779,9 +8779,8 @@ describe('LynoxHTTPApi', () => {
         try {
           const res = await jsonFetch('/api/api-profiles/shop-acme', { method: 'DELETE' });
           expect(res.status).toBe(409);
-          expect(await res.json()).toMatchObject({ error: STORE_REMOVAL_SETTINGS_TEXT, code: 'store_erasure_support' });
-          expect(STORE_REMOVAL_SETTINGS_TEXT).toContain('ask lynox support to erase the store\'s data');
-          expect(STORE_REMOVAL_SETTINGS_TEXT).not.toMatch(/dialog/);
+          expect(await res.json()).toMatchObject({ error: storeRemovalSettingsText(), code: 'store_erasure_support' });
+          expect(storeRemovalSettingsText()).not.toMatch(/dialog/);
           expect(store.get('shop-acme')).toBeDefined();
           expect(mockSecretDelete).not.toHaveBeenCalled();
         } finally {
@@ -8791,9 +8790,9 @@ describe('LynoxHTTPApi', () => {
       });
     }
 
-    it('the erase dialog\'s route, with the erasure switched off, answers the way to lynox support and changes nothing', async () => {
+    it('the erase dialog\'s route, with the erasure switched off, answers the text for this kind of instance and changes nothing', async () => {
       const { ApiStore } = await import('../core/api-store.js');
-      const { setContainmentErasureForTests, STORE_REMOVAL_SUPPORT_TEXT } = await import('../core/containment-erasure.js');
+      const { setContainmentErasureForTests, storeRemovalSupportText } = await import('../core/containment-erasure.js');
       const restore = setContainmentErasureForTests(false);
       const store = new ApiStore();
       expect(store.register({
@@ -8807,8 +8806,7 @@ describe('LynoxHTTPApi', () => {
         const res = await jsonFetch('/api/connections/shop-acme/erase', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = await res.json() as { error: string; code: string };
-        expect(body).toMatchObject({ error: STORE_REMOVAL_SUPPORT_TEXT, code: 'store_erasure_off' });
-        expect(body.error).toContain('ask lynox support to erase the store\'s data');
+        expect(body).toMatchObject({ error: storeRemovalSupportText(), code: 'store_erasure_off' });
         expect(store.get('shop-acme')).toBeDefined();
         expect(mockSecretDelete).not.toHaveBeenCalled();
       } finally {
@@ -25906,7 +25904,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       const before = JSON.stringify(store.storedProfile(PROFILE));
       const res = await call(signed(good({ shop: 'other.myshopify.com' })), cookie);
       expect(res.status).toBe(409);
-      expect(await res.text()).toContain('This connection belongs to another shop, so nothing was stored.');
+      expect(await res.text()).toContain('This connection already belongs to another shop, so nothing was stored.');
       expect(mockSecretSet).not.toHaveBeenCalled();
       expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
     });

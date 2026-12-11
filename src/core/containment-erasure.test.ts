@@ -524,7 +524,7 @@ describe('the migration import\'s read of the mark', () => {
 describe('a backup restore', () => {
   it('is refused while a store connection\'s erasure is open, before the backup is read, and engine.db stays byte-identical', async () => {
     const { BackupManager } = await import('./backup.js');
-    const { STORE_ERASURE_RESTORE_REFUSAL } = await import('./containment-erasure.js');
+    const { storeErasureRestoreRefusal } = await import('./containment-erasure.js');
     const backups = new BackupManager(dir, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
     // The control: without a mark the restore goes on to the backup, which is not there.
     expect(await backups.restoreBackup(join(dir, 'no-backup'))).toMatchObject({ success: false, error: 'Missing manifest.json' });
@@ -532,7 +532,7 @@ describe('a backup restore', () => {
     engine.getDb().pragma('wal_checkpoint(TRUNCATE)');
     const before = readFileSync(join(dir, 'engine.db'));
     const out = await backups.restoreBackup(join(dir, 'no-backup'));
-    expect(out).toMatchObject({ success: false, code: 'store_erasure_open', error: STORE_ERASURE_RESTORE_REFUSAL, files_restored: 0 });
+    expect(out).toMatchObject({ success: false, code: 'store_erasure_open', error: storeErasureRestoreRefusal(), files_restored: 0 });
     expect(readFileSync(join(dir, 'engine.db')).equals(before)).toBe(true);
   });
 });
@@ -585,15 +585,14 @@ describe('api_setup delete of a store connection', () => {
     return out;
   };
 
-  it('switched off: refused with the way to lynox support, and the profile, the vault and the record are as they were', async () => {
-    const { STORE_REMOVAL_SUPPORT_TEXT } = await import('./containment-erasure.js');
+  it('switched off: refused with the text for this kind of instance, and the profile, the vault and the record are as they were', async () => {
+    const { storeRemovalSupportText } = await import('./containment-erasure.js');
     restoreSwitch();
     const off = setContainmentErasureForTests(false);
     try {
       const before = JSON.stringify([store.storedProfile(X), [...vault.entries()]]);
       const out = await del();
-      expect(out).toBe(`Error: ${STORE_REMOVAL_SUPPORT_TEXT}`);
-      expect(out).toContain('ask lynox support to erase the store\'s data');
+      expect(out).toBe(`Error: ${storeRemovalSupportText()}`);
       expect(JSON.stringify([store.storedProfile(X), [...vault.entries()]])).toBe(before);
       expect(rows()).toEqual([]);
     } finally {
@@ -629,7 +628,7 @@ describe('api_setup delete of a store connection', () => {
     const out = await del({}, 'gone');
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain('gone');
-    expect(asked[0]).toContain('chats and runs still hold what it read from the store; they are erased');
+    expect(asked[0]).toContain('chats and runs still hold what it read from the store. Those chats and runs are erased.');
     expect(out).toContain('Started erasing store connection "gone"');
     expect(openMarks()).toBe(1);
     await erasureWith().runOnce(String(rows()[0]!['id']));

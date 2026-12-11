@@ -225,10 +225,16 @@ export const OAUTH_RESULT_TEXTS = {
     en: 'This store connection is being erased, so it cannot be connected now. Nothing was stored. To use the store with lynox again, ask lynox support.',
     de: 'Diese Shop-Verbindung wird gerade gelöscht und lässt sich deshalb jetzt nicht verbinden. Es wurde nichts gespeichert. Willst du den Shop wieder mit lynox nutzen, wende dich an den lynox-Support.',
   },
-  // owner text: a connection bound to one shop is not connected to another; the way there.
+  // owner text: a connection bound to one shop is not connected to another; the way there, on an
+  // instance lynox runs (the self-hosted version is `shopRebindSelf`).
   shopRebind: {
-    en: 'This connection belongs to another shop, so nothing was stored. To use another shop, first disconnect this one in lynox, which erases what lynox holds from it, then connect the new shop. If lynox cannot disconnect it yet, ask lynox support to erase the store\'s data.',
-    de: 'Diese Verbindung gehört zu einem anderen Shop, deshalb wurde nichts gespeichert. Willst du einen anderen Shop nutzen, trenne zuerst diesen in lynox; dabei wird gelöscht, was lynox von ihm hat. Verbinde danach den neuen Shop. Lässt sich die Verbindung in lynox noch nicht trennen, bitte den lynox-Support, die Daten des Shops zu löschen.',
+    en: 'This connection already belongs to another shop, so nothing was stored. To connect another shop, first remove the connection to the current shop in lynox. That erases what lynox holds from it. Then connect the new shop. If the connection cannot be removed yet, ask lynox support to erase the current shop\'s data.',
+    de: 'Diese Verbindung gehört schon zu einem anderen Shop, darum wurde nichts gespeichert. Um einen anderen Shop zu verbinden, entferne zuerst die Verbindung zum bisherigen Shop in lynox. Dabei wird gelöscht, was lynox aus ihm hat. Verbinde danach den neuen Shop. Lässt sich die Verbindung noch nicht entfernen, bitte den lynox-Support, die Daten des bisherigen Shops zu löschen.',
+  },
+  // owner text: the same on a self-hosted instance, which has no support to name.
+  shopRebindSelf: {
+    en: 'This connection already belongs to another shop, so nothing was stored. Connect the other shop under a new name. This version cannot remove the current connection yet.',
+    de: 'Diese Verbindung gehört schon zu einem anderen Shop, darum wurde nichts gespeichert. Verbinde den anderen Shop unter einem neuen Namen. Die bisherige Verbindung lässt sich in dieser Version noch nicht entfernen.',
   },
   refreshRunning: {
     en: 'lynox is renewing its access to this store right now. Nothing was stored. Wait a minute, then start the connection again.',

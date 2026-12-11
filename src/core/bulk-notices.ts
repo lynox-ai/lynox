@@ -387,7 +387,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.containmentUnwritable]: 'lynox konnte nicht festhalten, dass dieser Lauf den Shop liest; gesendet wurde nichts. Du kannst den Lauf später fortsetzen.',
     [BULK_HALT_REASONS.shopifyNoApiVersion]: 'Für Shopify fehlt in lynox eine Einstellung. Beheben kann das nur lynox (support@lynox.ai).',
     // owner text: a run halted because its store connection is being erased.
-    [BULK_HALT_REASONS.connectionErasing]: 'Die Shop-Verbindung wird gelöscht. Der Lauf kann nicht weitergehen.',
+    [BULK_HALT_REASONS.connectionErasing]: 'Die Shop-Verbindung wird gerade gelöscht. Der Lauf kann nicht weitergehen.',
     [BULK_HALT_REASONS.storeRequestRefused]: 'lynox hat eine Anfrage dieses Laufs nicht an den Shop gesendet: Ihre Form lässt lynox nicht zu Shopify durch. Wie es weitergeht, steht auf der Laufseite.',
     // U-281, without the fields (the outcome's summary names them, `consentOutdated`).
     [BULK_HALT_REASONS.consentOutdated]: 'Diese Shopify-Verbindung lässt lynox diese Felder noch nicht ändern. Verbinde Shopify neu (Einstellungen → API-Verbindungen) und plane den Lauf im Chat neu.',

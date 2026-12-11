@@ -8,6 +8,7 @@ import type { ContainmentMirror } from './history-markers.js';
 import { ERASURE_DEADLINE_MS } from './connection-erasure.js';
 import { presetStoreHost } from './oauth-presets.js';
 import { runOutsideGroup } from './run-group.js';
+import { isProvisionedInstance } from './wire-capture.js';
 import type { PromptClosedReason } from './prompt-store.js';
 import type { SecretStoreLike } from '../types/index.js';
 
@@ -70,17 +71,33 @@ export function setContainmentErasureForTests(on: boolean): () => void {
   return () => { containmentErasure = before; };
 }
 
-// owner text: removing a store connection while its erasure is switched off.
-export const STORE_REMOVAL_SUPPORT_TEXT =
-  'Removing a store connection erases what lynox holds from that store, and lynox cannot do that here yet. Nothing was changed. To remove the connection, ask lynox support to erase the store\'s data.';
+/**
+ * The owner texts below come in two versions: an instance lynox runs (`provisioned`,
+ * {@link isProvisionedInstance}) names lynox support as the way on; a self-hosted one has no
+ * support to name and says what stays where.
+ */
+// owner text: what stays on a self-hosted instance whose store data this version cannot erase.
+const SELF_HOSTED_DATA_STAYS = 'The data stays on this instance until a later version can erase it.';
 
-// owner text: the settings page's delete of a store connection, which lynox support erases for now.
-export const STORE_REMOVAL_SETTINGS_TEXT =
-  'A store connection is not deleted here: removing it erases what lynox holds from that store. Nothing was changed. To remove it, ask lynox support to erase the store\'s data.';
+// owner text: removing a store connection while its erasure is switched off.
+export function storeRemovalSupportText(provisioned: boolean = isProvisionedInstance()): string {
+  return provisioned
+    ? 'Removing a store connection erases what lynox holds from that store, and lynox cannot do that here yet. Nothing was changed. To remove the connection, ask lynox support to erase the store\'s data.'
+    : `Removing a store connection erases what lynox holds from that store, and this version cannot do that yet. Nothing was changed. ${SELF_HOSTED_DATA_STAYS}`;
+}
+
+// owner text: the settings page's delete of a store connection, which is not erased from there.
+export function storeRemovalSettingsText(provisioned: boolean = isProvisionedInstance()): string {
+  return provisioned
+    ? 'Removing a store connection erases what lynox holds from that store, and that is not possible here yet. Nothing was changed. To remove it, ask lynox support to erase the store\'s data.'
+    : `Removing a store connection erases what lynox holds from that store, and this version cannot do that yet. Nothing was changed. ${SELF_HOSTED_DATA_STAYS}`;
+}
 
 // owner text: a store connection whose stored settings could not be read.
-export const STORE_UNREADABLE_TEXT =
-  'The settings of this store connection could not be read, so lynox cannot erase its data on its own. Nothing was changed. Ask lynox support to erase the store\'s data.';
+export function storeUnreadableText(provisioned: boolean = isProvisionedInstance()): string {
+  const head = 'The settings of this store connection could not be read, so lynox cannot erase its data on its own. Nothing was changed.';
+  return provisioned ? `${head} Ask lynox support to erase the store's data.` : `${head} ${SELF_HOSTED_DATA_STAYS}`;
+}
 
 // owner text: someone other than the owner asked to remove a store connection.
 export const STORE_REMOVAL_OWNER_ONLY_TEXT =
@@ -397,12 +414,16 @@ async function waitUntil(done: () => boolean, boundMs: number): Promise<void> {
 }
 
 // owner text: a migration import while a store connection is being erased.
-export const STORE_ERASURE_IMPORT_REFUSAL =
-  'lynox is erasing the data of a store connection on this instance, and an import would replace that erasure\'s record. Nothing was imported or changed. Import again once the erasure has finished; if it does not finish, ask lynox support.';
+export function storeErasureImportRefusal(provisioned: boolean = isProvisionedInstance()): string {
+  const head = 'lynox is erasing the data of a store connection on this instance, and an import would replace that erasure\'s record. Nothing was imported or changed. Import again once the erasure has finished.';
+  return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
+}
 
 // owner text: a backup restore refused while a store connection's data is being erased.
-export const STORE_ERASURE_RESTORE_REFUSAL =
-  'lynox is erasing the data of a store connection on this instance, and a restore would replace that erasure\'s record. Nothing was restored or changed. Restore again once the erasure has finished; if it does not finish, ask lynox support.';
+export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedInstance()): string {
+  const head = 'lynox is erasing the data of a store connection on this instance, and a restore would replace that erasure\'s record. Nothing was restored or changed. Restore again once the erasure has finished.';
+  return provisioned ? `${head} If it does not finish, ask lynox support.` : head;
+}
 
 /**
  * Whether the engine.db file at `path` holds an open erasure mark. Read-only, for the migration

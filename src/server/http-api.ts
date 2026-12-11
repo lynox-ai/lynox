@@ -14997,7 +14997,7 @@ export class LynoxHTTPApi {
       // A connection bound to one shop stores no token of another: the way there is to disconnect
       // it, which erases what lynox holds from the first shop, and connect the new one.
       if (storeCallback !== undefined && current !== undefined && callbackRebindRefusal(boundShopHost(current), new URL(storeCallback.origin).hostname) !== null) {
-        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.shopRebind, 'apis');
+        sendOAuthHtml(res, 409, isProvisionedInstance() ? OAUTH_RESULT_TEXTS.shopRebind : OAUTH_RESULT_TEXTS.shopRebindSelf, 'apis');
         return;
       }
       if (storeCallback !== undefined) {
@@ -16313,9 +16313,9 @@ export class LynoxHTTPApi {
       if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
       // A store connection is not removed here, switch on or off: removing it erases what its
       // containers hold, which this route does not. The owner asks lynox support for now.
-      const { isStoreProfileId, STORE_REMOVAL_SETTINGS_TEXT } = await import('../core/containment-erasure.js');
+      const { isStoreProfileId, storeRemovalSettingsText } = await import('../core/containment-erasure.js');
       if (isStoreProfileId(store, engine.getToolContext().containment, params['id']!)) {
-        errorResponse(res, 409, STORE_REMOVAL_SETTINGS_TEXT, 'store_erasure_support');
+        errorResponse(res, 409, storeRemovalSettingsText(), 'store_erasure_support');
         return;
       }
       // Read before the delete: the tokens to purge are named on the profile, registered or held
@@ -16360,8 +16360,8 @@ export class LynoxHTTPApi {
     // off, with the way to lynox support.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/connections/:id/erase', async (_req, res, params) => {
       const id = params['id']!;
-      const { containmentErasureEnabled, STORE_REMOVAL_SUPPORT_TEXT, STORE_UNREADABLE_TEXT } = await import('../core/containment-erasure.js');
-      if (!containmentErasureEnabled()) { errorResponse(res, 409, STORE_REMOVAL_SUPPORT_TEXT, 'store_erasure_off'); return; }
+      const { containmentErasureEnabled, storeRemovalSupportText, storeUnreadableText } = await import('../core/containment-erasure.js');
+      if (!containmentErasureEnabled()) { errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return; }
       const store = engine.getApiStore();
       if (!requireService(res, store, 'API store')) return;
       const engineLess = store.engineLessRefusal('remove', 'client');
@@ -16370,10 +16370,10 @@ export class LynoxHTTPApi {
       if (!requireService(res, erasure, 'engine database')) return;
       const begun = erasure.begin(id);
       switch (begun.kind) {
-        case 'off': errorResponse(res, 409, STORE_REMOVAL_SUPPORT_TEXT, 'store_erasure_off'); return;
+        case 'off': errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return;
         case 'not_store': errorResponse(res, 404, 'Not a store connection'); return;
         case 'refused': errorResponse(res, 409, begun.text); return;
-        case 'unreadable': errorResponse(res, 409, STORE_UNREADABLE_TEXT, 'store_unreadable', { erasureId: begun.id }); return;
+        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: begun.id }); return;
         case 'existing': jsonResponse(res, 202, { erasureId: begun.id, existing: true }); return;
         case 'started': jsonResponse(res, 202, { erasureId: begun.id }); return;
       }

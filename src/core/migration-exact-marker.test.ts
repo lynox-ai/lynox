@@ -8,7 +8,7 @@ import { RunHistory } from './run-history.js';
 import { ExactMirror } from './history-markers.js';
 import { MigrationExporter } from './migration-export.js';
 import { MigrationImporter } from './migration-import.js';
-import { STORE_ERASURE_IMPORT_REFUSAL } from './containment-erasure.js';
+import { storeErasureImportRefusal } from './containment-erasure.js';
 import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey } from './migration-crypto.js';
 
 // An instance that holds the exact marker keeps it across a migration import that replaces its
@@ -130,7 +130,7 @@ describe('migration import — the exact marker', { timeout: 30_000 }, () => {
     ).run();
     raw.close();
     const before = readFileSync(join(dst, 'engine.db'));
-    expect(() => importInto(src, dst)).toThrow(STORE_ERASURE_IMPORT_REFUSAL);
+    expect(() => importInto(src, dst)).toThrow(storeErasureImportRefusal());
     expect(readFileSync(join(dst, 'engine.db')).equals(before)).toBe(true);
   });
 

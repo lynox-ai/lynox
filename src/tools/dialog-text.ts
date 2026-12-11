@@ -586,7 +586,7 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
     losesTokens: (tokens) => pv` The ${tokens} token(s) its sign-in stored are removed from the vault with it, also where another connection reads them, which then has to be authorized again.`,
     losesSettings: pv` Its settings (endpoints, guidelines, sign-in method) are removed.`,
     // owner text: removing a store connection that has no stored settings any more, only chats and runs that hold what it read.
-    eraseHeldOnly: (word, id) => pv`⚠ ${word}: remove the store connection ${id}? No settings are stored for it any more, but chats and runs still hold what it read from the store; they are erased. Remove it?`,
+    eraseHeldOnly: (word, id) => pv`⚠ ${word}: remove the store connection ${id}? No settings are stored for it any more, but chats and runs still hold what it read from the store. Those chats and runs are erased. Remove it?`,
     release: (word, p) => {
       const name = escapeQuoted(p.name);
       const moreSentence = p.more === 0 ? ''
@@ -623,7 +623,7 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
       : pv` Die ${tokens} Tokens, die ihre Anmeldung gespeichert hat, werden mit ihr aus dem Vault entfernt, auch dort, wo eine andere Verbindung sie liest; diese muss dann neu autorisiert werden.`,
     losesSettings: pv` Die Einstellungen der Verbindung (Endpunkte, Richtlinien, Anmeldeart) werden entfernt.`,
     // owner text: removing a store connection that has no stored settings any more, only chats and runs that hold what it read.
-    eraseHeldOnly: (word, id) => pv`⚠ ${word}: die Shop-Verbindung ${id} entfernen? Für sie sind keine Einstellungen mehr gespeichert, aber Chats und Läufe enthalten noch, was sie aus dem Shop gelesen hat; diese werden gelöscht. Entfernen?`,
+    eraseHeldOnly: (word, id) => pv`⚠ ${word}: die Shop-Verbindung ${id} entfernen? Für sie sind keine Einstellungen mehr gespeichert, aber Chats und Läufe enthalten noch, was sie aus dem Shop gelesen hat. Diese Chats und Läufe werden gelöscht. Entfernen?`,
     release: (word, p) => {
       const name = escapeQuoted(p.name);
       const moreSentence = p.more === 0 ? ''

@@ -19,7 +19,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
-import { erasureOpenInFile, STORE_ERASURE_RESTORE_REFUSAL } from './containment-erasure.js';
+import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 
 /**
@@ -1160,7 +1160,7 @@ export class BackupManager {
     // A restore replaces engine.db, and with it the mark that fences a store connection being
     // erased: the connection could be contained again and the erasure's record would be lost.
     if (erasureOpenInFile(join(this.lynoxDir, 'engine.db'))) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: STORE_ERASURE_RESTORE_REFUSAL };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: storeErasureRestoreRefusal() };
     }
 
     // Load and validate manifest

@@ -72,24 +72,6 @@ export const SHOPIFY_UNCONFIRMED =
 export const SHOPIFY_NOT_CLEARED =
   'lynox has not cleared this instance for Shopify stores right now, so nothing was sent. Retrying does not change that, and do not try to reach the store another way. Tell the user that Shopify is not cleared for their instance right now and that only lynox can clear it.';
 
-// owner text: a connection to one shop is not moved to another shop; the way there.
-export const SHOP_REBIND_TEXT =
-  'This connection belongs to another shop, so it was not changed. To use another shop, first disconnect this one in lynox, which erases what lynox holds from it, then connect the new shop. If lynox cannot disconnect it yet, ask lynox support to erase the store\'s data.';
-
-// owner text: no profile is stored under this name, but chats or runs still hold what an earlier store connection under it read.
-export const SHOP_ID_HELD_TEXT =
-  'lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved. Use another name, or ask lynox support to erase the store\'s data.';
-
-/**
- * Whether a connection bound to the shop host `bound` would be bound to another shop by `next`:
- * the text that refuses it, or `null`. Hosts are compared as matched everywhere else
- * ({@link normalizeHostForMatch}); no bound host, or no next host, refuses nothing.
- */
-export function shopRebindRefusal(bound: string | null, next: string | null): string | null {
-  if (bound === null || next === null) return null;
-  return normalizeHostForMatch(bound) === normalizeHostForMatch(next) ? null : SHOP_REBIND_TEXT;
-}
-
 /**
  * The store connection is being erased (`containment-erasure.ts`): nothing new is contained for it,
  * and no request goes out through it any more.
