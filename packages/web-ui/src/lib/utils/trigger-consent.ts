@@ -1,3 +1,5 @@
+import { printCodePoint } from '../visible-text.js';
+
 /**
  * Whether a trigger is held back until a person confirms it: an agent run
  * (`effect: 'run_agent'`) with no `confirmed_at`. The engine's scheduler skips
@@ -141,23 +143,14 @@ export function markHidden(text: string): string {
 	// space for `\s`, and are marked all the same). Inside text with something visible they stay as
 	// written: Korean spells decomposed syllables with the fillers, an emoji needs its joiner. A soft
 	// hyphen and a CR go without a mark here too (`DROPPED_SILENTLY`).
-	// The dropped characters go first, so a typed piece cannot hide behind one: `⟨U+20` + soft
-	// hyphen + `2E⟩` would otherwise read as a printed U+202E once the hyphen is gone.
+	// `printCodePoint` prints every `⟨` as well, so typed text that spells a mark never reads as one.
 	const kept = text.replace(DROPPED_SILENTLY, '');
-	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return kept.replace(/[^ \t\n]/gu, codePoint);
-	return kept.replace(MARKED_OR_TYPED, codePoint);
+	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return Array.from(kept, (c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('');
+	return Array.from(kept, (c) => printCodePoint(c, MARKED_CHAR.test(c))).join('');
 }
 
-/**
- * A `⟨` that starts what reads as a printed code point (`⟨U+202E⟩`) in the text as written. It is
- * printed as its own code point, so the typed text and the real character never read alike. A `⟨`
- * that starts nothing of the kind stays as written.
- */
-const TYPED_START = /\u27E8(?=U\+[0-9A-Fa-f]{4,6}\u27E9)/u;
-const MARKED_OR_TYPED = new RegExp(`${MARKED.source}|${TYPED_START.source}`, 'gu');
-const TYPED_STARTS = new RegExp(TYPED_START.source, 'gu');
+const MARKED_CHAR = new RegExp(`^(?:${MARKED.source})$`, 'u');
 
-const codePoint = (c: string): string => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
 /**
  * Only characters that draw nothing: space, the Hangul fillers, U+2800, default-ignorables,
  * non-spacing marks and format characters. Spacing and enclosing marks (Mc, Me) draw something and
@@ -176,11 +169,11 @@ export function markedInstruction(trigger: { title: string; description?: string
 }
 
 /**
- * Whether `markHidden` marks a hidden character in this text. A typed `⟨U+XXXX⟩` it prints apart is
- * no hidden character: someone may have pasted text the block showed, and it does not refuse a plan.
+ * Whether `markHidden` marks a hidden character in this text. A `⟨` it prints is no hidden
+ * character: someone may have pasted text the block showed, and it does not refuse a plan.
  */
 export function marksHidden(text: string): boolean {
-	return markHidden(text) !== text.replace(DROPPED_SILENTLY, '').replace(TYPED_STARTS, codePoint);
+	return markHidden(text) !== Array.from(text.replace(DROPPED_SILENTLY, ''), (c) => printCodePoint(c, false)).join('');
 }
 
 /**

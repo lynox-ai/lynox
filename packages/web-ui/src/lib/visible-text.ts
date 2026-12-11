@@ -9,15 +9,17 @@ import { hiddenCharIndexes } from './hidden-chars.js';
  *  `inPlace: false` for a value that is not running text, such as an address. */
 export function visibleText(text: string, opts: { inPlace?: boolean } = {}): string {
 	const hidden = new Set(hiddenCharIndexes(text, opts));
-	if (hidden.size === 0 && !text.includes('\u27E8')) return text;
-	let at = 0;
-	return Array.from(text, (c, i) => {
-		const start = at;
-		at += c.length;
-		return hidden.has(i) || (c === '\u27E8' && TYPED_PIECE.test(text.slice(start + 1))) ? `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩` : c;
-	}).join('');
+	if (hidden.size === 0 && !text.includes(OPEN)) return text;
+	return Array.from(text, (c, i) => printCodePoint(c, hidden.has(i))).join('');
 }
 
-/** What follows a `⟨` that starts a printed code point (`⟨U+202E⟩`) in the text as written. That
- *  `⟨` is printed as its own code point, so the typed text and the real character never read alike. */
-const TYPED_PIECE = /^U\+[0-9A-Fa-f]{4,6}\u27E9/u;
+/** One character as a view that prints hidden characters shows it: a hidden one (`hidden`) as its
+ *  code point, `⟨U+XXXX⟩`, and every `⟨` too, wherever it stands. So every `⟨` that is left starts
+ *  a mark, and typed text that spells one (`⟨U+202E⟩`) never reads as the real character, also with
+ *  a character inside it that draws nothing and is not printed. Brackets of other scripts that look
+ *  alike are not covered. The one printer of this form: `markHidden` and the bulk preview use it too. */
+export function printCodePoint(c: string, hidden: boolean): string {
+	return hidden || c === OPEN ? `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩` : c;
+}
+
+const OPEN = '\u27E8';
