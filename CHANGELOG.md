@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- After content from outside has entered a conversation, a write to a Google
+  document or spreadsheet that the conversation read is asked about first,
+  even when the owner typed its ID or link. The question names the file by
+  its title and its ID. A helper's session and a run nobody watches refuse
+  the write; a trigger whose instruction names the file word for word may
+  still write to it. A Docs or Sheets read takes only a bare file ID, as a
+  Drive read does. (#3159)
+
+### Fixed
+
+- A Google credential refused as revoked no longer deletes a newer token that
+  a reconnect stored in the meantime, and records no revocation for a
+  connection that still lives. (#3043)
+- A bulk run on an internal target whose read ended with no trigger left to
+  continue it is now halted, so the owner can resume it; before, it stayed
+  planned and could not be resumed. When halting a stopped bulk preview or
+  judge fails, the owner still gets the fixed stop sentence, not the raw
+  error. (#3185)
+
 ## 2.21.1 — 2026-12-09
 
 This release ships the changes of 2.21.0: the 2.21.0 release build stopped
