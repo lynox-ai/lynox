@@ -197,6 +197,14 @@ describe('the words the list shows for a claim word', () => {
     expect(e!.excerpt.endsWith('…')).toBe(true);
   });
 
+  it('counter: a form inside a word, its last letter carrying more marks than the bound, stays within the most', () => {
+    const word = `xxxBaumwoll${'\u0303'.repeat(300)}`;
+    const [e] = claimExcerpts(word, false, ['cotton|#w']);
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e!.excerpt.startsWith('…Baumwoll')).toBe(true);
+    expect(e!.excerpt.endsWith('…')).toBe(true);
+  });
+
   it('finds the form in a word whose letters are written as a letter and a combining mark', () => {
     // `geprüft` with `u` and U+0308: the word is read as one with `ü`, and so is its form's place.
     const word = `${'x'.repeat(150)}gepru\u0308ft${'y'.repeat(150)}`;
