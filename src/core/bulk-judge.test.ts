@@ -1308,7 +1308,7 @@ describe('a run lost mid-judging', () => {
     // The bound is per lost loop: a loop lost again mid-call leaves a fresh claim, and the target
     // is called once more after that claim goes stale too.
     expect(users).toHaveLength(n + 1);
-    for (const u of judgedBefore) expect(users.filter((x) => x === u)).toHaveLength(1);
+    for (const u of judgedBefore) expect(users.filter((x) => sansNonce(x) === sansNonce(u))).toHaveLength(1);
 
     // The call lost in flight was booked at its worst case before it was made, and that booking
     // stays: the run's spend and the day's spend count all N + 1 calls, the lost one at its worst
