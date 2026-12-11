@@ -15,8 +15,9 @@ import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import {
-  BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, type callForStructuredJson,
+  BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, callForStructuredJson,
 } from './llm-helper.js';
+import { ForcedToolNotCalledError } from './llm-wire-rules.js';
 import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
@@ -497,6 +498,44 @@ describe('runBulkJudge over data-store rows', () => {
       .toBeLessThanOrEqual(modelCapability(fireworks)!.thinkingOnly!.emptyAtOrBelow);
     expect(h.calls[0]!.maxOutputTokens).toBeGreaterThan(modelCapability(fireworks)!.thinkingOnly!.emptyAtOrBelow);
     expect(ledger.getStatus(id)!.phase).toBe('previewed');
+  });
+
+  it('a reply that lost the forced tool call makes its target invalid, and the run goes on', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    // A judge model that refuses a forced tool choice: the client boundary relaxes it and throws
+    // when the reply calls no tool. Through the real helper, not the stub.
+    const model = 'claude-sonnet-5-5';
+    expect(modelCapability(model)?.wireRules?.forcedToolChoice).toBe('rejected');
+    let n = 0;
+    const client = {
+      messages: {
+        create: async () => {
+          n++;
+          if (n === 1) {
+            throw new ForcedToolNotCalledError(model, { type: 'tool', name: 'extract' },
+              { content: [{ type: 'text', text: 'no call' }], usage: { input_tokens: 100, output_tokens: 20 } });
+          }
+          return {
+            content: [{ type: 'tool_use', id: 't', name: 'extract', input: change({ title: 'new b' }) }],
+            stop_reason: 'tool_use', usage: { input_tokens: 100, output_tokens: 20 },
+          };
+        },
+      },
+    } as unknown as Anthropic;
+    const h = harness(() => { throw new Error('the stub is not called'); }, {
+      call: callForStructuredJson, resolveModel: (tier) => ({ tier, modelId: model, client }),
+    });
+    const out = await runBulkJudge(id, h.deps);
+    expect(n).toBe(2);
+    expect(out.status).toBe('done');
+    const s = ledger.getStatus(id)!;
+    expect(s.haltReason).toBeNull();
+    expect(s.phase).toBe('previewed');
+    expect(s.invalidReasons).toMatchObject({ verdict_invalid: 1 });
+    // The reply without the call is paid for and booked like any other.
+    expect(s.costUsd).toBeGreaterThan(0);
+    expect(h.booked).toHaveLength(2);
   });
 
   it('a row that is gone is invalid not_found, without a call', async () => {
