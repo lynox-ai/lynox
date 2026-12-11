@@ -165,7 +165,7 @@ export function encodeStamp(at: string, wf: string | null, entries: readonly Sta
 
 /** Why a run that carries a stamp's connection list does not run the workflow it read last. */
 export const STAMPED_WORKFLOW_MOVED =
-  'Not run: the workflow was confirmed again after this run checked its connections against the owner\'s stamp. It runs at its next start, with the confirmation it has then.';
+  'Not run: the workflow was confirmed again after this run checked its connections against the owner\'s stamp. A later start reads the confirmation the workflow has then.';
 
 /**
  * The run reads its workflow twice: once for the plan (`planOfTrigger`, whose confirmation

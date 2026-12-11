@@ -44,7 +44,7 @@ import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwa
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
-import { planOfTrigger, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
+import { planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
@@ -4599,6 +4599,16 @@ export class WorkerLoop {
         : this.#notices().workflowRefUnresolved(result.unresolvedRefStep!);
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: told, runId: result.runId });
       this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true });
+      return;
+    }
+
+    // The owner confirmed the workflow again between the list check and the runner's read
+    // (`stampedWorkflowRefusal`): an expected state, not a fault, so nothing goes to Bugsink. Recorded
+    // as a failure, so a one-shot is tried again and reads the new confirmation; a schedule runs at
+    // its next time, a webhook trigger at its next event.
+    if (!result.ok && result.error === STAMPED_WORKFLOW_MOVED) {
+      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: STAMPED_WORKFLOW_MOVED, runId: result.runId });
+      this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false);
       return;
     }
 

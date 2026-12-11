@@ -45,6 +45,13 @@ vi.mock('../orchestrator/runner.js', async (importActual) => {
   };
 });
 
+// What the worker hands the error tracker: an expected refusal must not reach it.
+const reported = vi.hoisted(() => ({ errors: [] as unknown[] }));
+vi.mock('../core/error-reporting.js', async (importActual) => {
+  const actual = await importActual<typeof import('../core/error-reporting.js')>();
+  return { ...actual, captureError: (err: unknown): void => { reported.errors.push(err); } };
+});
+
 const SECRET = `t-${randomBytes(12).toString('hex')}`;
 const VAULT = `v-${randomBytes(12).toString('hex')}`;
 const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE'];
@@ -242,6 +249,7 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
   }, 120_000);
 
   it('a run that carries the stamp\'s connection list refuses a workflow the owner confirmed again after the worker read it; the next run reads the new confirmation', async () => {
+    reported.errors.length = 0;
     const wf = `wf-${randomBytes(4).toString('hex')}`;
     await save(wf, 'Summarise the week');
     const shown = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
@@ -281,7 +289,10 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     expect(engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt, 'a new confirmation').not.toBe(firstConfirmation);
     expect(ran.tasks, 'no step ran under the list of the older confirmation').toEqual([]);
     expect(trigger(tid)['last_run_status']).toBe('failed');
-    expect(String(trigger(tid)['last_run_result'])).toContain(STAMPED_WORKFLOW_MOVED);
+    // Recorded as the expected refusal it is, word for word, and not reported as a fault.
+    expect(trigger(tid)['last_run_result']).toBe(STAMPED_WORKFLOW_MOVED);
+    await new Promise((r) => { setTimeout(r, 50); });
+    expect(reported.errors.map((e) => (e instanceof Error ? e.message : String(e))), 'nothing reported to the error tracker').not.toContain(STAMPED_WORKFLOW_MOVED);
 
     // The next run reads the new confirmation; the list, written for the first, has lapsed, and the
     // stamped steps run.
