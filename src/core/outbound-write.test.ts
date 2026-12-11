@@ -941,7 +941,7 @@ describe('isOutboundEffectFieldWrite', () => {
   ] as const)('holds a field set in %s', (_how, url, body) => {
     // A multipart body is sent under its declared type and boundary, so that the strict part
     // reading decides it: without a type it is also read as a form, whose first name is not plain.
-    const boundary = typeof body === 'string' ? /^--([^\r\n]+)\r\n/.exec(body)?.[1] : undefined;
+    const boundary = typeof body === 'string' ? /^(?:note\r\n)?--([^\r\n]+)\r\n/.exec(body)?.[1] : undefined;
     const type = boundary === undefined ? undefined : { 'Content-Type': `multipart/form-data; boundary=${boundary}` };
     expect(isOutboundEffectFieldWrite(url, 'PUT', body, type)).toBe(true);
   });
