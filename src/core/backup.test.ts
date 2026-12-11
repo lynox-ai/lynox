@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { BackupManager, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
+import { BackupManager, backupOnVersionChange, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
 import { WorkspaceAccessError } from './workspace-fd.js';
 import { _resetRestoreLockForTests } from './restore-lock.js';
 import { canonicalJson, deriveBackupKey, deriveManifestKey, encryptFile, decryptFile, isEncryptedBackupFile, manifestMac } from './backup-crypto.js';
@@ -276,6 +276,101 @@ describe('BackupManager', () => {
     const pruned = manager.pruneBackups(0);
     expect(pruned).toBe(0);
     expect(manager.listBackups().length).toBe(2);
+  });
+
+  /** Date a backup's manifest back by `days`, which is all `pruneBackups` reads its age from. */
+  function age(path: string, days: number): void {
+    const file = join(path, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(file, 'utf-8')) as { created_at: string };
+    manifest.created_at = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    writeFileSync(file, JSON.stringify(manifest));
+  }
+
+  /** Every path under the data dir, relative, sorted. */
+  function tree(): string[] {
+    return (readdirSync(lynoxDir, { recursive: true }) as string[]).map(String).sort();
+  }
+
+  it('the backup at a version change removes backups past the retention period, and nothing else in the data dir', async () => {
+    const old1 = await manager.createBackup();
+    await new Promise(r => setTimeout(r, 20));
+    const old2 = await manager.createBackup();
+    await new Promise(r => setTimeout(r, 20));
+    const recent = await manager.createBackup();
+    expect([old1.success, old2.success, recent.success]).toEqual([true, true, true]);
+    age(old1.path, 40);
+    age(old2.path, 31);
+    // Things in the backup folder that are not backups, and must survive the prune.
+    mkdirSync(join(backupDir, 'not-a-backup'));
+    writeFileSync(join(backupDir, 'not-a-backup', 'keep.txt'), 'keep');
+    mkdirSync(join(backupDir, 'half-written.tmp'));
+    writeFileSync(join(backupDir, 'notes.txt'), 'keep');
+    const gone = [basename(old1.path), basename(old2.path)];
+    const before = tree().filter(p => !gone.some(g => p === join('backups', g) || p.startsWith(join('backups', g) + '/')));
+
+    const made = await manager.backupBeforeUpdate();
+
+    expect(made.success).toBe(true);
+    // MUTATION THIS KILLS: a version-change backup that prunes nothing (the old behaviour).
+    expect(made.pruned).toBe(2);
+    expect(existsSync(old1.path)).toBe(false);
+    expect(existsSync(old2.path)).toBe(false);
+    expect(existsSync(recent.path)).toBe(true);
+    expect(existsSync(made.path)).toBe(true);
+    // Everything that was there apart from the two expired backups is still there, and the
+    // only new paths are the new backup's own.
+    const after = tree();
+    expect(before.filter(p => !after.includes(p))).toEqual([]);
+    const added = after.filter(p => !before.includes(p));
+    const own = join('backups', basename(made.path));
+    expect(added.filter(p => p !== own && !p.startsWith(own + '/'))).toEqual([]);
+  });
+
+  it('at startup on a new version: backs up, removes the expired backups, records the version', async () => {
+    const expired = await manager.createBackup();
+    age(expired.path, 40);
+    const versionFile = join(lynoxDir, '.last_version');
+    writeFileSync(versionFile, '2.20.0');
+    const lines: string[] = [];
+
+    await backupOnVersionChange(manager, versionFile, '2.21.0', (l) => lines.push(l));
+
+    // MUTATION THIS KILLS: startup taking the backup without the retention prune.
+    expect(existsSync(expired.path)).toBe(false);
+    expect(manager.listBackups()).toHaveLength(1);
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
+    expect(lines.join('')).toContain('Removed 1 backup(s) older than the retention period');
+  });
+
+  it('at startup on the same version, or an unknown one: no backup and no prune', async () => {
+    const expired = await manager.createBackup();
+    age(expired.path, 40);
+    const versionFile = join(lynoxDir, '.last_version');
+    writeFileSync(versionFile, '2.21.0');
+
+    await backupOnVersionChange(manager, versionFile, '2.21.0', () => undefined);
+    await backupOnVersionChange(manager, versionFile, 'unknown', () => undefined);
+
+    expect(existsSync(expired.path)).toBe(true);
+    expect(manager.listBackups()).toHaveLength(1);
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
+  });
+
+  it('a failed backup at a version change removes no earlier backup', async () => {
+    const old = await manager.createBackup();
+    await new Promise(r => setTimeout(r, 20));
+    const older = await manager.createBackup();
+    age(old.path, 40);
+    age(older.path, 50);
+    vi.spyOn(manager, 'createBackup').mockResolvedValueOnce({ ...old, success: false, error: 'disk full' });
+
+    const made = await manager.backupBeforeUpdate();
+
+    expect(made.success).toBe(false);
+    // MUTATION THIS KILLS: a prune after a failed backup, which would leave no way back.
+    expect(made.pruned).toBe(0);
+    expect(existsSync(old.path)).toBe(true);
+    expect(existsSync(older.path)).toBe(true);
   });
 
   it('restoreBackup creates safety backup first', async () => {

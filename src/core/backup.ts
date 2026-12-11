@@ -30,6 +30,32 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
   return isErrorTextReducedForProcess() ? '' : `: ${reason ?? fallback}`;
 }
 
+/**
+ * At startup: when the version in `versionFile` differs from `currentVersion`, take the
+ * pre-update backup (which also applies the retention period, see `backupBeforeUpdate`), then
+ * record the current version. An unknown current version does neither.
+ */
+export async function backupOnVersionChange(
+  manager: Pick<BackupManager, 'backupBeforeUpdate'>,
+  versionFile: string,
+  currentVersion: string,
+  log: (line: string) => void,
+): Promise<void> {
+  if (currentVersion === 'unknown') return;
+  const lastVersion = existsSync(versionFile) ? readFileSync(versionFile, 'utf-8').trim() : null;
+  if (lastVersion && lastVersion !== currentVersion) {
+    log(`[lynox] Version changed (${lastVersion} → ${currentVersion}) — creating pre-update backup...\n`);
+    const result = await manager.backupBeforeUpdate();
+    if (result.success) {
+      log(`[lynox] Pre-update backup created: ${result.path}\n`);
+      if (result.pruned > 0) log(`[lynox] Removed ${String(result.pruned)} backup(s) older than the retention period\n`);
+    } else {
+      log(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
+    }
+  }
+  writeFileSync(versionFile, currentVersion, { mode: 0o600 });
+}
+
 export { OMITTED_SIDECAR };
 import { releaseRestoreLock, restoreLockCode, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
 export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
@@ -828,6 +854,20 @@ export class BackupManager {
     } finally {
       this._running--;
     }
+  }
+
+  /**
+   * The backup the engine takes when it starts on a new version, followed by the retention
+   * prune. Without the prune here, backups taken at version changes were only ever removed by
+   * a scheduled backup task, so an instance without one kept a full copy per update. The prune
+   * runs only after a successful backup: a failed one leaves every earlier backup in place, and
+   * `pruneBackups` never removes the most recent backup, which is the one just taken (the way
+   * back from this update).
+   */
+  async backupBeforeUpdate(): Promise<BackupResult & { pruned: number }> {
+    const result = await this.createBackup();
+    if (!result.success) return { ...result, pruned: 0 };
+    return { ...result, pruned: this.pruneBackups() };
   }
 
   private async _createBackup(): Promise<BackupResult> {
