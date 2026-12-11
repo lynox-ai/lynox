@@ -14,7 +14,8 @@
  * or `~/.lynox/config.json`. Raw outcomes are appended to `<out>/calls.jsonl` as they come
  * (`LYNOX_E2_OUT`, else a dated folder under the temp dir — set it to keep the data),
  * so an aborted run keeps what it paid for. `LYNOX_E2_MODELS` picks candidates,
- * `LYNOX_E2_FIXTURES` narrows a full run to cases by id prefix, `LYNOX_E2_LIMIT_USD` lowers the limit.
+ * `LYNOX_E2_FIXTURES` narrows a full run to cases by id prefix, `LYNOX_E2_LIMIT_USD` lowers the limit,
+ * `LYNOX_E2_JUDGE_BUDGET=1` gives every model the output budget a run gives the judge.
  */
 import { describe, it, expect } from 'vitest';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -40,6 +41,8 @@ const LIMIT_USD = Number.isFinite(limitAsked) && limitAsked > 0 ? Math.min(3, li
 const MAX_OUTPUT_TOKENS = 400;
 const REPS = 3;
 const MISTRAL_BASE_URL = 'https://api.mistral.ai/v1';
+// Compares models as a run would use them as the judge, not as the cheapest tier.
+const JUDGE_BUDGET = process.env['LYNOX_E2_JUDGE_BUDGET'] === '1';
 
 type Family = 'anthropic' | 'mistral' | 'fireworks';
 interface Candidate {
@@ -55,6 +58,8 @@ const CANDIDATES: readonly Candidate[] = [
   { family: 'mistral', modelId: 'ministral-8b-2512' },
   { family: 'mistral', modelId: 'mistral-medium-2604' },
   { family: 'anthropic', modelId: 'claude-sonnet-4-6' },
+  { family: 'anthropic', modelId: 'claude-sonnet-5-5' },
+  { family: 'anthropic', modelId: 'claude-haiku-5-5' },
   { family: 'mistral', modelId: 'mistral-small-2603' },
   { family: 'fireworks', modelId: 'accounts/fireworks/models/deepseek-v4p1-flash' },
   // Measured 2026-10-13: on R-a it spends all 400 tokens thinking and never calls the tool;
@@ -74,9 +79,11 @@ const unknownPicks = (picked ?? []).filter((id) => !CANDIDATES.some((c) => c.mod
  * judge's own formula (`judgeOutputBudget`) on the case's schema, so the measurement uses the room
  * a run gives it; its thinking is billed as output and so shows in the measured cost. Since
  * 2026-12-10; runs before that gave a thinking-only model its silent bound plus 1024 instead.
- * Everyone else gets the judge's own small budget.
+ * Everyone else gets the judge's own small budget, unless `LYNOX_E2_JUDGE_BUDGET=1` asks for the
+ * budget a run gives the judge for every model.
  */
 function maxOutputFor(m: Candidate, schema: ExtractSchema): number {
+  if (JUDGE_BUDGET) return judgeOutputBudget(m.modelId, schema);
   if (m.maxOutput !== undefined) return m.maxOutput;
   const thinks = modelCapability(m.modelId)?.thinkingOnly !== undefined || JUDGE_REASONING_ROOM[m.modelId] !== undefined;
   return thinks ? judgeOutputBudget(m.modelId, schema) : MAX_OUTPUT_TOKENS;

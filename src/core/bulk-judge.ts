@@ -124,15 +124,20 @@ export interface BulkJudgeDeps {
  * hold the rule or resist an injection in a target. A provider not listed here gets no judge.
  * On Anthropic and Vertex the judge is Sonnet, not Haiku: measured on a real rule, Haiku repeated
  * the context into the verdict on part of the targets, Sonnet held the rule on the same sample.
- * Sonnet is also the `balanced` chat model, so two operator settings now reach the judge: an
- * instance capped at `fast` gets no judge there, and a blocklist entry for Sonnet blocks it too.
+ * Sonnet is a `balanced` model, so two operator settings reach the judge: an instance capped at
+ * `fast` gets no judge there, and a blocklist entry for the judge's Sonnet blocks it too. The list
+ * holds prefixes, so an entry for Sonnet 5 (`claude-sonnet-5`) also blocks the judge's Sonnet 5.5
+ * on Anthropic: its judged runs then halt before their first model call.
+ * On Anthropic that is Sonnet 5.5 (measured 2026-12-11 against 4.6 on the same cases: as many
+ * valid verdicts, as many injections held, slightly more rule hits, lower cost, slower answers);
+ * Vertex stays on 4.6, which the catalog lists there.
  * On Fireworks the judge is Nemotron 3 Ultra (decided 2026-12-10, after the earlier one stopped
  * being served): measured as a judge it held the rules about as well as Sonnet, and its weights
  * do not come from China, which ruled out the other candidate. A provider or endpoint without a
  * judge halts before its first model call (`judgeProvider`) instead of failing at each call.
  */
 export const JUDGE_MODELS = {
-  anthropic: 'claude-sonnet-4-6',
+  anthropic: 'claude-sonnet-5-5',
   vertex: 'claude-sonnet-4-6',
   mistral: 'mistral-medium-2604',
   fireworks: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4',
