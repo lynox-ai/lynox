@@ -104,6 +104,31 @@ export function claimIdsOf(word: string): string[] {
   return ids;
 }
 
+/**
+ * Where in `word` (as the text has it, UTF-16 offsets, end excluded) the form stands that names
+ * the stem `id`: the place a reader is shown for it. Read as {@link claimIdsOf} reads the word,
+ * a character at a time; null where that reading finds no form (the word is then shown whole).
+ */
+export function stemSpanIn(word: string, id: string): [number, number] | null {
+  const stem = CLAIM_STEMS.find((s) => s.id === id);
+  if (stem === undefined) return null;
+  let w = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  for (let i = 0; i < word.length;) {
+    const c = String.fromCodePoint(word.codePointAt(i)!);
+    const r = c.normalize('NFKC').toLowerCase().replace(/-/g, '');
+    for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
+    w += r;
+    i += c.length;
+  }
+  for (const f of stem.forms) {
+    const at = w.startsWith(f) ? 0 : stem.inner === true && f.length >= INNER_MIN ? w.indexOf(f) : -1;
+    if (at >= 0) return [from[at]!, to[at + f.length - 1]!];
+  }
+  return null;
+}
+
 /** One claim word where it stands in a text: the stem's id as `value`, {@link CLAIM_UNIT} as `unit`,
  *  UTF-16 offsets, end excluded. A word that names two stems ("Bio-Baumwolle") stands twice. */
 export function claimWordsIn(text: string): { value: string; unit: string; start: number; end: number }[] {

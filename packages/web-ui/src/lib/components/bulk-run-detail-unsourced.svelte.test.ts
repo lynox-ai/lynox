@@ -541,7 +541,7 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 
 	const HASH = 'a'.repeat(32);
 	const OEKO = 'Bezug aus Oeko-Tex-Standard-100 zertifiziert.';
-	async function shown(text: string, marked: Partial<BulkTarget>): Promise<{ row: Element; posts: unknown[] }> {
+	async function shown(text: string, marked: Partial<BulkTarget>, answers: number[] = []): Promise<{ row: Element; posts: unknown[]; again: () => Promise<void> }> {
 		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true, seen: 0 } });
 		const posts: unknown[] = [];
 		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -549,15 +549,25 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
 			if (/\/targets\?/.test(u)) return reply({ targets: [{ ...TARGETS()[0]!, diff: { kind: 'fields', fields: [{ field: 'seo_description', before: 'Kanne.', after: text }] }, ...marked }] });
-			if (u.endsWith('/seen')) { posts.push(JSON.parse(String(init?.body ?? 'null'))); return reply({ marked: 1, unsourced: { seen: 1 } }); }
+			if (u.endsWith('/seen')) {
+				posts.push(JSON.parse(String(init?.body ?? 'null')));
+				// The status of each answer in turn, then 200: a refusal, a rate limit, a failure.
+				const status = answers[posts.length - 1] ?? 200;
+				if (status !== 200) return new Response(JSON.stringify({ code: 'x' }), { status, headers: { 'Content-Type': 'application/json' } });
+				return reply({ marked: 0, unsourced: { seen: 1 } });
+			}
 			return reply(run);
 		}));
 		await render();
 		const row = rows()[0]!;
-		report!([{ target: row, isIntersecting: true }]);
-		await new Promise((r) => setTimeout(r, 450));
-		await settle();
-		return { row, posts };
+		// The row comes on screen (again).
+		const again = async (): Promise<void> => {
+			report!([{ target: row, isIntersecting: true }]);
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+		};
+		await again();
+		return { row, posts, again };
 	}
 
 	it('shows every claim in words in the row, and reports the list with the hash shown beside it', async () => {
@@ -571,7 +581,10 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		expect(text).toBe(`${t('bulk.unsourced.list')} Oeko-Tex-Standard-100 · 100`);
 		expect([...row.querySelectorAll('[data-testid="bulk-unsourced-entry"]')].map((e) => e.getAttribute('data-ids'))).toEqual(['oekotex|#w', '100|']);
 		expect(row.querySelector('[data-testid="bulk-unsourced-chip"]')!.textContent).toContain('2');
-		expect(posts).toEqual([{ seqs: [1], acks: [{ seq: 1, hash: HASH }] }]);
+		// A run without verdicts reports no row: the list alone.
+		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
+		// The engine's count of lists on screen is what the box under the list says.
+		expect(document.querySelector('[data-testid="bulk-unsourced-seen"]')!.textContent).toBe(tf('bulk.unsourced.seen', { n: '1', x: '1' }));
 	});
 
 	it('lists a claim the marks leave out, past the most places', async () => {
@@ -581,7 +594,7 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 			unsourcedCount: 2, unsourcedList: list, unsourcedHash: HASH,
 		});
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toContain('7 kg');
-		expect(posts).toEqual([{ seqs: [1], acks: [{ seq: 1, hash: HASH }] }]);
+		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
 	});
 
 	it('counter: past the most claims says why in place of the list, and reports no list', async () => {
@@ -589,11 +602,34 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')).toBeNull();
 		expect(row.querySelector('[data-testid="bulk-unsourced-over"]')!.textContent).toBe(t('bulk.unsourced.over'));
 		expect(row.querySelector('[data-testid="bulk-unsourced-list-mark"]')).toBeNull();
-		expect(posts).toEqual([{ seqs: [1] }]);
+		expect(posts).toEqual([]);
 	});
 
 	it('counter: a list without a hash is shown, and not reported', async () => {
 		const { posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }] });
-		expect(posts).toEqual([{ seqs: [1] }]);
+		expect(posts).toEqual([]);
+	});
+
+	const LISTED: Partial<BulkTarget> = { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }], unsourcedHash: HASH };
+	it.each([[503], [429]])('sends a list again with the next report after a %i', async (status) => {
+		const { posts, again } = await shown(DESC_AFTER, LISTED, [status]);
+		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
+		await again();
+		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }, { acks: [{ seq: 1, hash: HASH }] }]);
+	});
+
+	it('reports a list again that comes on screen again after a refusal, and not before', async () => {
+		const { posts, again } = await shown(DESC_AFTER, LISTED, [409]);
+		expect(posts).toHaveLength(1);
+		await new Promise((r) => setTimeout(r, 450));
+		expect(posts).toHaveLength(1);
+		await again();
+		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }, { acks: [{ seq: 1, hash: HASH }] }]);
+	});
+
+	it('counter: reports a list once it was taken', async () => {
+		const { posts, again } = await shown(DESC_AFTER, LISTED);
+		await again();
+		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
 	});
 });

@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, sourceTokensOf, targetUnsourced, unsourcedCount, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import type { FieldUnsourced } from './bulk-unsourced.js';
+import { looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+
+/** How many distinct claims these fields name. */
+const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.flatMap((f) => f.claims)).size;
 
 const keys = (text: string): string[] => numbersIn(text).map((t) => `${t.value}|${t.unit}`);
 
@@ -133,7 +137,7 @@ describe('targetUnsourced', () => {
     const after = { seo_description: 'Eine Kanne aus Glas, 1,5 l, 30 cm hoch.' };
     const out = targetUnsourced(prior, after, ['30|cm']);
     expect(out).toEqual([{ field: 'seo_description', spans: [[21, 26]], claims: ['1.5|l'] }]);
-    expect(unsourcedCount(out)).toBe(1);
+    expect(distinct(out)).toBe(1);
   });
 
   it('counter: marks nothing where every number of the new text stands in the source, in another spelling too', () => {
@@ -153,14 +157,14 @@ describe('targetUnsourced', () => {
   it('marks every place a claim stands, repeated ones too, and counts it once', () => {
     const out = targetUnsourced({ d: 'x' }, { d: '5 l hier, 5 l dort' }, []);
     expect(out[0]!.spans).toEqual([[0, 3], [10, 13]]);
-    expect(unsourcedCount(out)).toBe(1);
+    expect(distinct(out)).toBe(1);
   });
 
   it('cuts the places, never the count', () => {
     const text = Array.from({ length: UNSOURCED_SPANS_MAX + 10 }, (_, i) => `${String(i)} cm`).join(', ');
     const out = targetUnsourced({ d: 'x' }, { d: `Masse: ${text}` }, []);
     expect(out[0]!.spans).toHaveLength(UNSOURCED_SPANS_MAX);
-    expect(unsourcedCount(out)).toBe(UNSOURCED_SPANS_MAX + 10);
+    expect(distinct(out)).toBe(UNSOURCED_SPANS_MAX + 10);
   });
 
   it('counts only a number the page shows, none in an attribute, and marks one written as references over them', () => {

@@ -897,9 +897,8 @@ export interface PreviewTarget {
    *  after-state states that neither its before-image nor the target's read carries
    *  (`bulk-unsourced.ts`), with every place each stands. Not a refusal: the owner checks them. */
   unsourced?: FieldUnsourced[] | undefined;
-  /** How many distinct ones {@link unsourced} names, whatever its places were cut to. For a target
-   *  whose value is one text (`field` `''`), the places count in its changed lines as the diff shows
-   *  them (`diff.added` joined by a line break), not in the whole text. */
+  /** The chip's number: how many entries {@link unsourcedList} has, or, past
+   *  {@link UNSOURCED_CLAIMS_MAX}, how many distinct claims the target states. */
   unsourcedCount?: number | undefined;
   /** Every claim without a source the target states (U-638), each with the words the text shows for
    *  it: what the approval counts, listed in full. Absent past {@link UNSOURCED_CLAIMS_MAX}. */
@@ -1420,8 +1419,8 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
     const { words: _was, ...rest } = f;
     // Places cut at the most a field names keep its count whole, as the field's own count does.
     if (f.spans.length >= UNSOURCED_SPANS_MAX) return [{ ...rest, spans, ...words }];
-    // Otherwise the count follows the places that stay, read as the engine read them, so a chip never
-    // names a claim no line marks.
+    // Otherwise the claims the places that stay hold, read as the engine read them: what the marks
+    // in these lines stand for. The approval and the list read every claim, not these.
     const at = new Set(kept.map(([a, b]) => `${String(a)}:${String(b)}`));
     // Only the claims the field named: a word the engine left out (no read kept) stays out here too.
     const named = new Set(f.claims);
@@ -2917,19 +2916,17 @@ export class BulkLedger {
   }
 
   /**
-   * Record that these targets' rows came on screen on the owner's page. Only targets of a run that
+   * Record that these targets' rows came on screen on the owner's page. Only judged targets of a run that
    * is previewed, approved or writing are stamped, each once; returns how many were new. A verdict
    * is written only while its run is planned ({@link recordJudgement}), so what is stamped after
-   * the approval is the verdict that was approved. Every target, judged or not: a target the preview
-   * marks as stating a claim nothing it read carries is approved only once it came on screen
-   * ({@link approve}); what counts for a judged run reads judged targets alone.
+   * the approval is the verdict that was approved.
    */
   markSeen(runId: string, seqs: readonly number[], now: number = Date.now()): { ok: true; marked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (!SEEN_PHASES.includes(run.phase)) return { ok: false, reason: 'wrong_phase' };
     const db = this.engineDb.getDb();
-    const stamp = db.prepare(`UPDATE bulk_targets SET seen_at = ? WHERE run_id = ? AND seq = ? AND seen_at IS NULL`);
+    const stamp = db.prepare(`UPDATE bulk_targets SET seen_at = ? WHERE run_id = ? AND seq = ? AND judged_at IS NOT NULL AND seen_at IS NULL`);
     let marked = 0;
     db.transaction(() => { for (const seq of new Set(seqs)) marked += stamp.run(now, runId, seq).changes; })();
     return { ok: true, marked };

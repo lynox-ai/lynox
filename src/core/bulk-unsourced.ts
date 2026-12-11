@@ -11,7 +11,7 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 
-import { CLAIM_UNIT, claimWordsIn } from './bulk-claim-words.js';
+import { CLAIM_UNIT, claimWordsIn, stemSpanIn } from './bulk-claim-words.js';
 
 /** Units a measure may carry, lower case, longest first so `ml` is not read as `m`. Each maps to
  *  the form it is compared in. */
@@ -120,11 +120,12 @@ function shownOf(text: string): { shown: string; from: number[]; to: number[] } 
 }
 
 /** The most characters of a claim's excerpt ({@link claimExcerpts}). */
-export const CLAIM_EXCERPT_MAX = 60;
+export const CLAIM_EXCERPT_MAX = 120;
 
 /**
  * Each of `ids` (claim keys, {@link tokenKey}) with the words the text shows for it, at its first
- * place: markup read as the page shows it, blanks folded to one, cut at {@link CLAIM_EXCERPT_MAX}.
+ * place: markup read as the page shows it, blanks folded to one, at most {@link CLAIM_EXCERPT_MAX}
+ * characters: a long claim word keeps the form that names its stem whole, a number its start and end.
  * Digits a reader may take for others (`５００`, `٥٠٠`) carry the number the claim was read as.
  * An id the text does not hold is left out.
  */
@@ -136,12 +137,37 @@ export function claimExcerpts(text: string, html: boolean, ids: readonly string[
     const id = tokenKey(t);
     if (!want.has(id)) continue;
     want.delete(id);
-    let excerpt = shown.slice(t.start, t.end).replace(/\s+/gu, ' ').trim();
-    if ([...excerpt].length > CLAIM_EXCERPT_MAX) excerpt = `${[...excerpt].slice(0, CLAIM_EXCERPT_MAX - 1).join('')}…`;
+    const raw = shown.slice(t.start, t.end);
+    let excerpt = t.unit === CLAIM_UNIT ? wordExcerpt(raw, t.value) : bounded(raw.replace(/\s+/gu, ' ').trim());
     if (t.unit !== CLAIM_UNIT && /[^\P{Nd}0-9]/u.test(excerpt)) excerpt = `${excerpt} (${id.replace('|', ' ').trim()})`;
     out.push({ id, excerpt });
   }
   return out;
+}
+
+/** A text past {@link CLAIM_EXCERPT_MAX}, kept at its start and its end (a number's unit stays). */
+function bounded(text: string): string {
+  const cs = [...text];
+  if (cs.length <= CLAIM_EXCERPT_MAX) return text;
+  const half = Math.floor((CLAIM_EXCERPT_MAX - 1) / 2);
+  return `${cs.slice(0, half).join('')}…${cs.slice(cs.length - (CLAIM_EXCERPT_MAX - 1 - half)).join('')}`;
+}
+
+/** A claim word as the list shows it: whole up to {@link CLAIM_EXCERPT_MAX}; past it, the form that
+ *  names the stem whole, with as much of the word around it as fits, cut with `…`. */
+function wordExcerpt(word: string, id: string): string {
+  const cs = [...word];
+  if (cs.length <= CLAIM_EXCERPT_MAX) return word;
+  const at = stemSpanIn(word, id);
+  if (at === null) return bounded(word);
+  // Code-point positions of the form in the word.
+  const a = [...word.slice(0, at[0])].length;
+  const b = a + [...word.slice(at[0], at[1])].length;
+  const room = Math.max(0, CLAIM_EXCERPT_MAX - 2 - (b - a));
+  const from = Math.max(0, a - Math.floor(room / 2));
+  const end = Math.min(cs.length, b + (room - (a - from)));
+  const start = Math.max(0, Math.min(from, end - (CLAIM_EXCERPT_MAX - 2)));
+  return `${start > 0 ? '…' : ''}${cs.slice(start, end).join('')}${end < cs.length ? '…' : ''}`;
 }
 
 /** The keys of a text as a reader of the page meets them ({@link placesOf}). */
@@ -300,8 +326,3 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
   return Object.keys(after).sort().flatMap((field) => one(field, was[field], (after as Record<string, unknown>)[field]));
 }
 
-/** How many distinct numbers and measures a target states that nothing it read carries: the
- *  number its chip shows, whatever the spans were cut to. */
-export function unsourcedCount(fields: readonly FieldUnsourced[]): number {
-  return new Set(fields.flatMap((f) => f.claims)).size;
-}

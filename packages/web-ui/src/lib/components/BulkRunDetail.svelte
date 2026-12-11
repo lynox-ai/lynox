@@ -125,13 +125,19 @@
 			});
 		} catch { r = null; }
 		if (r === null || !r.ok) {
-			// Lost, or the engine failed: the rows go with the page's next report, never on a timer of
-			// their own. Refused (a run no longer in a reporting phase): nothing of it is sent again.
-			// Only while the page still shows that run: another run's queue must not take its numbers.
-			if (seenRun === id && (r === null || r.status >= 500)) {
+			// Lost, turned away for now (429) or the engine failed: the rows and lists go with the page's
+			// next report, never on a timer of their own. Refused (a run no longer in a reporting phase):
+			// nothing of it is sent again, but a list that comes on screen again is reported again, so a
+			// refusal the run outgrew never holds its approval. Only while the page still shows that run:
+			// another run's queue must not take its numbers.
+			if (seenRun === id && (r === null || r.status >= 500 || r.status === 429)) {
 				for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); }
 				for (const { seq, hash } of acks) { ackSent.delete(seq); ackQueued.set(seq, hash); }
-			} else if (seenRun === id) { seenQueued.clear(); ackQueued.clear(); }
+			} else if (seenRun === id) {
+				seenQueued.clear();
+				ackQueued.clear();
+				for (const { seq } of acks) ackSent.delete(seq);
+			}
 			return;
 		}
 		// The engine says whether the run is still held, and whether its confirmation can count: the cap
@@ -213,10 +219,12 @@
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
 		// A judged run's verdicts, and the targets marked for claims without a source (U-638): the
 		// approval waits for both.
-		if (run === null || (!run.judgeSeen && (run.unsourced?.targets ?? 0) === 0)) return;
+		if (run === null || (!run.judgeSeen && !approving)) return;
 		const early = !isViewerKnown();
 		if (!early && !seenReports) return;
 		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); ackQueued.clear(); ackSent.clear(); ackEarly.clear(); }
+		// Rows are reported for a judged run's verdicts alone; a marked target's list on its own.
+		const judged = !!run.judgeSeen;
 		for (const e of entries) {
 			// A mark of a row the page no longer shows (another run's, answered late) says nothing.
 			if (!e.isIntersecting || !e.target.isConnected) continue;
@@ -230,7 +238,7 @@
 				if (hash !== undefined && !ackSent.has(seq)) (early ? ackEarly : ackQueued).set(seq, hash);
 				continue;
 			}
-			if (seenSent.has(seq)) continue;
+			if (!judged || seenSent.has(seq)) continue;
 			const marks = seenMarks.get(seq) ?? new Set<string>();
 			marks.add(mark);
 			seenMarks.set(seq, marks);

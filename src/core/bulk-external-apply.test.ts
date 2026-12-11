@@ -4590,15 +4590,14 @@ describe('the first judged run on a host and form', () => {
     expect(approve(fresh).ok).toBe(true);
   });
 
-  it('stamps a target once, and not a missing one; what counts for the verdicts reads judged targets alone', async () => {
+  it('stamps a judged target once, and not one without a verdict or a missing one', async () => {
     const runId = await judgedRun(3, s);
-    // A target the judge has not decided (set by hand): stamped too (a marked claim is approved only
-    // once seen), but it counts nowhere among the verdicts.
+    // A target the judge has not decided (set by hand): nothing to have seen.
     engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ? AND seq = 2').run(runId);
-    expect(ledger.markSeen(runId, [0, 0, 1, 2, 99])).toEqual({ ok: true, marked: 3 });
+    expect(ledger.markSeen(runId, [0, 0, 1, 2, 99])).toEqual({ ok: true, marked: 2 });
     expect(ledger.markSeen(runId, [0, 1, 2])).toEqual({ ok: true, marked: 0 });
     expect(ledger.seenOf(runId)).toEqual({ seen: 2, judged: 2, confirmed: false });
-    expect(engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND seen_at IS NOT NULL ORDER BY seq').all(runId)).toEqual([{ seq: 0 }, { seq: 1 }, { seq: 2 }]);
+    expect(engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND seen_at IS NOT NULL ORDER BY seq').all(runId)).toEqual([{ seq: 0 }, { seq: 1 }]);
     expect(ledger.markSeen('no-such-run', [0])).toEqual({ ok: false, reason: 'not_found' });
   });
 

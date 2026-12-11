@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { CLAIM_STEMS, CLAIM_UNIT, claimIdsOf, claimWordsIn } from './bulk-claim-words.js';
-import { placesOf, sourceTokensOf, targetUnsourced, unsourcedCount } from './bulk-unsourced.js';
+import { claimExcerpts, numbersIn, placesOf, tokenKey, sourceTokensOf, targetUnsourced, CLAIM_EXCERPT_MAX } from './bulk-unsourced.js';
+import type { FieldUnsourced } from './bulk-unsourced.js';
+
+/** How many distinct claims these fields name. */
+const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.flatMap((f) => f.claims)).size;
 
 /** The marked words of a field, as the text has them. */
 function marked(text: string, f: { spans: [number, number][] } | undefined): string[] {
@@ -107,7 +111,7 @@ describe('a claim word in the new text', () => {
     expect(marked(after, f)).toEqual(['Hochwertiger', 'spülmaschinenfest']);
     expect(f!.words).toEqual(f!.spans);
     expect(f!.claims).toEqual(['dishwasher_safe|#w', 'premium|#w']);
-    expect(unsourcedCount([f!])).toBe(2);
+    expect(distinct([f!])).toBe(2);
   });
 
   it('is not marked where the run kept no read, while a number there still is', () => {
@@ -124,7 +128,7 @@ describe('a claim word in the new text', () => {
     expect(marked(after, f)).toEqual(['Bio-Baumwolle', '200 g']);
     expect(f!.words!.map(([a, b]) => after.slice(a, b))).toEqual(['Bio-Baumwolle']);
     expect(f!.claims).toEqual(['200|g', 'cotton|#w', 'organic|#w']);
-    expect(unsourcedCount([f!])).toBe(3);
+    expect(distinct([f!])).toBe(3);
   });
 
   it('is not marked when the read carries the stem in another form', () => {
@@ -154,5 +158,50 @@ describe('a claim word in the new text', () => {
   it('is carried by a word of a tag or a type the read holds, never by a field name', () => {
     expect(targetUnsourced('Becher', 'Veganer Becher', sourceTokensOf({ tags: ['vegan'] }))).toEqual([]);
     expect(marked('Veganer Becher', targetUnsourced('Becher', 'Veganer Becher', sourceTokensOf({ vegan: true }))[0])).toEqual(['Veganer']);
+  });
+});
+
+describe('the words the list shows for a claim word', () => {
+  it('shows a word up to the most whole', () => {
+    expect(claimExcerpts('Eine Kanne aus Bio-Baumwolle.', false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: 'Bio-Baumwolle' }]);
+    // 61 characters: past the old cut at 60, whole now, its form at the end.
+    const word = `${'x'.repeat(52)}baumwolle`;
+    expect([...word]).toHaveLength(61);
+    expect(claimExcerpts(`Aus ${word}.`, false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: word }]);
+  });
+
+  it('keeps the form that names the stem whole in a word past the most, cut around it', () => {
+    // 61 letters before the form: a cut at the start alone would show none of it.
+    const word = `${'a'.repeat(CLAIM_EXCERPT_MAX + 1)}baumwolle${'b'.repeat(200)}`;
+    const [e] = claimExcerpts(`Aus ${word}.`, false, ['cotton|#w']);
+    expect(e!.excerpt).toContain('baumwolle');
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e!.excerpt.startsWith('…')).toBe(true);
+    expect(e!.excerpt.endsWith('…')).toBe(true);
+  });
+
+  it('keeps a form at the very end of a long word, and one at its start', () => {
+    const end = claimExcerpts(`${'x'.repeat(500)}recycelt`, false, ['recycled|#w'])[0]!.excerpt;
+    expect(end.endsWith('recycelt')).toBe(true);
+    expect([...end].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    const start = claimExcerpts(`Bio${'x'.repeat(500)}`, false, ['organic|#w'])[0]!.excerpt;
+    expect(start.startsWith('Bio')).toBe(true);
+    expect([...start].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+  });
+
+  it('counter: a word of ten thousand letters stays within the most', () => {
+    const word = `${'q'.repeat(5000)}nachhaltig${'q'.repeat(5000)}`;
+    const [e] = claimExcerpts(word, false, ['sustainable|#w']);
+    expect(e!.excerpt).toContain('nachhaltig');
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+  });
+
+  it('counter: a long number keeps its start and its unit', () => {
+    const text = `Fasst ${'1'.repeat(300)} ml.`;
+    const ids = numbersIn(text).map(tokenKey);
+    expect(ids).toHaveLength(1);
+    const [e] = claimExcerpts(text, false, ids);
+    expect([...e.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e.excerpt.endsWith('ml')).toBe(true);
   });
 });

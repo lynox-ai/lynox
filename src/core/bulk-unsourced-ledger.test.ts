@@ -380,8 +380,8 @@ describe('approving a run with marked targets', () => {
     expect(ledger.markSeen(runId, [plain!.seq]).ok).toBe(true);
     expect(approve(runId)).toEqual({ ok: false, reason: 'unsourced_unseen', unsourced: { seen: 0, targets: 1 } });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
-    // Nor is the marked row on screen without its list.
-    expect(ledger.markSeen(runId, [marked!.seq])).toEqual({ ok: true, marked: 1 });
+    // Nor is the marked row on screen without its list: a run without verdicts stamps no row.
+    expect(ledger.markSeen(runId, [marked!.seq])).toEqual({ ok: true, marked: 0 });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
     expect(ledger.ackUnsourced(runId, [{ seq: marked!.seq, hash: marked!.unsourcedHash! }])).toEqual({ ok: true, acked: 1 });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
@@ -439,7 +439,7 @@ describe('approving a run with marked targets', () => {
     expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
   });
 
-  it('counter: takes no acknowledgement with a missing, stale or borrowed hash', async () => {
+  it('counter: takes no acknowledgement with a stale or borrowed hash', async () => {
     const runId = await twoTargets();
     const [marked, plain] = ledger.getPreview(runId);
     const hash = marked!.unsourcedHash!;
@@ -499,18 +499,29 @@ describe('approving a run with marked targets', () => {
       '1,5 l', '９ kg', 'Edelstahl-18/10', '\n', ' ', 'Kanne', 'aus', '<br>', '&nbsp;', '7 cm', 'Titan-Grade-5', 'zertifiziert'];
     let seed = 7;
     const next = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    let words = 0;
+    let overlaps = 0;
     for (let round = 0; round < 300; round++) {
       const parts = Array.from({ length: 1 + next(40) }, () => PIECES[next(PIECES.length)]!);
       if (round % 25 === 0) for (let k = 0; k < 120; k++) parts.push(`${String(k + 1)} mm`);
       const text = parts.join(next(2) === 0 ? ' ' : '');
       const before = parts.slice(0, next(parts.length)).join(' ');
       for (const [prior, after, html] of [[before, text, []], [{ d: before }, { d: text }, ['d']], [{ d: before }, { d: `<p>${text}</p>` }, ['d']]] as const) {
-        const found = targetUnsourced(prior, after, null, [...html]);
-        const listed = unsourcedListOf(found, after, [...html]).flatMap((e) => e.ids).sort();
+        // A read that carries nothing: claim words are read too, and overlap the numbers in them.
+        const found = targetUnsourced(prior, after, [], [...html]);
+        const list = unsourcedListOf(found, after, [...html]);
+        const listed = list.flatMap((e) => e.ids).sort();
         expect(listed).toEqual(claimIdsOf(found));
         expect(new Set(listed).size).toBe(listed.length);
+        // Every entry found the words the text shows: none stands as its bare key.
+        for (const e of list) expect(e.excerpt).not.toContain('|');
+        words += listed.filter((id) => id.endsWith('|#w')).length;
+        overlaps += found.some((f) => f.spans.some(([a, b], i) => f.spans.some(([c, d], j) => i !== j && c >= a && d <= b))) ? 1 : 0;
       }
     }
+    // The generated texts did reach claim words and places inside other places.
+    expect(words).toBeGreaterThan(0);
+    expect(overlaps).toBeGreaterThan(0);
   });
 
   it('approves without a look once the marked targets are taken out', async () => {

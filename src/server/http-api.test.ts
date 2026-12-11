@@ -16053,8 +16053,8 @@ describe('LynoxHTTPApi', () => {
         expect(refused.status).toBe(409);
         expect(await refused.json()).toMatchObject({ code: 'unsourced_unseen', unsourced: { seen: 0, targets: 1 } });
         const seen = async (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
-        // The marked row on screen without its list: the count stays.
-        expect(await (await seen({ seqs: [0, 1] })).json()).toMatchObject({ marked: 2, unsourced: null });
+        // The marked row on screen without its list: the count stays (a run without verdicts stamps no row).
+        expect(await (await seen({ seqs: [0, 1] })).json()).toMatchObject({ marked: 0, unsourced: null });
         expect(bulkLedger.unsourcedCounts(id)).toMatchObject({ targets: 1, seen: 0 });
         const hash = bulkLedger.getPreview(id)[0]!.unsourcedHash!;
         // A hash the page was not shown, or the list of another target, counts for nothing.
@@ -16069,8 +16069,10 @@ describe('LynoxHTTPApi', () => {
         // A report that acknowledges nothing new does not read the count.
         expect(await (await seen({ seqs: [0] })).json()).toMatchObject({ marked: 0, unsourced: null });
         expect((await approve()).status).toBe(200);
-        // Once approved, a list's acknowledgement is passed over; the rows of the same report still count.
-        expect((await seen({ acks: [{ seq: 0, hash }] })).status).toBe(200);
+        // Once approved, a list's acknowledgement is passed over, and the report is not refused for it.
+        const late = await seen({ acks: [{ seq: 0, hash }] });
+        expect(late.status).toBe(200);
+        expect(await late.json()).toMatchObject({ marked: 0, unsourced: null });
       });
     });
 
