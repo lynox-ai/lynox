@@ -862,20 +862,22 @@ export class BackupManager {
    * a scheduled backup task, so an instance without one kept a full copy per update. The prune
    * runs only after a successful backup: a failed one leaves every earlier backup in place.
    *
-   * Besides the newest, this prune keeps the one before it and every backup `previousVersion`
-   * took, whatever their age. The engine takes this backup after the database migrations have
-   * run, so the one just taken already carries the new version's schema and is not the way
-   * back; a backup the previous version took is. Without this they would go once past the
+   * Besides the newest, this prune keeps the one before it and every backup that
+   * `previousVersion` or the version now starting took, whatever their age. The engine takes
+   * this backup after the database migrations have run, so the one just taken already carries
+   * the new version's schema and is not the way back; a backup the previous version took is.
+   * Going back is a version change too: then the version now starting is the one returned to,
+   * and its backups are what the owner restores. Without this they would go once past the
    * retention period, e.g. on an update after a long pause.
    *
    * What it does not cover: a backup of an older version that was restored under the previous
-   * version is not protected as such (with a newer backup of that older version, the restored
-   * one can go), and the scheduled backup task's prune keeps only the newest.
+   * version is not protected as such and can go once past the retention period, and the
+   * scheduled backup task's prune keeps only the newest.
    */
   async backupBeforeUpdate(previousVersion: string): Promise<BackupResult & { pruned: number }> {
     const result = await this.createBackup();
     if (!result.success) return { ...result, pruned: 0 };
-    return { ...result, pruned: this.pruneBackups(undefined, previousVersion) };
+    return { ...result, pruned: this.pruneBackups(undefined, [previousVersion, result.manifest.version]) };
   }
 
   private async _createBackup(): Promise<BackupResult> {
@@ -1639,11 +1641,11 @@ export class BackupManager {
 
   /**
    * Remove backups older than the retention period. The most recent backup always stays. With
-   * `keepLastOf`, so do the one before the most recent and every backup whose manifest names
-   * that version, whatever their age: the way back from an update to it (see
+   * `keepVersions`, so do the one before the most recent and every backup whose manifest names
+   * one of those versions, whatever their age: the way back across a version change (see
    * `backupBeforeUpdate`).
    */
-  pruneBackups(retentionDays?: number | undefined, keepLastOf?: string | undefined): number {
+  pruneBackups(retentionDays?: number | undefined, keepVersions?: readonly string[] | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
     // retention: never in the way of the prune itself.
     try {
@@ -1683,11 +1685,11 @@ export class BackupManager {
     // Never delete the most recent backup.
     const newest = backups[backups.length - 1];
     if (newest) keep.add(newest.name);
-    if (keepLastOf !== undefined) {
+    if (keepVersions !== undefined) {
       // The one before the newest, and every backup that version took.
       const beforeNewest = backups[backups.length - 2];
       if (beforeNewest) keep.add(beforeNewest.name);
-      for (const backup of backups) if (backup.version === keepLastOf) keep.add(backup.name);
+      for (const backup of backups) if (keepVersions.some(v => v === backup.version)) keep.add(backup.name);
     }
     let pruned = 0;
     for (const backup of backups) {

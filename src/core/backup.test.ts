@@ -316,8 +316,9 @@ describe('BackupManager', () => {
     await new Promise(r => setTimeout(r, 20));
     const recent = await manager.createBackup();
     expect([old1.success, old2.success, recent.success]).toEqual([true, true, true]);
-    age(old1.path, 40);
-    age(old2.path, 31);
+    // Taken by an older version than this engine and the one it updates from.
+    age(old1.path, 40, '0.0.1');
+    age(old2.path, 31, '0.0.1');
     // Things in the backup folder that are not backups, and must survive the prune.
     mkdirSync(join(backupDir, 'not-a-backup'));
     writeFileSync(join(backupDir, 'not-a-backup', 'keep.txt'), 'keep');
@@ -386,6 +387,23 @@ describe('BackupManager', () => {
     // MUTATION THIS KILLS: keeping the old version's backups but not the one before the newest.
     expect(existsSync(beforeNewest!)).toBe(true);
     expect(existsSync(olderVersion!)).toBe(false);
+    expect(made.pruned).toBe(1);
+  });
+
+  it('going back to a version is a version change too: the backups of the version returned to stay', async () => {
+    // The version this engine runs, as `createBackup` writes it into the manifest.
+    const running = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const [ofRunning, unrelated, ofLeft, beforeNewest] = await backups([90, 80, 50, 40], [running, '0.0.1', '99.0.0', '99.0.0']);
+
+    // The engine left 99.0.0 and starts on the version it ran before.
+    const made = await manager.backupBeforeUpdate('99.0.0');
+
+    expect(made.manifest.version).toBe(running);
+    // MUTATION THIS KILLS: keeping only the backups of the version being left.
+    expect(existsSync(ofRunning!)).toBe(true);
+    expect(existsSync(ofLeft!)).toBe(true);
+    expect(existsSync(beforeNewest!)).toBe(true);
+    expect(existsSync(unrelated!)).toBe(false);
     expect(made.pruned).toBe(1);
   });
 
