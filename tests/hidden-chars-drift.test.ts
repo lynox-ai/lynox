@@ -24,6 +24,7 @@ describe('hidden characters: the web UI marks exactly what the engine refuses', 
 
   // The chain from the copy to what the owner reads: one shared module renders through the copy,
   // and the bulk pages and the approval card render through that module (the two checked below).
+  // The bulk preview's marked segments read the copy directly and print through the module.
   // A page with a matcher of its own would mark a different set and still pass the byte comparison
   // above.
   it('the shared renderer marks through the web UI copy (positive control)', () => {
@@ -36,7 +37,10 @@ describe('hidden characters: the web UI marks exactly what the engine refuses', 
     const bulk = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/components/bulk-runs.ts'), 'utf8');
     expect(bulk).toMatch(/import \{ printCodePoint, visibleText \} from '\.\.\/visible-text\.js';/);
     expect(bulk).toMatch(/export const bulkVisibleText: \(text: string\) => string = visibleText;/);
-    // The marked segments print through the same function as the plain value, not a copy of it.
+    // The marked segments find hidden characters through the copy and print them through the same
+    // function as the plain value, neither through one of their own.
+    expect(bulk).toMatch(/import \{ hiddenCharIndexes, inPlaceReferences \} from '\.\.\/hidden-chars\.js';/);
+    expect(bulk).toMatch(/const shown = new Set\(hiddenCharIndexes\(text\)\);/);
     expect(bulk).toMatch(/printCodePoint\(c, shown\.has\(at\)\)/);
     const card = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/components/ApprovalCard.svelte'), 'utf8');
     expect(card).toMatch(/import \{ visibleText \} from '\.\.\/visible-text\.js';/);
