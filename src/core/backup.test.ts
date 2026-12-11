@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -9,7 +9,7 @@ import { BackupManager, backupOnVersionChange, filesystemFoldsNames, isRestorabl
 import { WorkspaceAccessError } from './workspace-fd.js';
 import { _resetRestoreLockForTests } from './restore-lock.js';
 import { canonicalJson, deriveBackupKey, deriveManifestKey, encryptFile, decryptFile, isEncryptedBackupFile, manifestMac } from './backup-crypto.js';
-import { computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
+import { BACKUP_CHECK_DIR, computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
 
 function createTmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'lynox-backup-test-'));
@@ -305,8 +305,12 @@ describe('BackupManager', () => {
     writeFileSync(join(backupDir, 'not-a-backup', 'keep.txt'), 'keep');
     mkdirSync(join(backupDir, 'half-written.tmp'));
     writeFileSync(join(backupDir, 'notes.txt'), 'keep');
+    // The check folder the prune sweeps: only its stale `check-*` copies may go.
+    mkdirSync(join(lynoxDir, BACKUP_CHECK_DIR), { recursive: true });
+    writeFileSync(join(lynoxDir, BACKUP_CHECK_DIR, 'keep.txt'), 'keep');
     const gone = [basename(old1.path), basename(old2.path)];
-    const before = tree().filter(p => !gone.some(g => p === join('backups', g) || p.startsWith(join('backups', g) + '/')));
+    const within = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + sep);
+    const before = tree().filter(p => !gone.some(g => within(p, join('backups', g))));
 
     const made = await manager.backupBeforeUpdate();
 
@@ -323,12 +327,15 @@ describe('BackupManager', () => {
     expect(before.filter(p => !after.includes(p))).toEqual([]);
     const added = after.filter(p => !before.includes(p));
     const own = join('backups', basename(made.path));
-    expect(added.filter(p => p !== own && !p.startsWith(own + '/'))).toEqual([]);
+    expect(added.filter(p => !within(p, own))).toEqual([]);
   });
 
-  it('at startup on a new version: backs up, removes the expired backups, records the version', async () => {
-    const expired = await manager.createBackup();
-    age(expired.path, 40);
+  it('at startup on a new version: backs up, removes expired backups but keeps the old version\'s last one, records the version', async () => {
+    const oldest = await manager.createBackup();
+    await new Promise(r => setTimeout(r, 20));
+    const lastOfOldVersion = await manager.createBackup();
+    age(oldest.path, 50);
+    age(lastOfOldVersion.path, 40);
     const versionFile = join(lynoxDir, '.last_version');
     writeFileSync(versionFile, '2.20.0');
     const lines: string[] = [];
@@ -336,10 +343,35 @@ describe('BackupManager', () => {
     await backupOnVersionChange(manager, versionFile, '2.21.0', (l) => lines.push(l));
 
     // MUTATION THIS KILLS: startup taking the backup without the retention prune.
-    expect(existsSync(expired.path)).toBe(false);
-    expect(manager.listBackups()).toHaveLength(1);
+    expect(existsSync(oldest.path)).toBe(false);
+    // MUTATION THIS KILLS: keeping only the newest backup — the one just taken carries the new
+    // schema already (migrations run first), so the backup before it is the way back.
+    expect(existsSync(lastOfOldVersion.path)).toBe(true);
+    expect(manager.listBackups()).toHaveLength(2);
     expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
     expect(lines.join('')).toContain('Removed 1 backup(s) older than the retention period');
+  });
+
+  it('at a first startup (no version file): records the version, owner-only, and takes no backup', async () => {
+    const versionFile = join(lynoxDir, '.last_version');
+
+    await backupOnVersionChange(manager, versionFile, '2.21.0', () => undefined);
+
+    expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
+    expect(statSync(versionFile).mode & 0o777).toBe(0o600);
+    expect(manager.listBackups()).toHaveLength(0);
+  });
+
+  it('the engine takes its version-change backup through backupOnVersionChange, never a bare createBackup', () => {
+    const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), 'engine.ts'), 'utf-8');
+    const start = src.indexOf('// Auto-backup on version change');
+    expect(start).toBeGreaterThan(-1);
+    const end = src.indexOf('// Version check failed', start);
+    expect(end).toBeGreaterThan(start);
+    const block = src.slice(start, end);
+    // MUTATION THIS KILLS: the engine calling createBackup directly, which skips the prune.
+    expect(block).toContain('backupOnVersionChange(this._backupManager');
+    expect(block).not.toContain('createBackup(');
   });
 
   it('at startup on the same version, or an unknown one: no backup and no prune', async () => {

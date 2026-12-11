@@ -860,14 +860,18 @@ export class BackupManager {
    * The backup the engine takes when it starts on a new version, followed by the retention
    * prune. Without the prune here, backups taken at version changes were only ever removed by
    * a scheduled backup task, so an instance without one kept a full copy per update. The prune
-   * runs only after a successful backup: a failed one leaves every earlier backup in place, and
-   * `pruneBackups` never removes the most recent backup, which is the one just taken (the way
-   * back from this update).
+   * runs only after a successful backup: a failed one leaves every earlier backup in place.
+   *
+   * It keeps the TWO most recent backups, whatever their age. The engine takes this backup after
+   * the database migrations have run, so the one just taken already carries the new version's
+   * schema and is not the way back to the old version; the backup before it holds the old
+   * version's last state. Keeping only the newest would delete that one once it is past the
+   * retention period, e.g. on an update after a long pause.
    */
   async backupBeforeUpdate(): Promise<BackupResult & { pruned: number }> {
     const result = await this.createBackup();
     if (!result.success) return { ...result, pruned: 0 };
-    return { ...result, pruned: this.pruneBackups() };
+    return { ...result, pruned: this.pruneBackups(undefined, 2) };
   }
 
   private async _createBackup(): Promise<BackupResult> {
@@ -1629,7 +1633,7 @@ export class BackupManager {
 
   // ── Prune ──
 
-  pruneBackups(retentionDays?: number | undefined): number {
+  pruneBackups(retentionDays?: number | undefined, keepNewest = 1): number {
     // A database copy a check left when its process died goes with the backups, whatever their
     // retention: never in the way of the prune itself.
     try {
@@ -1665,9 +1669,10 @@ export class BackupManager {
     // Sort oldest first
     backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
-    // Never delete the most recent backup
+    // Never delete the `keepNewest` most recent backups (at least one).
+    const keep = Math.max(1, Math.floor(keepNewest));
     let pruned = 0;
-    for (let i = 0; i < backups.length - 1; i++) {
+    for (let i = 0; i < backups.length - keep; i++) {
       const backup = backups[i]!;
       if (backup.createdAt < cutoff) {
         try {
