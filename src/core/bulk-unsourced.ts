@@ -159,7 +159,8 @@ function wordExcerpt(word: string, id: string): string {
   const cs = [...word];
   if (cs.length <= CLAIM_EXCERPT_MAX) return word;
   const at = stemSpanIn(word, id);
-  if (at === null) return bounded(word);
+  // No place found for the form: the word cut at its ends, with the claim it was marked for.
+  if (at === null) return `${bounded(word)} (${id})`;
   // Code-point positions of the form in the word.
   const a = [...word.slice(0, at[0])].length;
   const b = a + [...word.slice(at[0], at[1])].length;

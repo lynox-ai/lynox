@@ -189,6 +189,15 @@ describe('the words the list shows for a claim word', () => {
     expect([...start].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
   });
 
+  it('finds the form in a word whose letters are written as a letter and a combining mark', () => {
+    // `geprüft` with `u` and U+0308: the word is read as one with `ü`, and so is its form's place.
+    const word = `${'x'.repeat(150)}gepru\u0308ft${'y'.repeat(150)}`;
+    const [e] = claimExcerpts(word, false, ['tested|#w']);
+    expect(e!.excerpt).toContain('gepru\u0308ft');
+    expect(e!.excerpt.startsWith('…') && e!.excerpt.endsWith('…')).toBe(true);
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+  });
+
   it('counter: a word of ten thousand letters stays within the most', () => {
     const word = `${'q'.repeat(5000)}nachhaltig${'q'.repeat(5000)}`;
     const [e] = claimExcerpts(word, false, ['sustainable|#w']);

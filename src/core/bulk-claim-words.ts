@@ -107,7 +107,7 @@ export function claimIdsOf(word: string): string[] {
 /**
  * Where in `word` (as the text has it, UTF-16 offsets, end excluded) the form stands that names
  * the stem `id`: the place a reader is shown for it. Read as {@link claimIdsOf} reads the word,
- * a character at a time; null where that reading finds no form (the word is then shown whole).
+ * a character with its marks at a time; null where that reading finds no form.
  */
 export function stemSpanIn(word: string, id: string): [number, number] | null {
   const stem = CLAIM_STEMS.find((s) => s.id === id);
@@ -115,12 +115,14 @@ export function stemSpanIn(word: string, id: string): [number, number] | null {
   let w = '';
   const from: number[] = [];
   const to: number[] = [];
-  for (let i = 0; i < word.length;) {
-    const c = String.fromCodePoint(word.codePointAt(i)!);
+  // A character with the marks that follow it, read together: `u` and a combining diaeresis are the
+  // `ü` the whole word's reading has.
+  for (const m of word.matchAll(/\P{M}\p{M}*|\p{M}+/gsu)) {
+    const c = m[0];
+    const i = m.index;
     const r = c.normalize('NFKC').toLowerCase().replace(/-/g, '');
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     w += r;
-    i += c.length;
   }
   for (const f of stem.forms) {
     const at = w.startsWith(f) ? 0 : stem.inner === true && f.length >= INNER_MIN ? w.indexOf(f) : -1;

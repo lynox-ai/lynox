@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
+import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import { bulkClaimPieces, bulkLineSpans, bulkUnsourcedFilteredText, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedLegendKey, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // Numbers and measures a target's new text states that nothing the run read carries (U-532): marked
@@ -611,7 +612,7 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 	});
 
 	const LISTED: Partial<BulkTarget> = { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }], unsourcedHash: HASH };
-	it.each([[503], [429]])('sends a list again with the next report after a %i', async (status) => {
+	it.each([[503], [429]])('sends a list again when it comes on screen again after a %i', async (status) => {
 		const { posts, again } = await shown(DESC_AFTER, LISTED, [status]);
 		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
 		await again();
@@ -631,5 +632,101 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		const { posts, again } = await shown(DESC_AFTER, LISTED);
 		await again();
 		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
+	});
+});
+
+describe('the lists of marked targets waiting to be reported', () => {
+	type Seen = { target: Element; isIntersecting: boolean };
+	let report: ((entries: Seen[]) => void) | null;
+	const marksOf = (row: Element): Element[] => [...row.querySelectorAll('[data-testid="bulk-seen-mark"], [data-testid="bulk-unsourced-list-mark"]')];
+	beforeEach(() => {
+		report = null;
+		vi.stubGlobal('IntersectionObserver', class {
+			constructor(cb: (entries: Seen[]) => void) {
+				report = (entries) => cb(entries.flatMap((e) => marksOf(e.target).map((m) => ({ ...e, target: m }))));
+			}
+			observe(): void {}
+			unobserve(): void {}
+			disconnect(): void {}
+		});
+	});
+
+	const A = 'a'.repeat(32);
+	const B = 'b'.repeat(32);
+	const listed = (seq: number, hash: string): BulkTarget => ({
+		seq, key: `gid://shopify/Product/${String(seq)}`, change: 'update', error: null, deselected: false, title: `Kanne ${String(seq)}`,
+		diff: { kind: 'fields', fields: [{ field: 'seo_description', before: 'Kanne.', after: DESC_AFTER }] } as BulkTarget['diff'],
+		unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }], unsourcedHash: hash,
+	});
+	/** Two marked targets; each report answered by the next status in `answers`, then 200. */
+	async function two(answers: number[], o: { config?: Promise<void>; props?: { runId: string; onBack: () => void; onOpen: () => void } } = {}): Promise<{ posts: { url: string; body: unknown }[]; show: (seq: number) => Promise<void> }> {
+		const posts: { url: string; body: unknown }[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/config')) { await o.config; return reply({ managed: true, viewer: 'owner' }); }
+			const id = /\/bulk\/runs\/([^/?]+)/.exec(u)?.[1] ?? 'r1';
+			if (/\/targets\?/.test(u)) return reply({ targets: [listed(1, `${id}${A}`.slice(0, 32)), listed(2, `${id}${B}`.slice(0, 32))] });
+			if (u.endsWith('/seen')) {
+				posts.push({ url: u, body: JSON.parse(String(init?.body ?? 'null')) });
+				const status = answers[posts.length - 1] ?? 200;
+				if (status !== 200) return new Response(JSON.stringify({ code: 'x' }), { status, headers: { 'Content-Type': 'application/json' } });
+				return reply({ marked: 0, unsourced: { seen: 1 } });
+			}
+			return reply({ ...makeRun({ total: 2, unsourced: { targets: 2, of: 2, read: true, seen: 0 } }), id });
+		}));
+		if (o.props === undefined) await render();
+		else {
+			const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+			component = mount(BulkRunDetail, { target, props: o.props });
+			await settle();
+		}
+		const show = async (seq: number): Promise<void> => {
+			report!([{ target: rows().find((r) => r.querySelector(`[data-seq="${String(seq)}"]`) !== null)!, isIntersecting: true }]);
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+		};
+		return { posts, show };
+	}
+	const hashOf = (id: string, h: string): string => `${id}${h}`.slice(0, 32);
+
+	it.each([[503], [429]])('sends a list turned away by a %i with the next report another list starts', async (status) => {
+		const { posts, show } = await two([status]);
+		await show(1);
+		expect(posts.map((p) => p.body)).toEqual([{ acks: [{ seq: 1, hash: hashOf('r1', A) }] }]);
+		// Only the other list comes on screen: the first one rides along.
+		await show(2);
+		expect(posts.map((p) => p.body)).toEqual([{ acks: [{ seq: 1, hash: hashOf('r1', A) }] }, { acks: [{ seq: 1, hash: hashOf('r1', A) }, { seq: 2, hash: hashOf('r1', B) }] }]);
+	});
+
+	it('counter: does not send a refused list with the next report another list starts', async () => {
+		const { posts, show } = await two([409]);
+		await show(1);
+		await show(2);
+		expect(posts.map((p) => p.body)).toEqual([{ acks: [{ seq: 1, hash: hashOf('r1', A) }] }, { acks: [{ seq: 2, hash: hashOf('r1', B) }] }]);
+	});
+
+	it('counter: never sends a list waiting for one run to the next run the page shows', async () => {
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		const { posts, show } = await two([503], { props });
+		await show(1);
+		props.runId = 'r2';
+		await settle();
+		await show(2);
+		expect(posts.map((p) => p.url.includes('/runs/r2/'))).toEqual([false, true]);
+		expect(posts[1]!.body).toEqual({ acks: [{ seq: 2, hash: hashOf('r2', B) }] });
+	});
+
+	it('sends a list that came on screen before the page knew whose session it is, once it knows', async () => {
+		resetSettingsViewer();
+		let known!: () => void;
+		const config = new Promise<void>((r) => { known = r; });
+		const { posts, show } = await two([], { config });
+		await show(1);
+		expect(posts).toEqual([]);
+		known();
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.map((p) => p.body)).toEqual([{ acks: [{ seq: 1, hash: hashOf('r1', A) }] }]);
 	});
 });
