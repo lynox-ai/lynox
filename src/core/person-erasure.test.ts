@@ -153,6 +153,21 @@ describe('person erasure', () => {
     expect(subjectExists(f, f.anna)).toBe(true);
   });
 
+  it('refuses while the access of the person who wrote a plan\'s text is live, though another person\'s edit took every other mark of the plan', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    // Anna wrote the text; the owner set the plan up, and another person with access changed it last.
+    db.prepare("INSERT INTO triggers (id, title, created_by, mandate_editor, mandate_editor_id, text_by, text_by_mandate_id) VALUES ('t1', 'T', 'owner', 'mandate:other@wiesental.invalid', 'g9', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const live = { ...f.deps, isLive: (id: string) => id === 'g1' };
+    expect(previewPersonErasure(live, f.anna)).toEqual({ refused: 'access_live' });
+    const plan = preview(f, f.anna).plan;
+    expect(erasePerson(live, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] })).toEqual({ refused: 'access_live' });
+    expect((db.prepare("SELECT text_by FROM triggers WHERE id = 't1'").get() as { text_by: string }).text_by).toBe('mandate:anna@wiesental.invalid');
+    // Positive control: with the other person's grant live instead, Anna's erasure is not refused.
+    const otherLive = { ...f.deps, isLive: (id: string) => id === 'g9' };
+    expect('refused' in previewPersonErasure(otherLive, f.anna)).toBe(false);
+  });
+
   /** The fixture's deps over a store of ends that also answers liveness, and whose revokes are heard. */
   function withEnds(f: Awaited<ReturnType<typeof seed>>): { deps: PersonErasureDeps; ends: MandateEnds; heard: string[] } {
     const ends = new MandateEnds(f.engine.getDb());
@@ -176,6 +191,53 @@ describe('person erasure', () => {
     const nowS = Math.floor(Date.now() / 1000);
     ends.record({ kind: 'mandate', email: 'anna@wiesental.invalid', mandateId: 'g1', mandateExp: nowS + 3600 }, nowS);
     expect(ends.isLive('g1')).toBe(false);
+  });
+
+  it('over the real store of ends: a live grant refuses preview and erase; beside an expired, a revoked and an unrecorded grant the marks are erased, the preview counts two grants to end, and only the expired and unrecorded are ended', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const mark = (db: ReturnType<Awaited<ReturnType<typeof seed>>['engine']['getDb']>, id: string, grant: string): void => {
+      db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES (?, 'T', 'mandate:anna@wiesental.invalid', ?)").run(id, grant);
+    };
+    const marks = (db: ReturnType<Awaited<ReturnType<typeof seed>>['engine']['getDb']>): string[] =>
+      (db.prepare('SELECT created_by FROM triggers ORDER BY id').all() as Array<{ created_by: string }>).map((x) => x.created_by);
+
+    // Live: a login recorded an end that has not passed.
+    const a = await seed();
+    const live = withEnds(a);
+    const aDb = a.engine.getDb();
+    mark(aDb, 't1', 'g1');
+    live.ends.record({ kind: 'mandate', email: 'anna@wiesental.invalid', mandateId: 'g1', mandateExp: nowS + 3600 }, nowS);
+    expect(live.ends.isLive('g1')).toBe(true);
+    expect(previewPersonErasure(live.deps, a.anna)).toEqual({ refused: 'access_live' });
+    const aPlan = preview(a, a.anna).plan;
+    expect(erasePerson(live.deps, { subjectId: a.anna, plan: aPlan, entryIds: [], memoryIds: [] })).toEqual({ refused: 'access_live' });
+    expect(marks(aDb)).toEqual(['mandate:anna@wiesental.invalid']);
+    expect(live.ends.endRow('g1')?.revoked_at).toBeNull();
+    expect(live.heard).toEqual([]);
+
+    // Unrecorded (g1), expired (g2), revoked (g3): none is live, so the erasure goes through.
+    const b = await seed();
+    const { deps, ends, heard } = withEnds(b);
+    const bDb = b.engine.getDb();
+    mark(bDb, 't1', 'g1');
+    mark(bDb, 't2', 'g2');
+    mark(bDb, 't3', 'g3');
+    ends.record({ kind: 'mandate', email: 'anna@wiesental.invalid', mandateId: 'g2', mandateExp: nowS - 60 }, nowS - 3600);
+    // g3's recorded end has not passed: only the revoke ends it.
+    ends.record({ kind: 'mandate', email: 'anna@wiesental.invalid', mandateId: 'g3', mandateExp: nowS + 3600 }, nowS);
+    ends.revoke('g3', nowS - 120);
+    heard.length = 0;
+    expect(ends.endRow('g3')?.ends_at).toBe(nowS + 3600);
+    expect([ends.endRow('g1'), ends.isLive('g2'), ends.isLive('g3')]).toEqual([undefined, false, false]);
+    const p = previewPersonErasure(deps, b.anna);
+    if ('refused' in p) throw new Error(p.refused);
+    expect(p.accessEnds).toBe(2);
+    erased(erasePerson(deps, { subjectId: b.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
+    expect(marks(bDb).some((m) => /anna@/i.test(m))).toBe(false);
+    expect(ends.endRow('g1')?.revoked_at).not.toBeNull();
+    expect(ends.endRow('g2')?.revoked_at).not.toBeNull();
+    expect(ends.endRow('g3')?.revoked_at).toBe(nowS - 120);
+    expect(heard).toEqual(['g1', 'g2']);
   });
 
   it('a rewrite of the marks that fails takes the ended grant back with it, and no one hears of a revoke', async () => {

@@ -105,6 +105,7 @@ export interface RunHooks {
   onGateSubmit?: ((stepId: string, approvalId: string) => void) | undefined;
   onGateDecision?: ((stepId: string, decision: GateDecision) => void) | undefined;
   onRunComplete?: ((state: RunState) => void) | undefined;
+  /** @deprecated Not called; `notify` runs as `continue`. */
   onStepNotify?: ((stepId: string, error: Error) => void) | undefined;
   onError?: ((stepId: string, error: Error) => void) | undefined;
   onPhaseStart?: ((phaseIndex: number, stepIds: string[]) => void) | undefined;
@@ -176,5 +177,15 @@ export class GateExpiredError extends Error {
   constructor(public readonly stepId: string) {
     super(`Gate timed out for step "${stepId}"`);
     this.name = 'GateExpiredError';
+  }
+}
+
+/** A step reached its gate point after the run had already ended (a sibling in the same phase
+ *  failed under `on_failure: 'stop'`, or was rejected): the gate is not put to the owner, and the
+ *  step's output is not used. */
+export class GateSkippedError extends Error {
+  constructor(public readonly stepId: string) {
+    super(`Gate skipped for step "${stepId}": the run had already ended`);
+    this.name = 'GateSkippedError';
   }
 }

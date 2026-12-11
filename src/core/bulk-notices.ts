@@ -292,6 +292,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   storeAccessEnded: 'lynox could not renew its access to the store. Ask lynox in the chat to connect the store again, then the run can be continued.',
   storeClientMisnamed: 'The Shopify connection keeps the app credentials under other names. Have lynox fix that in the chat, then the run can be continued.',
   formCost: 'The store refused a read as too costly.',
+  metafieldDefinitionRefused: 'lynox cannot write a metafield of this run: the store has no fitting definition for it, or the definition has changed. The run has ended.',
   shopifyReadOff: 'Reading Shopify stores in a bulk run is switched off on this instance.',
   shopifyWriteOff: 'Writing to Shopify stores in a bulk run is switched off on this instance. Once it is on again, the run can be continued.',
   // Why a request to a store got no pass, one sentence per cause and what to do (U-232), as the German one says it.
@@ -308,6 +309,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   superseded: 'Another run with judging was started in its place. This one wrote nothing.',
   discarded: 'You discarded this run. lynox wrote nothing.',
   judgeModel: 'The AI provider of this run has no model for judging, or the operator does not allow it.',
+  judgeProvider: 'The AI provider of this run has no model for judging. A run on an Anthropic model can be judged.',
 });
 let enHaltByText: ReadonlyMap<string, string> | undefined;
 function enHaltReason(reason: string): string | undefined {
@@ -374,6 +376,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.storeAccessEnded]: 'lynox konnte den Zugang zum Shop nicht erneuern. Bitte lynox im Chat, den Shop neu zu verbinden, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.storeClientMisnamed]: 'In der Shopify-Verbindung liegen die App-Zugangsdaten unter anderen Namen. Lass das im Chat von lynox anpassen, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.formCost]: 'Der Shop hat eine Abfrage als zu aufwendig abgelehnt.',
+    [BULK_HALT_REASONS.metafieldDefinitionRefused]: 'Ein Metafeld dieses Laufs kann lynox nicht schreiben: Im Shop fehlt eine passende Definition, oder sie hat sich geändert. Der Lauf ist beendet.',
     [BULK_HALT_REASONS.shopifyReadOff]: 'Lesen von Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet.',
     [BULK_HALT_REASONS.shopifyWriteOff]: 'Schreiben in Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet. Ist es wieder an, lässt sich der Lauf fortsetzen.',
     // Why a request to a store got no pass, one sentence per cause (U-232).
@@ -391,6 +394,7 @@ function deHaltReason(reason: string): string | undefined {
     // Said to the owner, on whose device a push lands (U-324).
     [BULK_HALT_REASONS.discarded]: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
     [BULK_HALT_REASONS.judgeModel]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+    [BULK_HALT_REASONS.judgeProvider]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen. Ein Lauf mit einem Modell von Anthropic lässt sich beurteilen.',
   });
   return deHaltReasons[reason];
 }

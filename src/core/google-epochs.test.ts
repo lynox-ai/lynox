@@ -134,6 +134,9 @@ describe('Google epochs', () => {
     // Google refuses the first grant to the stale instance: recorded by that grant, closes nothing.
     mockFetch.mockImplementationOnce(async () => refused());
     await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    // The vault keeps the reconnect's token: the stale refusal deleted nothing.
+    expect(storedGrant()).toBe(g2);
+    expect(a.isAuthenticated()).toBe(true);
 
     // Drop 2, by the grant of the reconnect.
     expect(removal(a)).toMatchObject({ closedIt: true });
@@ -190,16 +193,19 @@ describe('Google epochs', () => {
     expect((raw.prepare("SELECT COUNT(*) AS c FROM connection_grants WHERE kind = 'google'").get() as { c: number }).c).toBe(1);
   });
 
-  it('a scope-change whose refreshed grant lies in no open epoch mints nothing, and the token is stored without a grant', async () => {
+  it('a stale credential\'s scope-change refresh stores nothing over the newer consent, and a grant in no open epoch mints nothing', async () => {
     const a = auth();
     await consent(a, { expired: true });
     const stale = auth();
     const first = stale.grantId!;
     await consent(a); // the stale instance's grant is now in a closed epoch
+    const live = storedGrant();
     mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-stale-xxxxx', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
-    await stale.getAccessToken();
-    expect(stale.grantId).toBeUndefined();
-    expect(storedGrant()).toBeUndefined();
+    // The vault holds another token than the one the stale credential refreshed: the answer is
+    // dropped, and the caller is told to retry rather than handed a token nobody stored.
+    await expect(stale.getAccessToken()).rejects.toThrow('changed while it was refreshed');
+    expect(stale.grantId).toBe(first);
+    expect(storedGrant()).toBe(live);
     expect((raw.prepare("SELECT COUNT(*) AS c FROM connection_grants WHERE reason = 'scope-change'").get() as { c: number }).c).toBe(0);
     // The membership test decides it, not a join the closed epoch refuses: no mint was tried and failed.
     expect(vi.mocked(console.warn).mock.calls.map((c) => String(c[0])).some((l) => l.includes('Google grant mint failed'))).toBe(false);
@@ -207,30 +213,140 @@ describe('Google epochs', () => {
     expect(mintGoogleGrant(raw, 'scope-change', 'a-grant-in-no-epoch', new Date())).toBeNull();
   });
 
-  it('reload, re-consent on the new instance, the stale one writes the first token back, reboot: one open epoch holds the loaded token\'s grant', async () => {
+  it('a stale instance refused on a token the live one rotated records nothing; the live one refused on its own token deletes it, records the grant and closes the epoch', async () => {
     const a = auth();
     await consent(a, { expired: true });
     const g1 = a.grantId!;
     const e1 = ledger.epochOf(g1, 'google')!;
-    const reloaded = auth();
-    await consent(reloaded);
-    // The stale instance refreshes T1 and writes it back over T2, with its grant.
-    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-written-back', expires_in: 3600, scope: READ }));
+    const stale = auth(); // bound to the same token, before the rotation
+    // The live instance refreshes: Google rotates the refresh token, the grant stays. The answer
+    // expires within the refresh buffer, so the next call refreshes again.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-rotated-xxxx', refresh_token: 'refresh-token-rotated-x', expires_in: 1, scope: READ }));
     await a.getAccessToken();
     expect(storedGrant()).toBe(g1);
 
+    // The stale instance presents the outdated token and is refused: no record, the vault and the
+    // epoch stay, and only its own copy goes.
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records()).toEqual([]);
+    expect(openEpoch()?.epoch_id).toBe(e1);
+    expect(storedGrant()).toBe(g1);
+    expect(stale.isAuthenticated()).toBe(false);
+
+    // The grant is gone after all: the live instance is refused on the token the vault holds. It
+    // deletes it, the refusal is recorded by the grant, and that record closes the epoch.
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(a.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(v.store.has(KEY)).toBe(false);
+    expect(a.isAuthenticated()).toBe(false);
+    expect(openEpoch()).toBeUndefined();
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['provider_revoked', 'provider', g1, e1, 1],
+    ]);
+  });
+
+  it('a stale instance refused while a scope-change grant of the same epoch is stored records nothing, and the epoch stays open', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // The live instance refreshes: a rotated token with other scopes, so a scope-change grant joins E1.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-scoped-xxxxx', refresh_token: 'refresh-token-scoped-x', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
+    await a.getAccessToken();
+    const g2 = a.grantId!;
+    expect(g2).not.toBe(g1);
+    expect(ledger.epochGrants(e1)).toEqual([g1, g2]);
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records()).toEqual([]);
+    expect(openEpoch()?.epoch_id).toBe(e1);
+    expect(storedGrant()).toBe(g2);
+    expect(stale.isAuthenticated()).toBe(false);
+  });
+
+  it('a stale instance refused while the stored grant shares an epoch that is already closed records the refusal, closing nothing', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // A scope-change grant joins E1, then the owner's removal closes E1 by it; the token stays stored.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-scoped-xxxxx', refresh_token: 'refresh-token-scoped-x', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
+    await a.getAccessToken();
+    const g2 = a.grantId!;
+    expect(ledger.epochGrants(e1)).toEqual([g1, g2]);
+    expect(removal(a)).toMatchObject({ closedIt: true });
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['owner_delete', 'owner', g2, e1, 1],
+      ['provider_revoked', 'provider', g1, e1, 0],
+    ]);
+    expect(openEpoch()).toBeUndefined();
+    expect(storedGrant()).toBe(g2);
+  });
+
+  it('a stale instance refused after a new consent records its grant in its closed epoch, closing nothing, and keeps the new token', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    await consent(a); // a new consent: E1 is superseded, a new epoch opens
+    const g2 = a.grantId!;
+    const e2 = ledger.epochOf(g2, 'google')!;
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['superseded', 'system', g1, e1, 1],
+      ['provider_revoked', 'provider', g1, e1, 0],
+    ]);
+    expect(openEpoch()?.epoch_id).toBe(e2);
+    expect(storedGrant()).toBe(g2);
+  });
+
+  it('a stale instance refused while the stored token carries no grant records the refusal and closes the open epoch', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // Another token without a grant (its mint failed): nothing says the epoch goes on under it.
+    const other = JSON.parse(v.store.get(KEY)!) as Record<string, unknown>;
+    delete other['grant_id'];
+    v.store.set(KEY, JSON.stringify({ ...other, refresh_token: 'refresh-token-no-grant-x' }));
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['provider_revoked', 'provider', g1, e1, 1],
+    ]);
+    expect(openEpoch()).toBeUndefined();
+    expect(v.store.has(KEY)).toBe(true);
+  });
+
+  it('re-consent on a second instance, the stale one cannot write the first token back, reboot: the open epoch holds the newer grant', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const reloaded = auth();
+    await consent(reloaded);
+    const g2 = reloaded.grantId!;
+    const e2 = ledger.epochOf(g2, 'google')!;
+    // The stale instance refreshes T1; the vault holds T2, so the answer is not stored.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-written-back', expires_in: 3600, scope: READ }));
+    await expect(a.getAccessToken()).rejects.toThrow('changed while it was refreshed');
+    expect(storedGrant()).toBe(g2);
+
     const booted = auth();
-    expect(runGoogleEpochBoot(raw, v.vault, booted, new Date())).toBe('backfilled');
+    expect(runGoogleEpochBoot(raw, v.vault, booted, new Date())).toBe('kept');
     const open = raw.prepare("SELECT epoch_id FROM connection_epochs WHERE kind = 'google' AND closed_at IS NULL").all() as Array<{ epoch_id: string }>;
-    expect(open).toHaveLength(1);
-    expect(ledger.epochGrants(open[0]!.epoch_id)).toEqual([booted.grantId]);
-    expect(storedGrant()).toBe(booted.grantId);
-    expect(ledger.get(booted.grantId!)).toMatchObject({ reason: 'backfill' });
-    // The old grant's closed epoch is named in the log, with the cause that closed it.
-    const logged = vi.mocked(process.stderr.write).mock.calls.map((c) => String(c[0])).join('');
-    expect(logged).toContain(`closed epoch ${e1} (superseded)`);
-    // A second boot keeps it.
-    expect(runGoogleEpochBoot(raw, v.vault, auth(), new Date())).toBe('kept');
+    expect(open.map((o) => o.epoch_id)).toEqual([e2]);
+    expect(booted.grantId).toBe(g2);
   });
 
   it('a refresh in flight while the same instance re-consents touches neither the new token nor its epoch', async () => {
@@ -350,7 +466,7 @@ describe('Google epochs', () => {
     expect(v.store.has(KEY)).toBe(false);
   });
 
-  it('a claim during the revoke\'s await: the owner record closes the first epoch, the second stays open, and revoke() drops its token', async () => {
+  it('a claim during the revoke\'s await: the owner record closes the first epoch, the second stays open, and revoke() leaves the new token', async () => {
     const a = auth();
     await consent(a);
     const g1 = a.grantId!;
@@ -369,9 +485,10 @@ describe('Google epochs', () => {
     expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([['owner_delete', 'owner', g1, e1, 1]]);
     expect(openEpoch()?.epoch_id).toBe(e2);
     expect(ledger.epochGrants(e2)).toEqual([g2]);
-    // Today's revoke() re-reads the token after its await, and drops the one the claim stored.
-    expect(a.holdsGrant).toBe(false);
-    expect(v.store.has(KEY)).toBe(false);
+    // The revoke drops only the token it revoked: the consent that landed during its await stays.
+    expect(a.holdsGrant).toBe(true);
+    expect(a.grantId).toBe(g2);
+    expect(storedGrant()).toBe(g2);
   });
 
   it('a re-consent without a drop opens a new epoch and closes the old one superseded, as a closing record of the Google connection', async () => {
@@ -453,7 +570,7 @@ describe('Google epochs', () => {
 
   it('api records written by the unchanged writers read NULL in principal, epoch, named grant and closed_it', () => {
     writeConnectionRecord(raw, 'shop', 'closing', new Date());
-    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false });
+    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false, trustedEndpoint: true });
     const rows = raw.prepare('SELECT cause, connection_kind, principal, epoch_id, named_grant, closed_it FROM connection_records ORDER BY id').all();
     expect(rows).toEqual([
       { cause: 'owner_delete', connection_kind: 'api', principal: null, epoch_id: null, named_grant: null, closed_it: null },
@@ -610,6 +727,28 @@ describe('Google epochs', () => {
   });
 
   describe('the migration', () => {
+    // Back to before v85: the later migrations go too, so the next open runs v85 and every one after it.
+    // v85's own tables go as well (they are empty here), so that finding them again shows v85 ran.
+    const rewindTo84 = (): void => {
+      expect(raw.prepare('SELECT (SELECT COUNT(*) FROM connection_epochs) + (SELECT COUNT(*) FROM connection_epoch_grants) AS n').get()).toEqual({ n: 0 });
+      raw.exec(`ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
+        ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values;
+        ALTER TABLE bulk_host_probes DROP COLUMN target_measured;
+        ALTER TABLE audit_log DROP COLUMN target_named;
+        ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at;
+        ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at;
+        DROP TABLE content_chats; ALTER TABLE triggers DROP COLUMN text_by;
+        DROP TABLE connection_epoch_grants; DROP TABLE connection_epochs;
+        DELETE FROM schema_version WHERE version >= 85;`);
+      expect(raw.prepare('SELECT MAX(version) AS v FROM schema_version').get()).toEqual({ v: 84 });
+    };
+    // After the reopen: v85 to v92 are recorded again, and v85's tables are back.
+    const expectRanAgain = (): void => {
+      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }, { version: 92 }]);
+      expect(raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connection_epochs', 'connection_epoch_grants') ORDER BY name`).all())
+        .toEqual([{ name: 'connection_epoch_grants' }, { name: 'connection_epochs' }]);
+    };
+
     it('keeps the api provider index and its conflict target, and checks kind, principal and cause', () => {
       const index = raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'idx_connection_records_provider_erasure'").get() as { sql: string };
       expect(index.sql.replace(/\s+/g, ' ')).toBe("CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant) WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled'");
@@ -643,10 +782,11 @@ describe('Google epochs', () => {
       };
       const cols = Object.keys(old);
       raw.prepare(`INSERT INTO connection_records (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...Object.values(old));
-      raw.prepare('DELETE FROM schema_version WHERE version = 85').run();
+      rewindTo84();
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();
+      expectRanAgain();
       expect(raw.prepare('SELECT * FROM connection_records').all()).toEqual([
         { ...old, connection_kind: 'api', principal: null, epoch_id: null, named_grant: null, closed_it: null },
       ]);
@@ -655,10 +795,11 @@ describe('Google epochs', () => {
     it('carries every record over and allows one open epoch per connection', () => {
       raw.prepare(`INSERT INTO connection_records (id, kind, connection_id, history_state, created_at, deadline, cause, hold_until, revoked_grant)
         VALUES (7, 'erasure', 'shop', 'pending', 'c', 'd', 'provider_revoked', 'h', 'g')`).run();
-      raw.prepare('DELETE FROM schema_version WHERE version = 85').run();
+      rewindTo84();
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();
+      expectRanAgain();
       expect(raw.prepare('SELECT id, kind, cause, hold_until, revoked_grant, connection_kind, principal FROM connection_records').all())
         .toEqual([{ id: 7, kind: 'erasure', cause: 'provider_revoked', hold_until: 'h', revoked_grant: 'g', connection_kind: 'api', principal: null }]);
       ledger = new GrantLedger(raw);

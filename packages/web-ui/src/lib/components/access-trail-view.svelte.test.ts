@@ -427,3 +427,35 @@ describe('filters and older pages', () => {
 		expect(text(target.querySelector('[data-state="incomplete"]'))).toBe('Einige Einträge sind hier nicht ganz zu sehen.');
 	});
 });
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+	const step = (over: Record<string, unknown>): unknown => ({
+		kind: 'step', action: 'google_docs:replace', target: 'google_docs replace document=doc-id-00000001', at: NOW, person: IDA, status: 'ended', ...over,
+	});
+
+	it('marks the step and keeps its target and status', async () => {
+		await render([step({ unnamed: true })]);
+		const [li] = items();
+		expect(text(li?.querySelector('[data-unnamed]'))).toBe('Ziel nicht von dir genannt');
+		expect(text(li?.querySelector('[data-route]'))).toContain('doc-id-00000001');
+		expect(text(li?.querySelector('[data-status]'))).toBe('Beendet');
+	});
+
+	it('shows no mark for a step whose target the owner named', async () => {
+		await render([step({})]);
+		const [li] = items();
+		expect(li?.querySelector('[data-unnamed]')).toBeNull();
+	});
+
+	it('says it in English', async () => {
+		const before = getLocale();
+		setLocale('en');
+		try {
+			await render([step({ unnamed: true })]);
+			const [li] = items();
+			expect(text(li?.querySelector('[data-unnamed]'))).toBe('Target not named by you');
+		} finally {
+			setLocale(before);
+		}
+	});
+});

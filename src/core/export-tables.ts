@@ -88,10 +88,11 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       workflows: { about: 'your saved workflows', stripJson: { definition_json: ['$.reviewedGrant', '$.stamp'] } },
       workflow_grants: { about: 'what each saved workflow is allowed to do', strip: ['checksum'] },
       triggers: { about: 'your schedules and automatic triggers' },
+      content_chats: { about: 'which conversations wrote into each saved schedule or workflow' },
       pending_prompts: { about: 'questions the assistant asked you and is waiting on' },
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
-      bulk_targets: { about: 'each item of a list job and what was changed', encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'refusal_detail'] },
+      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'refusal_detail'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
       audit_log: { about: 'a log of what the assistant changed, and when' },
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },
@@ -148,6 +149,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       thread_messages: { about: 'older copy of conversation messages, from before a software update' },
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
       allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
+      artifact_run_refs: { about: 'which multi-step job saved each version of an artifact, so it may show that job\'s links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },
       scopes: { about: 'older copy of memory areas' },
@@ -228,6 +230,11 @@ export const KEYED_COLUMNS: ReadonlyArray<{ readonly store: ExportedStore; reado
   { store: 'engine.db', table: 'bulk_runs', column: 'rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'judge_rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'approval_checksum' },
+  // Digests of a target's key and of the values its store kept marked, under this instance's key,
+  // kept after the target was emptied (`BulkLedger.purgeIdleRuns`): they hold a later run off the
+  // same product, here only.
+  { store: 'engine.db', table: 'bulk_targets', column: 'markup_key_hmac' },
+  { store: 'engine.db', table: 'bulk_targets', column: 'markup_values' },
   { store: 'engine.db', table: 'workflow_grants', column: 'checksum' },
   // An HMAC of a chat turn's author under this database's own key (`RunHistory.chatTurnAuthorDigest`).
   { store: 'history.db', table: 'runs', column: 'client_author' },
