@@ -31,6 +31,32 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
   return isErrorTextReducedForProcess() ? '' : `: ${reason ?? fallback}`;
 }
 
+/**
+ * At startup: when the version in `versionFile` differs from `currentVersion`, take the
+ * pre-update backup (which also applies the retention period, see `backupBeforeUpdate`), then
+ * record the current version. An unknown current version does neither.
+ */
+export async function backupOnVersionChange(
+  manager: Pick<BackupManager, 'backupBeforeUpdate'>,
+  versionFile: string,
+  currentVersion: string,
+  log: (line: string) => void,
+): Promise<void> {
+  if (currentVersion === 'unknown') return;
+  const lastVersion = existsSync(versionFile) ? readFileSync(versionFile, 'utf-8').trim() : null;
+  if (lastVersion && lastVersion !== currentVersion) {
+    log(`[lynox] Version changed (${lastVersion} → ${currentVersion}) — creating pre-update backup...\n`);
+    const result = await manager.backupBeforeUpdate(lastVersion);
+    if (result.success) {
+      log(`[lynox] Pre-update backup created: ${result.path}\n`);
+      if (result.pruned > 0) log(`[lynox] Removed ${String(result.pruned)} backup(s) older than the retention period\n`);
+    } else {
+      log(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
+    }
+  }
+  writeFileSync(versionFile, currentVersion, { mode: 0o600 });
+}
+
 export { OMITTED_SIDECAR };
 import { releaseRestoreLock, restoreLockCode, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
 export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
@@ -832,6 +858,30 @@ export class BackupManager {
     }
   }
 
+  /**
+   * The backup the engine takes when it starts on a new version, followed by the retention
+   * prune. Without the prune here, backups taken at version changes were only ever removed by
+   * a scheduled backup task, so an instance without one kept a full copy per update. The prune
+   * runs only after a successful backup: a failed one leaves every earlier backup in place.
+   *
+   * Besides the newest, this prune keeps the one before it and every backup that
+   * `previousVersion` or the version now starting took, whatever their age. The engine takes
+   * this backup after the database migrations have run, so the one just taken already carries
+   * the new version's schema and is not the way back; a backup the previous version took is.
+   * Going back is a version change too: then the version now starting is the one returned to,
+   * and its backups are what the owner restores. Without this they would go once past the
+   * retention period, e.g. on an update after a long pause.
+   *
+   * What it does not cover: a backup of an older version that was restored under the previous
+   * version is not protected as such and can go once past the retention period, and the
+   * scheduled backup task's prune keeps only the newest.
+   */
+  async backupBeforeUpdate(previousVersion: string): Promise<BackupResult & { pruned: number }> {
+    const result = await this.createBackup();
+    if (!result.success) return { ...result, pruned: 0 };
+    return { ...result, pruned: this.pruneBackups(undefined, [previousVersion, result.manifest.version]) };
+  }
+
   private async _createBackup(): Promise<BackupResult> {
     const start = Date.now();
     const now = new Date();
@@ -1597,7 +1647,13 @@ export class BackupManager {
 
   // ── Prune ──
 
-  pruneBackups(retentionDays?: number | undefined): number {
+  /**
+   * Remove backups older than the retention period. The most recent backup always stays. With
+   * `keepVersions`, so do the one before the most recent and every backup whose manifest names
+   * one of those versions, whatever their age: the way back across a version change (see
+   * `backupBeforeUpdate`).
+   */
+  pruneBackups(retentionDays?: number | undefined, keepVersions?: readonly string[] | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
     // retention: never in the way of the prune itself.
     try {
@@ -1614,7 +1670,7 @@ export class BackupManager {
     if (!existsSync(this.backupDir)) return 0;
 
     const entries = readdirSync(this.backupDir, { withFileTypes: true });
-    const backups: Array<{ name: string; createdAt: Date }> = [];
+    const backups: Array<{ name: string; createdAt: Date; version: unknown }> = [];
 
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.endsWith('.tmp')) continue;
@@ -1624,7 +1680,7 @@ export class BackupManager {
         const read = readManifestFile(manifestPath, this.manifestMax);
         if (!read.ok) continue;
         const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
-        backups.push({ name: entry.name, createdAt: new Date(manifest.created_at) });
+        backups.push({ name: entry.name, createdAt: new Date(manifest.created_at), version: manifest.version });
       } catch {
         continue;
       }
@@ -1633,16 +1689,23 @@ export class BackupManager {
     // Sort oldest first
     backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
-    // Never delete the most recent backup
+    const keep = new Set<string>();
+    // Never delete the most recent backup.
+    const newest = backups[backups.length - 1];
+    if (newest) keep.add(newest.name);
+    if (keepVersions !== undefined) {
+      // The one before the newest, and every backup one of those versions took.
+      const beforeNewest = backups[backups.length - 2];
+      if (beforeNewest) keep.add(beforeNewest.name);
+      for (const backup of backups) if (keepVersions.some(v => v === backup.version)) keep.add(backup.name);
+    }
     let pruned = 0;
-    for (let i = 0; i < backups.length - 1; i++) {
-      const backup = backups[i]!;
-      if (backup.createdAt < cutoff) {
-        try {
-          rmSync(join(this.backupDir, backup.name), { recursive: true, force: true });
-          pruned++;
-        } catch { /* best effort */ }
-      }
+    for (const backup of backups) {
+      if (keep.has(backup.name) || !(backup.createdAt < cutoff)) continue;
+      try {
+        rmSync(join(this.backupDir, backup.name), { recursive: true, force: true });
+        pruned++;
+      } catch { /* best effort */ }
     }
     return pruned;
   }

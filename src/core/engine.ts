@@ -1540,7 +1540,7 @@ export class Engine {
       syncContainmentMirror(containmentMirror, db.getDb());
       const containment = new Containment(db.getDb(), containmentMirror);
       this._toolContext.containment = containment;
-      // And the erasure of one store connection's contained data (v92), resumed below at boot.
+      // And the erasure of one store connection's contained data (v93), resumed below at boot.
       this._toolContext.containmentErasure = new ContainmentErasure({
         db: db.getDb(),
         mirror: containmentMirror,
@@ -2861,7 +2861,7 @@ export class Engine {
     // Auto-backup on version change (protects against update regressions)
     if (this._backupManager) {
       try {
-        const { existsSync: exists, readFileSync: readF, writeFileSync: writeF } = await import('node:fs');
+        const { existsSync: exists, readFileSync: readF } = await import('node:fs');
         const versionFile = join(getLynoxDir(), '.last_version');
         let currentVersion = 'unknown';
         try {
@@ -2875,23 +2875,8 @@ export class Engine {
           }
         } catch { /* best effort */ }
 
-        const lastVersion = exists(versionFile) ? readF(versionFile, 'utf-8').trim() : null;
-
-        if (lastVersion && lastVersion !== currentVersion && currentVersion !== 'unknown') {
-          process.stderr.write(`[lynox] Version changed (${lastVersion} → ${currentVersion}) — creating pre-update backup...\n`);
-          const result = await this._backupManager.createBackup();
-          if (result.success) {
-            process.stderr.write(`[lynox] Pre-update backup created: ${result.path}\n`);
-          } else {
-            const { backupFailureDetail } = await import('./backup.js');
-            process.stderr.write(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
-          }
-        }
-
-        // Always write current version
-        if (currentVersion !== 'unknown') {
-          writeF(versionFile, currentVersion, { mode: 0o600 });
-        }
+        const { backupOnVersionChange } = await import('./backup.js');
+        await backupOnVersionChange(this._backupManager, versionFile, currentVersion, (line) => process.stderr.write(line));
       } catch {
         // Version check failed — non-critical
       }

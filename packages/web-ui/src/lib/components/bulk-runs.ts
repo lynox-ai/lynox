@@ -29,7 +29,7 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.halt.productWriteNotAsked', 'bulk.halt.productWriteNotAsked_more',
 	'bulk.halt.consentOutdated_undo', 'bulk.halt.consentOutdated_more_undo', 'bulk.halt.discarded_undo',
 	// Only the owner starts an undo again: a mandate reads that the owner does it, and where.
-	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo',
+	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo', 'bulk.halt.metafieldDefinitionRefused_undo',
 	// Only the owner plans an undo: a mandate reads that the owner starts a rolled-back one again.
 	'bulk.halt.atomicRolledBack_undo', 'bulk.halt.atomicTimeRolledBack_undo',
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
@@ -59,7 +59,7 @@ const BULK_UNDO_HALT_WORDS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more', 'bulk.halt.contract', 'bulk.halt.markupAddedByShop',
 	'bulk.halt.markupAddedByShop_before', 'bulk.halt.atomicRolledBack', 'bulk.halt.atomicTimeRolledBack', 'bulk.halt.discarded', 'bulk.halt.runUnrecorded',
 	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept', 'bulk.halt.bulkRunsOff',
-	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step',
+	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused',
 ]);
 
 /** A halt sentence's key in the words of the run's kind: an undo's `_undo` form where it has one. */
@@ -308,7 +308,7 @@ const BULK_RESTART_AS_IS = new Set([
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
 ]);
 /** Halts a restart would meet again on the same targets: the run has to be planned again. */
-const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
+const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
 	// The store connection is being erased: nothing more goes out through it.
 	'connectionErasing',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
@@ -363,6 +363,27 @@ const BULK_STORE_CAUSES_GOING_ON: ReadonlySet<string> = new Set([
 /** A store's own causes no going on gets past: the page says the cause in every phase and offers
  *  nothing to go on with. */
 const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing']);
+/** Halts a run meets in planning and again while writing, with one sentence for both that offers
+ *  nothing to go on with: in every phase the page says it, never the engine's reason. A metafield's
+ *  definition is checked when the run is planned and again before each pass writes. */
+const BULK_CAUSES_EVERY_PHASE: ReadonlySet<string> = new Set(['metafieldDefinitionRefused']);
+
+/** The namespace of the metafields a Shopify run writes; a halt's sentence boxes it as a name. */
+export const BULK_METAFIELD_NAMESPACE = 'custom';
+
+/** The sentence of a halt in {@link BULK_CAUSES_EVERY_PHASE}, in an undo's own words where it has
+ *  them (it is started again from the run it undoes, not planned again): as text, and as parts with
+ *  the namespace and the link to that run as slots, for the page to box and link. Null for any
+ *  other halt. */
+export function bulkEveryPhaseCause(
+	run: { haltKey: string | null; kind?: 'apply' | 'undo' | undefined },
+	i18n: BulkI18n,
+): { text: string; parts: BulkTemplatePart[] } | null {
+	if (run.haltKey === null || !BULK_CAUSES_EVERY_PHASE.has(run.haltKey)) return null;
+	const key = bulkHaltKeyOf(run, `bulk.halt.${run.haltKey}`);
+	const vars = { namespace: BULK_METAFIELD_NAMESPACE, link: i18n.t('bulk.resume.none_undo_link') };
+	return { text: i18n.tf(key, vars), parts: bulkTemplateParts(i18n.t(key), ['namespace', 'link'], {}) };
+}
 
 /** The page's own sentences for a planned run's halt: why it halted, and what the owner can do
  *  first. `managed`: whether this instance is a managed one; unknown reads as managed, the
@@ -386,6 +407,7 @@ export function bulkHaltText(
 		host: name,
 		cap: bulkUsd(run.costCapUsd ?? 0),
 		spent: bulkUsd(run.costUsd),
+		namespace: BULK_METAFIELD_NAMESPACE,
 	};
 	const tier = managed === false ? 'selfhost' : 'managed';
 	// A judged run's `unavailable` may also be its model; a run without a judge has none to blame.
@@ -1272,10 +1294,24 @@ export function bulkFieldLabelKey(host: string | null, field: string): string | 
 	return bulkIsShopifyHost(host) && Object.hasOwn(SHOPIFY_FIELD_KEYS, field) ? SHOPIFY_FIELD_KEYS[field]! : null;
 }
 
-/** Field names as the owner reads them, joined: a readable name where the host has one, else the
- *  field's own name, shown through {@link bulkVisibleText} — a field name is the planner's text. */
+/** A metafield of the store's own a Shopify run writes, by the name the Shopify admin shows for
+ *  it (`custom.material` for `metafield:custom.material`); null for any other field or host. The key
+ *  is the engine's: two to 64 of a-z, 0-9 and `_`. */
+export function bulkMetafieldName(host: string | null, field: string): string | null {
+	const m = /^metafield:(custom\.[a-z0-9_]{2,64})$/.exec(field);
+	return bulkIsShopifyHost(host) && m !== null ? m[1]! : null;
+}
+
+/** Field names as the owner reads them, joined: a readable name where the host has one, a metafield
+ *  as the word for it and its name, else the field's own name, shown through {@link bulkVisibleText}
+ *  — a field name is the planner's text. */
 export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
-	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
+	return fields.map((f) => {
+		const key = bulkFieldLabelKey(host, f);
+		if (key !== null) return label(key);
+		const meta = bulkMetafieldName(host, f);
+		return meta === null ? bulkVisibleText(f) : `${label('bulk.field.shopify.metafield')} ${meta}`;
+	}).join(', ');
 }
 
 /** One piece of a sentence split at a field-name slot: plain text, or the place where the field
@@ -1912,7 +1948,8 @@ export function bulkHaltCause(
 	}
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n, mandate)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
-		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined);
+		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined)
+		?? (run.haltKey !== null && BULK_CAUSES_EVERY_PHASE.has(run.haltKey) ? bulkEveryPhaseCause(run, i18n)!.text : undefined);
 	if (own !== undefined) {
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;

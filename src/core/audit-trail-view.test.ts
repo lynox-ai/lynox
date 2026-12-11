@@ -1073,9 +1073,10 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
       read(product('gid://shopify/Product/5'), null),
       read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`),
       read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/4`),
     ]);
     expect(new Map([...keys].map(([run, set]) => [run, [...set].sort()]))).toEqual(new Map([
-      ['run-1', ['gid://shopify/Product/7', 'gid://shopify/Product/9']],
+      ['run-1', ['gid://shopify/Product/4', 'gid://shopify/Product/7', 'gid://shopify/Product/9']],
       ['run-2', ['gid://shopify/Product/1']],
     ]));
   });
@@ -1083,6 +1084,12 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
   it('names a product read by its stored title, asked with the run and the product key', () => {
     asked.length = 0;
     expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
+    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+  });
+
+  it('names a read of a product\'s metafields by the same stored title, asked with the run and the product key', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
     expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
   });
 

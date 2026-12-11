@@ -14,7 +14,7 @@ import type { SecretStoreLike } from '../types/index.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
- * connection: engine.db's `containment_erasures` (v92), one row per run. This module is its only
+ * connection: engine.db's `containment_erasures` (v93), one row per run. This module is its only
  * writer (`containment-erasure.test.ts` scans `src/` for any other).
  *
  * THE MARK. A row whose `released_at` is NULL fences the connection: engine.db's trigger refuses

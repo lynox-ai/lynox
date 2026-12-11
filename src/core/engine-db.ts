@@ -1907,7 +1907,13 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
    ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
    ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
-  // v92: the erasure of what one store connection's containers hold, run by
+  // v92: the metafield definitions a Shopify metafield run writes by — namespace, key and the
+  // type read from the store's definition, as JSON — bound by the ledger at the run's first
+  // preview and never from input. Part of the checksum where it is set, and not written once the
+  // run is approved. NULL on every existing run: none writes metafields.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
+   ALTER TABLE bulk_runs ADD COLUMN metafield_types TEXT;`,
+  // v93: the erasure of what one store connection's containers hold, run by
   // `containment-erasure.ts`, the only writer of the table. One row per run. A row whose
   // `released_at` is NULL is the erasing mark: while it stands, nothing new is contained for that
   // connection (the trigger below, under every writer of `contained`), and no token for it is
@@ -1917,7 +1923,7 @@ const MIGRATIONS: string[] = [
   // profile as the token purge needs it, no token value, and is blanked at `done`. A failed run
   // keeps its mark, so the connection stays fenced until the run is done. One open mark per
   // connection (the partial unique index).
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (93);
    CREATE TABLE IF NOT EXISTS containment_erasures (
      id                    TEXT PRIMARY KEY,
      kind                  TEXT NOT NULL,
