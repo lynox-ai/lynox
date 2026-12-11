@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { takeoverLines as markedLines, refusalText as markedRefusal, endedNotices as markedNotices, pausedWhoText, planList, plainText, segments, shownValue, nameOfTag, type TakeoverPreview, type TakeoverMember } from './plan-takeover.js';
+import { takeoverLines as markedLines, refusalText as markedRefusal, endedNotices as markedNotices, pausedWhoText, planList, plainText, segments, shownValue, shownWhole, wholeValue, nameOfTag, type TakeoverPreview, type TakeoverMember } from './plan-takeover.js';
 import { setLocale, getLocale } from '../i18n.svelte.js';
 
 const before = getLocale();
@@ -512,6 +512,38 @@ describe('the marks around a value someone else wrote', () => {
 		expect(segments('a b c')).toEqual([{ text: 'a b c', foreign: false }]);
 		expect(segments('a b c')).toEqual([{ text: 'a b c', foreign: false }]);
 		expect(plainText(`x ${shownValue('y')} z`)).toBe('x y z');
+	});
+});
+
+describe('a value that holds the typed text of a printed code point', () => {
+	// Built from code points, so the source holds no raw invisible character.
+	const c = (point: number): string => String.fromCodePoint(point);
+	it('shows it apart from a value with the character itself, in every form a value is shown', () => {
+		const typed = 'Ended<U+202E>one';
+		const real = `Ended${c(0x202e)}one`;
+		for (const show of [shownValue, wholeValue, shownWhole]) {
+			expect(show(typed), show.name).not.toBe(show(real));
+			expect(plainText(show(typed)), show.name).toBe('Ended<U+003C>U+202E>one');
+			expect(plainText(show(real)), show.name).toBe('Ended<U+202E>one');
+		}
+	});
+
+	it('shows a value with whitespace that is printed apart from one with a plain space, in every form a value is shown', () => {
+		for (const point of [0x000b, 0x000c, 0x2028, 0x2029, 0xfeff]) {
+			const hidden = `Ended${c(point)}one`;
+			for (const show of [shownValue, wholeValue, shownWhole]) {
+				expect(show(hidden), `${show.name} ${point}`).not.toBe(show('Ended one'));
+				expect(plainText(show(hidden)), `${show.name} ${point}`).toBe(`Ended<U+${point.toString(16).toUpperCase().padStart(4, '0')}>one`);
+			}
+		}
+	});
+
+	it('shows the typed text of a printed mark apart from the mark itself', () => {
+		const typed = 'a<U+E000>b';
+		const real = `a${c(0xe000)}b`;
+		expect(shownValue(typed)).not.toBe(shownValue(real));
+		expect(plainText(shownValue(real))).toBe('a<U+E000>b');
+		expect(plainText(shownValue(typed))).toBe('a<U+003C>U+E000>b');
 	});
 });
 
