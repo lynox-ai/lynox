@@ -144,6 +144,9 @@ function harness(answer: (user: string, n: number) => Promise<{ data: Record<str
 /** A verdict that changes the target: the envelope a rule planned today is answered with. */
 const change = (after: Record<string, unknown>): Record<string, unknown> => ({ keep: false, after });
 
+/** A message with its frame nonce, drawn fresh per message, written as one fixed word. */
+const sansNonce = (message: string): string => message.replace(/\b(record|context)-[0-9a-f]{32}\b/g, '$1-N');
+
 const title = (user: string): string => {
   const m = /"title":"([^"]*)"/.exec(user);
   return `new ${m ? m[1]! : '?'}`;
@@ -1340,14 +1343,14 @@ describe('a run lost mid-judging', () => {
     // Once the claim is stale, the target that was in flight is called once more, and nothing else.
     const late = harness((user) => { users.push(user); return { data: change({ title: title(user) }), costUsd: 0.01 }; }, { now: () => Date.now() + JUDGE_CLAIM_STALE_MS + 1 });
     expect((await runBulkJudge(id, late.deps)).status).toBe('done');
-    expect(late.calls.map((c) => c.user)).toEqual([lost.calls[lostAt - 1]!.user]);
+    expect(late.calls.map((c) => sansNonce(c.user))).toEqual([sansNonce(lost.calls[lostAt - 1]!.user)]);
     expect(ledger.getStatus(id)!.judge!.unjudged).toBe(0);
 
     // In all: N + 1 calls, the one extra being the call lost in flight; no judged target twice.
     // The bound is per lost loop: a loop lost again mid-call leaves a fresh claim, and the target
     // is called once more after that claim goes stale too.
     expect(users).toHaveLength(n + 1);
-    for (const u of judgedBefore) expect(users.filter((x) => x === u)).toHaveLength(1);
+    for (const u of judgedBefore) expect(users.filter((x) => sansNonce(x) === sansNonce(u))).toHaveLength(1);
 
     // The call lost in flight was booked at its worst case before it was made, and that booking
     // stays: the run's spend and the day's spend count all N + 1 calls, the lost one at its worst

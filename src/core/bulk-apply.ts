@@ -115,6 +115,16 @@ export class BulkRedirectError extends Error {
   }
 }
 
+/** Thrown by a writer for a target the host refused with a 403 after a write of the same pass
+ *  was accepted: the access may write, so the refusal is about this target. It fails the target,
+ *  which counts toward the run's failure rules like any other. */
+export class BulkForbiddenError extends Error {
+  constructor() {
+    super('forbidden');
+    this.name = 'BulkForbiddenError';
+  }
+}
+
 /**
  * Thrown by a writer whose host refused a write because the target is no longer what the run
  * read: a value someone else changed since, or a type that no longer fits it. The host wrote
@@ -538,7 +548,11 @@ async function applyRunEffect(
     const via = carried?.() ?? null;
     if (outcome.kind === 'halt') {
       // The target is released unwritten, while it is still this loop's; a resume takes it again.
-      const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
+      // A write the host refused with a 403 marks its target instead: the halt's sentence points at
+      // it, and the refused send was answered, so it failed. A resume clears the mark and tries it again.
+      const released = lost ? 'claim' : asFenced(outcome.reason === BULK_HALT_REASONS.forbiddenWrite
+        ? ledger.recordFailed(runId, seq, 'forbidden', via, held.since, lease)
+        : ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
       if (released === 'lease') return displaced();
       return haltRun(outcome.reason, released !== true);
     }
@@ -738,6 +752,7 @@ async function applyRunEffect(
       if (err instanceof BulkWriterHalt) return { kind: 'halt', reason: err.reason };
       if (err instanceof BulkWriterStopped) return { kind: 'stopped' };
       if (err instanceof BulkRedirectError) return { kind: 'redirect' };
+      if (err instanceof BulkForbiddenError) return { kind: 'forbidden' };
       if (err instanceof BulkSecretError) return { kind: 'secret' };
       if (err instanceof BulkWriteConflict) return { kind: 'conflict' };
       return { kind: 'write_failed' };
