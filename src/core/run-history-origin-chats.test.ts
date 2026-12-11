@@ -87,11 +87,14 @@ describe('the workflows above runs whose id the list could not carry', () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-run-workflows-'));
     history = new RunHistory(join(dir, 'h.db'));
     const nul = 'wf-\u0000-x';
-    history.insertPipelineRun({ id: 'run-nul', manifestName: 'Refund Jane Roe', status: 'completed', manifestJson: '{}', workflowId: nul });
-    history.insertPipelineStepResult({ pipelineRunId: 'run-nul', stepId: 'mail-jane', status: 'completed', durationMs: 5 });
+    const runNul = 'run-\u0000-y';
+    history.insertPipelineRun({ id: runNul, manifestName: 'Refund Jane Roe', status: 'completed', manifestJson: '{}', workflowId: nul });
+    history.insertPipelineStepResult({ pipelineRunId: runNul, stepId: 'mail-jane', status: 'completed', durationMs: 5 });
     history.insertPipelineRun({ id: 'run-b', manifestName: 'Nightly', status: 'completed', manifestJson: '{}', workflowId: 'wf-b' });
     history.insertPipelineStepResult({ pipelineRunId: 'run-b', stepId: 'sync', status: 'completed', durationMs: 5 });
-    expect(history.getPipelineRunWorkflows(['run-nul']).get('run-nul')).toEqual([nul]);
+    // Found by a run id with a NUL, through the list.
+    expect(history.getPipelineRunWorkflows([runNul]).get(runNul)).toEqual([nul]);
+    // Left out by a workflow id with a NUL, through the list.
     expect(history.getPipelineStepStats(7, [], [nul]).map((s) => s.manifest_name)).toEqual(['Nightly']);
     expect(history.getPipelineCostStats(7, [], [nul]).map((s) => s.manifest_name)).toEqual(['Nightly']);
   });
