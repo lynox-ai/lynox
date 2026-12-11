@@ -143,7 +143,8 @@ export function markHidden(text: string): string {
 	// space for `\s`, and are marked all the same). Inside text with something visible they stay as
 	// written: Korean spells decomposed syllables with the fillers, an emoji needs its joiner. A soft
 	// hyphen and a CR go without a mark here too (`DROPPED_SILENTLY`).
-	// `printCodePoint` prints every `⟨` as well, so typed text that spells a mark never reads as one.
+	// `printCodePoint` prints every `⟨` as well, so typed text that spells a mark with it never
+	// reads as one. Brackets of other scripts that look alike are not covered.
 	const kept = text.replace(DROPPED_SILENTLY, '');
 	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return Array.from(kept, (c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('');
 	return Array.from(kept, (c) => printCodePoint(c, MARKED_CHAR.test(c))).join('');
