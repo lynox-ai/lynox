@@ -89,13 +89,21 @@ describe('a workflow run read by a person with access', () => {
     return resolveChatContext(history, { kind: 'run', id: runId }, null, reader);
   };
 
-  it('refuses a person with access a scheduled run of that workflow whose id holds a lone surrogate or a NUL; the owner reads it', async () => {
+  it('judges a scheduled run of that workflow whose id holds a lone surrogate or a NUL unreadable for a person with access, not for the owner', () => {
     for (const id of [`${SCHEDULED_RUN}-\uD800`, `${SCHEDULED_RUN}-\u0000`]) {
       history.insertPipelineRun({ id, manifestName: NAME, status: 'failed', manifestJson: '{}', error: 'step two threw', workflowId: 'wf-owner' });
       expect(runUnreadableFor(EVA, { history, containment, threads: threads as never }, id), JSON.stringify(id)).toBe(true);
-      expect(await diagnose(EVA, id), JSON.stringify(id)).toBe(`Error: ${RUN_NOT_SHARED_REFUSAL}`);
       expect(runUnreadableFor(OWNER_PRINCIPAL, { history, containment, threads: threads as never }, id)).toBe(false);
     }
+  });
+
+  // An id read back from the database cannot hold a lone surrogate, so only the NUL id reaches
+  // the tool's own lookup with the character intact.
+  it('refuses a person with access the diagnosis of a scheduled run of that workflow whose id holds a NUL', async () => {
+    const id = `${SCHEDULED_RUN}-\u0000`;
+    history.insertPipelineRun({ id, manifestName: NAME, status: 'failed', manifestJson: '{}', error: 'step two threw', workflowId: 'wf-owner' });
+    expect(await diagnose(EVA, id)).toBe(`Error: ${RUN_NOT_SHARED_REFUSAL}`);
+    expect(await diagnose(OWNER_PRINCIPAL, id)).toContain(`Run ${id}`);
   });
 
   it('finds no run by the start of its id, one character long, for a person with access', async () => {

@@ -122,7 +122,8 @@ export interface RunReaderReads extends ReaderReads {
  * chat that wrote it is gone (`planHiddenFromReader`), by
  * the rule `GET /api/workflows/:id` refuses such a run by. A run a step of another run started is
  * judged by every workflow above it, up to the run that started them all; a run whose top cannot
- * be found counts as one they may not read. The owner reads every run. A read that fails, or no
+ * be found, or whose id the lookup cannot carry (a lone surrogate or a NUL), counts as one they may
+ * not read. The owner reads every run. A read that fails, or no
  * run history, counts as one they may not read. Checked before a run is shown, and before a
  * reading chat is contained for it: a chat is contained only for a run its reader may read.
  */

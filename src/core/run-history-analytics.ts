@@ -131,11 +131,15 @@ const notFromChats = (col: string): string => `(${col} IS NULL OR ${col} NOT IN 
 /** Runs of these workflows are left out too: a workflow that ran from such a chat carries its
  *  words into every run of it, a scheduled one included, which names no chat. */
 const notOfWorkflows = (col: string): string => `(${col} IS NULL OR ${col} NOT IN (SELECT value FROM json_each(?)))`;
+/** An id holding a lone surrogate or a NUL does not come back out of the JSON list as itself, so
+ *  it would leave its runs in. A list holding one leaves every run out instead. */
+const unlistable = (ids: readonly string[]): boolean => ids.some((id) => /[\p{Cs}\0]/u.test(id));
 
 export function getPipelineStepStats(db: Database.Database, days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []): Array<{
   step_id: string; manifest_name: string; avg_duration_ms: number;
   total_runs: number; fail_count: number; avg_cost_usd: number;
 }> {
+  if (unlistable(hiddenChats) || unlistable(hiddenWorkflows)) return [];
   return db.prepare(`
     SELECT psr.step_id, pr.manifest_name,
            AVG(psr.duration_ms) as avg_duration_ms,
@@ -162,6 +166,7 @@ export function getPipelineCostStats(db: Database.Database, days: number, hidden
   manifest_name: string; run_count: number; avg_cost_usd: number;
   total_cost_usd: number; avg_duration_ms: number;
 }> {
+  if (unlistable(hiddenChats) || unlistable(hiddenWorkflows)) return [];
   // 2a/B6 (invariant I8): pipeline_runs is no longer all-terminal — a run is born
   // 'running' with 0-default totals. Count every run whose totals are REAL, and
   // exclude ONLY the states where they are still placeholders:
