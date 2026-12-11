@@ -826,7 +826,7 @@ describe('the status of an emptied run', () => {
     expect(ledger.getStatus(id)).toMatchObject({ purged: true, phase: 'planned', unread: 0, writeForm: null });
   });
 
-  it('names the deadline while a run of the family may write: the sweep halts it once the family is idle', () => {
+  it('names the deadline while a run of the family may write', () => {
     process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
     const src = writtenLocalRun();
     const undo = plannedUndo(src);
