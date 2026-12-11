@@ -12,7 +12,6 @@ import { wrapChannelMessage } from '../../core/data-boundary.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
 import { documentTargets } from '../../core/send-target.js';
-import { extractSecretRefNames } from '../../core/secret-store.js';
 import { originUnreadable } from '../../core/origin-notices.js';
 
 // === Types ===
@@ -89,12 +88,13 @@ const DOCS_WRITE_ACTIONS = new Set<DocsInput['action']>(['create', 'append', 're
 /**
  * The refusal a Docs call gets before any question and any request when the document ID it would
  * put into the request's path is not a bare file ID; `null` when it is, or the action puts none
- * there. A value with a `secret:` reference is left to the handler, which sees it resolved.
+ * there. A `secret:` reference is no file ID either: one that is never resolved would reach the
+ * path as written.
  */
 export function docsPathProblem(input: DocsInput): string | null {
   if (input.action !== 'read' && input.action !== 'append' && input.action !== 'replace') return null;
   const id: unknown = input.document_id;
-  if (id === undefined || (typeof id === 'string' && extractSecretRefNames(id).length > 0) || isFileId(id)) return null;
+  if (id === undefined || isFileId(id)) return null;
   // A write is told what the origin check would tell it: which part of a link is the ID.
   return input.action === 'read' ? 'Error: "document_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.' : originUnreadable('document');
 }

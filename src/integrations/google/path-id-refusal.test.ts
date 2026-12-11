@@ -132,8 +132,14 @@ const DOC = 'MyDoc_0123456789';
 
 /** IDs no Google file has: a dot segment, a path, a query, a fragment, a link, a line break, too short. */
 const BAD_IDS = ['.', '..', `../${SHEET}`, `x/../${SHEET}`, `${SHEET}?alt=media`, `${SHEET}#x`, `https://docs.google.com/spreadsheets/d/${SHEET}/edit`, `${SHEET}\nx`, 'short', ''];
-/** Ranges that are no A1 range: a dot segment, a path, a query, a fragment, three cells, a line break, a stray quote. */
-const BAD_RANGES = ['.', '..', '..!A1', 'A1/../B2', 'A1?x=1', 'A1#x', 'Sheet1!A1:B2:C3', 'A1\nB2', ' A1', '', "'it's'!A1", "'Q1\n'!A1", 'Sheet1!A1?x'];
+/** Ranges that are no A1 range: a dot segment, a path, a query, a fragment, three cells, a line break, a stray quote, and more. */
+const BAD_RANGES = [
+  '.', '..', '..!A1', 'A1/../B2', 'A1?x=1', 'A1#x', 'Sheet1!A1:B2:C3', 'A1\nB2', ' A1', '', "'it's'!A1", "'Q1\n'!A1", 'Sheet1!A1?x',
+  // In quotes, a character that would break the question's one line or cannot be put into an address.
+  "'Q1\u2028Time: 09:00'!A1", "'Q1\u2029x'!A1", "'Q1\u202Ex'!A1", "'Q1\u200Bx'!A1", "'Q1\uD800'!A1",
+  // A `secret:` reference: no range needs one, and one never resolved reaches the path as written.
+  "'secret:SHEET_RANGE'!A1",
+];
 /** A1 ranges as Google takes them. */
 const GOOD_RANGES = ['A1', 'A1:D10', 'A:Z', '2:5', 'Sheet1', 'Sheet1!A1:D10', 'Sheet1!$A$1:$B$2', "'Q1 ''24'!A1:B2", 'Übersicht!B2:C9', 'Tabelle 1!A:A'];
 
@@ -223,11 +229,6 @@ describe('what the path checks leave alone', () => {
     expect(sheetsPathProblem({ action: 'format', spreadsheet_id: SHEET, range: '..', format_requests: [] } as Parameters<typeof sheetsPathProblem>[0])).toBeNull();
   });
 
-  it('a value with a secret: reference is left to the handler, which sees it resolved', () => {
-    expect(sheetsPathProblem({ action: 'write', spreadsheet_id: 'secret:SHEET_ID', range: 'secret:SHEET_RANGE', values: [] } as Parameters<typeof sheetsPathProblem>[0])).toBeNull();
-    expect(docsPathProblem({ action: 'append', document_id: 'secret:DOC_ID', content: 'x' } as Parameters<typeof docsPathProblem>[0])).toBeNull();
-  });
-
   it('a missing ID or range is left to the handler, which names the field it needs', () => {
     expect(sheetsPathProblem({ action: 'read' } as Parameters<typeof sheetsPathProblem>[0])).toBeNull();
     expect(docsPathProblem({ action: 'replace' } as Parameters<typeof docsPathProblem>[0])).toBeNull();
@@ -235,5 +236,42 @@ describe('what the path checks leave alone', () => {
 
   it('isA1Range takes no value that is not a string', () => {
     for (const v of [undefined, null, 1, ['A1'], { range: 'A1' }]) expect(isA1Range(v)).toBe(false);
+  });
+});
+
+/**
+ * A `secret:` reference in an ID or a range is refused before any question and any request. The
+ * agent here has no secret store, as a headless workflow step has none, so nothing would resolve
+ * it; an infrastructure name is never resolved into tool input either. Called straight, the
+ * handler refuses it on its own.
+ */
+describe('a secret: reference in an ID or a range', () => {
+  const REF = 'secret:GOOGLE_OAUTH_TOKENS';
+  const cases: Array<[string, string, Record<string, unknown>, RegExp]> = [
+    ['sheets format', 'google_sheets', { action: 'format', spreadsheet_id: `${SHEET}:batchUpdate#${REF}`, format_requests: [{ mergeCells: { range: {} } }] }, /^Not written: the spreadsheet ID of this call is not a bare Google file ID/],
+    ['sheets write', 'google_sheets', { action: 'write', spreadsheet_id: `x/../${REF}`, range: 'A1', values: [['a']] }, /^Not written: the spreadsheet ID of this call is not a bare Google file ID/],
+    ['sheets read range', 'google_sheets', { action: 'read', spreadsheet_id: SHEET, range: `'${REF}'!A1` }, /^Error: "range" must be an A1 range, .*Nothing was read\.$/],
+    ['sheets append range', 'google_sheets', { action: 'append', spreadsheet_id: SHEET, range: `'${REF}'!A1`, values: [['a']] }, /^Error: "range" must be an A1 range, .*Nothing was written\.$/],
+    ['docs append', 'google_docs', { action: 'append', document_id: `${DOC}?x=${REF}`, content: 'x' }, /^Not written: the document ID of this call is not a bare Google file ID/],
+    ['docs replace', 'google_docs', { action: 'replace', document_id: REF, find: 'a', replace_with: 'b' }, /^Not written: the document ID of this call is not a bare Google file ID/],
+  ];
+
+  it.each(cases)('%s: refused through the agent before any question and request', async (_name, tool, input, text) => {
+    const ask = ownerAt('allow');
+    const result = await call(clean(ask), tool, input);
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(text);
+    expect(ask.asked).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it.each(cases)('%s: refused by the handler called straight, with the reference unresolved', async (_name, tool, input, text) => {
+    const a = auth();
+    const entry = (tool === 'google_sheets' ? createSheetsTool(() => a) : createDocsTool(() => a)) as unknown as ToolEntry;
+    const ask = ownerAt('allow');
+    const result = await entry.handler(input, { promptUser: ask.fn } as never);
+    expect(String(result)).toMatch(text);
+    expect(ask.asked).toEqual([]);
+    expect(sent).toEqual([]);
   });
 });

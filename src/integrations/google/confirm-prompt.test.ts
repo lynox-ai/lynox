@@ -239,6 +239,16 @@ describe('Google confirmation prompts — an interpolated value cannot forge a l
       expect(agent.promptUser).not.toHaveBeenCalled();
     });
 
+    it.each(FORGERIES)('a quoted sheet name with a line break (%j) is refused unasked', async (forgery) => {
+      const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
+      const { agent } = capturingAgent();
+
+      const result = await tool.handler({ action: 'write', spreadsheet_id: 'Sheet_0123456789', range: `'${forgery}'!A1`, values: [['x']] }, agent);
+
+      expect(result).toMatch(/^Error: "range" must be an A1 range/);
+      expect(agent.promptUser).not.toHaveBeenCalled();
+    });
+
     it('format with a line break in the ID is refused unasked', async () => {
       const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
       const { agent } = capturingAgent();

@@ -409,8 +409,12 @@ const SHEETS_RANGE_ACTIONS = new Set<string>(['read', 'write', 'append']);
 const A1_REF = '(?:\\$?[A-Za-z]{1,3}\\$?[0-9]*|\\$?[0-9]+)';
 /** A sheet named without quotes: letters, digits, `_`, `-`, `.` and inner spaces. */
 const SHEET_BARE = "[\\p{L}\\p{N}_.-](?:[\\p{L}\\p{N}_. -]*[\\p{L}\\p{N}_.-])?";
-/** A sheet named in quotes, a quote inside doubled: `'Q1 ''24'`. No control character. */
-const SHEET_QUOTED = "'(?:[^'\\p{Cc}]|'')+'";
+/**
+ * A sheet named in quotes, a quote inside doubled: `'Q1 ''24'`. No control, format or surrogate
+ * character and no line or paragraph separator: the range is shown in the question as one line,
+ * and a lone surrogate cannot be put into an address.
+ */
+const SHEET_QUOTED = "'(?:[^'\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]|'')+'";
 const A1_CELLS = `${A1_REF}(?::${A1_REF})?`;
 const A1_RANGE = new RegExp(`^(?:(?:${SHEET_QUOTED}|${SHEET_BARE})(?:!${A1_CELLS})?|${A1_CELLS})$`, 'u');
 
@@ -427,21 +431,22 @@ export function isA1Range(range: unknown): range is string {
 /**
  * The refusal a Sheets call gets before any question and any request when the spreadsheet ID or
  * the range it would put into the request's path is not of its form; `null` when both are, or
- * the action puts neither there. A value with a `secret:` reference is left to the handler,
- * which sees it resolved.
+ * the action puts neither there. A `secret:` reference in either is refused too: no Google file
+ * ID or range needs one, and one that is never resolved (an infrastructure name, a run with no
+ * secret store) would reach the path as written.
  */
 export function sheetsPathProblem(input: SheetsInput): string | null {
   if (!SHEETS_ID_ACTIONS.has(input.action)) return null;
   const nothing = input.action === 'read' ? 'Nothing was read.' : 'Nothing was written.';
   const id: unknown = input.spreadsheet_id;
-  if (id !== undefined && !(typeof id === 'string' && extractSecretRefNames(id).length > 0) && !isFileId(id)) {
+  if (id !== undefined && !isFileId(id)) {
     // A write is told what the origin check would tell it: which part of a link is the ID.
     return input.action === 'read'
       ? 'Error: "spreadsheet_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.'
       : originUnreadable('spreadsheet');
   }
   const range: unknown = input.range;
-  if (SHEETS_RANGE_ACTIONS.has(input.action) && range !== undefined && !(typeof range === 'string' && extractSecretRefNames(range).length > 0) && !isA1Range(range)) {
+  if (SHEETS_RANGE_ACTIONS.has(input.action) && range !== undefined && (!isA1Range(range) || extractSecretRefNames(range).length > 0)) {
     return `Error: "range" must be an A1 range, e.g. "Sheet1!A1:D10", "'Q1 plan'!A:Z" or "A1:Z" (a sheet name with other characters in single quotes). ${nothing}`;
   }
   return null;
