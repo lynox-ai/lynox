@@ -4954,15 +4954,15 @@ export class BulkLedger {
   }
 
   /**
-   * Empty every run family whose last activity ({@link FAMILY_ACTIVITY_SQL}) is more than
-   * `maxAgeMs` before `now`: per target the key, the values before and after, the host's answer,
-   * the context, the link domain, the title and the refusal's detail; per run the rule, its hash,
-   * the approval checksum, the collection, the list's source and the start domains, the metafield
-   * definitions it writes by, and the paths and parameters of its contract. What stays is the run with its host, principals, phase and
-   * counts, and, for a target whose store added markup, the mark with keyed digests of its key and
-   * of the values the store kept marked, so a later run on the same product holding such a value is
-   * still refused. The family is a run with its undos and theirs (`source_run_id`), a preview's
-   * undo included, emptied whole.
+   * Empty every run family whose last activity ({@link FAMILY_ACTIVITY_SQL}) is more than `maxAgeMs`
+   * before `now`: per target the key, the values before and after, the host's answer, the context,
+   * the link domain, the title and the refusal's detail; per run the rule, its hash, the approval
+   * checksum, the collection, the list's source and the start domains, the metafield definitions it
+   * writes by, and the paths and parameters of its contract. What stays is the run with its host,
+   * principals, phase and counts, and, for a target whose store added markup, the mark with keyed
+   * digests of its key and of the values the store kept marked, so a later run on the same product
+   * holding such a value is still refused. The family is a run with its undos and theirs
+   * (`source_run_id`), a preview's undo included, emptied whole.
    *
    * Never a held family ({@link familyHeld}). A halted approved run is emptied like a finished
    * one. Nothing without a vault key ({@link retentionBlocked}). Freed pages are overwritten
