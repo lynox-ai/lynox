@@ -38,7 +38,7 @@ gates the diff OWES, derived from the real file list, so leaving out a required
 - `head` — this PR's **current** head, which is also the SHA the gates ran against:
   `git rev-parse --short HEAD`. Update it after every push.
 - `gates` — which ran, from: `code-review`, `delta`, `security`, `prd`, `staging-walk`, `legal`.
-  `legal` is required for `SUBPROCESSORS.md`, the one binding text `LEGAL_PATHS` covers, and
+  `legal` is required for `SUBPROCESSORS.md`, the one legal text `LEGAL_PATHS` covers, and
   then the record also needs `approved: <who> <YYYY-MM-DD>`, naming who signed off on the
   WORDING: <who> is one of `LEGAL_APPROVERS` in `scripts/guard-patterns/legal-sign-off.mjs`, the date follows
   directly, free text may come after it. While the sign-off does not exist, `approved: PENDING — <why>` is the true line,
@@ -80,11 +80,14 @@ gates the diff OWES, derived from the real file list, so leaving out a required
   the commit before the first one the round read. CI checks only that the range ends at the
   head; that a round ran over it stays your word. Short ids are fine (`e91555e4..35644af2`).
 - `mutations` — mutations of the CHANGED LINES, killed vs survived. A survivor
-  means no test covers that line and fails the check.
+  means no test covers that line and fails the check. A mutant that cannot change
+  behaviour (equivalent) is written `<n> killed, <n> survived, <n> equivalent (<name>: <reason>; …)`:
+  each one needs its own entry, and the reason names the structure the equivalence follows
+  from (what makes the line unreachable or its result identical), not a result ("no test kills it").
 
 A documentation-only diff needs none of this — delete the block. (A binding text is
-NOT documentation for this purpose: `SUBPROCESSORS.md` is markdown, and it is the
-document the managed DPA points customers at, so it needs the `legal` gate and an
+NOT documentation for this purpose: `SUBPROCESSORS.md` is markdown, but it is a legal
+text published in this repository, so it needs the `legal` gate and an
 `approved:` line naming who signed off on the wording and when. `delta` and `mutations`
 are dropped for a markdown-only legal change: there is no delta round to report, and a
 fabricated line is worse than none.)
@@ -122,6 +125,17 @@ one when it cannot read the diff. A branch whose merge base predates the field i
 held to it; rebasing onto main brings it under the rule.
 
 No private path in it: this record is public.
+
+**`agent-awareness:` is asked for when the diff adds a tool, a route or a UI page**: a
+new `definition: { name: … }` under `src/`, a new route in `src/server/`, or a new
+`+page.svelte` in the web UI. It says whether the agent was told about the new
+capability:
+- `agent-awareness: updated <briefing|catalog|tool-text>` (more than one: `briefing, tool-text`);
+- `agent-awareness: not needed: <reason>`. Telling the agent widens what an injected
+  instruction can reach, so "not needed" is a real answer, with its reason.
+
+Add it as one more line in the block above, only on such a diff. For now a missing or
+malformed line is a warning, not a failure.
 
 **`security:` is only due when the diff touches the security path map**, and its
 first half says WHERE the round came from, not what it asked. Three origins,

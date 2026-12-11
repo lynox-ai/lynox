@@ -88,10 +88,11 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       workflows: { about: 'your saved workflows', stripJson: { definition_json: ['$.reviewedGrant', '$.stamp'] } },
       workflow_grants: { about: 'what each saved workflow is allowed to do', strip: ['checksum'] },
       triggers: { about: 'your schedules and automatic triggers' },
+      content_chats: { about: 'which conversations wrote into each saved schedule or workflow' },
       pending_prompts: { about: 'questions the assistant asked you and is waiting on' },
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
-      bulk_targets: { about: 'each item of a list job and what was changed', encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain'] },
+      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'refusal_detail'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
       audit_log: { about: 'a log of what the assistant changed, and when' },
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },
@@ -104,10 +105,14 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
     name: {
       connection_grants: ACCESS,
       connection_grant_hosts: ACCESS,
+      // Grant ids and times, no personal data: which grants of a connection belong together.
+      connection_epochs: ACCESS,
+      connection_epoch_grants: ACCESS,
       secret_releases: ACCESS,
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,
       mandate_ends: ACCESS,
+      owner_sessions: OPERATING,
       // Each row names an end in `mandate_ends`, which stays here too: on another instance no
       // warning was sent, and a pause there says so.
       plan_advance_warnings: OPERATING,
@@ -122,7 +127,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
   },
   'history.db': {
     include: {
-      runs: { about: 'every assistant run: your request, the answer, cost and time', encrypted: ['task_text', 'response_text', 'error_text'] },
+      runs: { about: 'every assistant run: your request, the answer, cost and time', strip: ['client_author'], encrypted: ['task_text', 'response_text', 'error_text'] },
       run_tool_calls: { about: 'each tool the assistant used in a run, with its input and output', encrypted: ['input_json', 'output_json'] },
       run_spawns: { about: 'helper assistants a run started' },
       wire_snapshots: { about: 'the message a run started from', encrypted: ['user_message'] },
@@ -138,10 +143,13 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       conversation_grants: { about: 'permissions you gave within a conversation' },
       tenants: { about: 'separate budgets an older version of the software could set up; current versions no longer write here' },
       deleted_threads: { about: 'which conversations were deleted, and when' },
+      deleted_chat_runs: { about: 'which runs and workflows belonged to a deleted conversation' },
       security_events: { about: 'security checks that stopped or flagged something' },
       threads: { about: 'older copy of your conversations, from before a software update' },
       thread_messages: { about: 'older copy of conversation messages, from before a software update' },
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
+      allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
+      artifact_run_refs: { about: 'which multi-step job saved each version of an artifact, so it may show that job\'s links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },
       scopes: { about: 'older copy of memory areas' },
@@ -156,6 +164,9 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       contained_threads: MARKER,
       exact_marker_mirror: MARKER,
       thread_read_outside: 'a note per conversation that it read content from outside, and when; it holds none of that content',
+      // The key of `runs.client_author`: with it, a candidate author could be tested against the
+      // digests, so it stays on the instance, as the digests do.
+      chat_turn_author_secret: 'a random key the software keeps for itself; it holds none of your content',
       schema_version: MARKER,
     },
   },
@@ -167,9 +178,12 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       memories: { about: 'remembered facts in the knowledge graph' },
       cooccurrences: { about: 'which ones appear together' },
       supersedes: { about: 'which fact replaced an older one' },
+      // Fingerprints, not text: part of the person's memory data. A move carries this table with
+      // the whole file (the migration bundle), not through this list.
+      untrusted_lines: { about: 'which remembered notes came from a source that was not checked (as fingerprints, without their text)' },
+      metrics: { about: 'counters the software kept, for example how often reading people and companies from a remembered fact was refused' },
     },
     name: {
-      metrics: OPERATING,
       schema_version: MARKER,
     },
   },
@@ -216,7 +230,14 @@ export const KEYED_COLUMNS: ReadonlyArray<{ readonly store: ExportedStore; reado
   { store: 'engine.db', table: 'bulk_runs', column: 'rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'judge_rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'approval_checksum' },
+  // Digests of a target's key and of the values its store kept marked, under this instance's key,
+  // kept after the target was emptied (`BulkLedger.purgeIdleRuns`): they hold a later run off the
+  // same product, here only.
+  { store: 'engine.db', table: 'bulk_targets', column: 'markup_key_hmac' },
+  { store: 'engine.db', table: 'bulk_targets', column: 'markup_values' },
   { store: 'engine.db', table: 'workflow_grants', column: 'checksum' },
+  // An HMAC of a chat turn's author under this database's own key (`RunHistory.chatTurnAuthorDigest`).
+  { store: 'history.db', table: 'runs', column: 'client_author' },
   { store: 'engine.db', table: 'workflows', column: 'definition_json', jsonPath: '$.reviewedGrant' },
   { store: 'engine.db', table: 'workflows', column: 'definition_json', jsonPath: '$.stamp' },
   ...GRANT_RECORD_PATHS.map(jsonPath => ({ store: 'engine.db' as const, table: 'connections', column: 'config_json', jsonPath })),

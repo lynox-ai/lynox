@@ -1,11 +1,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LynoxConfig } from '../types/index.js';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
-import { SecretVault, VaultKeyMismatchError } from './secret-vault.js';
+import { SecretVault, VaultKeyMismatchError, vaultKeyMismatchText } from './secret-vault.js';
 import { _resetVaultKeySource } from './vault-key-source.js';
 
 /**
@@ -79,6 +79,50 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     expect(existsSync(join(d, 'history.db')), 'history.db was not opened').toBe(false);
     expect(existsSync(join(d, 'engine.db')), 'engine.db was not opened').toBe(false);
   });
+
+  it('a lived-in instance with secrets and its stores beside the vault stops under a foreign key with the standard refusal, and its stores stay as they were', async () => {
+    // The common wrong-key case: the vault holds secrets, and history.db and engine.db were
+    // written under its key. The refusal must say what it always says: that the secrets cannot be
+    // recovered without the key. It never says the vault holds no secrets.
+    const d = prepare();
+    vi.stubEnv('LYNOX_VAULT_KEY', KEY_A);
+    _resetVaultKeySource();
+    reloadConfig();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const lived = new Engine({} as LynoxConfig);
+      await lived.init();
+      await lived.shutdown();
+      // Both stores run in WAL mode: a write on the refused boot would land in -wal, not in the
+      // main file, so every file of each store is part of the snapshot, present or not.
+      const files = ['history.db', 'engine.db'].flatMap(store => ['', '-wal', '-shm'].map(suffix => `${store}${suffix}`));
+      const snapshot = (): Array<{ name: string; size: number | null; mtimeMs: number | null }> => files.map(name => {
+        const path = join(d, name);
+        if (!existsSync(path)) return { name, size: null, mtimeMs: null };
+        const st = statSync(path);
+        return { name, size: st.size, mtimeMs: st.mtimeMs };
+      });
+      const stores = snapshot();
+      expect(stores.filter(f => f.name.endsWith('.db')).every(f => f.size !== null), 'the lived-in boot wrote both stores').toBe(true);
+      vi.stubEnv('LYNOX_VAULT_KEY', KEY_B);
+      _resetVaultKeySource();
+      reloadConfig();
+      let thrown: unknown;
+      try { await new Engine({} as LynoxConfig).init(); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
+      expect((thrown as Error).message).toBe(vaultKeyMismatchText(d));
+      expect((thrown as Error).message).not.toContain('holds no secrets');
+      expect(snapshot(), 'no file of either store was written or created').toEqual(stores);
+    } finally {
+      stderr.mockRestore();
+    }
+    const a = new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_A });
+    try {
+      expect(a.get('PROBE_A')).toBe('alpha');
+    } finally {
+      a.close();
+    }
+  }, 60_000);
 
   it('CONTROL: under the vault\'s own key the same boot opens the stores', async () => {
     const d = prepare();

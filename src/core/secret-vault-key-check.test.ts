@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { SecretVault, VaultKeyMismatchError, vaultKeyMismatchText, getVaultDbPath } from './secret-vault.js';
 import { assertVaultKeyOpensVault, initSecrets } from './engine-init.js';
+import { MigrationExporter } from './migration-export.js';
 
 /**
  * The key check of a vault: a vault opens only under the key it was written with, and a vault
@@ -84,6 +85,21 @@ describe('SecretVault key check', () => {
     open(KEY_A).close();
     expect(() => open(KEY_B)).toThrow(VaultKeyMismatchError);
   });
+
+  it('every opener refuses a key on an empty vault another key created, and writes nothing', () => {
+    open(KEY_A).close();
+    const db = raw();
+    const row = (db.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer }).value;
+    db.close();
+    expect(() => open(KEY_B), 'a plain open').toThrow(VaultKeyMismatchError);
+    expect(() => SecretVault.rotateVault(path, KEY_B, 'vault-key-c-222222222222222222222222'), 'rotateVault').toThrow(VaultKeyMismatchError);
+    expect(new MigrationExporter({ lynoxDir: dir, vaultKey: KEY_B }).preview().secrets, 'the export preview').toBe(0);
+    const after = raw();
+    const kept = (after.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer }).value;
+    after.close();
+    expect(kept.equals(row), 'the check row is the old key\'s').toBe(true);
+    open(KEY_A).close();
+  }, 60_000);
 
   it('refuses a check row that decrypts under the key but to something else than the check text', () => {
     const v = open(KEY_A);

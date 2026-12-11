@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { INTERFACE_POLLS } from '../core/audit-trail-view.js';
+import { INTERFACE_POLLS, INTERFACE_READS } from '../core/audit-trail-view.js';
 
 /**
  * Row 1034: reads on the routes a helper's web UI polls by itself are marked in the owner's view, so the view
@@ -43,6 +43,13 @@ describe('reads on the routes the web UI polls by itself, in the owner\'s view (
     'GET /api/history/cost/daily': '/api/history/cost/daily?days=1&tzOffsetMin=0',
     'GET /api/tasks': '/api/tasks?status=in_progress',
   };
+  /** Each listed count or loading read as the web UI sends it; a key per entry of INTERFACE_READS. */
+  const READ_BY_ITSELF: Record<string, string> = {
+    'GET /api/secrets/status': '/api/secrets/status',
+    'GET /api/inbox/counts': '/api/inbox/counts',
+    'GET /api/approvals/count': '/api/approvals/count',
+    'GET /api/inbox/cold-start': '/api/inbox/cold-start',
+  };
   /**
    * The person's own reads on a listed route: grouped too, by route (sec-infra 2026-10-28: „faltet
    * auch das selbst geöffnete Fenster; aufklappbar sichtbar; kein Session-Inhalt“).
@@ -55,7 +62,6 @@ describe('reads on the routes the web UI polls by itself, in the owner\'s view (
   /** Reads on routes not listed; none may be marked. */
   const OWN = [
     '/api/threads',
-    '/api/approvals/count',
     '/api/sessions/s-1/pending-prompt',
   ];
 
@@ -92,7 +98,7 @@ describe('reads on the routes the web UI polls by itself, in the owner\'s view (
       await res.arrayBuffer();
       if (res.status === 401 || res.status === 403) refused.push(`${method} ${path} ${String(res.status)}`);
     };
-    for (const path of Object.values(POLLED)) await read(path);
+    for (const path of [...Object.values(POLLED), ...Object.values(READ_BY_ITSELF)]) await read(path);
     for (const path of [...Object.keys(OWN_ON_LISTED), ...OWN]) await read(path);
     // A listed route read with HEAD.
     await read('/api/runs/active', 'HEAD');
@@ -117,6 +123,7 @@ describe('reads on the routes the web UI polls by itself, in the owner\'s view (
 
   it('the test reads every listed route, and no other', () => {
     expect(Object.keys(POLLED).sort()).toEqual([...INTERFACE_POLLS].sort());
+    expect(Object.keys(READ_BY_ITSELF).sort()).toEqual([...INTERFACE_READS].sort());
   });
 
   it('marks each listed read, and only those', async () => {
@@ -124,12 +131,12 @@ describe('reads on the routes the web UI polls by itself, in the owner\'s view (
     const events = page.entries.filter((e) => e.kind === 'event');
     // Marked by route: each poll, and the person's own reads on a listed route.
     const marked = events.filter((e) => e.auto === true).map((e) => e.action).sort();
-    expect(marked).toEqual([...Object.keys(POLLED), ...Object.values(OWN_ON_LISTED)].sort());
+    expect(marked).toEqual([...Object.keys(POLLED), ...Object.keys(READ_BY_ITSELF), ...Object.values(OWN_ON_LISTED)].sort());
     // Reads on other routes stay unmarked, and so does a HEAD on a listed one.
     const unmarked = events.filter((e) => e.auto !== true).map((e) => e.target).sort();
     expect(unmarked).toEqual([...OWN, '/api/runs/active'].sort());
     expect(events.find((e) => e.action === 'HEAD /api/runs/active')?.auto).toBeUndefined();
     // Every read left its row: the mark groups, it never drops one.
-    expect(events).toHaveLength(Object.keys(POLLED).length + Object.keys(OWN_ON_LISTED).length + OWN.length + 1);
+    expect(events).toHaveLength(Object.keys(POLLED).length + Object.keys(READ_BY_ITSELF).length + Object.keys(OWN_ON_LISTED).length + OWN.length + 1);
   });
 });

@@ -6,6 +6,8 @@ import { EngineDb } from './engine-db.js';
 import { AgentMemoryDb } from './agent-memory-db.js';
 import { SubjectStore } from './subject-store.js';
 import { SubjectGraphBackfill } from './subject-graph-backfill.js';
+import { MemoryGraphStore } from './memory-graph-store.js';
+import { RelationshipStore } from './relationship-store.js';
 
 /**
  * S5a memory-statement backfill (the opt-in Pass 3 of SubjectGraphBackfill): the
@@ -246,5 +248,107 @@ describe('SubjectGraphBackfill — S5a memory pass (includeMemories)', () => {
     expect(counts.memoriesMapped).toBe(7);
     expect((engineDb.getDb().prepare('SELECT COUNT(*) n FROM memories').get() as { n: number }).n).toBe(7);
     engineDb.close(); memoryDb.close();
+  });
+
+  describe('a backfilled edge reaches both memories a legacy relation names', () => {
+    // A consolidation moved the legacy relation to its successor (source) and left the memory
+    // its text came from on it (origin), as `repointToChainEndSql` does.
+    function consolidated(): { engineDb: EngineDb; memoryDb: AgentMemoryDb; original: string; successor: string } {
+      const { engineDb, memoryDb } = setup();
+      const alice = entity(memoryDb, 'Alice', 'person');
+      const acme = entity(memoryDb, 'Acme', 'organization');
+      const original = memoryDb.createMemory({ text: 'Alice leads the Zurich office of Acme.', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+      const successor = memoryDb.createMemory({ text: 'Alice leads Acme Zurich.', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+      memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', original);
+      const legacy = (memoryDb as unknown as { db: { prepare(sql: string): { run(...p: unknown[]): unknown } } }).db;
+      legacy.prepare('UPDATE relations SET source_memory_id = ?').run(successor);
+      legacy.prepare('UPDATE memories SET is_active = 0, superseded_by = ? WHERE id = ?').run(successor, original);
+      new SubjectGraphBackfill(engineDb, memoryDb).run({ includeMemories: true });
+      return { engineDb, memoryDb, original, successor };
+    }
+    function edges(engineDb: EngineDb): { source_memory_id: string | null; origin_memory_id: string | null }[] {
+      return engineDb.getDb().prepare('SELECT source_memory_id, origin_memory_id FROM relationships').all() as never;
+    }
+
+    it('carries the successor as source and the original as origin', () => {
+      const { engineDb, memoryDb, original, successor } = consolidated();
+      expect(edges(engineDb)).toEqual([{ source_memory_id: successor, origin_memory_id: original }]);
+      engineDb.close(); memoryDb.close();
+    });
+
+    it('hard-deleting the successor removes the edge', () => {
+      const { engineDb, memoryDb, successor } = consolidated();
+      new MemoryGraphStore(engineDb).purgeMemories([successor]);
+      expect(edges(engineDb)).toEqual([]);
+      engineDb.close(); memoryDb.close();
+    });
+
+    it('hard-deleting the original removes the edge', () => {
+      const { engineDb, memoryDb, original } = consolidated();
+      new MemoryGraphStore(engineDb).purgeMemories([original]);
+      expect(edges(engineDb)).toEqual([]);
+      engineDb.close(); memoryDb.close();
+    });
+
+    it('hides the engine edge once its source is retired', () => {
+      const { engineDb, memoryDb, successor } = consolidated();
+      const relationships = new RelationshipStore(engineDb);
+      expect(relationships.listRecent(10)).toHaveLength(1);
+      engineDb.getDb().prepare('UPDATE memories SET is_active = 0 WHERE id = ?').run(successor);
+      expect(relationships.listRecent(10)).toHaveLength(0);
+      engineDb.close(); memoryDb.close();
+    });
+
+    // Two legacy rows of one triple with the same text, from two memories. Pass 2 leaves the
+    // edge with the origin of the row it read last (`ORDER BY id`); the source must be that row's.
+    for (const [label, firstId, secondId] of [['a then b', 'rel-1', 'rel-2'], ['b then a', 'rel-2', 'rel-1']] as const) {
+      it(`takes the source of the row whose origin the edge holds, over two rows of one triple (${label})`, () => {
+        const { engineDb, memoryDb } = setup();
+        const alice = entity(memoryDb, 'Alice', 'person');
+        const acme = entity(memoryDb, 'Acme', 'organization');
+        const ma = memoryDb.createMemory({ text: 'Alice leads Acme Zurich (a).', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+        const mb = memoryDb.createMemory({ text: 'Alice leads Acme Zurich (b).', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+        memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', ma);
+        memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', mb);
+        const legacy = (memoryDb as unknown as { db: { prepare(sql: string): { run(...p: unknown[]): unknown } } }).db;
+        legacy.prepare('UPDATE relations SET id = ? WHERE source_memory_id = ?').run(firstId, ma);
+        legacy.prepare('UPDATE relations SET id = ? WHERE source_memory_id = ?').run(secondId, mb);
+        const last = firstId > secondId ? ma : mb;
+
+        new SubjectGraphBackfill(engineDb, memoryDb).run({ includeMemories: true });
+
+        expect(edges(engineDb)).toEqual([{ source_memory_id: last, origin_memory_id: last }]);
+        engineDb.close(); memoryDb.close();
+      });
+    }
+
+    it('leaves an edge alone in the memory pass that holds another description', () => {
+      const { engineDb, memoryDb, subjects } = setup();
+      const alice = entity(memoryDb, 'Alice', 'person');
+      const acme = entity(memoryDb, 'Acme', 'organization');
+      const m = memoryDb.createMemory({ text: 'Alice leads Acme Zurich.', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+      memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', m);
+      const sid = (name: string, kind: 'person' | 'organization'): string => {
+        const r = subjects.findOrCreate({ name, kind });
+        if (r.ambiguous) throw new Error(`ambiguous subject ${name}`);
+        return r.id;
+      };
+      new RelationshipStore(engineDb).createRelationship({ fromSubjectId: sid('Alice', 'person'), toSubjectId: sid('Acme', 'organization'), kind: 'works_for', description: 'typed by hand' });
+
+      new SubjectGraphBackfill(engineDb, memoryDb).run({ includeMemories: true });
+
+      expect(edges(engineDb)).toEqual([{ source_memory_id: null, origin_memory_id: null }]);
+      engineDb.close(); memoryDb.close();
+    });
+
+    it('leaves the source empty when the legacy source memory does not exist', () => {
+      const { engineDb, memoryDb } = setup();
+      const alice = entity(memoryDb, 'Alice', 'person');
+      const acme = entity(memoryDb, 'Acme', 'organization');
+      memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', 'mem-gone');
+      new SubjectGraphBackfill(engineDb, memoryDb).run({ includeMemories: true });
+      expect(edges(engineDb)).toEqual([{ source_memory_id: null, origin_memory_id: 'mem-gone' }]);
+      engineDb.close(); memoryDb.close();
+    });
   });
 });

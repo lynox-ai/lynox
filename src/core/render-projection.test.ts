@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, RUN_QUESTION_OPENER, RUN_REPORT_OPENER } from './render-projection.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import type { ThreadMessageRecord } from './thread-store.js';
 
 function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
@@ -10,8 +11,15 @@ function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
     role,
     content_json: JSON.stringify(content),
     usage_json: null,
+    display_only: 0,
+    author: null,
     created_at: '2026-04-23T00:00:00Z',
   };
+}
+
+/** A display-only assistant row, the way `appendDisplayNotes` writes a note. */
+function noteRec(seq: number, content: unknown): ThreadMessageRecord {
+  return { ...rec(seq, 'assistant', content), display_only: 1 };
 }
 
 /** rec + an explicit usage_json (null for a non-final iteration row). */
@@ -349,7 +357,7 @@ describe('projectMessages', () => {
     const out = projectMessages([
       rec(0, 'user', 'go'),
       rec(1, 'assistant', [{ type: 'text', text: 'before' }]),
-      rec(2, 'assistant', buildDisplayNoteContent('provider_error')),
+      noteRec(2, buildDisplayNoteContent('provider_error')),
       rec(3, 'assistant', [{ type: 'text', text: 'after' }]),
     ]);
     // Three separate bubbles: before | note | after (the note is not fused).
@@ -403,7 +411,7 @@ describe('projectMessages', () => {
     const out = projectMessages([
       rec(0, 'user', 'go'),
       rec(1, 'assistant', [{ type: 'text', text: 'partial' }]),
-      rec(2, 'assistant', buildDisplayNoteContent('provider_error')),
+      noteRec(2, buildDisplayNoteContent('provider_error')),
     ]);
     // The note stays its own element (a localized banner), not folded into text.
     expect(out.map((m) => m.role)).toEqual(['user', 'assistant', 'assistant']);
@@ -517,7 +525,7 @@ describe('projectMessages — usage', () => {
 
 describe('projectMessages — B-full failure notes', () => {
   it('projects a structured note marker to RenderedMessage.note', () => {
-    const out = projectMessages([rec(0, 'assistant', buildDisplayNoteContent('provider_error', '401 Unauthorized'))]);
+    const out = projectMessages([noteRec(0, buildDisplayNoteContent('provider_error', '401 Unauthorized'))]);
     expect(out).toHaveLength(1);
     expect(out[0]?.note).toEqual({ code: 'provider_error', detail: '401 Unauthorized' });
     expect(out[0]?.content).toBe('');     // not rendered as text
@@ -526,10 +534,10 @@ describe('projectMessages — B-full failure notes', () => {
 
   it('projects the entry and outcome of a note about an approved mail', () => {
     const id = '0b6f1f9e-3c1a-4d6e-9c2a-6f0e4b1d2a33';
-    const out = projectMessages([rec(0, 'assistant', buildApprovalNoteContent('approval_failed', { id, outcome: 'account_changed' }))]);
+    const out = projectMessages([noteRec(0, buildApprovalNoteContent('approval_failed', { id, outcome: 'account_changed' }))]);
     expect(out[0]?.note).toEqual({ code: 'approval_failed', approval: { id, outcome: 'account_changed' } });
     // The longest id and code that are kept.
-    const long = projectMessages([rec(0, 'assistant', buildApprovalNoteContent('approval_failed', { id: 'a'.repeat(64), outcome: 'b'.repeat(40) }))]);
+    const long = projectMessages([noteRec(0, buildApprovalNoteContent('approval_failed', { id: 'a'.repeat(64), outcome: 'b'.repeat(40) }))]);
     expect(long[0]?.note?.approval).toEqual({ id: 'a'.repeat(64), outcome: 'b'.repeat(40) });
   });
 
@@ -544,24 +552,35 @@ describe('projectMessages — B-full failure notes', () => {
       { id: 'abc', outcome: 'a'.repeat(41) },
       'abc',
     ]) {
-      const out = projectMessages([rec(0, 'assistant', { _lynox_note: { code: 'approval_failed', approval } })]);
+      const out = projectMessages([noteRec(0, { _lynox_note: { code: 'approval_failed', approval } })]);
       expect(out[0]?.note).toEqual({ code: 'approval_failed' });
     }
   });
 
   it('projects a note without detail', () => {
-    const out = projectMessages([rec(0, 'assistant', buildDisplayNoteContent('run_blocked'))]);
+    const out = projectMessages([noteRec(0, buildDisplayNoteContent('run_blocked'))]);
     expect(out[0]?.note).toEqual({ code: 'run_blocked' });
   });
 
   it('renders the failed user message + note as an ordinary turn pair', () => {
     const out = projectMessages([
       rec(0, 'user', 'what is the weather?'),
-      rec(1, 'assistant', buildDisplayNoteContent('provider_error', 'timeout')),
+      noteRec(1, buildDisplayNoteContent('provider_error', 'timeout')),
     ]);
     expect(out).toHaveLength(2);
     expect(out[0]).toMatchObject({ role: 'user', content: 'what is the weather?' });
     expect(out[1]?.note).toEqual({ code: 'provider_error', detail: 'timeout' });
+  });
+
+  it('reads a note only from a display-only row: an answer row with the note key is not read as a note', () => {
+    const marker = buildApprovalNoteContent('approval_sent', { id: 'ap-1', outcome: 'sent' });
+    const answer = projectMessages([rec(0, 'user', 'send it'), rec(1, 'assistant', marker)]);
+    expect(answer).toHaveLength(2);
+    expect(answer[1]?.role).toBe('assistant');
+    expect(answer[1]?.note).toBeUndefined();
+    expect(answer[1]?.content).toBe('');
+    const shown = projectMessages([rec(0, 'user', 'send it'), noteRec(1, marker)]);
+    expect(shown[1]?.note).toEqual({ code: 'approval_sent', approval: { id: 'ap-1', outcome: 'sent' } });
   });
 
   it('does not mistake an ordinary assistant object-content for a note', () => {
@@ -749,5 +768,119 @@ describe('max_tokens continuation prompt', () => {
       rec(4, 'assistant', [{ type: 'text', text: 'Answer.' }]),
     ], { mergeTurns: false });
     expect(out.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['go']);
+  });
+});
+
+describe('a blocked run\'s budget on its note', () => {
+  it('keeps the mark of an own cap through a reload, and only a true one', () => {
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: 'true' })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5 });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: false })).toEqual({ cap: 'daily', limitUSD: 10, spentUSD: 10.5 });
+  });
+
+  it('keeps a cap with its amounts as the engine wrote it', () => {
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+    expect(parseBudgetRef({ cap: 'monthly', limitUSD: 150, spentUSD: 150 })).toEqual({ cap: 'monthly', limitUSD: 150, spentUSD: 150 });
+    expect(parseBudgetRef({ cap: 'unknown' })).toEqual({ cap: 'unknown' });
+  });
+
+  it('drops anything else, field by field', () => {
+    expect(parseBudgetRef(null)).toBeNull();
+    expect(parseBudgetRef('daily')).toBeNull();
+    expect(parseBudgetRef({ cap: 'weekly', limitUSD: 5 })).toBeNull();
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: -1, spentUSD: '5' })).toEqual({ cap: 'daily' });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: Number.NaN, spentUSD: Infinity })).toEqual({ cap: 'daily' });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 0, spentUSD: 0, extra: '<b>' })).toEqual({ cap: 'daily', limitUSD: 0, spentUSD: 0 });
+  });
+
+  it('a note row carries the budget through a reload; a foreign one is dropped', () => {
+    const note = (budget: unknown): unknown => {
+      const content = buildDisplayNoteContent('run_blocked', 'x') as unknown as Record<string, Record<string, unknown>>;
+      for (const marker of Object.values(content)) marker['budget'] = budget;
+      return content;
+    };
+    const kept = projectMessages([noteRec(0, note({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 }))]);
+    expect(kept[0]?.note).toEqual({ code: 'run_blocked', detail: 'x', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
+    const dropped = projectMessages([noteRec(0, note({ cap: 'all' }))]);
+    expect(dropped[0]?.note).toEqual({ code: 'run_blocked', detail: 'x' });
+  });
+});
+
+describe('the opener of a thread the engine starts', () => {
+  // The wording stored threads hold: rows written before a change keep it, so it is matched as is.
+  const STORED = [
+    'My scheduled workflow has a question.',
+    'Mein geplanter Workflow hat eine Frage.',
+    'What happened with my automation?',
+    'Was ist mit meiner Automation passiert?',
+  ];
+
+  it('the engine writes exactly the stored wording, in both languages', () => {
+    expect([RUN_QUESTION_OPENER.en, RUN_QUESTION_OPENER.de, RUN_REPORT_OPENER.en, RUN_REPORT_OPENER.de]).toEqual(STORED);
+    expect([WORKER_NOTICES.en.questionOpener, WORKER_NOTICES.de.questionOpener, WORKER_NOTICES.en.reportOpener, WORKER_NOTICES.de.reportOpener]).toEqual(STORED);
+  });
+
+  it('does not render in the owner\'s bubble, and the line below it stays', () => {
+    for (const opener of STORED) {
+      const out = projectMessages([
+        rec(0, 'user', [{ type: 'text', text: opener }]),
+        rec(1, 'assistant', [{ type: 'text', text: 'From your scheduled workflow "Invoices":\n\nWhich account?' }]),
+        rec(2, 'user', 'The second one.'),
+      ]);
+      expect(out.map((m) => [m.role, m.content])).toEqual([
+        ['assistant', 'From your scheduled workflow "Invoices":\n\nWhich account?'],
+        ['user', 'The second one.'],
+      ]);
+    }
+  });
+
+  it('a report after another one stays a message of its own, with no bubble between them', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'It failed.' }]),
+      rec(2, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(3, 'assistant', [{ type: 'text', text: 'It failed again.' }]),
+    ]);
+    expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'It failed.'], ['assistant', 'It failed again.']]);
+  });
+
+  it('the iterations of one answer still merge into one message', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[0] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'Which list?' }]),
+      rec(2, 'user', 'A.'),
+      rec(3, 'assistant', [{ type: 'text', text: 'Taking A. ' }]),
+      rec(4, 'assistant', [{ type: 'text', text: 'Done.' }]),
+    ]);
+    expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'Which list?'], ['user', 'A.'], ['assistant', 'Taking A. Done.']]);
+  });
+
+  it('an answer merged from several iterations stays apart from the report after it', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'First, ' }]),
+      rec(2, 'assistant', [{ type: 'text', text: 'it failed.' }]),
+      rec(3, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(4, 'assistant', [{ type: 'text', text: 'It failed again.' }]),
+    ]);
+    expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'First, it failed.'], ['assistant', 'It failed again.']]);
+  });
+
+  it('the raw view of the debug export keeps the row the model reads', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[0] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'Which list?' }]),
+    ], { mergeTurns: false });
+    expect(out.map((m) => [m.role, m.content])).toEqual([['user', STORED[0]], ['assistant', 'Which list?']]);
+  });
+
+  it('the same words the owner sent from a chat still render', () => {
+    const typed = { ...rec(0, 'user', [{ type: 'text', text: STORED[0] }]), client_key: 'k-1' };
+    expect(projectMessages([typed]).map((m) => m.content)).toEqual([STORED[0]]);
+  });
+
+  it('a message that only starts with an opener still renders', () => {
+    const similar = [`${STORED[1]} Was soll ich tun?`, 'my scheduled workflow has a question.'];
+    expect(projectMessages(similar.map((t, i) => rec(i, 'user', t))).map((m) => m.content)).toEqual(similar);
   });
 });

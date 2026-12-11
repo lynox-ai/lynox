@@ -58,6 +58,28 @@ import { proseWarnings } from './disclosure-vocabulary-scan.mjs';
  */
 const MARK = ['gate', 'record'].join('-');
 
+/**
+ * The message of a `::warning::` or `::error::` line, escaped the way GitHub's own toolkit does
+ * it: `%`, CR and LF become `%25`, `%0D`, `%0A`. A message can quote text from the pull request
+ * (a route path, a file name, git's stderr), and the runner reads a command at the start of every
+ * line, a lone CR included. Unescaped, a route like `/api/x<LF>::stop-commands::t` would end the
+ * annotation and start a command of its own. The annotation still shows `%0A` as a line break.
+ * The older `##[cmd]` form is no concern here: the runner tries it only on a line that is not
+ * already a `::` command.
+ */
+export function commandText(text) {
+  return String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+/**
+ * Plain log text, one printed line per line of it, each behind the mark, so no line of a note
+ * can begin with `::`. A plain line still meets the runner's older command form, `##[cmd]data`,
+ * which it finds anywhere in a line, so `##[` is printed as `# #[`.
+ */
+export function logLines(text) {
+  for (const line of String(text).split(/\r\n|\r|\n/)) console.log(`${MARK}: ${line.replace(/##\[/g, '# #[')}`);
+}
+
 /** Gate names the record may claim. An unknown name is a typo, not a new gate. */
 const KNOWN_GATES = new Set(['code-review', 'security', 'delta', 'prd', 'staging-walk', 'legal']);
 
@@ -602,6 +624,134 @@ export function uxErrors(raw, ux, visibility) {
 }
 
 /**
+ * ── agent-awareness: does the agent know what this diff ships? ─────────────────
+ *
+ * A capability can reach a user before the agent knows it, and then the agent answers as if the
+ * capability did not exist or points to the wrong place. So a diff that adds a TOOL, a
+ * ROUTE or a UI PAGE says, on an `agent-awareness:` line, whether the agent was told:
+ *   · `agent-awareness: updated <briefing|catalog|tool-text>` (more than one: `briefing, tool-text`);
+ *   · `agent-awareness: not needed: <reason>`. The reason carries the trade-off: telling the agent
+ *     about a capability can widen what an injected instruction reaches.
+ * The German forms (`nachgeführt`, `Katalog`, `Tool-Text`, `bewusst nicht:`) are aliases.
+ *
+ * WARNING ONLY. A missing or malformed line prints a `::warning::` naming the trigger file, and
+ * the check still passes. It becomes required only after two weeks of warnings have been counted
+ * against false alarms, and only on the owner's word.
+ *
+ * What counts as "adds", each judged between the merge base and the head of the files the diff
+ * touches, tests left out:
+ *   · a TOOL: a tool name in `definition: { name: '<name>'` under src/ that none of the touched
+ *     files had at the base. A new tool in an existing file counts; a tool moved or a file renamed
+ *     does not, since the name was there before;
+ *   · a ROUTE: a new `parseDynamicRoute('<role>', '<METHOD>', '<path>'` or `pathname === '/api/…'`
+ *     under src/server/;
+ *   · a UI PAGE: a `+page.svelte` under packages/web-ui/src/routes/ that the base does not have.
+ */
+const AA_TEST = [/\.(?:test|spec)\.[cm]?[jt]sx?$/, /^tests\//, /\/__tests__\//];
+const AA_TOOL_FILE = /^src\/.+\.ts$/;
+const AA_ROUTE_FILE = /^src\/server\/.+\.ts$/;
+const AA_PAGE_FILE = /^packages\/web-ui\/src\/routes\/(?:.+\/)?\+page\.svelte$/;
+const AA_TOOL = /definition:\s*\{\s*name:\s*(?:['"`]([A-Za-z0-9_-]+)['"`]|([A-Z][A-Z0-9_]*)\b)/g;
+// Every way http-api.ts registers a route, keyed `METHOD path` (or the bare path for a
+// `pathname ===` check), so a route that moves between styles stays quiet. Any quote: a path in
+// backticks is keyed by its literal text, `${…}` included.
+const AA_Q = '[\'"`]';
+const AA_ROUTES = [
+  new RegExp(`(?:parseDynamicRoute|addDynamic)\\(\\s*${AA_Q}[a-z]+${AA_Q}\\s*,\\s*${AA_Q}([A-Z]+)${AA_Q}\\s*,\\s*${AA_Q}([^'"\`]+)${AA_Q}`, 'g'),
+  new RegExp(`addStatic\\(\\s*${AA_Q}[a-z]+${AA_Q}\\s*,\\s*${AA_Q}([A-Z]+) ([^'"\`]+)${AA_Q}`, 'g'),
+  new RegExp(`addCpAdminRoute\\(\\s*${AA_Q}([A-Z]+) ([^'"\`]+)${AA_Q}`, 'g'),
+  new RegExp(`pathname\\s*===\\s*${AA_Q}(\\/api\\/[^'"\`]+)${AA_Q}`, 'g'),
+];
+
+function aaToolNames(text) {
+  // A literal name, or the constant that holds it (`name: FAIL_STEP_TOOL_NAME`), keyed by its text.
+  return new Set([...String(text ?? '').matchAll(AA_TOOL)].map((m) => m[1] ?? m[2]));
+}
+
+function aaRoutes(text) {
+  const out = new Set();
+  for (const re of AA_ROUTES) for (const m of String(text ?? '').matchAll(re)) out.add(m.slice(1).join(' '));
+  return out;
+}
+
+/**
+ * What this diff adds that the agent may need to know. `read(sha, path)` as for `uxOwed`.
+ *
+ * @returns {{ adds: string[], unjudged?: string }} `adds`: one entry per tool, route or page, each
+ *   naming its file; `unjudged`: why nothing could be judged (no base, a file that cannot be read).
+ */
+export function agentAwarenessOwed({ files, base, head, read }) {
+  // A name git printed quoted cannot be read, but it hides nothing else: the other files are still
+  // judged, and the note is raised only when the quoted name itself could be a trigger file.
+  const isTrigger = (f) => AA_TOOL_FILE.test(f) || AA_ROUTE_FILE.test(f) || AA_PAGE_FILE.test(f);
+  const quoted = files.filter((f) => isQuotedPath(f)).find((f) => isTrigger(f.slice(1, -1)));
+  const note = quoted ? { unjudged: `${quoted} is a name git printed quoted, so it could not be read` } : {};
+  const code = files.filter((f) => !isQuotedPath(f) && !AA_TEST.some((p) => p.test(f)));
+  const relevant = code.filter(isTrigger);
+  if (relevant.length === 0) return { adds: [], ...note };
+  if (!base || !head) return { adds: [], unjudged: `without \`--base\` and \`--head\` nothing can tell what ${relevant[0]} adds` };
+  const at = {};
+  for (const f of relevant) {
+    try {
+      at[f] = { base: read(base, f), head: read(head, f) };
+    } catch (e) {
+      return { adds: [], unjudged: `cannot read ${f}: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+  const adds = [];
+  // Names are compared across ALL touched files, so a tool or route that only moved between
+  // files is not new.
+  for (const [kind, fileRe, names] of [['tool', AA_TOOL_FILE, aaToolNames], ['route', AA_ROUTE_FILE, aaRoutes]]) {
+    const files = relevant.filter((f) => fileRe.test(f));
+    const before = new Set(files.flatMap((f) => [...names(at[f].base)]));
+    for (const f of files) {
+      for (const n of names(at[f].head)) {
+        if (!before.has(n)) { adds.push(`${f} adds the ${kind} \`${n}\``); before.add(n); }
+      }
+    }
+  }
+  for (const f of relevant.filter((p) => AA_PAGE_FILE.test(p))) {
+    if (at[f].base === null && at[f].head !== null) adds.push(`${f} adds a UI page`);
+  }
+  return { adds, ...note };
+}
+
+const AA_KINDS = new Map([
+  ['briefing', 'briefing'], ['catalog', 'catalog'], ['katalog', 'catalog'], ['tool-text', 'tool-text'],
+]);
+
+/**
+ * What is wrong with the `agent-awareness:` line, as WARNINGS. Pure.
+ * @param {string | undefined} raw the field's value, `undefined` when the record has no such line
+ * @param {{ adds: string[], unjudged?: string }} owed
+ */
+export function agentAwarenessWarnings(raw, owed) {
+  const value = raw === undefined ? undefined : String(raw).trim();
+  const forms = '`agent-awareness: updated <briefing|catalog|tool-text>` or `agent-awareness: not needed: <reason>`';
+  const out = [];
+  if (value === undefined || value === '') {
+    if (owed.adds.length > 0) {
+      out.push(`agent-awareness: ${owed.adds.join('; ')}. Say whether the agent was told: ${forms} (a warning for now, not yet required).`);
+    }
+    return out;
+  }
+  const updated = /^(?:updated|nachgeführt|nachgefuehrt)\s+(.+)$/i.exec(value);
+  if (updated) {
+    const parts = updated[1].split(/\s*(?:,|\+|\band\b|\bund\b)\s*/i).filter(Boolean);
+    const bad = parts.filter((p) => !AA_KINDS.has(p.toLowerCase()));
+    if (parts.length > 0 && bad.length === 0) return out;
+    return [`\`agent-awareness: ${value}\` names ${bad.length ? `\`${bad.join(', ')}\`, which is not one of briefing, catalog, tool-text` : 'no kind (briefing, catalog or tool-text)'}. Write ${forms}.`];
+  }
+  // `:`, or the dash the `ux:` line teaches (`not user-facing — <reason>`).
+  const notNeeded = /^(?:not needed|bewusst nicht)\s*(?::|—|–|-)\s*(.*)$/i.exec(value);
+  if (notNeeded) {
+    if (notNeeded[1].trim().length > 0) return out;
+    return [`\`agent-awareness: ${value}\` names no reason. Write \`agent-awareness: not needed: <why the agent need not know>\`.`];
+  }
+  return [`\`agent-awareness: ${value}\` is not one of the two forms. Write ${forms}.`];
+}
+
+/**
  * The ONE place the `review:` format is written down for a human.
  *
  * ⚠ Four copies of it once existed — these two messages, the PR template's skeleton and the
@@ -951,7 +1101,8 @@ export function evaluate(input) {
   const { body, title, commits = [], author, visibility = 'unknown' } = input;
   // Same scope as the field rule: public or unknown, never a bot's body.
   if (visibility === 'private' || (author && /\[bot\]$/.test(author))) return verdict;
-  const warnings = openWorkWarnings({ title, body, commits });
+  // The record's own warnings can quote a field value, so they are masked like the errors below.
+  const warnings = [...(verdict.warnings ?? []).map(withoutRegisterIds), ...openWorkWarnings({ title, body, commits })];
   const extra = [];
   if (registerIdLines(title).length > 0) {
     extra.push('the TITLE names a register row, and the title becomes the commit subject on the public main branch. Take it out.');
@@ -996,7 +1147,7 @@ export function evaluate(input) {
   };
 }
 
-function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux = null, delta = null, securityModel = null }) {
+function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux = null, delta = null, securityModel = null, agentAwareness = null }) {
   const errors = [];
   const notes = [];
 
@@ -1070,8 +1221,8 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
         `Add a \`\`\`${MARK} block naming the head SHA it was taken at, the gates that ran,`,
         'the delta-round verdict, and the mutation count — and `ux:` on any code change.',
         'See .github/pull_request_template.md.',
-        'A round is CLEAN when nothing it found is left unhandled — fixed here, or filed as a',
-        'register row. Findings do not make a round unclean; carrying them silently does.',
+        'A round is CLEAN when it found nothing. If what it found was all filed as register rows,',
+        'write `delta: filed privately on <from>..<to>`. Findings do not block a merge; carrying them silently does.',
         'In this public repo `closes:` is `none`; a row is closed in the private repo.',
       ],
     };
@@ -1423,18 +1574,15 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
   }
 
   if (required.has('delta')) {
-    // A delta round that did not come back clean is a reason not to merge, so
-    // there is exactly one accepted value.
-    //
-    // WHAT `clean` MEANS, because the one-line version got read as "no round ever
-    // found anything" — and that reading makes the gate UNSATISFIABLE for exactly
-    // the PRs reviewed hardest: a PR whose review found something could never
-    // attest, and the `head:` check above would be pointless. Two parts:
-    //   1. nothing the round found is left unhandled — fixed in this diff, or filed
-    //      as a register row. NOT via `closes:`, which names rows this PR SETTLES;
-    //      a freshly filed row is open, and putting it there corrupts the very
-    //      datum that field exists to make queryable.
-    //   2. it ran at the head `head:` names. No exception, and that is deliberate.
+    // A delta round that left something unhandled is a reason not to merge, so there
+    // are exactly two accepted values, and they differ only in what the last round found:
+    //   · `clean on <from>..<to>`: it found nothing (2026-12-11; before, `clean` also
+    //     covered findings filed as rows, and the word then claimed more than happened);
+    //   · `filed privately on <from>..<to>`: everything it found was filed as a register
+    //     row. No count and no row here: a public body carries neither. NOT via `closes:`,
+    //     which names rows this PR SETTLES; a freshly filed row is open, and putting it
+    //     there corrupts the very datum that field exists to make queryable.
+    // Both say the round ran at the head `head:` names. No exception, and that is deliberate.
     //
     // Deliberate because every fix produces a new head, so this is strict: fix,
     // re-run, attest. It terminates the ordinary way — when a round finds nothing.
@@ -1443,7 +1591,7 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
     // drafted and CUT: review found a defect in every draft of it. Do not re-draft
     // it here.
     //
-    // NOT a second accepted value either: someone merging while attesting an unclean
+    // NOT a third accepted value either: someone merging while attesting an unclean
     // round is the failure this field exists for. The restriction was never the
     // problem — its description was.
     // Since the range rule, "it ran at the head" is computed, not described (see `deltaRangeErrors`).
@@ -1452,30 +1600,32 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
       const range = DELTA_RANGE.exec(f.delta ?? '');
       if (!range) {
         errors.push(
-          `\`delta:\` must read \`clean on <from>..<to>\` (got \`${f.delta ?? '<missing>'}\`): the commits the delta round read,`,
-          'ending at this head — e.g. `delta: clean on e91555e4..35644af2`, where `35644af2` is `head:`.',
-          'Clean does NOT mean the round found nothing. It means nothing it found is left',
-          'unhandled — fixed here, or filed as a register row (not listed in `closes:`, which',
-          'names rows this PR settles). A merge of the base branch after the round may follow `<to>`.',
+          `\`delta:\` must read \`clean on <from>..<to>\` or \`filed privately on <from>..<to>\` (got \`${f.delta ?? '<missing>'}\`):`,
+          'the commits the delta round read, ending at this head — e.g. `delta: clean on e91555e4..35644af2`,',
+          'where `35644af2` is `head:`. `clean` means the round found nothing. `filed privately` means its',
+          'findings were all filed as register rows: no count and no row here, since a public body',
+          'carries neither. A merge of the base branch after the round may follow `<to>`.',
         );
       } else {
-        errors.push(...delta.check(range[1], range[2]));
+        errors.push(...delta.check(range[1], range[2], f.delta.startsWith('filed') ? 'filed privately' : 'clean'));
       }
     } else if (f.delta !== 'clean') {
       errors.push(
         `\`delta:\` must be \`clean\` (got \`${f.delta ?? '<missing>'}\`) — an unclean delta round is not a merge.`,
-        'Clean does NOT mean the round found nothing. It means nothing it found is left',
-        'unhandled — fixed here, or filed as a register row (not listed in `closes:`, which',
-        'names rows this PR settles) — and that it ran at the head `head:` names.',
-        'Findings are normal; carrying them silently is not.',
+        'This branch predates the range rule, so it knows only the bare `clean`: nothing the round',
+        'found is left unhandled (fixed here, or filed as a register row, not listed in `closes:`),',
+        'and it ran at the head `head:` names. Rebase onto main for `filed privately on <from>..<to>`.',
       );
     }
 
-    const mut = /^\s*(\d+)\s+killed\s*[,/]\s*(\d+)\s+survived\s*$/.exec(f.mutations ?? '');
+    const mut = MUTATIONS_LINE.exec(f.mutations ?? '');
     if (!mut) {
-      errors.push('`mutations:` must read `<n> killed, <n> survived`');
-    } else if (Number(mut[2]) > 0) {
-      errors.push(`${mut[2]} surviving mutation(s) reported — a survivor means no test covers that line`);
+      errors.push('`mutations:` must read `<n> killed, <n> survived`, or with equivalent mutants `<n> killed, <n> survived, <n> equivalent (<name>: <reason>; …)`');
+    } else {
+      if (Number(mut[2]) > 0) {
+        errors.push(`${mut[2]} surviving mutation(s) reported — a survivor means no test covers that line`);
+      }
+      errors.push(...equivalentErrors(mut[3], mut[4]));
     }
   }
 
@@ -1531,7 +1681,14 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
   for (const w of uxVerdict.review ? uxVerdict.why : []) notes.push(`ux review owed: ${w}`);
   errors.push(...uxErrors(f.ux, uxVerdict, visibility));
 
-return errors.length ? { ok: false, errors } : { ok: true, notes };
+  // `agent-awareness` warns, never fails; judged in `main` like `ux`, `null` when nobody judged it.
+  const aaOwed = agentAwareness ?? { adds: [] };
+  const aaWarnings = [
+    ...(aaOwed.unjudged ? [`agent-awareness: not judged — ${aaOwed.unjudged}`] : []),
+    ...agentAwarenessWarnings(f['agent-awareness'], aaOwed),
+  ];
+  const withAa = aaWarnings.length ? { warnings: aaWarnings } : {};
+  return errors.length ? { ok: false, errors, ...withAa } : { ok: true, notes, ...withAa };
 }
 
 /** The PR body and title from a GitHub event payload file; empty strings where absent. */
@@ -1570,8 +1727,92 @@ export function readEventPr(path) {
  * that cannot be read, holds the branch to the range.
  */
 export const DELTA_LINE_MARK = 'export function ' + 'deltaRangeErrors(';
-/** `clean on <from>..<to>`: abbreviated or full commit ids, lower-case hex. */
-export const DELTA_RANGE = /^clean on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
+/**
+ * `clean on <from>..<to>` or `filed privately on <from>..<to>`: abbreviated or full commit ids,
+ * lower-case hex. `filed privately` (2026-12-11) is for a last round whose findings were all filed
+ * as register rows: `clean` would claim it found nothing, and a count or row in a public body is
+ * not allowed. Like `security: … findings filed privately`, it carries no number. The rows and
+ * their count go into the private push request instead, in the operator's delta-check form,
+ * which checks them; that request is not this body and this check does not read it.
+ */
+export const DELTA_RANGE = /^(?:clean|filed privately) on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
+
+/**
+ * ⭐ EQUIVALENT MUTANTS.
+ *
+ * A mutant that changes no behaviour cannot be killed by any test. Before this the field knew
+ * only `killed` and `survived`, and a survivor fails the check — so the equivalent mutant was
+ * either reported as a survivor (and blocked the merge wrongly) or left out of the count and
+ * argued in the body's prose (four times in both repos), where no check reads it, and a reader
+ * of `21 killed, 0 survived` does not learn that three mutants were argued away.
+ *
+ * The form: `<n> killed, <n> survived, <n> equivalent (<name>: <reason>; <name>: <reason>)`, as
+ * the mutation runner prints it for mutants its spec marks `"equivalent": "<reason>"` and that
+ * survived.
+ *
+ * ⛔ The count alone would be worse than the prose it replaces: "equivalent" is the most convenient
+ * word for a mutant one could not kill, and from outside it cannot be told apart from "I found no
+ * test". So the clause carries a reason PER MUTANT, named, and the number must match the entries.
+ * The reason must name the STRUCTURE the equivalence follows from ("`last` is never hidden at the
+ * check: the push and `shown()` are one statement"), not a result ("no test kills it"). What this
+ * check computes is the shape: one entry per counted mutant, distinct names, a reason of at least
+ * `EQUIVALENT_REASON_MIN_WORDS` words with a letter that is not made of result words alone. ⚠ That
+ * catches the stock phrases, not a result in other words: "the suite does not exercise this branch"
+ * passes. Whether a reason names a structure, and whether it is TRUE, stays the author's word and
+ * the reviewer's read, like every line here; what the clause changes is that the reason now stands
+ * in the one line every reader of the count reads.
+ */
+export const MUTATIONS_LINE = /^\s*(\d+)\s+killed\s*[,/]\s*(\d+)\s+survived(?:\s*,\s*(\d+)\s+equivalent\s*\((.*)\))?\s*$/;
+/** The fewest words an equivalent mutant's reason may have. */
+export const EQUIVALENT_REASON_MIN_WORDS = 6;
+/** Words that state a RESULT; a reason made of these alone names no structure. */
+const RESULT_WORDS = new Set([
+  'a', 'an', 'the', 'it', 'is', 'are', 'be', 'was', 'this', 'that', 'mutant', 'mutants', 'mutation',
+  'equivalent', 'no', 'not', 'any', 'can', 'cannot', "can't", 'could', 'never', 'test', 'tests', 'kill',
+  'kills', 'killed', 'survive', 'survives', 'survived', 'unkillable', 'catch', 'catches', 'caught',
+  'by', 'so', 'and', 'or', 'of', 'to', 'because', 'behaviour', 'behavior', 'change', 'changes', 'same',
+  'at', 'all', 'in', 'on', 'for', 'with', 'here', 'there', 'ever', 'one', 'we', 'i', 'found', 'find',
+  'none', 'nothing', 'do', 'does', 'did', 'has', 'have', 'would', 'will', 'possible', 'really', 'simply',
+]);
+
+/**
+ * What is wrong with the equivalent clause of a `mutations:` line, as messages.
+ * @param {string | undefined} count  the number before `equivalent`, undefined when there is no clause
+ * @param {string | undefined} list   the text inside the parentheses
+ */
+export function equivalentErrors(count, list) {
+  if (count === undefined) return [];
+  const n = Number(count);
+  const how = 'Write `<n> equivalent (<name>: <reason>; <name>: <reason>)`, one entry per mutant, as the mutation runner prints it.';
+  if (n === 0) return ['`mutations:` says `0 equivalent`: leave the clause out when no mutant is equivalent.'];
+  const entries = (list ?? '').split(';').map((s) => s.trim());
+  const errors = [];
+  if (entries.length !== n) {
+    errors.push(`\`mutations:\` counts ${n} equivalent mutant(s) and names ${entries.length}; each one needs its own entry. ${how}`);
+  }
+  const seen = new Set();
+  for (const e of entries) {
+    const m = /^([^\s:;]+)\s*:\s*(.*)$/.exec(e);
+    if (!m) {
+      errors.push(`\`${e || '<empty>'}\` is not \`<name>: <reason>\`. ${how}`);
+      continue;
+    }
+    const [, name, reason] = m;
+    // Names compare without case: `M1` and `m1` are one mutant to a reader.
+    if (seen.has(name.toLowerCase())) errors.push(`the equivalent mutant \`${name}\` is named twice.`);
+    seen.add(name.toLowerCase());
+    // Only words with a letter count: backticks, `_` or digits alone name nothing (code-review round 1).
+    const words = reason.toLowerCase().split(/[^\p{L}\p{N}'_`]+/u).map((w) => w.replace(/`/g, '')).filter((w) => /\p{L}/u.test(w));
+    if (words.length < EQUIVALENT_REASON_MIN_WORDS || words.every((w) => RESULT_WORDS.has(w))) {
+      errors.push(
+        `the reason for \`${name}\` (\`${reason || '<empty>'}\`) does not name why the mutant cannot change behaviour.`,
+        `Name the structure it follows from, in at least ${EQUIVALENT_REASON_MIN_WORDS} words — what makes the mutated line`,
+        'unreachable or its result identical — not the result ("no test kills it").',
+      );
+    }
+  }
+  return errors;
+}
 
 /**
  * ⭐ THE MODEL OF THE SECURITY ROUND.
@@ -1653,12 +1894,13 @@ export function deltaPredates({ base, read }) {
  * `firstParents(a, b)` (the commits of `a..b` along the first parent, newest first, each
  * `{ sha, parents }`) and `cleanMerge(sha, parents)`. Any throw is "cannot be checked".
  */
-export function deltaRangeErrors({ from, to, head, tip, git }) {
+export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean' }) {
+  const line = `\`delta: ${word} on ${from}..${to}\``;
   const cannot = (what, e) => [
-    `\`delta: clean on ${from}..${to}\` cannot be checked: ${what}${e === undefined ? '' : ` (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`}.`,
+    `${line} cannot be checked: ${what}${e === undefined ? '' : ` (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`}.`,
     'A range this check cannot read is not a covered one.',
   ];
-  const redo = (h) => `Run the delta round to the head and write \`delta: clean on <from>..${h.slice(0, 12)}\`.`;
+  const redo = (h) => `Run the delta round to the head and write \`delta: ${word} on <from>..${h.slice(0, 12)}\`.`;
   if (!head) return cannot('there is no `--head` to compare it with');
   if (!tip) return cannot('there is no `--base-tip` to tell a merge of the base branch from any other');
   let f, t, h;
@@ -1669,13 +1911,13 @@ export function deltaRangeErrors({ from, to, head, tip, git }) {
   const gone = 'After a rebase or a force-push the old commits are gone: run the delta round on the new commits and name that range.';
   try { f = git.full(from); } catch (e) { return [...cannot(`\`${from}\` is not a commit this checkout has`, e), gone]; }
   try { t = git.full(to); } catch (e) { return [...cannot(`\`${to}\` is not a commit this checkout has`, e), gone]; }
-  if (f === t) return [`\`delta: clean on ${from}..${to}\` is an empty range: a round over no commits covered nothing.`];
+  if (f === t) return [`${line} is an empty range: a round over no commits covered nothing.`];
   try {
-    if (!git.isAncestor(f, t)) return [`\`delta: clean on ${from}..${to}\`: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
+    if (!git.isAncestor(f, t)) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
   } catch (e) { return cannot(`git could not relate \`${from}\` and \`${to}\``, e); }
   let chain;
   try {
-    if (!git.isAncestor(t, h)) return [`\`delta: clean on ${from}..${to}\` ends at a commit that is not in this head's history. ${redo(h)}`];
+    if (!git.isAncestor(t, h)) return [`${line} ends at a commit that is not in this head's history. ${redo(h)}`];
     chain = git.firstParents(t, h);
   } catch (e) { return cannot(`git could not walk from \`${to}\` to the head`, e); }
   let next = h;
@@ -1837,7 +2079,7 @@ function main() {
     localBranch: isLocalBranch,
   });
   if (wrong.length > 0) {
-    for (const e of wrong) console.log(`::error::${MARK}: ${e}`);
+    for (const e of wrong) console.log(`::error::${MARK}: ${commandText(e)}`);
     process.exitCode = 2;
     return;
   }
@@ -1861,20 +2103,23 @@ function main() {
     explicit: args['repo-visibility'],
   });
   const ux = uxOwed({ files, base: args.base || '', head: args.head || '', read: gitRead });
+  const agentAwareness = agentAwarenessOwed({ files, base: args.base || '', head: args.head || '', read: gitRead });
   const delta = {
     predates: deltaPredates({ base: args.base || '', read: gitRead }),
-    check: (from, to) => deltaRangeErrors({ from, to, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
+    check: (from, to, word) => deltaRangeErrors({ from, to, word, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
   };
   const securityModel = { predates: securityModelPredates({ base: args.base || '', read: gitRead }) };
-  const verdict = evaluate({ body, title, commits, head: args.head ?? '', files, author: args.author ?? '', visibility, ux, delta, securityModel });
+  const verdict = evaluate({ body, title, commits, head: args.head ?? '', files, author: args.author ?? '', visibility, ux, delta, securityModel, agentAwareness });
 
-  for (const n of verdict.notes ?? []) console.log(`${MARK}: ${n}`);
-  for (const w of verdict.warnings ?? []) console.log(`::warning::${MARK}: ${w}`);
+  // Every printed line passes one of these two, so text from the pull request cannot start a
+  // workflow command of its own.
+  for (const n of verdict.notes ?? []) logLines(n);
+  for (const w of verdict.warnings ?? []) console.log(`::warning::${MARK}: ${commandText(w)}`);
   if (verdict.ok) {
     console.log(`${MARK}: ok`);
     return;
   }
-  for (const e of verdict.errors) console.log(`::error::${MARK}: ${e}`);
+  for (const e of verdict.errors) console.log(`::error::${MARK}: ${commandText(e)}`);
   process.exitCode = 1;
 }
 

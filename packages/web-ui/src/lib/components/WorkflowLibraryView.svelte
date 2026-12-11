@@ -1,17 +1,23 @@
 <script lang="ts">
+	import { tick } from 'svelte';
+	import { keptParamValues, paramAllowed } from '../workflow-param-allowed.js';
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
 	import StampPreviewBody from './StampPreviewBody.svelte';
 	import WorkflowTakeoverDialog from './WorkflowTakeoverDialog.svelte';
 	import MarkedLine from './MarkedLine.svelte';
-	import { shownValue } from '../utils/plan-takeover.js';
+	import DialogStatusLine from './DialogStatusLine.svelte';
+	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
+	import { personName, shownValue, shownWhole } from '../utils/plan-takeover.js';
+	import { contractLines, contractTargets } from '../utils/stamp-contract.js';
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, stillOffLine, parseStampPreview, visible, type StampPreview } from '../utils/workflow-stamp.js';
+	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 
 	// The card actions show on hover only where there is room beside the name AND a pointer that
 	// hovers. Below `md` they sit under the name and stay visible, and on a device without hover
@@ -28,14 +34,6 @@
 		name: string;
 		description: string;
 		type: string;
-	}
-	// The resolved capability-contract (Slice B2) — the outbound writes a scheduled
-	// run is allowed to perform. Shown read-only in the consent surface.
-	interface WorkflowContract {
-		grantedTools?: string[];
-		httpMethods?: string[];
-		hostPatterns?: string[];
-		pathPatterns?: string[];
 	}
 	interface SavedWorkflow {
 		id: string;
@@ -56,7 +54,8 @@
 		schedulable?: boolean;
 		askingSteps?: string[];
 		confirmedAt?: string;
-		capabilityContract?: WorkflowContract;
+		// The stored capability contract as the library route returns it, read only by `contractLines`.
+		capabilityContract?: unknown;
 		// A mandate built or changed it and the owner has not stamped what it now is (register 242).
 		// Absent from an engine before the stamp: then nothing waits.
 		awaitsStamp?: boolean;
@@ -73,16 +72,30 @@
 	// Whether this instance lets a person grant a workflow unattended writes (engine feature
 	// switch, reported by GET /workflows/library). Off: the dialog offers no grant fields.
 	let grantEnabled = $state(false);
+	// Whether a person may name fixed spreadsheets and calendars in the same dialog (its own switch,
+	// `workflow-reviewed-targets`). Either switch alone opens the grant section with its own part.
+	let targetsEnabled = $state(false);
 	// Whose session reads the library (`owner` | `mandate`), as the engine names it. Only the owner
 	// stamps; absent from an older engine, which also sends no `awaitsStamp`.
 	let viewer = $state<string | undefined>(undefined);
 	// Running, renaming and deleting a workflow are the owner's (`ownerOnly` in http-api.ts). Whose
 	// session it is comes from the shared store, which this page loads itself; the library's own
-	// `viewer` counts too once the engine sends it (today `GET /api/workflows/library` does not).
+	// `viewer` counts too (`GET /api/workflows/library` sends it).
 	// The buttons wait for a known owner, so a mandate never sees them, not even while the store
 	// has no answer; the sentence waits for a known mandate.
 	const ownerActs = $derived(viewer === 'owner' || isOwnerSession());
 	const mandate = $derived(viewer === 'mandate' || isMandateSession());
+	// What a parameter may take, by its contract: shown to the owner only, in the form, since a
+	// refusal no longer lists it (U-362). As text, never as markup.
+	function allowedFor(wf: SavedWorkflow, name: string) {
+		return paramAllowed(wf.capabilityContract, name, viewer === 'owner');
+	}
+	function boundsHint(min: number | undefined, max: number | undefined): string {
+		if (min !== undefined && max !== undefined) return tf('workflow_library.param_between', { min: String(min), max: String(max) });
+		if (min !== undefined) return tf('workflow_library.param_at_least', { min: String(min) });
+		if (max !== undefined) return tf('workflow_library.param_at_most', { max: String(max) });
+		return '';
+	}
 	let loading = $state(true);
 	let error = $state('');
 	let notice = $state('');
@@ -109,15 +122,16 @@
 		error = '';
 		try {
 			const res = await fetch(`${getApiBase()}/workflows/library?limit=100`);
-			if (!res.ok) throw new Error();
-			const data = (await res.json()) as { workflows: SavedWorkflow[]; grantEnabled?: boolean; viewer?: string };
+			ensureOk(res);
+			const data = (await res.json()) as { workflows: SavedWorkflow[]; grantEnabled?: boolean; targetsEnabled?: boolean; viewer?: string };
 			workflows = data.workflows;
 			grantEnabled = data.grantEnabled === true;
+			targetsEnabled = data.targetsEnabled === true;
 			viewer = typeof data.viewer === 'string' ? data.viewer : undefined;
 			loading = false;
 			return true;
-		} catch {
-			error = t('common.load_failed');
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 		return false;
@@ -171,6 +185,11 @@
 	// schedule + the param values the unattended run will use, and the single
 	// POST /api/tasks stamps the first-run-confirm + creates the cron task.
 	let scheduleModalWf = $state<SavedWorkflow | null>(null);
+	// The writes the plan dialog lists for the workflow's stored contract (`contractLines`).
+	const contractShown = $derived(scheduleModalWf === null ? null : contractLines(scheduleModalWf.capabilityContract));
+	// The fixed spreadsheets and calendars the stored contract names, by ID (`contractTargets`).
+	const targetsShown = $derived(scheduleModalWf === null ? null : contractTargets(scheduleModalWf.capabilityContract));
+	const contractOff = $derived(contractOffState({ requests: (contractShown?.length ?? 0) > 0, targets: targetsShown !== null }, { requests: grantEnabled, targets: targetsEnabled }));
 	/** The schedule dialog's own error: shown in the dialog, so a page error (a run, a delete) never lands
 	 *  there, and a refusal of the schedule is not covered by the dialog. */
 	let scheduleError = $state('');
@@ -186,7 +205,11 @@
 	let grantPaths = $state('');
 	let grantName = $state('');
 	let grantAfterUntrusted = $state(false);
-	interface GrantPreview { tuples: string[]; boundParams: Record<string, unknown>; binding: 'keyed' | 'unkeyed'; checksum: string }
+	let grantDocs = $state('');
+	let grantCals = $state('');
+	/** A fixed target as the engine read it from Google for the preview; `owner` is empty for a calendar (the account's own). */
+	interface GrantTargetRow { kind: 'document' | 'calendar'; id: string; name: string; owner: string }
+	interface GrantPreview { tuples: string[]; targets?: GrantTargetRow[]; boundParams: Record<string, unknown>; binding: 'keyed' | 'unkeyed'; checksum: string }
 	let grantPreview = $state<GrantPreview | null>(null);
 	let previewing = $state(false);
 
@@ -196,6 +219,27 @@
 
 	function dropGrantPreview(): void {
 		grantPreview = null;
+	}
+
+	function idList(text: string): string[] {
+		return text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+	}
+
+	/**
+	 * What the dialog asks the engine to grant, the same for the preview and the acceptance: the
+	 * request part while its switch is on (with the targets switch on too, only once an address is
+	 * typed), the targets while theirs is on and an ID is typed. The engine answers an empty or
+	 * incomplete grant itself, and refuses each part whose switch is off whatever is sent.
+	 */
+	function grantParts(): Record<string, unknown> {
+		const paths = grantPathList();
+		const asksRequest = grantEnabled && (!targetsEnabled || grantHost.trim() !== '' || paths.length > 0);
+		const documents = targetsEnabled ? idList(grantDocs) : [];
+		const calendars = targetsEnabled ? idList(grantCals) : [];
+		return {
+			...(asksRequest ? { method: grantMethod, host: grantHost, paths, afterUntrusted: grantAfterUntrusted } : {}),
+			...(documents.length + calendars.length > 0 ? { targets: { documents, calendars } } : {}),
+		};
 	}
 
 	// A workflow that asks its owner while it runs: it runs only on its schedule, so the library
@@ -302,6 +346,8 @@
 		grantPaths = '';
 		grantName = '';
 		grantAfterUntrusted = false;
+		grantDocs = '';
+		grantCals = '';
 		grantPreview = null;
 		scheduleModalWf = wf;
 	}
@@ -309,6 +355,7 @@
 	async function previewGrant(): Promise<void> {
 		const wf = scheduleModalWf;
 		if (!wf || previewing) return;
+		const parts = grantParts();
 		previewing = true;
 		scheduleError = '';
 		try {
@@ -316,18 +363,17 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					method: grantMethod,
-					host: grantHost,
-					paths: grantPathList(),
+					...parts,
 					scheduleCron: scheduleCron.trim(),
-					afterUntrusted: grantAfterUntrusted,
 					...(wf.parameters && wf.parameters.length > 0 ? { params: { ...paramValues } } : {}),
 				}),
 			});
-			const data = (await res.json().catch(() => null)) as (GrantPreview & { error?: string }) | null;
+			const data = (await res.json().catch(() => null)) as (GrantPreview & { error?: string; code?: string }) | null;
 			if (!res.ok || !data || !Array.isArray(data.tuples)) {
 				grantPreview = null;
-				scheduleError = data?.error ?? t('workflow_library.grant_preview_failed');
+				// The preview refuses a workflow the reader may not schedule with the schedule's own code.
+				const refused = typeof data?.code === 'string' ? SCHEDULE_REFUSALS[data.code] : undefined;
+				scheduleError = refused !== undefined ? t(refused) : (data?.error ?? t('workflow_library.grant_preview_failed'));
 				return;
 			}
 			grantPreview = data;
@@ -338,26 +384,9 @@
 		}
 	}
 
-	/** One line per (method, URL) a stored contract enforces — the cross product, listed. */
-	function contractTuples(c: WorkflowContract): string[] {
-		const hosts = c.hostPatterns ?? [];
-		const paths = (c.pathPatterns ?? []).length > 0 ? c.pathPatterns ?? [] : [''];
-		return (c.httpMethods ?? []).flatMap((m) => hosts.flatMap((h) => paths.map((p) => `${m} https://${h}${p}`)));
-	}
-
 	function cancelScheduleModal(): void {
 		scheduleModalWf = null;
 		scheduleError = '';
-	}
-
-	// True only when the contract has at least one displayable outbound action —
-	// avoids rendering a scary-but-empty "may perform these actions" panel.
-	function contractHasRows(c: WorkflowContract): boolean {
-		return (
-			(c.httpMethods?.length ?? 0) > 0 ||
-			(c.hostPatterns?.length ?? 0) > 0 ||
-			(c.grantedTools ?? []).some((tool) => tool !== 'http_request')
-		);
 	}
 
 	function onScheduleKey(e: KeyboardEvent): void {
@@ -387,10 +416,7 @@
 					...(grantOpen && grantPreview
 						? {
 							grant: {
-								method: grantMethod,
-								host: grantHost,
-								paths: grantPathList(),
-								afterUntrusted: grantAfterUntrusted,
+								...grantParts(),
 								checksum: grantPreview.checksum,
 								...(grantName.trim() ? { name: grantName.trim() } : {}),
 							},
@@ -437,7 +463,10 @@
 	let stamping = $state(false);
 	// Why the view is open beyond the button: the steps changed under it, or a schedule was refused
 	// because the workflow waits for this stamp.
-	let stampLine = $state<'steps_changed' | 'awaits_at_schedule' | null>(null);
+	let stampLine = $state<'steps_changed' | 'asks_changed' | 'awaits_at_schedule' | null>(null);
+	// After `steps_changed`: what differs from the version shown before, marked in the steps.
+	let stampChangesShown = $state<StampChanges | null>(null);
+	let stampDialog = $state<HTMLElement | null>(null);
 	// A schedule dialog the refusal interrupted, reopened as it was once the stamp holds.
 	let stampResumesSchedule = $state<SavedWorkflow | null>(null);
 	// Bumped by every load, so a late answer for an earlier opening writes nothing.
@@ -447,28 +476,45 @@
 	let stampOpening = 0;
 	// After a stamp: plans the wait switched off, which stay off. Kept until the next review.
 	let stampOnceLine = $state('');
-	// The confirm button sits at the foot of the view, the line at its head: on a phone the line
-	// that says the steps changed would be out of sight, so it is brought into view when it appears.
+	// The confirm button sits at the foot of the view, the line at its head: where the frame is too
+	// low to keep it in sight, the line that says the steps changed would be out of sight, so it is
+	// brought into view when it appears.
 	let stampChangedLine = $state<HTMLElement | null>(null);
 	$effect(() => {
 		stampChangedLine?.scrollIntoView?.({ block: 'nearest' });
 	});
+	// Focus on the heading when the view opens: a reader hears what it is, and the confirm, which
+	// consents to something, is not one Enter away.
+	let stampHeading = $state<HTMLElement | null>(null);
+	$effect(() => {
+		stampHeading?.focus();
+	});
+	// The scrolling frame of the view: what scrolls into view in it stays clear of the parts that
+	// stay in sight.
+	let stampFrame = $state<HTMLElement | null>(null);
+	$effect(() => {
+		if (stampFrame === null) return;
+		return holdScrollPadding(stampFrame);
+	});
+	// What opened the view, so Cancel and Escape give the focus back to it.
+	let stampOpener: HTMLElement | null = null;
 
 	/** Loads the preview; true only when this load's preview is now the one on screen. */
 	async function loadStampPreview(wf: SavedWorkflow): Promise<boolean> {
 		const generation = ++stampGeneration;
 		stampLoading = true;
 		stampPreview = null;
+		stampChangesShown = null;
 		try {
 			const res = await fetch(`${getApiBase()}/workflows/${encodeURIComponent(wf.id)}/stamp-preview`);
 			const body = res.ok ? await res.json().catch(() => null) : null;
 			if (generation !== stampGeneration) return false;
 			const preview = parseStampPreview(body);
-			if (!preview) { error = t('common.load_failed'); return false; }
+			if (!preview) { error = loadFailedText(res); return false; }
 			stampPreview = preview;
 			return true;
 		} catch {
-			if (generation === stampGeneration) error = t('common.load_failed');
+			if (generation === stampGeneration) error = loadFailedText();
 		} finally {
 			if (generation === stampGeneration) stampLoading = false;
 		}
@@ -482,10 +528,30 @@
 		stampOnceLine = '';
 		stampLine = line;
 		stampWf = wf;
+		const at = typeof document === 'undefined' ? null : document.activeElement;
+		stampOpener = at instanceof HTMLElement && at !== document.body ? at : null;
 		void loadStampPreview(wf);
 	}
 
+	// Cancel and Escape: the view closes and the focus goes back to what opened it. When that is gone
+	// (the schedule dialog it came from, a card the list redrew), to this workflow's review button,
+	// else to the library's heading, never to the page. A stamp that went through closes with
+	// closeStamp alone: what comes next (the schedule dialog, the list) takes the focus.
+	function cancelStamp(): void {
+		const back = stampOpener;
+		const id = stampWf?.id;
+		closeStamp();
+		void tick().then(() => {
+			const again = back?.isConnected === true
+				? back
+				: [...document.querySelectorAll<HTMLElement>('[data-testid="stamp-review"]')].find((b) => id !== undefined && b.dataset['stampFor'] === id);
+			if (again !== undefined) again.focus();
+			else libraryHeading?.focus();
+		});
+	}
+
 	function closeStamp(): void {
+		stampOpener = null;
 		stampOpening++;
 		stampGeneration++;
 		error = '';
@@ -515,7 +581,19 @@
 			if (outcome.kind === 'changed') {
 				// The line says the new version is shown below, so it goes up only once it is.
 				stampLine = null;
-				if (await loadStampPreview(wf) && opening === stampOpening) stampLine = 'steps_changed';
+				if (await loadStampPreview(wf) && opening === stampOpening && stampPreview !== null) {
+					stampLine = outcome.line;
+					stampChangesShown = stampChanges(shown, stampPreview);
+					// Brought into sight and focused: the changed part is what the owner has to read again.
+					// It goes below the line above, which says why and stays in sight while it is short and
+					// the frame is high enough (DialogStatusLine).
+					await tick();
+					const mark = stampDialog?.querySelector<HTMLElement>('[data-stamp-changed]');
+					// No marked part: the focus goes to the heading, not left where the disabled confirm
+					// dropped it, so the next Enter does not confirm the new version unread.
+					(mark ?? stampHeading)?.focus({ preventScroll: mark !== null });
+					if (stampFrame && mark) bringIntoReview(stampFrame, mark);
+				}
 				return;
 			}
 			if (outcome.kind === 'failed') { error = t(outcome.key); return; }
@@ -549,7 +627,8 @@
 				notice = t('workflow_library.stamp.reopen_schedule');
 				return;
 			}
-			paramValues = Object.fromEntries((fresh.parameters ?? []).map((p) => [p.name, paramValues[p.name] ?? '']));
+			// A value kept across the stamp detour stays only if it is still one of the fresh contract's values.
+			paramValues = keptParamValues(fresh.parameters ?? [], paramValues, fresh.capabilityContract, viewer === 'owner');
 			grantPreview = null;
 			scheduleModalWf = fresh;
 		} catch {
@@ -631,7 +710,7 @@
 				// and spending. Discarding the key there is what lets the next click pay for
 				// the whole workflow a second time.
 				keepKey = !attemptIsOver({ httpStatus: res.status });
-				const msg = (await res.json().catch(() => null)) as { error?: string; code?: string; runs_as?: string | null } | null;
+				const msg = (await res.json().catch(() => null)) as { error?: string; code?: string; runs_as?: string | null; cap?: string } | null;
 				// The person who shaped it has left (1055, ux U-063): name them and the way out, a new
 				// workflow from the chat, rather than the engine's sentence.
 				// Named, because the message stands above the list, apart from the workflow's card.
@@ -645,6 +724,13 @@
 					error = typeof msg.runs_as === 'string' && msg.runs_as !== '' && !undetermined
 						? tf('workflow_library.takeover.author_ended', { person: shownValue(msg.runs_as), name: shownValue(name) })
 						: tf('workflow_library.takeover.author_ended_unnamed', { name: shownValue(name) });
+					return;
+				}
+				// Not started under the hold: the page's own sentence in the owner's language, with the
+				// amount the run is admitted on, never the engine's English "Run blocked: …".
+				if (msg?.code === 'hold_exhausted' && typeof msg.cap === 'string' && msg.cap !== '') {
+					error = tf('workflow_library.hold_exhausted', { cap: msg.cap });
+					notice = '';
 					return;
 				}
 				error = msg?.error ?? t('workflow_library.run_failed');
@@ -779,8 +865,9 @@
 									class="w-full min-h-11 md:[@media(hover:hover)]:min-h-0 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none"
 								/>
 							{:else}
-								<!-- With a takeover to give, the title is someone else's value, as in the sentence below it. -->
-								<p class="text-sm font-medium line-clamp-2 break-words">{#if accessEnded(wf)}<MarkedLine text={shownValue(wf.name)} mono={false} />{:else}{wf.name}{/if}</p>
+								<!-- A workflow a person with access made or last changed (`runs_as`, sent to the owner only):
+								     its name may be that person's, so it is set apart, as in the sentence below it. -->
+								<p class="text-sm font-medium line-clamp-2 break-words" data-workflow-title>{#if accessEnded(wf) || wf.runs_as}<MarkedLine text={shownValue(wf.name)} mono={false} />{:else}{wf.name}{/if}</p>
 								{#if wf.description}
 									<p class="text-xs text-text-subtle mt-1 line-clamp-2 break-words">{wf.description}</p>
 								{/if}
@@ -815,7 +902,8 @@
 										</span>
 									{:else if wf.runs_as}
 										<span data-testid="runs-as-badge" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 break-all">
-											{tf('workflow_library.runs_as', { person: wf.runs_as.person })}
+											<!-- One flex item: the sentence's own space keeps the box from "als". -->
+											<span><MarkedLine text={tf('workflow_library.runs_as', { person: shownValue(personName(wf.runs_as.person)) })} /></span>
 										</span>
 									{/if}
 								</div>
@@ -853,6 +941,7 @@
 									<!-- Always visible, not on hover: it is the one thing this workflow waits for. -->
 									<button
 										data-testid="stamp-review"
+										data-stamp-for={wf.id}
 										onclick={() => openStamp(wf)}
 										class="flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 {actionSize} text-warning hover:bg-warning/20 transition-colors"
 									>
@@ -926,22 +1015,40 @@
 		aria-label={t('workflow_library.params_title')}
 	>
 		<div class="w-full max-w-md rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg">
-			<h2 class="text-sm font-medium mb-1">{paramModalWf.name}</h2>
+			<h2 class="text-sm font-medium mb-1 break-words" data-params-title>{#if paramModalWf.runs_as}<MarkedLine text={shownWhole(paramModalWf.name)} mono={false} />{:else}{paramModalWf.name}{/if}</h2>
 			<p class="text-xs text-text-subtle mb-4">{t('workflow_library.params_hint')}</p>
 			<div class="space-y-3">
 				{#each paramModalWf.parameters ?? [] as param (param.name)}
+					{@const allowed = allowedFor(paramModalWf, param.name)}
 					<label class="block">
 						<span class="block text-xs font-medium mb-1">{param.name}</span>
 						{#if param.description}
 							<span class="block text-[10px] text-text-subtle mb-1">{param.description}</span>
 						{/if}
-						<input
+						{#if allowed?.values}
+							<select
+								bind:value={paramValues[param.name]}
+								data-param-choice={param.name}
+								onkeydown={(e) => { if (e.key === 'Escape') cancelParamModal(); }}
+								class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none"
+							>
+								<option value="">{t('workflow_library.param_choose')}</option>
+								{#each allowed.values as v (v)}
+									<option value={v}>{v}</option>
+								{/each}
+							</select>
+						{:else}
+							<input
 							bind:value={paramValues[param.name]}
 							type={param.type === 'date' ? 'date' : 'text'}
 							inputmode={param.type === 'number' ? 'decimal' : undefined}
 							onkeydown={(e) => { if (e.key === 'Enter') submitParamModal(); if (e.key === 'Escape') cancelParamModal(); }}
 							class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none"
 						/>
+						{/if}
+						{#if allowed && (allowed.min !== undefined || allowed.max !== undefined)}
+							<span data-param-bounds={param.name} class="block text-[10px] text-text-subtle mt-1">{boundsHint(allowed.min, allowed.max)}</span>
+						{/if}
 					</label>
 				{/each}
 			</div>
@@ -970,7 +1077,7 @@
 		aria-label={t('workflow_library.schedule_title')}
 	>
 		<div class="w-full max-w-md rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
-			<h2 class="text-sm font-medium mb-1">{t('workflow_library.schedule_title')}: {scheduleModalWf.name}</h2>
+			<h2 class="text-sm font-medium mb-1 break-words" data-schedule-title>{#if scheduleModalWf.runs_as}<MarkedLine text={`${t('workflow_library.schedule_title')}: ${shownWhole(scheduleModalWf.name)}`} mono={false} />{:else}{t('workflow_library.schedule_title')}: {scheduleModalWf.name}{/if}</h2>
 			<!-- "unattended" is false for a workflow that asks its owner while it runs. -->
 			<p class="text-xs text-text-subtle mb-4">{t(asksOwner(scheduleModalWf) ? 'workflow_library.schedule_hint_asks' : 'workflow_library.schedule_hint')}</p>
 
@@ -985,18 +1092,31 @@
 				</div>
 			{/if}
 
-			{#if scheduleModalWf.capabilityContract && contractHasRows(scheduleModalWf.capabilityContract)}
-				{@const c = scheduleModalWf.capabilityContract}
+			<!-- What the stored contract lets a run write without asking, as the engine grants it
+			     (`contractLines`): only `http_request`, only the methods, hosts and paths it names. A
+			     contract that grants nothing says so (U-451); no other tool is listed, none is granted. -->
+			{#if contractShown !== null && contractShown.length === 0 && targetsShown === null}
+				<p data-testid="schedule-contract-none" class="mb-4 text-xs text-text-subtle">{t('workflow_library.contract_none')}</p>
+			{:else if contractShown !== null}
 				<div class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 mb-4 text-xs">
-					<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t('workflow_library.schedule_contract_title')}</p>
+					<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t(contractOff.allOff ? 'workflow_library.schedule_contract_saved_title' : 'workflow_library.schedule_contract_title')}</p>
 					<ul class="space-y-0.5 text-text-subtle font-mono">
-						{#each contractTuples(c) as line (line)}
-							<li>{line}</li>
+						<!-- Keyed by position: a cross product can list the same tuple twice. -->
+						{#each contractShown as line, i (i)}
+							<li class="break-all">{visible(line)}</li>
 						{/each}
-						{#each (c.grantedTools ?? []).filter((tool) => tool !== 'http_request') as tool (tool)}
-							<li>{tool}</li>
+						{#each targetsShown?.documents ?? [] as id, i (i)}
+							<li data-contract-target="document" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+						{/each}
+						{#each targetsShown?.calendars ?? [] as id, i (i)}
+							<li data-contract-target="calendar" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
 						{/each}
 					</ul>
+					<!-- A part whose switch is off on this instance lifts nothing in a run; it is still listed,
+					     because the contract keeps it, but not as if it counted. -->
+					{#if contractOff.off !== null}
+						<p data-contract-off={contractOff.off} class="mt-1 text-text-subtle">{t(CONTRACT_OFF_KEY[contractOff.off])}</p>
+					{/if}
 				</div>
 			{/if}
 
@@ -1016,11 +1136,25 @@
 				<div class="space-y-3 mb-1">
 					<p class="text-[10px] uppercase tracking-widest text-text-subtle">{t('workflow_library.params_title')}</p>
 					{#each scheduleModalWf.parameters ?? [] as param (param.name)}
+						{@const allowed = allowedFor(scheduleModalWf, param.name)}
 						<label class="block">
 							<span class="block text-xs font-medium mb-1">{param.name}</span>
 							{#if param.description}
 								<span class="block text-[10px] text-text-subtle mb-1">{param.description}</span>
 							{/if}
+							{#if allowed?.values}
+								<select
+									bind:value={paramValues[param.name]}
+									data-param-choice={param.name}
+									onchange={dropGrantPreview}
+									class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none"
+								>
+									<option value="">{t('workflow_library.param_choose')}</option>
+									{#each allowed.values as v (v)}
+										<option value={v}>{v}</option>
+									{/each}
+								</select>
+							{:else}
 							<input
 								bind:value={paramValues[param.name]}
 								type={param.type === 'date' ? 'date' : 'text'}
@@ -1029,18 +1163,23 @@
 								onkeydown={onScheduleKey}
 								class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none"
 							/>
+							{/if}
+							{#if allowed && (allowed.min !== undefined || allowed.max !== undefined)}
+								<span data-param-bounds={param.name} class="block text-[10px] text-text-subtle mt-1">{boundsHint(allowed.min, allowed.max)}</span>
+							{/if}
 						</label>
 					{/each}
 				</div>
 			{/if}
 
-			{#if grantEnabled}
+			{#if grantEnabled || targetsEnabled}
 				<div class="mt-4 rounded-[var(--radius-sm)] border border-border p-3 text-xs">
 					<label class="flex items-center gap-2 font-medium">
 						<input type="checkbox" bind:checked={grantOpen} onchange={dropGrantPreview} />
 						{t('workflow_library.grant_toggle')}
 					</label>
 					{#if grantOpen}
+						{#if grantEnabled}
 						<p class="mt-2 text-[10px] text-text-subtle">{t('workflow_library.grant_hint')}</p>
 						<div class="mt-3 grid grid-cols-[auto_1fr] items-center gap-2">
 							<span>{t('workflow_library.grant_method')}</span>
@@ -1060,6 +1199,21 @@
 							<input type="checkbox" bind:checked={grantAfterUntrusted} onchange={dropGrantPreview} class="mt-0.5" />
 							<span>{t('workflow_library.grant_after_untrusted')}<span class="block text-[10px] text-text-subtle">{t('workflow_library.grant_after_untrusted_hint')}</span></span>
 						</label>
+						{/if}
+						{#if targetsEnabled}
+							<div data-grant-targets class={grantEnabled ? 'mt-4 border-t border-border pt-3' : 'mt-2'}>
+								<p class="font-medium">{t('workflow_library.grant_targets_title')}</p>
+								<p class="mt-1 text-[10px] text-text-subtle">{t('workflow_library.grant_targets_hint')}</p>
+								<label class="mt-2 block">
+									<span class="block mb-1">{t('workflow_library.grant_documents')}</span>
+									<textarea bind:value={grantDocs} oninput={dropGrantPreview} rows="2" autocomplete="off" class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 font-mono text-[16px] md:text-sm focus:border-accent focus:outline-none"></textarea>
+								</label>
+								<label class="mt-2 block">
+									<span class="block mb-1">{t('workflow_library.grant_calendars')}</span>
+									<textarea bind:value={grantCals} oninput={dropGrantPreview} rows="2" autocomplete="off" class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 font-mono text-[16px] md:text-sm focus:border-accent focus:outline-none"></textarea>
+								</label>
+							</div>
+						{/if}
 						<label class="mt-2 block">
 							<span class="block mb-1">{t('workflow_library.grant_name')}</span>
 							<input bind:value={grantName} autocomplete="name" class="w-full rounded-[var(--radius-sm)] border border-border bg-bg-subtle px-2 py-1 text-[16px] md:text-sm focus:border-accent focus:outline-none" />
@@ -1071,12 +1225,27 @@
 						>{t('workflow_library.grant_preview')}</button>
 						{#if grantPreview}
 							<div class="mt-3 rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-2">
-								<p class="font-medium mb-1">{t('workflow_library.grant_preview_title')}</p>
-								<ul class="space-y-0.5 font-mono text-text-subtle">
-									{#each grantPreview.tuples as line (line)}
-										<li>{line}</li>
-									{/each}
-								</ul>
+								{#if grantPreview.tuples.length > 0}
+									<p class="font-medium mb-1">{t('workflow_library.grant_preview_title')}</p>
+									<ul class="space-y-0.5 font-mono text-text-subtle">
+										{#each grantPreview.tuples as line (line)}
+											<li>{line}</li>
+										{/each}
+									</ul>
+								{/if}
+								{#if (grantPreview.targets ?? []).length > 0}
+									<p class={grantPreview.tuples.length > 0 ? 'mt-2 font-medium mb-1' : 'font-medium mb-1'}>{t('workflow_library.grant_targets_preview_title')}</p>
+									<!-- Name and owner as Google gave them now; the ID beneath, so what is named is what is written to. -->
+									<ul class="space-y-1 text-text-subtle">
+										{#each grantPreview.targets ?? [] as row, i (i)}
+											<li data-grant-target-row={row.kind}>
+												<span class="font-medium text-text">{row.kind === 'document' ? t('workflow_library.grant_target_document') : t('workflow_library.grant_target_calendar')}: <bdi>{row.name}</bdi></span>
+												· <bdi>{row.owner}</bdi>
+												<span class="block font-mono break-all">{row.id}</span>
+											</li>
+										{/each}
+									</ul>
+								{/if}
 								{#if Object.keys(grantPreview.boundParams).length > 0}
 									<p class="mt-2 font-medium">{t('workflow_library.grant_values')}</p>
 									<ul class="space-y-1 font-mono text-text-subtle">
@@ -1092,7 +1261,7 @@
 										{/each}
 									</ul>
 								{/if}
-								{#if grantAfterUntrusted}
+								{#if grantAfterUntrusted && grantPreview.tuples.length > 0}
 									<p class="mt-2">{t('workflow_library.grant_after_untrusted_on')}</p>
 								{/if}
 								{#if grantPreview.binding === 'unkeyed'}
@@ -1126,24 +1295,31 @@
 	</div>
 {/if}
 
+<!-- Escape once the focus fell to the page (a confirm that was turned off): the view is the only
+	 dialog open then, and the key is its. -->
+<svelte:window onkeydown={(e) => { if (stampWf && e.key === 'Escape' && (document.activeElement === null || document.activeElement === document.body)) cancelStamp(); }} />
 {#if stampWf}
 	<div
 		class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
 		role="dialog"
 		aria-modal="true"
-		aria-label={t('workflow_library.stamp.review')}
+		aria-labelledby="workflow-stamp-title"
+		tabindex="-1"
 		data-testid="stamp-dialog"
+		bind:this={stampDialog}
+		onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancelStamp(); } }}
 	>
-		<div class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
-			<h2 class="text-sm font-medium mb-1 break-words">{t('workflow_library.stamp.review')}: {visible(stampWf.name)}</h2>
-			{#if stampLine === 'steps_changed'}
-				<p bind:this={stampChangedLine} role="status" data-testid="stamp-line" class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 px-3 py-2 text-xs mb-3">{t('workflow_library.stamp.refused.steps_changed')}</p>
+		<div bind:this={stampFrame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
+			<!-- Where the owner approves the steps: a name a person with access gave is set apart, whole. -->
+			<h2 id="workflow-stamp-title" bind:this={stampHeading} tabindex="-1" class="text-sm font-medium mb-1 break-words" data-stamp-review-title>{#if stampWf.runs_as}<MarkedLine text={`${t('workflow_library.stamp.review')}: ${shownWhole(stampWf.name)}`} mono={false} />{:else}{t('workflow_library.stamp.review')}: {visible(stampWf.name)}{/if}</h2>
+			{#if stampLine === 'steps_changed' || stampLine === 'asks_changed'}
+				<DialogStatusLine text={t(stampLine === 'asks_changed' ? 'workflow_library.stamp.refused.asks_changed' : 'workflow_library.stamp.refused.steps_changed')} testid="stamp-line" bind:el={stampChangedLine} />
 			{:else if stampLine === 'awaits_at_schedule' && stampPreview}
 				<!-- Worded by who changed it, which only the preview says: the line waits for it. -->
-				<p role="status" data-testid="stamp-line" class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 px-3 py-2 text-xs mb-3">{t(awaitsLineKey(stampPreview.changedBy))}</p>
+				<DialogStatusLine text={t(awaitsLineKey(stampPreview.changedBy))} testid="stamp-line" />
 			{:else if stampLine === 'awaits_at_schedule' && !stampLoading}
 				<!-- The preview did not load, so who changed it is unknown: the line says why, not who. -->
-				<p role="status" data-testid="stamp-line" class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 px-3 py-2 text-xs mb-3">{t('workflow_library.stamp.awaits_at_schedule_unloaded')}</p>
+				<DialogStatusLine text={t('workflow_library.stamp.awaits_at_schedule_unloaded')} testid="stamp-line" />
 			{/if}
 			<!-- The schedule's line for a preview that did not load already says it did not load. -->
 			{#if error && !(stampLine === 'awaits_at_schedule' && !stampPreview && !stampLoading)}
@@ -1157,12 +1333,12 @@
 			{#if stampLoading}
 				<p class="text-text-subtle text-sm">{t('common.loading')}</p>
 			{:else if stampPreview}
-				<StampPreviewBody preview={stampPreview} />
+				<StampPreviewBody preview={stampPreview} changes={stampChangesShown} asksNone={stampLine === 'asks_changed'} />
 			{/if}
 
-			<div class="flex items-center justify-end gap-2 mt-5">
+			<div data-dialog-foot class={DIALOG_FOOT_CLASS}>
 				<button
-					onclick={closeStamp}
+					onclick={cancelStamp}
 					class="min-h-11 md:min-h-0 rounded-[var(--radius-sm)] border border-border bg-bg-muted px-3 py-1 text-xs text-text-muted hover:bg-bg transition-colors"
 				>{t('workflow_library.cancel')}</button>
 				<button

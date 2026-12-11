@@ -66,6 +66,11 @@ import { withGrantId } from '../types/capability-contract.js';
 import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
 
+// A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
+beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+
 const endTurn = (text: string) => ({
   content: [{ type: 'text' as const, text }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 },
 });
@@ -379,7 +384,7 @@ describe('the mark at the write gate itself, with a contract handed to the agent
     });
     const ctx = createToolContext({});
     ctx.apiStore = store;
-    const promptUser = vi.fn(async () => 'Allow');
+    const promptUser = vi.fn(async () => 'allow');
     const [ev] = await run(withGrantId(contractFor('example.com', '/v1/report'), 'grant-shop'), 'https://example.com/v1/report', ctx, { promptUser });
     expect(promptUser).toHaveBeenCalled();
     expect(sent.map((s) => s.method)).toEqual(['POST']);

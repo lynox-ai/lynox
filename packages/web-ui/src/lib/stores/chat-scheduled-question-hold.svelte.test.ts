@@ -20,7 +20,7 @@ const json = (body: unknown, status = 200): Response =>
 const settle = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
 
 const QUESTION = { pending: true, promptType: 'ask_user', question: 'Which list, A or B?', options: ['A', 'B'], promptId: 'p1' };
-const DECISION = { pending: true, promptType: 'ask_user', question: '⚠ mail_send needs your OK', options: ['Allow', 'Deny', '\x00'], promptId: 'p2' };
+const DECISION = { pending: true, promptType: 'ask_user', question: '⚠ New email needs your OK', options: ['allow', 'deny'], consent: 'guard', promptId: 'p2' };
 const SCHEDULED = { runs: [{ runId: 'sq1', threadId: 't1', status: 'awaiting_input', lastPersistedSeq: 0, attachable: false }] };
 const NOTHING = { runs: [] };
 
@@ -43,12 +43,16 @@ let gates: Array<() => void> = [];
 let reviewStatus = 409;
 let finishRun: (() => void) | null = null;
 let emitRun: ((event: string, data: unknown) => void) | null = null;
+/** The id the server gives the next new chat. */
+let nextSession = 't1';
+/** The `context` of every POST to `/run`, in order (`null` for none). */
+let runContexts: unknown[] = [];
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		calls.push(`${init?.method ?? 'GET'} ${url}`);
-		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
+		if (url.endsWith('/sessions')) return json({ sessionId: nextSession });
 		if (init?.method === 'DELETE' && holdDelete) await holdDelete;
 		if (url.endsWith('/runs/active')) {
 			if (gateEach) await new Promise<void>((r) => { gates.push(r); });
@@ -73,6 +77,7 @@ function serve(): void {
 			return json(pending);
 		}
 		if (url.endsWith('/run')) {
+			runContexts.push(typeof init?.body === 'string' ? ((JSON.parse(init.body) as { context?: unknown }).context ?? null) : null);
 			const enc = new TextEncoder();
 			const open = openRun;
 			const body = new ReadableStream<Uint8Array>({
@@ -119,6 +124,7 @@ beforeEach(async () => {
 	i18n.setLocale('de');
 	toasts.length = 0;
 	calls = [];
+	runContexts = [];
 	active = NOTHING;
 	pending = { pending: false };
 	holdPending = null;
@@ -132,6 +138,7 @@ beforeEach(async () => {
 	gateEach = false;
 	gates = [];
 	reviewStatus = 409;
+	nextSession = 't1';
 	serve();
 });
 afterEach(() => { stopPoll?.(); stopPoll = null; vi.unstubAllGlobals(); });
@@ -211,6 +218,76 @@ describe('the tap on a failed message', () => {
 		await settle();
 	});
 
+	it('when a turn starts while the server is being asked: not sent again, and the running sentence once, at least 8 s', async () => {
+		await store.sendMessage('first');
+		await settle();
+		store.getMessages().push({ role: 'user', content: 'again', failed: true });
+		let release!: () => void;
+		holdActive = new Promise((r) => { release = r; });
+		const tap = store.retryFailedTurn(store.getMessages().find((m) => m.content === 'again')!, 'again');
+		await settle();
+		expect(calls.filter((c) => c.endsWith('/runs/active')), 'positive control: the server is being asked').toHaveLength(1);
+		holdActive = null;
+		openRun = true;
+		void store.sendMessage('working');
+		await settle();
+		expect(store.getIsStreaming(), 'positive control: a turn streams').toBe(true);
+		// The server names a running turn: the tap stops at the turn that started, not at this answer.
+		active = { runs: [{ runId: 'own', threadId: 't1', status: 'running', lastPersistedSeq: 0 }] };
+		release();
+		await tap;
+		await settle();
+		expect(failedOne('again').map((m) => m.failed)).toEqual([true]);
+		expect(runPosts(), 'only the first message and the turn that started').toBe(2);
+		expect(calls.some((c) => c.includes('/runs/own/stream')), 'no second stream attached').toBe(false);
+		expect(toasts.map((x) => [x.message, x.ms])).toEqual([[i18n.t('chat.still_running'), 8000]]);
+		finishRun?.();
+		await settle();
+	});
+
+	it('when another chat is opened while the server is being asked: not sent, and nothing is said', async () => {
+		await store.sendMessage('first');
+		await settle();
+		store.getMessages().push({ role: 'user', content: 'again', failed: true });
+		const msg = store.getMessages().find((m) => m.content === 'again')!;
+		let release!: () => void;
+		holdActive = new Promise((r) => { release = r; });
+		const tap = store.retryFailedTurn(msg, 'again');
+		await settle();
+		expect(calls.filter((c) => c.endsWith('/runs/active')), 'positive control: the server is being asked').toHaveLength(1);
+		store.newChat();
+		release();
+		await tap;
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(toasts).toEqual([]);
+	});
+
+	it('when another chat is opened and a turn starts there while the server is being asked: nothing is said', async () => {
+		await store.sendMessage('first');
+		await settle();
+		store.getMessages().push({ role: 'user', content: 'again', failed: true });
+		let release!: () => void;
+		holdActive = new Promise((r) => { release = r; });
+		const tap = store.retryFailedTurn(store.getMessages().find((m) => m.content === 'again')!, 'again');
+		await settle();
+		expect(calls.filter((c) => c.endsWith('/runs/active')), 'positive control: the server is being asked').toHaveLength(1);
+		store.newChat();
+		nextSession = 't2';
+		holdActive = null;
+		openRun = true;
+		void store.sendMessage('other');
+		await settle();
+		expect(store.getIsStreaming(), 'positive control: a turn streams in the other chat').toBe(true);
+		release();
+		await tap;
+		await settle();
+		expect(runPosts(), 'the first message and the other chat’s turn, not the failed one').toBe(2);
+		expect(toasts).toEqual([]);
+		finishRun?.();
+		await settle();
+	});
+
 	it('with the chat’s own run working: the running sentence, long enough to read (at least 8 s)', async () => {
 		await questionWaits(QUESTION);
 		active = { runs: [{ runId: 'own', threadId: 't1', status: 'running', lastPersistedSeq: 0 }] };
@@ -264,6 +341,32 @@ describe('the reconnect with a failed message', () => {
 		expect(toasts).toEqual([]);
 	});
 
+	it('when a turn starts while the server is being asked: not sent again, and nothing is said', async () => {
+		await store.sendMessage('first');
+		await settle();
+		store.getMessages().push({ role: 'user', content: 'again', failed: true, sendUnconfirmed: true });
+		let release!: () => void;
+		holdActive = new Promise((r) => { release = r; });
+		listeners.online!();
+		await settle();
+		expect(calls.filter((c) => c.endsWith('/runs/active')), 'positive control: the server is being asked').toHaveLength(1);
+		holdActive = null;
+		openRun = true;
+		void store.sendMessage('working');
+		await settle();
+		expect(store.getIsStreaming(), 'positive control: a turn streams').toBe(true);
+		release();
+		await new Promise((r) => setTimeout(r, 700));
+		await settle();
+		expect(failedOne('again').map((m) => m.failed), 'the failed message keeps its tap').toEqual([true]);
+		expect(runPosts(), 'only the first message and the turn that started').toBe(2);
+		expect(toasts).toEqual([]);
+		finishRun?.();
+		await new Promise((r) => setTimeout(r, 700));
+		await settle();
+		expect(runPosts(), 'not sent once that turn ends either').toBe(2);
+	});
+
 	it('with nothing waiting: sent again, as before', async () => {
 		await questionWaits(QUESTION);
 		active = NOTHING;
@@ -280,14 +383,14 @@ describe('the reconnect after a turn failed offline', () => {
 	it('with a question waiting: not dropped, not sent — still failed, the card back', async () => {
 		await questionWaits(DECISION);
 		// The transcript ends on the question: read alone, "answered", which dropped the message.
-		threadMessages = { messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: '⚠ mail_send needs your OK' }], activeRun: null };
+		threadMessages = { messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: '⚠ New email needs your OK' }], activeRun: null };
 		store.getMessages().push({ role: 'user', content: 'offline turn', failed: true, failedOffline: true });
 		listeners.online!();
 		await new Promise((r) => setTimeout(r, 700));
 		await settle();
 		expect(runPosts()).toBe(1);
 		expect(failedOne('offline turn').map((m) => [m.failed, m.failedOffline])).toEqual([[true, true]]);
-		expect(store.getPendingPermission()?.question).toBe('⚠ mail_send needs your OK');
+		expect(store.getPendingPermission()?.question).toBe('⚠ New email needs your OK');
 		expect(toastKeys()).toEqual(['chat.question_waiting_decision']);
 		expect(toasts[0]!.ms).toBeGreaterThanOrEqual(8000);
 	});
@@ -298,7 +401,7 @@ describe('the reconnect after a turn failed offline', () => {
 		// say which, so the message stays failed rather than being cleared as answered.
 		threadMessages = { messages: [
 			{ role: 'user', content: '[Now: 2026-11-05T15:00:00.000Z]\n\nja' },
-			{ role: 'assistant', content: '⚠ mail_send needs your OK' },
+			{ role: 'assistant', content: '⚠ New email needs your OK' },
 		], activeRun: null };
 		store.getMessages().push({ role: 'user', content: 'ja', failed: true, failedOffline: true });
 		listeners.online!();
@@ -324,7 +427,7 @@ describe('the reconnect after a turn failed offline', () => {
 		expect(runPosts()).toBe(1);
 		expect(store.getMessages().filter((m) => m.role === 'user' && m.failed === true)).toEqual([]);
 		// The question still waits: its card is back and said, as when the message is held.
-		expect(store.getPendingPermission()?.question).toBe('⚠ mail_send needs your OK');
+		expect(store.getPendingPermission()?.question).toBe('⚠ New email needs your OK');
 		expect(toastKeys()).toEqual(['chat.question_waiting_decision']);
 	});
 
@@ -377,7 +480,7 @@ describe('the reconnect after a turn failed offline', () => {
 	it('with nothing waiting and the same transcript: cleared as answered, as before', async () => {
 		await questionWaits(DECISION);
 		active = NOTHING;
-		threadMessages = { messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: '⚠ mail_send needs your OK' }], activeRun: null };
+		threadMessages = { messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: '⚠ New email needs your OK' }], activeRun: null };
 		store.getMessages().push({ role: 'user', content: 'offline turn', failed: true, failedOffline: true });
 		listeners.online!();
 		await new Promise((r) => setTimeout(r, 700));
@@ -421,6 +524,30 @@ describe('Retry on an interrupted run', () => {
 		await retry;
 		await settle();
 		expect(runPosts()).toBe(1);
+	});
+
+	it('when a turn starts while the server is being asked: the banner stays, nothing is sent, the running sentence once', async () => {
+		await questionWaits(QUESTION);
+		await interrupted();
+		active = NOTHING;
+		let release!: () => void;
+		holdActive = new Promise((r) => { release = r; });
+		const retry = store.retryInterruptedRun();
+		await settle();
+		holdActive = null;
+		openRun = true;
+		void store.sendMessage('working');
+		await settle();
+		expect(store.getIsStreaming(), 'positive control: a turn streams').toBe(true);
+		const before = runPosts();
+		release();
+		await retry;
+		await settle();
+		expect(runPosts(), 'the interrupted message is not sent again').toBe(before);
+		expect(calls.filter((c) => c.startsWith('DELETE')), 'the banner is not dismissed').toEqual([]);
+		expect(toasts.map((x) => [x.message, x.ms])).toEqual([[i18n.t('chat.still_running'), 8000]]);
+		finishRun?.();
+		await settle();
 	});
 
 	it('never goes into a chat opened while the banner was being dismissed', async () => {
@@ -512,6 +639,21 @@ describe('a new message', () => {
 		await store.reconcileThread();
 		expect(store.getMessages().at(-1)).toMatchObject({ role: 'user', content: 'hello', held: true });
 		expect(store.getMessages().some((m) => m.content === 'the scheduled run went on'), 'positive control: the transcript was adopted').toBe(true);
+	});
+
+	it('a message sent with a context is held with it, and sent with it', async () => {
+		await questionWaits(QUESTION);
+		const ctx = { kind: 'approval' as const, id: 'apr-1' };
+		// As a failed turn opened with a context is sent again when it is no longer on screen.
+		await store.sendMessage('change the date', undefined, undefined, { context: ctx });
+		await settle();
+		const held = heldOnes();
+		expect(held.map((m) => [m.content, m.context]), 'positive control: held, with its context').toEqual([['change the date', ctx]]);
+		active = NOTHING;
+		pending = { pending: false };
+		await store.sendHeldMessage(held[0]!);
+		await settle();
+		expect(runContexts).toEqual([null, ctx]);
 	});
 
 	it('outlives a reload of the page', async () => {

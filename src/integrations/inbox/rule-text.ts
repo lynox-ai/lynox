@@ -8,6 +8,7 @@
 
 import { hiddenCharIndexes } from '../../core/hidden-chars.js';
 import { normalizeHeaderText } from './classifier/sanitize.js';
+import type { InboxRule } from '../../types/index.js';
 
 /** One line of rule text: hidden characters and line breaks become spaces, runs of space collapse. */
 export function ruleLine(raw: string): string {
@@ -112,4 +113,15 @@ export function charCount(text: string): number {
 /** At most `max` characters, counted in code points, so a surrogate pair is never cut. */
 export function cutChars(text: string, max: number): string {
   return Array.from(text).slice(0, max).join('').trim();
+}
+
+/** The reason a rule's item shows: what the rule matched, named in words, never a field name. */
+export function ruleReasonDe(rule: InboxRule): string {
+  switch (rule.matcherKind) {
+    case 'from': return `Regel: Absender = ${rule.matcherValue}`;
+    case 'subject_contains': return `Regel: Betreff enthält ${rule.matcherValue}`;
+    case 'list_id': return `Regel: Verteilerliste = ${rule.matcherValue}`;
+    // A rule on a description is applied by the classifier's runner, named.
+    case 'matches_description': return `Regel: ${rule.name ?? 'ohne Namen'}`;
+  }
 }

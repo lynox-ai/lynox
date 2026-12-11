@@ -369,8 +369,13 @@ describe('search edge cases', () => {
     });
     const onAfterRun = vi.fn();
     const { agent, counters } = meteredAgent(onAfterRun);
+    const charged = vi.fn();
+    (agent as unknown as { chargeExternalCost: (usd: number) => void }).chargeExternalCost = charged;
     await createWebSearchTool(mockProvider(raw)).handler({ action: 'search', query: 'x' }, agent);
 
+    // The run's cost ceiling is charged too. Kills: a rerank debit that skips the run's guard.
+    expect(charged).toHaveBeenCalledOnce();
+    expect(charged.mock.calls[0]![0] as number).toBeCloseTo(0.0006, 6);
     expect(counters.costUSD).toBeCloseTo(0.0006, 6);
     expect(onAfterRun).toHaveBeenCalledOnce();
     expect(onAfterRun.mock.calls[0]![1] as number).toBeCloseTo(0.0006, 6);
@@ -407,9 +412,16 @@ describe('search edge cases', () => {
     });
     const onAfterRun = vi.fn();
     const { agent, counters } = meteredAgent(onAfterRun);
+    const capOnly = vi.fn();
+    const charged = vi.fn();
+    Object.assign(agent, { chargeExternalCapOnlyCost: capOnly, chargeExternalCost: charged });
     await createWebSearchTool(mockProvider(raw)).handler({ action: 'search', query: 'x' }, agent);
 
     expect(rerankSpy).toHaveBeenCalledTimes(1);
+    // The run's ceiling counts the bound as cap-only, never as spend.
+    // Kills: an aborted bound that skips the run's guard, or one booked as billed spend.
+    expect(capOnly).toHaveBeenCalledWith(upperBoundUsd);
+    expect(charged).not.toHaveBeenCalled();
     // The BOUND, exactly — not the estimate.
     expect(counters.costUSD).toBe(upperBoundUsd);
     expect(onAfterRun, 'the aborted call must not reach the tenant debit').not.toHaveBeenCalled();
@@ -651,5 +663,32 @@ describe('a search records the addresses it listed', () => {
     }
     const mandate = await searchWith(false, { kind: 'mandate', email: 'helfer@firma.example', mandateId: 'm-1' });
     expect(mandate.has('https://news.example/a')).toBe(true);
+  });
+});
+
+describe('web_research on Brave results', () => {
+  it('fetches the full page for the top results, extra snippets notwithstanding', async () => {
+    const { BraveSearchProvider } = await import('./search-provider.js');
+    const extractMod = await import('./content-extractor.js');
+    const spy = vi.spyOn(extractMod, 'extractContent').mockImplementation(async (url: string) => (
+      { title: 'T', url, content: `full page of ${url}`, wordCount: 3, truncated: false }
+    ));
+    spy.mockClear();
+    const rerankSpy = vi.spyOn(reranker, 'rerankSearchResults').mockImplementation(async (_q, results) => ({ results, droppedCount: 0, meanScore: null, durationMs: 1 }));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ web: { results: [
+      { url: 'https://a.example/', title: 'A', description: 'a', extra_snippets: ['more a'] },
+      { url: 'https://b.example/', title: 'B', description: 'b', extra_snippets: ['more b'] },
+    ] } }), { status: 200 })));
+    try {
+      const tool = createWebSearchTool(new BraveSearchProvider('BSA-test-secret-xyz'));
+      const out = await tool.handler({ action: 'search', query: 'q' }, { principal: OWNER_PRINCIPAL } as never);
+      expect(spy.mock.calls.map((c) => c[0]).sort()).toEqual(['https://a.example/', 'https://b.example/']);
+      expect(out).toContain('full page of https://a.example/');
+      expect(out).toContain('a | more a');
+    } finally {
+      spy.mockRestore();
+      rerankSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

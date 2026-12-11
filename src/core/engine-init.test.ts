@@ -17,7 +17,11 @@ vi.mock('./memory.js', () => ({
 }));
 vi.mock('./features.js', () => ({ isFeatureEnabled: () => false }));
 vi.mock('./secret-vault.js', () => ({ SecretVault: vi.fn() }));
-vi.mock('./secret-store.js', () => ({ SecretStore: vi.fn() }));
+vi.mock('./secret-store.js', async (importOriginal) => ({
+  SecretStore: vi.fn(),
+  // The real one: without a store, the memory masks with it.
+  maskEngineEnvSecrets: (await importOriginal<typeof import('./secret-store.js')>()).maskEngineEnvSecrets,
+}));
 vi.mock('./config.js', () => ({
   setVaultApiKeyExists: vi.fn(),
   getLynoxDir: vi.fn().mockReturnValue('/tmp/.lynox'),
@@ -69,6 +73,7 @@ import { createToolContext } from './tool-context.js';
 import { checkMailRateLimit, mailSendLimitAdmits, MAIL_RATE_UNCOUNTED, resetMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
 import type { LynoxContext, LynoxConfig, LynoxUserConfig } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
+import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
 
 const cliContext: LynoxContext = {
   id: 'test-ctx',
@@ -194,6 +199,20 @@ describe('initMemoryInstance — provider-resolved key', () => {
     }
   });
 
+  it('without a store, wires a masker for the engine\'s env secrets into the memory', async () => {
+    const canary = 'zQ7memfilecanaryPq9Lm2Xv4';
+    const prev = process.env['LYNOX_VAULT_KEY'];
+    process.env['LYNOX_VAULT_KEY'] = canary;
+    try {
+      await initMemoryInstance({ memory: true } as unknown as LynoxConfig, {} as LynoxUserConfig, [], 'ctx1', null);
+      const maskFn = memoryCtorSpy.mock.calls[0]![4] as ((t: string) => string) | undefined;
+      expect(typeof maskFn).toBe('function');
+      expect(maskFn!(`key ${canary}`)).not.toContain(canary);
+    } finally {
+      if (prev === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = prev;
+    }
+  });
+
   it('honours the legacy Anthropic config.api_key fallback on the anthropic provider', async () => {
     const prevA = process.env['ANTHROPIC_API_KEY'];
     delete process.env['ANTHROPIC_API_KEY'];
@@ -201,14 +220,14 @@ describe('initMemoryInstance — provider-resolved key', () => {
       const config = { memory: true } as unknown as LynoxConfig;
       const userConfig = {
         provider: 'anthropic',
-        api_key: 'sk-ant-legacy-config',
+        api_key: `${ANTHROPIC_KEY_PREFIX}${'l'.repeat(24)}`,
       } as unknown as LynoxUserConfig;
       const secretStore = { resolve: () => null } as unknown as SecretStore;
 
       await initMemoryInstance(config, userConfig, [], undefined, secretStore);
 
       const args = memoryCtorSpy.mock.calls.at(-1)!;
-      expect(args[1]).toBe('sk-ant-legacy-config');
+      expect(args[1]).toBe(`${ANTHROPIC_KEY_PREFIX}${'l'.repeat(24)}`);
     } finally {
       if (prevA !== undefined) process.env['ANTHROPIC_API_KEY'] = prevA;
     }

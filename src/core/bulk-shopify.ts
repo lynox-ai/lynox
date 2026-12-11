@@ -15,12 +15,18 @@
  * Shopify run's after-state may name.
  */
 import { isPlainObject, type ExternalClient, type ExternalRead, type TargetIo } from './bulk-external.js';
+import { BulkWriterHalt } from './bulk-apply.js';
 import type { BulkInvalidReason, BulkRunStatus, ListPageItem } from './bulk-ledger.js';
 import type { BulkNotices, ShopifyFilterKind } from './bulk-notices.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, asciiLower, isShopifyFilterValues, isShopifyStatusValues, mediaImageGidNumber, productGidNumber, shopifyFilterValues, type ShopifyListFilterValue, type ShopifyWriteForm } from './shopify-graphql.js';
+import {
+  SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_METAFIELD_NAMESPACE, asciiLower, isShopifyFilterValues, isShopifyMetafieldDigest, isShopifyMetafieldType, isShopifyStatusValues,
+  mediaImageGidNumber, productGidNumber, shopifyFilterValues, shopifyMetafieldField, shopifyMetafieldKeyOf, shopifyMetafieldKeysOf, type ShopifyListFilterValue, type ShopifyWrite, type ShopifyWriteForm,
+} from './shopify-graphql.js';
+import { BULK_HALT_REASONS, type BulkMetafieldBinding } from './bulk-ledger.js';
 import { isFeatureEnabled } from './features.js';
 import { presetStoreHost, SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
 import type { ApiProfile } from './api-store.js';
+import { MANDATE_TAG_PREFIX, isMandateTag } from './request-principal.js';
 
 /**
  * What the store connection for `host` allows the bulk image form (`fileUpdate`):
@@ -36,12 +42,29 @@ import type { ApiProfile } from './api-store.js';
  * - `no_connection`: no single Shopify connection of this engine maps to `host` — none, another
  *   kind of profile, or one for another store. Nothing is known about what was asked or granted,
  *   so neither a refusal by Shopify nor a new link is the thing to say.
+ * - `revoked`: Shopify ended the connection's authorization (`oauth_grant.state`, the verdict
+ *   `fetch_token` records). No write gets through until the store is connected again, so what was
+ *   asked or granted does not matter yet.
+ * - `unbound`: the connection's token is not bound to the store (`oauth_grant.store_binding`
+ *   absent): it came into the slot some other way than the connect callback, which alone writes
+ *   the binding. The write refuses every request on it (`http.ts`, step 7) until the store is
+ *   connected again.
+ * - `expired`: a refresh of the connection's token failed (`oauth_grant.state` `refresh-dead`,
+ *   which the refresh writes and which also drops the binding). It is written for several causes
+ *   (for example the store refused the token, its answer was not usable, the vault changed meanwhile)
+ *   and the grant does not record which, so no cause is named; only a new connect helps, since
+ *   no refresh runs without the binding. Checked before the binding, which that refresh took away.
+ * The dead states come before the scope: on a connection that cannot write at all, adding a
+ * scope changes nothing.
  */
-export type ShopifyMediaAccess = 'writable' | 'not_asked' | 'not_granted' | 'no_connection';
+export type ShopifyMediaAccess = 'writable' | 'not_asked' | 'not_granted' | 'no_connection' | 'revoked' | 'expired' | 'unbound';
 
 export function shopifyMediaAccess(profile: Pick<ApiProfile, 'base_url' | 'auth' | 'oauth_grant'> | undefined, host: string): ShopifyMediaAccess {
   // Only the Shopify preset derives its API host from the store (`apiOnDerivedHost`), so a match is that preset.
   if (profile === undefined || presetStoreHost(profile) !== host) return 'no_connection';
+  if (profile.oauth_grant?.state === 'revoked') return 'revoked';
+  if (profile.oauth_grant?.state === 'refresh-dead') return 'expired';
+  if (typeof profile.oauth_grant?.store_binding !== 'string') return 'unbound';
   // What the person confirmed, as the connect callback recorded it — never the profile's scope,
   // which a save changes without a consent page. A grant from before it was recorded, or a
   // record that is no list, asked for nothing: a new link would ask, so that case is offered.
@@ -56,6 +79,25 @@ export function shopifyMediaAccess(profile: Pick<ApiProfile, 'base_url' | 'auth'
  * the ones the text before the current one named (a product's title and its SEO texts).
  */
 export const SHOPIFY_FIELDS_BEFORE_CONSENT_TEXT: readonly string[] = Object.freeze(['title', 'seo_title', 'seo_description']);
+
+/**
+ * Whether a Shopify connection's grant lets a bulk run change products. Asked is what the person
+ * confirmed (the grant's `asked_scope`, as the connect callback recorded it), never the profile's
+ * scope, as in {@link shopifyMediaAccess}: an app can grant `write_products` that lynox never asked
+ * for, and then nobody saw the consent page, which is shown only for a link that asks for a write
+ * scope. A grant from before `asked_scope` was recorded, or none, or a record that is no list,
+ * asked for nothing.
+ * - `writable`: asked for and granted.
+ * - `not_asked`: not asked for, whatever was granted. The way on is a connection that asks.
+ * - `not_granted`: asked for, but the store's app did not grant it.
+ */
+export type ShopifyProductWriteAccess = 'writable' | 'not_asked' | 'not_granted';
+
+export function shopifyProductWriteAccess(grant: unknown): ShopifyProductWriteAccess {
+  const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
+  if (!isPlainObject(grant) || !list(grant['asked_scope']).includes('write_products')) return 'not_asked';
+  return list(grant['granted_scope']).includes('write_products') ? 'writable' : 'not_granted';
+}
 
 /**
  * The fields of an apply that its connection does not cover yet, sorted; empty when it covers them
@@ -76,6 +118,28 @@ export function shopifyConsentBlock(
   const fields = new Set<string>();
   for (const w of apply.writes) for (const f of Object.keys(w.after)) if (!allowed.has(f)) fields.add(f);
   return [...fields].sort();
+}
+
+/**
+ * Who set up the store connection a Shopify run writes through, where a mandate did: the owner who
+ * approves the run reads over whose connection lynox writes. Null for the owner's own connection,
+ * and where no single Shopify connection of this engine maps to `host` (nothing to name). The person
+ * is the name the mandate's grant was shown under, else the address in its tag, else null (the page
+ * then says "someone"), the same order as a plan's stamp.
+ */
+export function shopifyConnectedBy(
+  profile: Pick<ApiProfile, 'base_url' | 'auth' | 'oauth_grant'> | undefined,
+  host: string,
+  displayNameOf: (mandateId: string) => string | null,
+): { by: string | null } | null {
+  if (profile === undefined || presetStoreHost(profile) !== host) return null;
+  const tag = profile.oauth_grant?.connected_by;
+  if (typeof tag !== 'string' || !isMandateTag(tag)) return null;
+  const mandateId = profile.oauth_grant?.connected_mandate_id;
+  const display = typeof mandateId === 'string' && mandateId !== '' ? displayNameOf(mandateId) : null;
+  if (display !== null && display !== '') return { by: display };
+  const address = tag.slice(MANDATE_TAG_PREFIX.length);
+  return { by: address === '' ? null : address };
 }
 
 /** Whether this instance reads Shopify stores in bulk runs. Asked when a run is planned and on
@@ -296,6 +360,7 @@ export function shopifyContextOf(data: unknown, fields: readonly string[]): Reco
  * object, which the writer reads as changed by someone else — a conflict, never overwritten.
  */
 export function shopifyTargetIo(client: ExternalClient, endpoint: string, form: ShopifyWriteForm = 'shopify_product'): TargetIo {
+  const single = form === 'shopify_product_metafields' ? null : form;
   return {
     async read(key): Promise<ExternalRead> {
       const got = await client.graphqlRead(endpoint, form === 'shopify_media_alt' ? { form: 'shopify_media_read', gid: key } : { form: 'shopify_product_read', gid: key });
@@ -304,8 +369,148 @@ export function shopifyTargetIo(client: ExternalClient, endpoint: string, form: 
       if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
       return { kind: 'ok', value: image.value };
     },
-    write: (key, value, onSend, onRefused) =>
-      client.graphqlWrite(endpoint, { form, gid: key, after: value }, undefined, onSend, onRefused),
+    // The metafield form writes with the types and digests its run bound, which this io does not
+    // hold: it sends nothing here (fail-closed) until it is given them.
+    write: single === null
+      ? () => Promise.resolve({ kind: 'refused' })
+      : (key, value, onSend, onRefused) =>
+        client.graphqlWrite(endpoint, { form: single, gid: key, after: value }, undefined, onSend, onRefused),
+  };
+}
+
+/** The answers to a definition read the writer handles itself: a wait, or a halt it names. */
+const DEFINITION_ANSWERS_PASSED: ReadonlySet<ExternalRead['kind']> = new Set([
+  'rate_limited', 'retry_after', 'no_credential', 'store_refused', 'unauthorized', 'reconnect', 'blocked', 'store_request_refused',
+  'not_granted', 'unrecorded', 'secret', 'redirect', 'shop_inactive', 'form_cost',
+]);
+
+/** A metafield run's io beyond {@link TargetIo}: what its reads answered besides the values. */
+export interface ShopifyMetafieldIo extends TargetIo {
+  /** The digest per field the last read of `key` answered, or undefined before one. */
+  digestsOf(key: string): Readonly<Record<string, string | null>> | undefined;
+  /** Whether the last write to `key` found every field it was to remove already gone (`[null]`)
+   *  and set nothing: the target holds the planned state, but not by this run's write. */
+  foundRemoved(key: string): boolean;
+}
+
+/**
+ * How an approved metafield run reaches a product, through its store's GraphQL endpoint:
+ * - Before the first target of a pass, the definition of every field is read again and must
+ *   still be the one the run is bound to (`types`); one that is gone or changed halts the run for
+ *   good (`metafieldDefinitionRefused`), before anything is read or sent.
+ * - A read answers the run's fields, and keeps the digest each answered.
+ * - A write sends exactly the writes the run's grant holds for the target (`writes`, from
+ *   `shopifyApplyOf`), and only for the very value the loop passes: a removal first — only while
+ *   the read just before still found the run's own write in each field (`metafieldsDelete` takes
+ *   no digest), a field already gone counted apart — then the set, guarded by its digests.
+ *   A set the store refuses after a removal went through leaves the target half written: no
+ *   conflict, a failure whose send stays open, so the owner checks it by hand.
+ */
+export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: string, apply: {
+  readonly writes: readonly ShopifyWrite[];
+  readonly fields: readonly string[];
+  readonly types: Readonly<Record<string, string>>;
+  /** Targets without a write because no digest guards one: each answers as a conflict. */
+  readonly unguarded?: readonly string[];
+}): ShopifyMetafieldIo {
+  const unguarded = new Set(apply.unguarded ?? []);
+  const digests = new Map<string, Readonly<Record<string, string | null>>>();
+  const removedAlready = new Set<string>();
+  const removedBy = new Set<string>();
+  // Targets whose removal a rate limit held back: the retry reads them fresh before it compares.
+  const reread = new Set<string>();
+  const byKey = new Map<string, { set?: ShopifyWrite; removal?: Extract<ShopifyWrite, { op: 'delete' }> }>();
+  for (const w of apply.writes) {
+    if (w.form !== 'shopify_product_metafields') continue;
+    const at = byKey.get(w.gid) ?? {};
+    if (w.op === 'delete') at.removal = w; else at.set = w;
+    byKey.set(w.gid, at);
+  }
+  let checked = 0;
+  // A rate limit on a definition read is the writer's to wait out once; a second one before every
+  // definition is checked — on the same field or the next — halts the pass rather than counting as
+  // the read of the target it came before.
+  let limited = false;
+  const definitionsHold = async (): Promise<ExternalRead | null> => {
+    for (; checked < apply.fields.length; checked++) {
+      const key = shopifyMetafieldKeyOf(apply.fields[checked]!);
+      if (key === null) throw new BulkWriterHalt(BULK_HALT_REASONS.contract);
+      const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_definition', key });
+      // A wait or a halt the writer knows is its own; any other answer says nothing about this
+      // target, and the run halts until the store answers, rather than blaming the target.
+      if (got.kind === 'rate_limited' || got.kind === 'retry_after') {
+        if (limited) throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
+        limited = true;
+        return got;
+      }
+      if (got.kind !== 'ok') {
+        if (DEFINITION_ANSWERS_PASSED.has(got.kind)) return got;
+        throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
+      }
+      const binding = shopifyMetafieldDefinitionOf(got.value, key);
+      if (binding === null || apply.types[key] !== binding.type) throw new BulkWriterHalt(BULK_HALT_REASONS.metafieldDefinitionRefused);
+    }
+    limited = false;
+    return null;
+  };
+  const read = async (key: string): Promise<ExternalRead> => {
+    const unanswered = await definitionsHold();
+    if (unanswered !== null) return unanswered;
+    const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_read', gid: key, fields: apply.fields });
+    if (got.kind !== 'ok') return got;
+    const image = shopifyMetafieldBeforeImage(got.value, key, apply.fields);
+    if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
+    digests.set(key, image.digests);
+    return { kind: 'ok', value: image.value };
+  };
+  return {
+    read,
+    async write(key, value, onSend, onRefused): Promise<ExternalRead> {
+      removedAlready.delete(key);
+      if (unguarded.has(key)) return { kind: 'stale' };
+      const at = byKey.get(key);
+      if (at === undefined) return { kind: 'not_granted' };
+      const planned = { ...(at.removal?.after ?? {}), ...(at.set?.after ?? {}) };
+      const sent = Object.keys(value);
+      if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
+      // A retry of this write (after a 429) does not send a removal that went through again.
+      if (at.removal !== undefined && !removedBy.has(key)) {
+        if (reread.has(key)) {
+          // Only a fresh read vouches for the field. An answer that is not ok goes to the caller,
+          // which halts on it or fails the target (one limited again too: the caller waits only
+          // once). One that finds no image leaves no digest: a conflict. Nothing is removed in
+          // either case; a resume (where the pass halts) or a new undo reads it fresh.
+          reread.delete(key);
+          digests.delete(key);
+          const fresh = await read(key);
+          // A refused credential halts as on any read, whatever its status: the caller would take a
+          // 403 here as the write's own, about this target only.
+          if (fresh.kind === 'unauthorized') throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+          if (fresh.kind !== 'ok') return fresh;
+        }
+        const now = digests.get(key);
+        const own = at.removal.digests;
+        if (now === undefined || Object.keys(at.removal.after).some((f) => now[f] !== own[f])) return { kind: 'stale' };
+        const got = await client.graphqlWrite(endpoint, at.removal, undefined, onSend, onRefused);
+        // A removal held back by a rate limit is waited out like any request, and sent again only
+        // against a fresh read: the digests read before the wait no longer vouch for the field.
+        if (got.kind === 'retry_after' || got.kind === 'rate_limited') reread.add(key);
+        if (got.kind !== 'ok') return got;
+        removedBy.add(key);
+        const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
+        // One entry per removed field, in the order sent: that field, or null where it was already gone.
+        const keys = Object.keys(at.removal.after).map((f) => shopifyMetafieldKeyOf(f)).sort();
+        if (!Array.isArray(deleted) || deleted.length !== keys.length || deleted.some((d, i) => d !== null && !(isPlainObject(d) && d['ownerId'] === key && d['namespace'] === 'custom' && d['key'] === keys[i]))) return { kind: 'graphql_error' };
+        if (deleted.every((d) => d === null) && at.set === undefined) removedAlready.add(key);
+      }
+      if (at.set === undefined) return { kind: 'ok', value: null };
+      const got = await client.graphqlWrite(endpoint, at.set, undefined, onSend, onRefused);
+      // Half written: the removal went through, the set did not.
+      if (at.removal !== undefined && got.kind !== 'ok' && got.kind !== 'retry_after' && got.kind !== 'rate_limited') return { kind: 'failed' };
+      return got;
+    },
+    digestsOf: (key) => digests.get(key),
+    foundRemoved: (key) => removedAlready.has(key),
   };
 }
 
@@ -384,7 +589,55 @@ export function shopifyMediaBeforeImage(data: unknown, gid: string): { value: Re
   return { value: { alt: alt === null ? '' : alt } };
 }
 
-/** The before-image of `gid` from a read answer of `form`'s target. */
+/** The before-image of `gid` from a read answer of `form`'s target. A metafield target is read
+ *  over its fields ({@link shopifyMetafieldBeforeImage}): never as a product here. */
 export function shopifyTargetBeforeImage(form: ShopifyWriteForm, data: unknown, gid: string): { value: Record<string, unknown> } | { invalid: BulkInvalidReason } {
-  return form === 'shopify_media_alt' ? shopifyMediaBeforeImage(data, gid) : shopifyBeforeImage(data, gid);
+  switch (form) {
+    case 'shopify_media_alt': return shopifyMediaBeforeImage(data, gid);
+    case 'shopify_product': return shopifyBeforeImage(data, gid);
+    case 'shopify_product_metafields': return { invalid: 'before_not_object' };
+  }
+}
+
+/**
+ * A product's metafields `fields` as one read answered them: each field's value (`null` for one
+ * the product does not have) and the `compareDigest` a write of it must still find (`null` there
+ * too), and the product's title to name it by. Every field must answer as the one asked for, with
+ * text and a digest, or the answer is not one lynox can write from.
+ */
+export function shopifyMetafieldBeforeImage(data: unknown, gid: string, fields: readonly string[]):
+  { value: Record<string, string | null>; digests: Record<string, string | null>; title: string | null } | { invalid: BulkInvalidReason } {
+  const keys = shopifyMetafieldKeysOf(fields);
+  if (keys === null || !isPlainObject(data) || !Object.hasOwn(data, 'product')) return { invalid: 'before_not_object' };
+  const product = data['product'];
+  if (product === null) return { invalid: 'not_found' };
+  if (!isPlainObject(product)) return { invalid: 'before_not_object' };
+  if (product['id'] !== gid) return { invalid: 'list_item_mismatch' };
+  const value: Record<string, string | null> = {};
+  const digests: Record<string, string | null> = {};
+  for (const [i, key] of keys.entries()) {
+    const field = shopifyMetafieldField(key);
+    const m = product[`m${String(i)}`];
+    if (m === null) { value[field] = null; digests[field] = null; continue; }
+    if (!isPlainObject(m) || m['key'] !== key || typeof m['value'] !== 'string' || !isShopifyMetafieldDigest(m['compareDigest'])) return { invalid: 'before_not_object' };
+    value[field] = m['value'];
+    digests[field] = m['compareDigest'];
+  }
+  const title = typeof product['title'] === 'string' ? product['title'] : null;
+  return { value, digests, title };
+}
+
+/**
+ * The binding of the metafield `key` from its definition read: exactly one definition, of
+ * products, in `custom`, under that key, of a type on the closed list. Null for anything else —
+ * none, two, another owner, namespace or key, or a type lynox does not write.
+ */
+export function shopifyMetafieldDefinitionOf(data: unknown, key: string): BulkMetafieldBinding | null {
+  if (!isPlainObject(data)) return null;
+  const defs = data['metafieldDefinitions'];
+  if (!isPlainObject(defs) || !Array.isArray(defs['nodes']) || defs['nodes'].length !== 1) return null;
+  const node: unknown = defs['nodes'][0];
+  if (!isPlainObject(node) || node['namespace'] !== SHOPIFY_METAFIELD_NAMESPACE || node['key'] !== key || node['ownerType'] !== 'PRODUCT') return null;
+  const type = isPlainObject(node['type']) ? node['type']['name'] : undefined;
+  return typeof type === 'string' && isShopifyMetafieldType(type) ? { namespace: SHOPIFY_METAFIELD_NAMESPACE, key, type } : null;
 }

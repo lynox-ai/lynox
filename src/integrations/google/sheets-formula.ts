@@ -9,6 +9,8 @@
  * choosing such a cell for someone else; these helpers find the cells so the owner sees them.
  */
 
+import { SHEETS_NOTE_DIALOG, type DialogLanguage } from '../../tools/dialog-text.js';
+
 /** A number as Sheets reads it: sign, digits with one decimal mark, an exponent, a percent. */
 const PLAIN_NUMBER = /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?%?$/i;
 
@@ -78,23 +80,47 @@ function firstCell(range: string | undefined): { col: number; row: number } | un
   return { col: columnIndex(match[1]!), row: Number(match[2]) };
 }
 
-/** 1 → 1st, 2 → 2nd, 11 → 11th, 23 → 23rd. */
-function ordinal(n: number): string {
-  const tens = n % 100;
-  const suffix = tens >= 11 && tens <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
-  return `${n}${suffix}`;
+/** What a cell of a write or an append may be: one plain value, never a list or an object. */
+const isCellValue = (value: unknown): boolean =>
+  value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+
+/**
+ * Why `values` is not rows of cells, or `undefined` when it is: an array of rows, each row an
+ * array, each cell a text, a number, true or false, or empty (`null`). Said to the model, so it can
+ * send the call again in that shape.
+ *
+ * ⚠ This is what lets the formula question read `values` as rows of cells. `formulaCells` and
+ * `formulasAsText` look at exactly two levels; a formula one level deeper, or inside an object,
+ * would pass them unseen and go to Google as given. So the shape is refused before anything is
+ * asked, and those two need not search deeper. Whether Google would run such a cell is not known
+ * here, and need not be: it is refused either way.
+ */
+export function valuesShapeProblem(values: unknown): string | undefined {
+  const example = 'Send rows of cells, e.g. [["Name","Age"],["Alice",30]].';
+  if (!Array.isArray(values)) return `"values" must be an array of rows. ${example}`;
+  for (let r = 0; r < values.length; r++) {
+    const row: unknown = values[r];
+    if (!Array.isArray(row)) return `"values" must be an array of rows, and its entry ${r + 1} is not one. ${example}`;
+    for (let c = 0; c < row.length; c++) {
+      const cell: unknown = row[c];
+      if (isCellValue(cell)) continue;
+      const kind = Array.isArray(cell) ? 'a list' : typeof cell === 'object' ? 'an object' : `of type ${typeof cell}`;
+      return `Each cell in "values" must be a text, a number, true, false or null; the ${SHEETS_NOTE_DIALOG.en.cellPlace(r + 1, c + 1, false)} is ${kind}. ${example}`;
+    }
+  }
+  return undefined;
 }
 
 /**
- * Every cell of `values` that may be read as a formula, named as the owner finds it. A write
+ * Every cell of `values` that may be read as a formula, named as the owner finds it. Reads rows of
+ * cells only: the handler has refused any other shape before this runs (`valuesShapeProblem`). A write
  * whose range names its first cell starts there, so the cell gets its address (`C2`). Otherwise
- * it is named by its place in the values given (`1st row, 2nd value`): an append's rows go where
+ * it is named by its place in the values given (`1st row, 2nd value`, in the question's language): an append's rows go where
  * Google finds the end of the table, and where its columns start is Google's to find too.
  */
-export function formulaCells(values: unknown, range: string | undefined, action: 'write' | 'append'): FormulaCell[] {
+export function formulaCells(values: unknown, range: string | undefined, action: 'write' | 'append', language: DialogLanguage = 'en'): FormulaCell[] {
   if (!Array.isArray(values)) return [];
   const start = action === 'write' ? firstCell(range) : undefined;
-  const rows = action === 'append' ? 'new row' : 'row';
   const found: FormulaCell[] = [];
   values.forEach((row, r) => {
     if (!Array.isArray(row)) return;
@@ -102,7 +128,7 @@ export function formulaCells(values: unknown, range: string | undefined, action:
       if (!startsLikeFormula(value)) return;
       const cell = start
         ? `${columnName(start.col + c)}${start.row + r}`
-        : `${ordinal(r + 1)} ${rows}, ${ordinal(c + 1)} value`;
+        : SHEETS_NOTE_DIALOG[language].cellPlace(r + 1, c + 1, action === 'append');
       found.push({ cell, formula: value });
     });
   });

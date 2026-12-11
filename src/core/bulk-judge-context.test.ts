@@ -7,13 +7,13 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
 import { BulkLedger } from './bulk-ledger.js';
-import { bulkPlanTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { JUDGE_MAX_FIELDS, normalizeJudgeRule } from './bulk-judge-rule.js';
 import type { callForStructuredJson } from './llm-helper.js';
 import {
-  JUDGE_CONTEXT_CUT, JUDGE_CONTEXT_MAX_CHARS, JUDGE_CONTEXT_MAX_TOTAL, JUDGE_CONTEXT_TEXT,
+  JUDGE_CONTEXT_CUT, JUDGE_CONTEXT_MAX_CHARS, JUDGE_CONTEXT_MAX_TOTAL, JUDGE_CONTEXT_TEXT, JUDGE_FACTS_TEXT,
   judgeContext, judgeUserMessage, runBulkJudge, type BulkJudgeDeps,
 } from './bulk-judge.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
@@ -75,7 +75,7 @@ afterEach(() => {
 
 async function plan(skus: string[], judge: unknown): Promise<string> {
   writeFileSync(join(dir, 'workspace', 'skus.csv'), ['target', ...skus].join('\n'));
-  const out = await bulkPlanTool.handler(
+  const out = await bulkPlanAnswer(
     { target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv', judge }, agent(),
   );
   const m = /Bulk run ([0-9a-f-]{36})/.exec(out);
@@ -136,8 +136,8 @@ describe('planning a context', () => {
     expect(Object.hasOwn(none, 'context')).toBe(false);
     expect(Object.hasOwn(empty, 'context')).toBe(false);
     const hashOf = (j: unknown): string => (ledger as unknown as { judgeColumns(j: unknown): [string, string] }).judgeColumns(j)[1];
-    // The hash of the rule as it was stored before C: the same three keys and the envelope.
-    const before = { rule: RULE.rule, schema: none.schema, tier: 'fast', verdict: 'envelope' };
+    // The hash of the rule as it is stored without C: the same three keys and the envelope.
+    const before = { rule: RULE.rule, schema: none.schema, tier: 'fast', verdict: 'envelope2' };
     expect(hashOf(none)).toBe(hashOf(before));
     expect(hashOf(empty)).toBe(hashOf(before));
     expect(hashOf(normalizeJudgeRule({ ...RULE, context: ['brand'] }))).not.toBe(hashOf(before));
@@ -168,6 +168,21 @@ describe('the judge with a context', () => {
     expect(h.calls[0]!.user).toBe(judgeUserMessage({ title: 'old a' }));
     expect(h.calls[0]!.user).not.toContain('<context>');
     expect(h.calls[0]!.system).not.toContain(JUDGE_CONTEXT_TEXT);
+  });
+
+  it.each([
+    ['without a context', RULE],
+    ['with a context', { ...RULE, context: ['brand', 'note'] }],
+  ])('tells the model to add no fact the data does not give, %s, after the owner\'s rule', async (_label, rule) => {
+    const id = await plan(['A'], rule);
+    expect(start(id)).toBe(true);
+    const h = harness();
+    await runBulkJudge(id, h.deps);
+    const system = h.calls[0]!.system;
+    expect(system).toContain(JUDGE_FACTS_TEXT);
+    // Fixed text after the rule: a rule that asks for appealing text has no word after it.
+    expect(system.endsWith(JUDGE_FACTS_TEXT)).toBe(true);
+    expect(system.indexOf(JUDGE_FACTS_TEXT)).toBeGreaterThan(system.indexOf("The owner's rule:"));
   });
 
   it('makes a target whose context holds a credential invalid, sends nothing of it, and names the field that held it', async () => {
@@ -219,7 +234,7 @@ describe('judgeContext: the two credential checks', () => {
   // The second check's own witness is the credential spread over two fields' JSON, below: every
   // case here the first check already finds.
   it('finds one a hidden character splits, which no reading as written shows whole', () => {
-    const split = 'key sk-​live-abc';
+    const split = 'key sk-\u200Blive-abc';
     expect(hiddenCharIndexes(split).length).toBeGreaterThan(0);
     expect(scan(split)).toBeNull();
     expect(judgeContext({ d: split }, ['d'], check)).toEqual({ secretField: 0 });
@@ -279,7 +294,7 @@ describe('judgeContext: what is sent', () => {
   });
 
   it('removes hidden characters from what it sends', () => {
-    expect(sent({ a: 'Bio​-Baumwolle', t: ['x​y'] }, ['a', 't'])).toEqual({ a: 'Bio-Baumwolle', t: ['xy'] });
+    expect(sent({ a: 'Bio\u200B-Baumwolle', t: ['x\u200By'] }, ['a', 't'])).toEqual({ a: 'Bio-Baumwolle', t: ['xy'] });
   });
 
   it('cuts a text past its bound, marked', () => {

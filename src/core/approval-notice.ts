@@ -27,8 +27,12 @@ import type { FiledEntry } from './approval-store.js';
 import { runOutsideGroup } from './run-group.js';
 import { noticeLanguage } from './notice-language.js';
 
+/** A notice for the owner's devices, and one for a filing grant's: the side each is for is part of its type. */
+type OwnerNotice = NotificationMessage & { readonly audience: 'owner' };
+type MandateNotice = NotificationMessage & { readonly audience: 'mandates' };
+
 /** The owner's push, in German. */
-export const APPROVAL_NOTICE_OWNER: Readonly<NotificationMessage> = Object.freeze({
+export const APPROVAL_NOTICE_OWNER: Readonly<OwnerNotice> = Object.freeze({
   title: 'lynox',
   body: 'Eine Mail wartet auf deine Freigabe',
   priority: 'normal',
@@ -42,7 +46,7 @@ export const APPROVAL_NOTICE_OWNER: Readonly<NotificationMessage> = Object.freez
  * A mandate's push, in German: the owner's decision, named as such, and nothing that opens an
  * approval. Sent with the filing grant's `mandateId`; without one the push channel reaches nobody.
  */
-export const APPROVAL_NOTICE_MANDATE: Readonly<NotificationMessage> = Object.freeze({
+export const APPROVAL_NOTICE_MANDATE: Readonly<MandateNotice> = Object.freeze({
   title: 'lynox',
   body: 'Deine Mail wartet auf die Freigabe des Inhabers.',
   priority: 'normal',
@@ -51,13 +55,13 @@ export const APPROVAL_NOTICE_MANDATE: Readonly<NotificationMessage> = Object.fre
 });
 
 /** The owner's push for an instance set to English: the same message, the sentence translated. */
-export const APPROVAL_NOTICE_OWNER_EN: Readonly<NotificationMessage> = Object.freeze({
+export const APPROVAL_NOTICE_OWNER_EN: Readonly<OwnerNotice> = Object.freeze({
   ...APPROVAL_NOTICE_OWNER,
   body: 'An email is waiting for your approval.',
 });
 
 /** A mandate's push for an instance set to English. */
-export const APPROVAL_NOTICE_MANDATE_EN: Readonly<NotificationMessage> = Object.freeze({
+export const APPROVAL_NOTICE_MANDATE_EN: Readonly<MandateNotice> = Object.freeze({
   ...APPROVAL_NOTICE_MANDATE,
   body: "Your email is waiting for the owner's approval.",
 });
@@ -66,7 +70,7 @@ export const APPROVAL_NOTICE_MANDATE_EN: Readonly<NotificationMessage> = Object.
 export function approvalNotices(
   language: string | undefined,
   provisioned?: boolean,
-): readonly [Readonly<NotificationMessage>, Readonly<NotificationMessage>] {
+): readonly [Readonly<OwnerNotice>, Readonly<MandateNotice>] {
   return noticeLanguage(language, provisioned) === 'en'
     ? [APPROVAL_NOTICE_OWNER_EN, APPROVAL_NOTICE_MANDATE_EN]
     : [APPROVAL_NOTICE_OWNER, APPROVAL_NOTICE_MANDATE];
@@ -88,7 +92,7 @@ export interface ApprovalNotifierDeps {
 }
 
 /** A fresh copy, so a channel that edits what it was handed cannot change the next push. */
-function copy(msg: Readonly<NotificationMessage>): NotificationMessage {
+function copy<T extends NotificationMessage>(msg: Readonly<T>): T {
   return { ...msg, ...(msg.data ? { data: { ...msg.data } } : {}) };
 }
 

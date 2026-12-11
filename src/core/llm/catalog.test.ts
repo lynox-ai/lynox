@@ -296,7 +296,6 @@ describe('LLM_CATALOG.tier_models (per-tier picker options on a free-text tile)'
       'accounts/fireworks/models/deepseek-v4p1-flash',
       'accounts/fireworks/models/glm-5p3',
       'accounts/fireworks/models/kimi-k3',
-      'accounts/fireworks/models/gpt-oss-120b',
       'accounts/fireworks/models/minimax-m3',
     ]);
     for (const m of entry.tier_models ?? []) {

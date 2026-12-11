@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -8,10 +9,17 @@ import { getErrorMessage } from '../../core/utils.js';
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import { pv, joinPrompts, singleLine } from '../../core/prompt-value.js';
 import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
-import { formulaCells, formulasAsText, type FormulaCell } from './sheets-formula.js';
+import { formulaCells, formulasAsText, valuesShapeProblem, type FormulaCell } from './sheets-formula.js';
+import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
+import type { ConsentAction } from '../../contract/prompt.js';
+import { GOOGLE_DIALOG, SHEETS_NOTE_DIALOG, type DialogLanguage, type SheetsNoteDialog } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { documentTargets, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
+import { currentCallLiftedTarget } from '../../core/call-connection.js';
+import { resolveContractTargets } from './contract-targets.js';
+import { isOwnerPrincipal } from '../../core/request-principal.js';
 
 // === Types ===
 
@@ -124,32 +132,26 @@ function valuesToMarkdownTable(values: string[][]): string {
 
 // === Formulas after content from outside ===
 
-const WRITE_AS_TEXT = 'Write as text';
-const WRITE_AS_FORMULAS = 'Write as formulas';
-const DONT_WRITE = 'Don’t write';
-/** Listed first: the choice that writes no formula. */
-const FORMULA_OPTIONS = [WRITE_AS_TEXT, WRITE_AS_FORMULAS, DONT_WRITE];
-/**
- * When some formulas are only counted: writing formulas the owner was not shown is not offered,
- * since a harmless five could stand in front of the one that fetches.
- */
-const FORMULA_OPTIONS_SOME_HIDDEN = [WRITE_AS_TEXT, DONT_WRITE];
 /** Formula lines shown before the rest is counted. */
 export const FORMULAS_SHOWN = 5;
 
 /** The cells of a write or an append that may be read as a formula, in call order. */
-function formulasToShow(input: SheetsInput): FormulaCell[] {
-  if (input.action === 'write') return formulaCells(input.values, input.range, 'write');
-  if (input.action === 'append') return formulaCells(input.values, input.range, 'append');
+function formulasToShow(input: SheetsInput, language: DialogLanguage): FormulaCell[] {
+  if (input.action === 'write') return formulaCells(input.values, input.range, 'write', language);
+  if (input.action === 'append') return formulaCells(input.values, input.range, 'append', language);
   return [];
 }
 
-/** The option an answer names: by its label, or by its number in the list (1-based). */
-function chosenOption(answer: string, options: readonly string[]): string | undefined {
-  const byLabel = options.find((o) => o.toLowerCase() === answer.trim().toLowerCase());
-  if (byLabel !== undefined) return byLabel;
-  const index = /^\d+$/.test(answer.trim()) ? Number(answer.trim()) - 1 : -1;
-  return options[index];
+/**
+ * Which question the formulas get: with every one shown, `formula` (as text, as formulas, or not
+ * at all); with some only counted, `formula-text`, which has no key that writes formulas, since a
+ * harmless five could stand in front of the one that fetches. Anyone but the owner always gets
+ * `formula-text`: they answer the question themselves, so a key that writes formulas would protect
+ * nothing. Decided when asking, and stored with the question, so the answer is read against the
+ * question as it was shown.
+ */
+export function formulaConsentKind(formulas: number, byOwner: boolean): 'formula' | 'formula-text' {
+  return !byOwner || formulas > FORMULAS_SHOWN ? 'formula-text' : 'formula';
 }
 
 /**
@@ -157,21 +159,208 @@ function chosenOption(answer: string, options: readonly string[]): string | unde
  * formula is never shortened, since the address in it is what the owner decides on; a line
  * break in it is not kept, so it cannot draw another cell's line.
  */
-function formulaNote(formulas: readonly FormulaCell[]): PromptText {
+function formulaNote(formulas: readonly FormulaCell[], said: SheetsNoteDialog, byOwner: boolean): PromptText {
   const n = formulas.length;
-  const head = n === 1
-    ? pv`This chat has read content from outside lynox, such as a web page, an email or a file. 1 of these cells starts like a formula, and Google runs a formula when it is written. A formula can make Google fetch an address named in it, with data from the sheet in that address.`
-    : pv`This chat has read content from outside lynox, such as a web page, an email or a file. ${n} of these cells start like a formula, and Google runs a formula when it is written. A formula can make Google fetch an address named in it, with data from the sheet in that address.`;
+  const head = joinPrompts([said.formulaHead(n), said.formulaFetches], ' ');
   const lines = formulas.slice(0, FORMULAS_SHOWN).map(({ cell, formula }) => pv`${cell}: ${singleLine(formula)}`);
-  // With some only counted, the question offers no "Write as formulas" and says why, and how
+  // With some only counted, the question offers no key that writes formulas and says why, and how
   // to get it: each call is asked about on its own, so a call with at most FORMULAS_SHOWN shows
   // every formula. The sentence writes that number out, so it stays the question's own words;
   // tests hold the sentence to a copy of it and the copy's number to the constant.
-  const more = n > FORMULAS_SHOWN
-    ? [pv`and ${n - FORMULAS_SHOWN} more`, pv`Writing as formulas is offered only when every formula is shown here. To write them as formulas, ask in the chat to write at most 5 at a time.`]
-    : [];
+  // Someone the owner let in answers this question themselves, so a key that writes formulas would
+  // protect nothing: they get the text-only question and the sentence that says why.
+  const more = [
+    ...(n > FORMULAS_SHOWN ? [said.formulaMore(n - FORMULAS_SHOWN)] : []),
+    ...(!byOwner ? [said.formulaOnlyOwner] : n > FORMULAS_SHOWN ? [said.formulaOnlyShown] : []),
+  ];
   return joinPrompts([head, ...lines, ...more], '\n');
 }
+
+/**
+ * Request types that only change how cells look or how rows and columns are sized: none of them
+ * carries cell content or a rule, so none can hold a formula. A list of what may pass, never of
+ * what may not: a type missing here, or one Google adds later, is shown in full.
+ * `updateDimensionProperties` is checked further, since it can also hide rows (see below).
+ */
+const PURE_FORMAT_TYPES = new Set([
+  'updateBorders', 'mergeCells', 'unmergeCells', 'autoResizeDimensions',
+  'addBanding', 'updateBanding', 'deleteBanding',
+]);
+
+/**
+ * The parts of a cell format that show no text and no address of their own: colours, borders,
+ * spacing, alignment and text style. They can still make data hard to see (white on white, a tiny
+ * size), which the plain question covers as it covers merges. Left out on purpose, so shown:
+ * `numberFormat` (its pattern shows literal text in place of the value), `textFormat.link` (a
+ * link to any address), `hyperlinkDisplayType` and `textDirection` (both change how existing text
+ * reads). A part missing here is shown in full.
+ */
+const FORMAT_FIELDS = new Set(['backgroundColor', 'backgroundColorStyle', 'borders', 'padding', 'horizontalAlignment', 'verticalAlignment', 'wrapStrategy', 'textRotation']);
+const TEXT_FORMAT_FIELDS = new Set(['bold', 'italic', 'underline', 'strikethrough', 'fontFamily', 'fontSize', 'foregroundColor', 'foregroundColorStyle']);
+
+/** Deeper groups than this are not read as a mask; such a request is shown. */
+const MASK_DEPTH = 8;
+
+/**
+ * The full paths a field mask names, or null when it is not a mask in Google's grammar: paths of
+ * names joined by `.`, separated by `,`, where `a(b,c)` stands for `a.b,a.c`. Read whole, so a
+ * path that only starts with an allowed name cannot carry another one behind it.
+ */
+function maskPaths(fields: string): string[] | null {
+  let i = 0;
+  const spaces = (): void => { while (fields[i] === ' ') i++; };
+  const name = (): string | null => {
+    const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(fields.slice(i));
+    if (m === null) return null;
+    i += m[0].length;
+    return m[0];
+  };
+  const list = (depth: number): string[] | null => {
+    if (depth > MASK_DEPTH) return null;
+    const out: string[] = [];
+    // run-group-starter: a synchronous parse of one mask string; it ends before the call returns.
+    for (;;) {
+      spaces();
+      let path = name();
+      if (path === null) return null;
+      while (fields[i] === '.') {
+        i++;
+        const next = name();
+        if (next === null) return null;
+        path += `.${next}`;
+      }
+      spaces();
+      if (fields[i] === '(') {
+        i++;
+        const inner = list(depth + 1);
+        if (inner === null || fields[i] !== ')') return null;
+        i++;
+        const prefix = path;
+        out.push(...inner.map((p) => `${prefix}.${p}`));
+        spaces();
+      } else {
+        out.push(path);
+      }
+      if (fields[i] !== ',') return out;
+      i++;
+    }
+  };
+  const paths = list(0);
+  return paths !== null && i === fields.length ? paths : null;
+}
+
+/**
+ * Paths that name a whole format, or its whole text format. Such a mask writes exactly what the
+ * cell holds under it and clears the rest of the range, so it is pure when the cell holds
+ * looks-only parts alone. Clearing returns a value to automatic display (a date may read as its
+ * serial number, a link is gone), but it writes no text and no address of its own, which is what
+ * is held back for the owner to see; the plain question still says cells can be overwritten.
+ */
+const WHOLE_FORMAT_PATHS = new Set(['userEnteredFormat', 'userEnteredFormat.textFormat']);
+
+/** Whether a full mask path lies inside one of the looks-only parts, or names a whole format. */
+function looksOnlyPath(path: string): boolean {
+  if (WHOLE_FORMAT_PATHS.has(path)) return true;
+  const [root, field, sub] = path.split('.');
+  if (root !== 'userEnteredFormat' || field === undefined) return false;
+  if (FORMAT_FIELDS.has(field)) return true;
+  return field === 'textFormat' && sub !== undefined && TEXT_FORMAT_FIELDS.has(sub);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function keysWithin(value: unknown, allowed: ReadonlySet<string>): boolean {
+  return value === undefined || (isPlainObject(value) && Object.keys(value).every((k) => allowed.has(k)));
+}
+
+const CELL_KEYS = new Set(['userEnteredFormat']);
+const CELL_FORMAT_KEYS = new Set([...FORMAT_FIELDS, 'textFormat']);
+const PIXEL_SIZE = new Set(['pixelSize']);
+
+/**
+ * Whether one :batchUpdate request can write no cell content, no rule, and nothing that changes
+ * what a cell reads as. A request names its type as its only key; anything else is not taken as
+ * pure. `repeatCell` is pure only when every path of its mask, and every part of its cell, is one
+ * of the looks-only parts above; `updateDimensionProperties` only when it sets sizes, since it
+ * can also hide rows.
+ */
+function isPureFormatRequest(request: unknown): boolean {
+  if (!isPlainObject(request)) return false;
+  const keys = Object.keys(request);
+  if (keys.length !== 1) return false;
+  const type = keys[0]!;
+  if (PURE_FORMAT_TYPES.has(type)) return true;
+  const body = request[type];
+  if (!isPlainObject(body) || typeof body['fields'] !== 'string') return false;
+  const paths = maskPaths(body['fields']);
+  if (paths === null) return false;
+  if (type === 'updateDimensionProperties') {
+    return paths.every((p) => p === 'pixelSize') && keysWithin(body['properties'], PIXEL_SIZE);
+  }
+  if (type !== 'repeatCell' || !paths.every(looksOnlyPath)) return false;
+  const cell = body['cell'];
+  if (!keysWithin(cell, CELL_KEYS)) return false;
+  const format = isPlainObject(cell) ? cell['userEnteredFormat'] : undefined;
+  if (!keysWithin(format, CELL_FORMAT_KEYS)) return false;
+  return keysWithin(isPlainObject(format) ? format['textFormat'] : undefined, TEXT_FORMAT_FIELDS);
+}
+
+/** Requests that can write cells shown with one question, and the length of each line. */
+export const FORMAT_REQUESTS_SHOWN = 5;
+export const FORMAT_LINE_MAX = 1000;
+
+/**
+ * A character a reader cannot see, or that changes how the text around it reads, written as its
+ * escape, so nothing in a request can hide in a short line: the hidden class of
+ * `core/hidden-chars.ts` (default-ignorables, controls, format characters, separators, the
+ * braille blank, noncharacters), plus unassigned code points, combining marks and every space but
+ * the plain one. Unlike there, nothing is let through in place: a request is no text to read.
+ */
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\p{Cn}\p{Mn}\p{Me}\u2800]|[^\S ]/gu;
+function seen(text: string): string {
+  return text.replace(UNSEEN, (c) => {
+    const cp = c.codePointAt(0)!;
+    return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`;
+  });
+}
+
+/** The line a request is shown on: its type and its body as JSON, each character visible. */
+function requestLine(request: unknown): { type: string | null; body: string; length: number } {
+  const type = isPlainObject(request) && Object.keys(request).length === 1 ? Object.keys(request)[0]! : null;
+  const body = seen(JSON.stringify(type === null ? request : (request as Record<string, unknown>)[type]) ?? 'null');
+  const shownType = type === null ? 'request' : seen(type);
+  return { type: type === null ? null : shownType, body, length: [...`${shownType}: ${body}`].length };
+}
+
+/**
+ * What a format question adds after content from outside, when some requests can write cell
+ * content or a rule: why it asks, then each of those requests in full, on one line each, so the
+ * range and the content the owner decides on are in front of them. Null when every request is
+ * pure formatting. A request is never shortened, since the part a line would lose is the part
+ * that fetches; when more requests, or a longer one, than a question can show come in one call,
+ * the call is refused instead, and the refusal says how to split it.
+ */
+function formatRequestsNote(requests: readonly unknown[], said: SheetsNoteDialog): { note: PromptText } | { refusal: string } | null {
+  const shown = requests.filter((r) => !isPureFormatRequest(r));
+  if (shown.length === 0) return null;
+  const n = shown.length;
+  const lines = shown.map(requestLine);
+  if (n > FORMAT_REQUESTS_SHOWN || lines.some((l) => l.length > FORMAT_LINE_MAX)) {
+    return { refusal: `Error: this chat has read content from outside lynox, so a "format" call must show the owner, in full, every request that can write cell content or a rule. This call has ${n} such request(s); one question shows at most ${FORMAT_REQUESTS_SHOWN}, each at most ${FORMAT_LINE_MAX} characters. Split it: send pure formatting (borders, merges, sizes, bands, colours, bold) in one call, and at most ${FORMAT_REQUESTS_SHOWN} of the other requests per call, each small enough to show in full (fewer cells or rows per request). A repeatCell is pure formatting when its mask names only those parts or the whole format, and its cell sets only colours, borders, padding, alignment, wrapping, rotation and text style (bold, italic, underline, strikethrough, font, size, text colour); number formats, links and text direction count as the other requests. Nothing was sent.` };
+  }
+  const head = joinPrompts([said.formatHead(n), said.formulaFetches, said.formatShown(n)], ' ');
+  const shownLines = lines.map((l) => (l.type === null ? said.formatUntyped(l.body) : pv`${l.type}: ${l.body}`));
+  const rest = requests.length - n;
+  const more = rest === 0 ? [] : [said.formatMore(rest)];
+  return { note: joinPrompts([head, ...shownLines, ...more], '\n') };
+}
+
+/** Said to the model when a format call of someone the owner let in carries a request that can
+ *  write cell content or a rule after content from outside: they would answer its question
+ *  themselves, so it is not asked. */
+export const MANDATE_FORMAT_REFUSAL = 'Error: this chat has read content from outside lynox, and in this chat a "format" call may carry only pure formatting (borders, merges, sizes, bands, colours, bold): a request that can write cell content or a rule is not sent. Write cell content with "write" or "append", where a formula is written as text. Nothing was sent.';
 
 // === Tool Creation ===
 
@@ -185,9 +374,57 @@ const SHEETS_WRITE_ACTIONS = new Set<SheetsInput['action']>(['write', 'append', 
 // makes a new spreadsheet in the account. Read by the actor trail, not the guard.
 const SHEETS_OUTWARD_ACTIONS = new Set<string>([...SHEETS_WRITE_ACTIONS, 'create']);
 
+/** The fields a call to a fixed contract target may carry: what a write or an append of values needs. */
+const LIFTABLE_SHEETS_KEYS = new Set(['action', 'spreadsheet_id', 'range', 'values']);
+
+/**
+ * The spreadsheet a call writes to, when the call has the one form a fixed target of a reviewed
+ * contract lifts: a `write` or an `append` of values to a range, with no other field. Anything
+ * else (`format`, any extra field, an ID in another shape, no range) is `null` and stays asked.
+ * Read by the agent before the guard (`contractTargetOf`) and by the handler again, from the
+ * same input; the handler refuses when the two differ.
+ */
+export function liftableSheetsTarget(input: unknown): SendTarget | null {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null;
+  const o = input as Record<string, unknown>;
+  if (o['action'] !== 'write' && o['action'] !== 'append') return null;
+  if (!Object.keys(o).every((k) => LIFTABLE_SHEETS_KEYS.has(k) && o[k] !== undefined)) return null;
+  if (typeof o['range'] !== 'string' || o['range'] === '' || !Array.isArray(o['values'])) return null;
+  try {
+    const [target] = documentTargets(o['spreadsheet_id']);
+    return target ?? null;
+  } catch (err: unknown) {
+    if (err instanceof UnknownSendTargetError) return null;
+    throw err;
+  }
+}
+
 export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<SheetsInput> {
   return {
+    contractTargetOf: (input) => liftableSheetsTarget(input),
     outwardWrite: (input) => (SHEETS_OUTWARD_ACTIONS.has(input.action) ? input.action : null),
+    // The spreadsheet a write, an append or a format call writes to: checked once foreign content
+    // is in the conversation, before the handler's own question (an ID the owner did not name, or
+    // that this conversation did not create, is asked about first). Read from `spreadsheet_id` as
+    // the handler writes to it; an ID in any other shape is unknown.
+    writeTargetsWhenLatched: (input) => ((SHEETS_WRITE_ACTIONS as Set<string>).has(input.action) ? documentTargets(input.spreadsheet_id) : null),
+    // The spreadsheet a read takes in: a later write to it after foreign content is asked about.
+    documentRead: (input) => (input.action === 'read' && typeof input.spreadsheet_id === 'string' ? input.spreadsheet_id : null),
+    // A fixed contract target, read again from Drive at the moment of the write: still the account's
+    // own, shared with no one and not published (`resolveContractTargets`, the check the grant was
+    // accepted under).
+    // Not connected, a failed read or any other answer is `false`.
+    targetPrivateNow: async (target, stop) => {
+      if (target.kind !== 'document') return false;
+      const auth = getAuth();
+      if (auth === null) return false;
+      const resolved = await resolveContractTargets(auth, { documents: [target.value], calendars: [] }, undefined, stop);
+      return resolved.ok;
+    },
+    // The spreadsheet and the range a write lands in, as the read row names them; never a value.
+    outwardWriteTarget: (input) => (SHEETS_WRITE_ACTIONS.has(input.action)
+      ? namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.action === 'format' || input.range === undefined ? undefined : withoutAddresses(input.range)]]) || null
+      : null),
     outwardRead: (input) => {
       if (input.action === 'read') return `read ${namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.range === undefined ? undefined : withoutAddresses(input.range)]])}`.trimEnd();
       if (input.action === 'list') return 'list';
@@ -202,7 +439,7 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     },
     definition: {
       name: 'google_sheets',
-      description: 'Interact with Google Sheets: read data as markdown table, write/overwrite ranges (requires confirmation), append rows, create new spreadsheets, list spreadsheets, apply formatting. Use action "read" with spreadsheet_id and range (A1 notation), "write" to overwrite a range with values, "append" to add rows after existing data, "create" with title and optional sheet_names, "list" to find spreadsheets, "format" with batchUpdate requests.',
+      description: 'Interact with Google Sheets: read data as markdown table, write/overwrite ranges (requires confirmation), append rows, create new spreadsheets, list spreadsheets, apply formatting. Use action "read" with spreadsheet_id and range (A1 notation), "write" to overwrite a range with values, "append" to add rows after existing data, "create" with title and optional sheet_names, "list" to find spreadsheets, "format" with batchUpdate requests. To fill many cells, write the whole range in one "write" call, not one call per cell or row.',
       eager_input_streaming: true,
       input_schema: {
         type: 'object' as const,
@@ -259,47 +496,86 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           if (refusal) return refusal;
         }
 
+        // Read as a list before anything is asked: the question shows the requests it covers.
+        if (input.action === 'format' && input.format_requests !== undefined && !Array.isArray(input.format_requests)) {
+          return 'Error: "format_requests" must be an array of batchUpdate requests.';
+        }
+        // Rows of cells, or nothing is asked or sent: the formula question below reads two levels,
+        // and a cell nested deeper would reach Google past it.
+        if ((input.action === 'write' || input.action === 'append') && input.values !== undefined) {
+          const problem = valuesShapeProblem(input.values);
+          if (problem !== undefined) return `Error: ${problem}`;
+        }
+
+        // A write the agent lifted for a fixed target of the reviewed contract of this run: the
+        // call must still have exactly that form and target, and the contract must still name it
+        // (its switch is read again here). It is then written without a question, as plain text
+        // (`RAW`): no cell is read as a formula. Any difference refuses; nothing is asked.
+        const lifted = currentCallLiftedTarget();
+        let asPlainText = false;
+        if (lifted !== undefined) {
+          const own = liftableSheetsTarget(input);
+          if (own === null || own.kind !== lifted.kind || own.value !== lifted.value || agent.contractNamesTarget?.(own) !== true) {
+            return 'Error: this write does not match the file named in the workflow\'s grant, and nothing was written.';
+          }
+          asPlainText = true;
+        }
+
         // Confirmation for destructive actions — fail-safe: block if no prompt available
-        if (CONFIRM_ACTIONS.has(input.action) && !agent.promptUser) {
+        if (CONFIRM_ACTIONS.has(input.action) && !asPlainText && !agent.promptUser) {
           return `Error: "${input.action}" requires user confirmation but no interactive prompt is available (autonomous/background mode). Use assistant mode for this action.`;
         }
-        if (CONFIRM_ACTIONS.has(input.action) && agent.promptUser) {
-          // `pv` splits frame from value, so the renderer can put the id and
+        if (CONFIRM_ACTIONS.has(input.action) && !asPlainText && agent.promptUser) {
+          // The dialog table builds the question with `pv`, which splits frame from value, so the renderer can put the id and
           // the range in text nodes — see core/prompt-value.ts. They are no
           // longer collapsed on the way in, which means the prompt now shows
           // the value that is actually about to be used.
+          const language = agent.dialogLanguage ?? 'en';
+          const said = GOOGLE_DIALOG[language];
+          const sheet = input.spreadsheet_id ?? said.unknown;
+          const range = input.range ?? said.unspecified;
           // An append inserts its rows (`insertDataOption=INSERT_ROWS`), so it overwrites nothing
           // and is not asked about as if it did.
-          const confirmMsg: PromptText = input.action === 'format'
-            ? pv`Apply batch changes to spreadsheet ${input.spreadsheet_id ?? '(unknown)'}? Formatting requests can delete or overwrite cells and sheets.`
-            : input.action === 'append'
-              ? pv`Add rows to range "${input.range ?? '(unspecified)'}" in spreadsheet ${input.spreadsheet_id ?? '(unknown)'}? Nothing is overwritten.`
-              : pv`Overwrite range "${input.range ?? '(unspecified)'}" in spreadsheet ${input.spreadsheet_id ?? '(unknown)'}? This will replace existing data.`;
+          const action: ConsentAction = input.action === 'format' ? 'format' : input.action === 'append' ? 'append' : 'overwrite';
+          const confirmMsg: PromptText = action === 'format' ? said.format(sheet)
+            : action === 'append' ? said.append(range, sheet)
+            : said.overwrite(range, sheet);
           // After content from outside the chat, a cell that starts like a formula is shown with
           // the question: Google runs it on its side, where no check on the engine's requests
           // sees the address it may fetch. Before that, the question is the plain one above.
-          const formulas = deriveTurnUntrusted(agent) ? formulasToShow(input) : [];
+          const tainted = deriveTurnUntrusted(agent);
+          // Read where it is used, and fail-closed: an agent that names no principal is not the owner.
+          const byOwner = agent.principal !== undefined && isOwnerPrincipal(agent.principal);
+          const formulas = tainted ? formulasToShow(input, language) : [];
+          // A format call is asked about as one batch: a request that can write cell content or a
+          // rule is shown in full beside the question, and the answer covers every request in it.
+          const requests = tainted && input.action === 'format' ? formatRequestsNote(input.format_requests ?? [], SHEETS_NOTE_DIALOG[language]) : null;
+          // Someone the owner let in would answer the question about these requests themselves.
+          // Before the advice to split, which would not help them.
+          if (requests !== null && !byOwner) return MANDATE_FORMAT_REFUSAL;
+          if (requests !== null && 'refusal' in requests) return requests.refusal;
           if (formulas.length === 0) {
-            const answer = await agent.promptUser(confirmMsg, ['Yes', 'No']);
-            if (answer.toLowerCase() !== 'yes' && answer !== '1') {
-              return 'Action cancelled by user.';
-            }
+            // Only the `confirm` key goes ahead; its button names `action`, which decides nothing.
+            const consent = decideConsent('google', await agent.promptUser(requests === null ? confirmMsg : joinPrompts([confirmMsg, requests.note], '\n\n'), consentOptions('google'), consentMeta('google', undefined, action)));
+            if (consent !== 'confirm') return consentRefusal(consent, 'Action cancelled by user.');
           } else {
-            const options = formulas.length > FORMULAS_SHOWN ? FORMULA_OPTIONS_SOME_HIDDEN : FORMULA_OPTIONS;
-            const chosen = chosenOption(await agent.promptUser(joinPrompts([confirmMsg, formulaNote(formulas)], '\n\n'), options), options);
-            if (chosen === WRITE_AS_TEXT) {
+            // Only a key of the question's own kind counts: `as-formulas` to the question that does
+            // not offer it, a label, another language's word or a number writes nothing.
+            const kind = formulaConsentKind(formulas.length, byOwner);
+            const consent = decideConsent(kind, await agent.promptUser(joinPrompts([confirmMsg, formulaNote(formulas, SHEETS_NOTE_DIALOG[language], byOwner)], '\n\n'), consentOptions(kind), consentMeta(kind)));
+            if (consent === 'as-text') {
               call = { ...input, values: formulasAsText(input.values ?? []) };
-            } else if (chosen !== WRITE_AS_FORMULAS) {
-              return 'Action cancelled by user.';
+            } else if (consent !== 'as-formulas') {
+              return consentRefusal(consent, 'Action cancelled by user.');
             }
           }
         }
 
         switch (call.action) {
           case 'read': return await handleRead(auth, call);
-          case 'write': return await handleWrite(auth, call);
-          case 'append': return await handleAppend(auth, call);
-          case 'create': return await handleCreate(auth, call);
+          case 'write': return await handleWrite(auth, call, asPlainText ? 'RAW' : 'USER_ENTERED');
+          case 'append': return await handleAppend(auth, call, asPlainText ? 'RAW' : 'USER_ENTERED');
+          case 'create': return await handleCreate(auth, call, agent);
           case 'list': return await handleList(auth);
           case 'format': return await handleFormat(auth, call);
           default: return `Error: Unknown action "${input.action}". Valid: read, write, append, create, list, format.`;
@@ -317,6 +593,9 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
 
 async function handleRead(auth: GoogleAuth, input: SheetsInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment, a query or a fragment in it would reach
+  // the file under an ID the conversation does not note as read.
+  if (!isFileId(input.spreadsheet_id)) return 'Error: "spreadsheet_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
   if (!input.range) return 'Error: "range" is required for action "read".';
 
   const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}`;
@@ -339,12 +618,15 @@ async function handleRead(auth: GoogleAuth, input: SheetsInput): Promise<string>
   return wrapUntrustedData(result, 'google_sheets:read');
 }
 
-async function handleWrite(auth: GoogleAuth, input: SheetsInput): Promise<string> {
+/** How Google reads the values: `USER_ENTERED` as if typed (a leading `=` is a formula), `RAW` as text. */
+type ValueInput = 'USER_ENTERED' | 'RAW';
+
+async function handleWrite(auth: GoogleAuth, input: SheetsInput, valueInput: ValueInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "write".';
   if (!input.range) return 'Error: "range" is required for action "write".';
   if (!input.values || input.values.length === 0) return 'Error: "values" is required for action "write".';
 
-  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}?valueInputOption=USER_ENTERED`;
+  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}?valueInputOption=${valueInput}`;
   const response = await sheetsFetch(auth, url, {
     method: 'PUT',
     body: JSON.stringify({
@@ -363,12 +645,12 @@ async function handleWrite(auth: GoogleAuth, input: SheetsInput): Promise<string
   return `Data written successfully.\nRange: ${result.updatedRange}\nRows: ${result.updatedRows}, Columns: ${result.updatedColumns}, Cells: ${result.updatedCells}`;
 }
 
-async function handleAppend(auth: GoogleAuth, input: SheetsInput): Promise<string> {
+async function handleAppend(auth: GoogleAuth, input: SheetsInput, valueInput: ValueInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "append".';
   if (!input.range) return 'Error: "range" is required for action "append".';
   if (!input.values || input.values.length === 0) return 'Error: "values" is required for action "append".';
 
-  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}:append?valueInputOption=${valueInput}&insertDataOption=INSERT_ROWS`;
   const response = await sheetsFetch(auth, url, {
     method: 'POST',
     body: JSON.stringify({
@@ -387,7 +669,7 @@ async function handleAppend(auth: GoogleAuth, input: SheetsInput): Promise<strin
   return `Data appended successfully.\nRange: ${result.updates.updatedRange}\nRows added: ${result.updates.updatedRows}`;
 }
 
-async function handleCreate(auth: GoogleAuth, input: SheetsInput): Promise<string> {
+async function handleCreate(auth: GoogleAuth, input: SheetsInput, agent: IAgent): Promise<string> {
   const title = input.title ?? 'New Spreadsheet';
   const sheetNames = input.sheet_names ?? ['Sheet1'];
 
@@ -407,6 +689,8 @@ async function handleCreate(auth: GoogleAuth, input: SheetsInput): Promise<strin
   }
 
   const result = await response.json() as SpreadsheetResponse;
+  // A write to this spreadsheet later in the conversation is to a file lynox made here.
+  agent.createdDocuments?.note(result.spreadsheetId);
   return `Spreadsheet created.\nTitle: ${result.properties.title}\nID: ${result.spreadsheetId}\nURL: ${result.spreadsheetUrl}`;
 }
 

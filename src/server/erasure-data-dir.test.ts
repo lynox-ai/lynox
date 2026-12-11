@@ -1,5 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
+import { reduceErrorTextForProcess, _resetErrorEgress } from '../core/error-egress.js';
 import { acquireSlot, EXPORT_SLOT_FILE, readSlot } from '../core/export-slot.js';
+import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests } from '../core/restore-lock.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -91,6 +93,13 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     baseUrl = `http://127.0.0.1:${String(addr.port)}`;
   }, 120_000);
 
+  // A test that seeds a restore lock leaves it in the shared data dir; the tests after it run on
+  // the real process facts, where a seeded holder could read as one that may still run.
+  afterEach(() => {
+    _resetRestoreLockForTests();
+    if (dir !== undefined) rmSync(join(dir, RESTORE_LOCK_FILE), { force: true });
+  });
+
   afterAll(async () => {
     try {
       await api?.shutdown();
@@ -158,6 +167,14 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
         // holder that may still run, and the erasure rightly refuses. The erasure takes and gives
         // back the slot itself, so the file is not there afterwards either.
         if (entry.name === EXPORT_SLOT_FILE) continue;
+        // A placeholder restore lock would read as a restore that may still run: seed one left by
+        // a holder that is gone, which the erasure must leave as it is.
+        if (entry.name === RESTORE_LOCK_FILE) {
+          writeFileSync(path, JSON.stringify({
+            who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+          }));
+          _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => false, startTicks: () => null });
+        }
         if (!existsSync(path)) writeFileSync(path, mark(entry.name));
         if (statSync(path).isFile()) before.set(entry.name, readFileSync(path, 'utf8'));
         continue;
@@ -238,6 +255,10 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     expect(readdirSync(managerDir)).toEqual([]);
     rmSync(managerDir, { recursive: true, force: true });
   }, 60_000);
+
+  it('leaves no seeded restore lock behind for the tests after it', () => {
+    expect(existsSync(join(dir, RESTORE_LOCK_FILE))).toBe(false);
+  });
 
   // A measurement log append queued in a run's last moment would otherwise recreate the
   // log after the file pass. Observed at the route's first check after the run drain.
@@ -347,4 +368,56 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
       rmSync(target, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // An acknowledged unknown entry is named by whoever put it there. When it fails to go, the
+  // answer names it to the owner; the container log names it only by its place on an instance
+  // with an exact connection.
+  describe('an acknowledged unknown entry that fails to go', () => {
+    const ENTRY = 'zz-order-4711-jane-roe';
+    const failToRemove = async (): Promise<{ all: string; failed: string[] }> => {
+      mkdirSync(join(dir, ENTRY, 'locked'), { recursive: true });
+      writeFileSync(join(dir, ENTRY, 'locked', 'kept.txt'), mark('kept'));
+      // Readable, so the walk passes it; not writable, so the file in it cannot be removed.
+      chmodSync(join(dir, ENTRY, 'locked'), 0o500);
+      const lines: string[] = [];
+      const write = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+        lines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString());
+        return true;
+      }) as unknown as typeof process.stderr.write);
+      // console.* bypasses the stderr spy under vitest; a log line written through it counts too.
+      const toLines = (...args: unknown[]): void => { lines.push(args.map(String).join(' ')); };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(toLines);
+      const error = vi.spyOn(console, 'error').mockImplementation(toLines);
+      try {
+        const first = await erase();
+        expect(first.body['code']).toBe('unknown_entries');
+        const second = await erase({ remove_unknown: first.body['unknown'] });
+        expect(second.status).toBe(500);
+        return { all: lines.join(''), failed: second.body['failed'] as string[] };
+      } finally {
+        write.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+        if (existsSync(join(dir, ENTRY, 'locked'))) chmodSync(join(dir, ENTRY, 'locked'), 0o700);
+        rmSync(join(dir, ENTRY), { recursive: true, force: true });
+      }
+    };
+
+    afterEach(() => { _resetErrorEgress(); });
+
+    // Root removes anything; the failure is only reachable for an ordinary user.
+    it.skipIf(process.getuid?.() === 0)('on an instance with an exact connection, the log names it by its place, and the answer by its name', async () => {
+      reduceErrorTextForProcess();
+      const { all, failed } = await failToRemove();
+      expect(all).toContain('⚠ /api/data: data_dir:#1 failed: Error\n');
+      expect(all).not.toContain(ENTRY);
+      expect(failed).toContain(`data_dir:${ENTRY}`);
+    }, 60_000);
+
+    it.skipIf(process.getuid?.() === 0)('elsewhere, the log names it by its name, as before', async () => {
+      const { all, failed } = await failToRemove();
+      expect(all).toContain(`⚠ /api/data: data_dir:${ENTRY} failed: `);
+      expect(failed).toContain(`data_dir:${ENTRY}`);
+    }, 60_000);
+  });
 });

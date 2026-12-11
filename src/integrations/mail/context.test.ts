@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MailContext, type AddAccountInput } from './context.js';
+import { MailContext, followupDuePush, type AddAccountInput } from './context.js';
 import { MailStateDb } from './state.js';
 import { MailError, type MailAccountConfig, type MailEnvelope, type MailProvider, type MailWatchEvent, type MailWatchHandle, type MailWatchHandler } from './provider.js';
 import { InboundMailDeferred } from './inbound-deferred.js';
@@ -1304,7 +1304,7 @@ describe('MailContext — a deferring inbound hook keeps the mail unseen', () =>
     const ctx2 = new MailContext(stateDb, backend, userHandler, { onInboundMail: onInbound });
     const provider = new EmittingProvider();
     try {
-      await ctx2.watcher.attach(provider as unknown as MailProvider, { applyPrefilter: false });
+      await ctx2.watcher.attach(provider as unknown as MailProvider);
       await provider.emit({ type: 'new', envelopes: [mail(1)] });
       expect(stateDb.countForAccount('acct-defer'), 'deferred mail marked seen').toBe(0);
       expect(userHandler).not.toHaveBeenCalled();
@@ -1323,12 +1323,24 @@ describe('MailContext — a deferring inbound hook keeps the mail unseen', () =>
     const ctx2 = new MailContext(stateDb, backend, undefined, { onInboundMail: onInbound });
     const provider = new EmittingProvider();
     try {
-      await ctx2.watcher.attach(provider as unknown as MailProvider, { applyPrefilter: false });
+      await ctx2.watcher.attach(provider as unknown as MailProvider);
       await provider.emit({ type: 'new', envelopes: [mail(2)] });
       expect(onInbound).toHaveBeenCalledTimes(1);
       expect(stateDb.countForAccount('acct-defer')).toBe(1);
     } finally {
       await ctx2.close();
     }
+  });
+});
+
+// It names the owner's correspondent and the owner's own note: a push skips the access trail a read leaves, so no other device gets it.
+describe('followupDuePush', () => {
+  it('goes to the owner\'s devices only, with the reason and the correspondent, or the correspondent alone', () => {
+    expect(followupDuePush({ reason: 'Offerte nachfassen', recipient: 'anna@kunde.example' })).toEqual({
+      title: 'Follow-up fällig', body: 'Offerte nachfassen (an anna@kunde.example)', priority: 'normal', audience: 'owner',
+    });
+    expect(followupDuePush({ reason: '', recipient: 'anna@kunde.example' })).toEqual({
+      title: 'Follow-up fällig', body: 'Antwort ausstehend von anna@kunde.example', priority: 'normal', audience: 'owner',
+    });
   });
 });

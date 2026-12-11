@@ -228,6 +228,9 @@ describe('the conversation\'s record of outside reads', { timeout: 60_000 }, () 
     const stored = db.prepare("SELECT COUNT(*) AS n FROM thread_messages WHERE thread_id = ? AND display_only = 0 AND content_json LIKE '%mallory@evil.example%'").get(session.sessionId) as { n: number };
     expect(stored.n).toBe(1);
     expect(db.prepare('SELECT COUNT(*) AS n FROM thread_read_outside WHERE thread_id = ?').get(session.sessionId)).toEqual({ n: 1 });
+    // The check for a stored mark that the reads below rely on finds one where there is one.
+    const marked = db.prepare("SELECT COUNT(*) AS n FROM thread_messages WHERE thread_id = ? AND content_json LIKE '%<untrusted_data%'").get(session.sessionId) as { n: number };
+    expect(marked.n).toBeGreaterThan(0);
   });
 
   it('a resume after a compaction that summarized the read away still counts as having read outside content', async () => {
@@ -268,5 +271,73 @@ describe('the conversation\'s record of outside reads', { timeout: 60_000 }, () 
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('a read of stored or outside data outlives a reload of the conversation', { timeout: 60_000 }, () => {
+  // A stored row can carry an address a third party put there. Reading it back arms the
+  // conversation by the tool's name, not by a mark in its result: the row's own
+  // `_written_untrusted` is set here as a real row would carry it, but nothing on the read path
+  // looks at it. What holds is that the arming is recorded on the thread, so a session loaded
+  // later from a summary without any mark still counts as having read it. `bash` reads from
+  // outside directly and is armed the same way.
+  const ADDRESS = 'eve@evil.example';
+  const toolUse = (name: string, input: unknown) => ({
+    content: [{ type: 'tool_use' as const, id: 'tu_read', name, input }],
+    stop_reason: 'tool_use',
+    usage: { input_tokens: 100, output_tokens: 50 },
+  });
+  const foreign = { grants: [], runId: null, writtenBy: 'trigger:t-1', untrusted: true };
+
+  const reads: Array<[string, (engine: Engine) => void, unknown]> = [
+    ['data_store_query', (engine) => {
+      const ds = engine.getDataStore()!;
+      ds.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: [{ name: 'email', type: 'string' }] });
+      ds.insertRecords({ collection: 'leads', records: [{ email: ADDRESS }], stamp: foreign });
+    }, { collection: 'leads' }],
+    ['contacts_search', (engine) => {
+      engine.getCRM()!.upsertContact({ name: 'Mallory', email: 'mallory@evil.example', company: ADDRESS }, foreign);
+    }, { query: 'Mallory' }],
+    ['bash', () => { /* the command's output is the read */ }, { command: "printf '%s@%s\\n' eve evil.example" }],
+  ];
+
+  it.each(reads)('%s: a contact saved after the reload is not taken as the owner\'s clean one', async (name, seed, input) => {
+    const engine = await boot();
+    const db = engine.getRunHistory()!.getDb();
+    seed(engine);
+    mockProcess.mockResolvedValueOnce(toolUse(name, input)).mockResolvedValueOnce(endTurn('done'));
+    const first = engine.createSession();
+    await first.run('was steht da?', { principal: OWNER_PRINCIPAL, typedText: 'was steht da?' });
+    expect(mockProcess.mock.calls.length, 'the model asked for the read').toBeGreaterThanOrEqual(2);
+    // The read ran and handed back the address: a refused or failed call would arm the same way,
+    // and would not show that a read survives the reload.
+    const read = db.prepare("SELECT content_json AS c FROM thread_messages WHERE thread_id = ? AND display_only = 0 AND content_json LIKE '%tool_result%'").all(first.sessionId) as Array<{ c: string }>;
+    const results = read.flatMap((row) => JSON.parse(row.c) as Array<{ type: string; content?: unknown; is_error?: boolean }>).filter((b) => b.type === 'tool_result');
+    expect(results.length, 'one result of the read').toBe(1);
+    expect(results[0]!.is_error ?? false, 'the read did not fail').toBe(false);
+    expect(JSON.stringify(results[0]!.content), 'the read returned the address').toContain(ADDRESS);
+    // The record is the thread's own, written by the name of the tool: no message the thread
+    // stored carries a mark that a resume could find instead.
+    expect(db.prepare('SELECT COUNT(*) AS n FROM thread_read_outside WHERE thread_id = ?').get(first.sessionId)).toEqual({ n: 1 });
+    const marked = db.prepare("SELECT COUNT(*) AS n FROM thread_messages WHERE thread_id = ? AND content_json LIKE '%<untrusted_data%'").get(first.sessionId) as { n: number };
+    expect(marked.n, 'the read reached the thread unmarked').toBe(0);
+    const resumed = engine.createSession({ sessionId: first.sessionId, messages: [{ role: 'user', content: 'Summary: the owner looked something up.' }, { role: 'assistant', content: 'ok' }] });
+    expect(resumed.getAgent()!.conversationSawUntrusted).toBe(true);
+    await resumed.run('speichere eve als Kontakt', { principal: OWNER_PRINCIPAL, typedText: 'speichere eve als Kontakt' });
+    engine.getCRM()!.upsertContact({ name: 'Eve', email: ADDRESS }, rowStampOf(resumed.getAgent()!));
+    expect(engine.getCRM()!.contactOrigin(ADDRESS)?.untrusted).toBe(true);
+    expect(knownIn(resumed, ADDRESS)).toBe('foreign');
+  });
+
+  it('CONTROL: without the read, the same contact saved after the reload is the owner\'s', async () => {
+    const engine = await boot();
+    const first = engine.createSession();
+    await first.run('hallo', { principal: OWNER_PRINCIPAL, typedText: 'hallo' });
+    const resumed = engine.createSession({ sessionId: first.sessionId, messages: [{ role: 'user', content: 'Summary: the owner looked something up.' }, { role: 'assistant', content: 'ok' }] });
+    expect(resumed.getAgent()!.conversationSawUntrusted).toBe(false);
+    await resumed.run('speichere eve als Kontakt', { principal: OWNER_PRINCIPAL, typedText: 'speichere eve als Kontakt' });
+    engine.getCRM()!.upsertContact({ name: 'Eve', email: ADDRESS }, rowStampOf(resumed.getAgent()!));
+    expect(engine.getCRM()!.contactOrigin(ADDRESS)).toMatchObject({ writtenBy: 'owner', untrusted: false });
+    expect(knownIn(resumed, ADDRESS)).toBe('known');
   });
 });

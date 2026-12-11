@@ -25,6 +25,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let viewer = 'owner';
+let viewerTag: string | undefined;
 let rows: Record<string, unknown>[] = [];
 let previewAnswers: Record<string, unknown>[] = [];
 let confirmAnswers: Array<{ status: number; body: Record<string, unknown> }> = [];
@@ -50,6 +51,7 @@ const json = (status: number, body: unknown): Response => new Response(JSON.stri
 beforeEach(() => {
 	setLocale('de');
 	viewer = 'owner';
+	viewerTag = undefined;
 	rows = [HELD];
 	previewAnswers = [];
 	confirmAnswers = [];
@@ -57,7 +59,7 @@ beforeEach(() => {
 	posts.length = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
-		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer });
+		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer, ...(viewerTag !== undefined ? { viewer_tag: viewerTag } : {}) });
 		if (u.endsWith('/triggers/paused-count')) return json(200, { viewer, count: 0 });
 		if (u.endsWith('/stamp-preview')) { previews++; return json(200, previewAnswers.shift() ?? PREVIEW); }
 		if (u.endsWith('/confirm')) {
@@ -89,7 +91,19 @@ async function settle(): Promise<void> {
 }
 
 /** The text outside the boxes, one piece per text node the view wrote (Svelte adds empty ones). */
-const ownText = (sel: string): string[] => [...q(sel)!.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent !== '').map((n) => n.textContent ?? '');
+// lynox's own text of an element: its text nodes, and those of the punctuation kept on a box's line
+// (`data-glued`, MarkedLine), never the text inside a box.
+const ownText = (sel: string): string[] => {
+	const out: string[] = [];
+	const walk = (el: Element): void => {
+		for (const n of el.childNodes) {
+			if (n.nodeType === Node.TEXT_NODE && n.textContent !== '') out.push(n.textContent ?? '');
+			else if (n instanceof Element && n.hasAttribute('data-glued')) walk(n);
+		}
+	};
+	walk(q(sel)!);
+	return out;
+};
 const boxes = (sel: string): string[] => [...q(sel)!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent ?? '');
 
 async function render(): Promise<void> {
@@ -152,6 +166,22 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-instruction]')).toBeNull();
 	});
 
+	it('shows a schedule of its own as its expression, set apart, since the owner decides on it', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, schedule_cron: '*/7 3-5 * * 1' } }];
+		await render();
+		expect(q('[data-stamp-schedule]')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Zeitplan: */7 3-5 * * 1');
+		const expr = q('[data-stamp-schedule-expr]')!;
+		expect(expr.tagName).toBe('BDI');
+		expect(expr.textContent).toBe('*/7 3-5 * * 1');
+	});
+
+	it('says a schedule it can word in words, with no expression set apart', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, schedule_cron: '*/5 * * * *' } }];
+		await render();
+		expect(q('[data-stamp-schedule]')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Zeitplan: Alle 5 Minuten');
+		expect(q('[data-stamp-schedule-expr]')).toBeNull();
+	});
+
 	it('shows the schedule it stamps without what could forge it', async () => {
 		// A cron's fields are read with parseInt, so a bidi or TAG character inside one still runs.
 		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, schedule_cron: '0 3\u202E21\u202C * * *' } }];
@@ -175,6 +205,47 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-hidden-text]')!.textContent).toContain('auch seinen Workflow');
 		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+202E⟩ mail');
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	// A value of Hangul fillers alone draws an empty-looking box; it is shown by its code points, and
+	// the block says it hides characters. Korean text, which spells decomposed syllables with the
+	// fillers, reads as written.
+	it('a connection named only by Hangul fillers shows them by their code points, and the block says it hides characters', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: '\u115F\u1160 \uFFA0' }] }];
+		await render();
+		expect(boxes('[data-stamp-connection]')).toContain('⟨U+115F⟩⟨U+1160⟩ ⟨U+FFA0⟩');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	it('fillers with a joiner, or a braille blank alone, are shown by their code points; an emoji with its joiner reads as written', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [
+			{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: '\uFFA0\u200D' },
+			{ id: 'erp', profile: 'ERP', provider: '\u2800', account: 'team 👩\u200D💻' },
+		] }];
+		await render();
+		const shown = [...document.querySelectorAll('[data-stamp-connection] [data-foreign-value]')].map((b) => b.textContent);
+		expect(shown).toContain('⟨U+FFA0⟩⟨U+200D⟩');
+		expect(shown).toContain('⟨U+2800⟩');
+		expect(shown).toContain('team 👩\u200D💻');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+	});
+
+	it('an instruction whose description is only fillers shows them by their code points where it refuses over them', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, title: 'Weekly report', description: '\u115F\u1160' } }];
+		await render();
+		expect(q('[data-stamp-instruction]')!.textContent).toContain('⟨U+115F⟩⟨U+1160⟩');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	it('control: a Korean name with a filler in a decomposed syllable reads as written, and the block confirms', async () => {
+		const korean = '\u1100\u1160\u11A8 김';
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: korean }] }];
+		await render();
+		expect(boxes('[data-stamp-connection]')).toContain(korean);
+		expect(q('[data-stamp-hidden-text]')).toBeNull();
+		expect(q('[data-stamp-confirm-button]')).not.toBeNull();
 	});
 
 	it('a soft hyphen in pasted text is no reason to refuse', async () => {
@@ -396,7 +467,7 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...CONFIRMED, stamp_listed: { ...LISTED, entries: [{ provider: 'api.crm.example', account: forged, state: 'changed' }] } }];
 		await render();
 		expect(boxes('[data-stamp-entry="changed"]')).toEqual(['api.crm.example', forged]);
-		expect(ownText('[data-stamp-entry="changed"]')).toEqual([' (', '): geändert, nicht freigegeben']);
+		expect(ownText('[data-stamp-entry="changed"]')).toEqual([' (', '):', ' geändert, nicht freigegeben']);
 	});
 	it('keeps "Check connections" in sight when its note asks for it, and hidden until hover when not', async () => {
 		// The row's other controls show on hover only; a note that names a button the owner cannot see leads nowhere.
@@ -455,5 +526,37 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...HELD, stamp_listed: LISTED }];
 		await render();
 		expect(q('[data-stamp-listed]')).toBeNull();
+	});
+});
+
+describe('the heading over the instruction a person with access reads', () => {
+	const EVA = 'mandate:eva@kanzlei.example';
+	const heading = (): string | undefined => q('[data-consent-label="instruction"]')?.textContent ?? undefined;
+
+	it('reads "entered by you" over a text the reader entered, with no line naming them', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: EVA }];
+		await render();
+		expect(heading()).toBe('Auftrag (von dir eingegeben):');
+		expect(q('[data-consent-text-by]')).toBeNull();
+	});
+
+	it('reads "entered by the owner" over the owner\'s text', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'owner' }];
+		await render();
+		expect(heading()).toBe('Auftrag (vom Inhaber eingegeben):');
+	});
+
+	it('names another person with access on a line of its own, in a box', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'mandate:ole@kanzlei.example' }];
+		await render();
+		expect(heading()).toBe('Auftrag (von einer Person mit Zugang eingegeben):');
+		expect(q('[data-consent-text-by]')?.textContent).toBe('Eingegeben von ole@kanzlei.example');
+		expect(boxes('[data-consent-text-by]')).toEqual(['ole@kanzlei.example']);
 	});
 });

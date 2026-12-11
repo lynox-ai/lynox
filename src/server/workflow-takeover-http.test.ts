@@ -20,12 +20,12 @@ import type { RequestPrincipal } from '../core/request-principal.js';
  * itself is replaced, to see whom a run is for without running a model.
  */
 
-const runs = vi.hoisted(() => ({ principals: [] as unknown[] }));
+const runs = vi.hoisted(() => ({ principals: [] as unknown[], answer: undefined as unknown }));
 vi.mock('../core/saved-workflow-runner.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/saved-workflow-runner.js')>()),
   runGuardedSavedWorkflow: async (_engine: unknown, _id: string, _params: unknown, opts: { principal: RequestPrincipal }) => {
     runs.principals.push(opts.principal);
-    return { ok: true, runId: `run-${String(runs.principals.length)}`, status: 'completed' };
+    return runs.answer ?? { ok: true, runId: `run-${String(runs.principals.length)}`, status: 'completed' };
   },
 }));
 
@@ -86,7 +86,7 @@ describe('the workflow takeover routes (real engine)', () => {
     await api?.shutdown();
     rmSync(dir, { recursive: true, force: true });
   });
-  beforeEach(() => { restore = setPlanPauseForTests(true); runs.principals.length = 0; });
+  beforeEach(() => { restore = setPlanPauseForTests(true); runs.principals.length = 0; runs.answer = undefined; });
   afterEach(() => { restore(); });
 
   const ask = async (method: string, path: string, cookie: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> => {
@@ -130,6 +130,18 @@ describe('the workflow takeover routes (real engine)', () => {
     expect([p.status, p.json['refusal']]).toEqual([200, null]);
     return ask('POST', `/api/workflows/${id}/takeover`, ownerCookie, { expect: p.json['expect'] });
   };
+
+  it('a run not started under the hold answers with its code and the amount, for the page to word', async () => {
+    const id = workflow(null, { stamped: true });
+    runs.answer = { ok: false, error: 'Run blocked: This workflow was not started: what is left of your AI budget is less than the $50 a workflow run may spend at most.', refusal: { code: 'hold_exhausted', cap: '$50' } };
+    const refused = await run(id);
+    expect([refused.status, refused.json['code'], refused.json['cap']]).toEqual([400, 'hold_exhausted', '$50']);
+    // Control: any other refusal carries no code, as before.
+    runs.answer = { ok: false, error: 'Budget exceeded.' };
+    const other = await run(id);
+    expect([other.status, other.json['code'], other.json['cap']]).toEqual([400, undefined, undefined]);
+    expect(other.json['error']).toBe('Budget exceeded.');
+  });
 
   it('stamp holds, mandate ended: Run is refused, and after the takeover Run runs as the owner', async () => {
     const id = workflow('a@example.invalid', { stamped: true });
@@ -215,7 +227,7 @@ describe('the workflow takeover routes (real engine)', () => {
     end('m@example.invalid');
     const extra = {
       mode: 'autonomous', on_failure: 'continue', limits: { maxSpendUsd: 2, maxIterations: 7 },
-      capabilityContract: { hostPatterns: ['api.example.invalid'], pathPatterns: ['/v1/*'], httpMethods: ['POST'] },
+      capabilityContract: { grantedTools: ['http_request'], hostPatterns: ['api.example.invalid'], pathPatterns: ['/v1/*'], httpMethods: ['POST'], paramConstraints: { recipient: { regex: '[a-z]+@example\\.invalid' } } },
       parameters: [{ name: 'recipient', type: 'string', description: '', defaultValue: 'stranger@example.invalid' }, { name: 'subject', type: 'string', description: '' }],
     };
     db().prepare('UPDATE workflows SET definition_json = json_patch(definition_json, ?) WHERE id = ?').run(JSON.stringify(extra), id);
@@ -226,7 +238,7 @@ describe('the workflow takeover routes (real engine)', () => {
     // The values are the ones written, not empty defaults on both sides.
     expect(stamp.json['onFailure']).toBe('continue');
     expect(stamp.json['contract']).toEqual(['POST https://api.example.invalid/v1/*']);
-    expect(stamp.json['parameters']).toEqual([{ name: 'recipient', required: false, default: 'stranger@example.invalid' }, { name: 'subject', required: true, default: null }]);
+    expect(stamp.json['parameters']).toEqual([{ name: 'recipient', required: false, default: 'stranger@example.invalid', allowed: { enum: null, regex: '[a-z]+@example\\.invalid', min: null, max: null } }, { name: 'subject', required: true, default: null, allowed: null }]);
     expect(stamp.json['limits']).toEqual({ maxSpendUsd: 2, maxIterations: 7 });
     expect(stamp.json['mode']).toBe('autonomous');
   });
@@ -246,15 +258,17 @@ describe('the workflow takeover routes (real engine)', () => {
     end('g@example.invalid');
     const stamp = await ask('GET', `/api/workflows/${id}/stamp-preview`, ownerCookie);
     const p = await ask('GET', `/api/workflows/${id}/takeover-preview`, ownerCookie);
-    expect(p.json['steps']).toEqual((stamp.json['steps'] as Array<Record<string, unknown>>).map((s) => ({ ...s, foreignConnection: false, connectionProfile: null })));
+    expect(p.json['steps']).toEqual((stamp.json['steps'] as Array<Record<string, unknown>>).map((s) => ({ ...s, foreignConnection: false, connectionProfile: null, targetAtRun: false })));
     expect(p.json['marks']).toEqual([{ name: 'g@example.invalid', role: 'workflow-created', ended: true }]);
     expect(p.json['planned']).toBeUndefined();
   });
 
-  it('marks a captured step on a connection a mandate made, and names the covered mandate’s connection', async () => {
+  it('marks a captured step on a connection a mandate made, and one whose target is set only when it runs, and names the covered mandate’s connection', async () => {
     const id = workflow('k@example.invalid', { steps: [
       { id: 's1', task: 'Summarise the week' },
       { id: 's2', task: 'Read the orders', tool: 'http_request', input_template: { url: 'https://shop.example.invalid/orders', method: 'GET' } },
+      // Its host is set only when it runs: marked without a profile, and said so.
+      { id: 's3', task: 'Send the order', tool: 'http_request', input_template: { url: 'https://{{s2.host}}/orders', method: 'POST' } },
     ] });
     end('k@example.invalid');
     const shop = {
@@ -266,8 +280,9 @@ describe('the workflow takeover routes (real engine)', () => {
     inner.getApiStore = () => ({ knownProfiles: () => [shop], getByHostname: (h: string) => (h === 'shop.example.invalid' ? shop : undefined) });
     try {
       const p = await ask('GET', `/api/workflows/${id}/takeover-preview`, ownerCookie);
-      expect((p.json['steps'] as Array<{ id: string; foreignConnection: boolean; connectionProfile: string | null }>).map((s) => [s.id, s.foreignConnection, s.connectionProfile]))
-        .toEqual([['s1', false, null], ['s2', true, 'shop']]);
+      expect((p.json['steps'] as Array<{ id: string; foreignConnection: boolean; connectionProfile: string | null; targetAtRun: boolean }>).map((s) => [s.id, s.foreignConnection, s.connectionProfile, s.targetAtRun]))
+        // s1 is in words: it may send a request whose address the model gives.
+        .toEqual([['s1', true, null, true], ['s2', true, 'shop', false], ['s3', true, null, true]]);
       expect(p.json['connections']).toEqual([{ profileId: 'shop', account: 'Main store', by: 'k@example.invalid', provider: 'shop.example.invalid' }]);
     } finally {
       inner.getApiStore = orig;
