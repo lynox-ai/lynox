@@ -12,6 +12,8 @@
  */
 import { FallbackSearchProvider, hashQuery } from './search-provider.js';
 import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
+import type { ToolContext } from '../../core/tool-context.js';
+import type { SearchProbeState } from '../../contract/http.js';
 
 /**
  * The provider the probe calls: the primary of a fallback pair, so an answer from the
@@ -20,8 +22,6 @@ import type { SearchProvider, SearchResult, WebSearchEvent } from './search-prov
 export function probeTarget(provider: SearchProvider): SearchProvider {
   return provider instanceof FallbackSearchProvider ? provider.primary : provider;
 }
-import type { ToolContext } from '../../core/tool-context.js';
-import type { SearchProbeState } from '../../contract/http.js';
 
 /**
  * The fixed probe query and the hosts an answer to it must reach. Constants, never caller input.

@@ -137,8 +137,12 @@ describe('the timed search probe', () => {
 
 	it('the engine hands the probe the probe target, not the registered provider', () => {
 		const src = readFileSync(new URL('../../core/engine.ts', import.meta.url), 'utf8');
-		const wiring = src.slice(src.indexOf('this._searchProbe = new SearchProbeRunner('), src.indexOf('this._searchProbe.start();'));
-		expect(src).toContain('const provider = probeTarget(this._searchProvider);');
+		const begin = src.indexOf('const { SearchProbeRunner, observeProbeEngines, probeTarget }');
+		const end = src.indexOf('this._searchProbe.start();');
+		expect(begin).toBeGreaterThanOrEqual(0);
+		expect(end).toBeGreaterThan(begin);
+		const wiring = src.slice(begin, end);
+		expect(wiring).toContain('const provider = probeTarget(this._searchProvider);');
 		expect(wiring).toMatch(/^\s*provider,$/m);
 	});
 
