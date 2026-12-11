@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { FOREIGN_MAIL } from '../stores/link-policy.js';
 	import { t, getLocale } from '../i18n.svelte.js';
 	import { clickOutside } from '../utils/click-outside.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
@@ -217,7 +218,7 @@
 						</p>
 					{:else}
 						<article class="prose prose-sm max-w-none">
-							<MarkdownRenderer content={full.body.md} streaming={false} />
+							<MarkdownRenderer links={FOREIGN_MAIL} content={full.body.md} streaming={false} />
 						</article>
 					{/if}
 					{#if thread && (thread.messages.length > 0 || thread.partial)}
@@ -242,6 +243,7 @@
 			<button
 				type="button"
 				onclick={() => void archive()}
+				title={t('inbox.hide_mailbox_note')}
 				class="rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1.5 text-[12px] text-text-muted hover:text-text"
 			>
 				{t('inbox.action_archive')}

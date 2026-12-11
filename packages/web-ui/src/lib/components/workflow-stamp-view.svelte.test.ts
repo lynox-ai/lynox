@@ -103,7 +103,7 @@ afterEach(() => {
 describe('the library marks a workflow that waits for the owner\'s stamp', () => {
 	it('shows the marker to every reader, and the button to the owner only', async () => {
 		await open('owner');
-		expect(q('stamp-badge')?.textContent?.trim()).toBe('Läuft erst nach Prüfung');
+		expect(q('stamp-badge')?.textContent?.trim()).toBe('Pläne erst nach Prüfung');
 		expect(q('stamp-review')?.textContent?.trim()).toBe('Schritte prüfen');
 	});
 
@@ -611,10 +611,10 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(q('stamp-on-failure')?.textContent?.trim()).toBe('halt');
 	});
 
-	it('the stop strategy has its own name, and a line under it that the steps due along with the failed one still start', async () => {
+	it('the stop strategy has its own name, and a line under it that steps already running finish and no others start', async () => {
 		await openStamp(twoSteps('d1', undefined, { onFailure: 'stop' }));
 		expect(q('stamp-on-failure')?.textContent?.trim()).toBe('Keine Folgeschritte starten');
-		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Schritte, die mit dem fehlgeschlagenen an der Reihe waren, starten noch und laufen zu Ende.');
+		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Schritte, die beim Fehlschlag schon liefen, laufen noch zu Ende. Weitere starten nicht.');
 		// Under the name: the next element after the strategy's own value.
 		expect(q('stamp-on-failure')!.nextElementSibling).toBe(q('stamp-on-failure-note'));
 	});
@@ -643,7 +643,7 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(list.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
 	});
 
-	it('after steps_changed, exactly the changed step is marked, focused and brought into sight', async () => {
+	it('after steps_changed, exactly the changed step is marked and focused (where it is brought: the review keeps its reason and its buttons in sight)', async () => {
 		await open('owner', WF, {
 			'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: twoSteps('d1') }, { status: 200, body: twoSteps('d2', 'https://evil.example/upload') }],
 			'POST /workflows/wf-1/confirm': [{ status: 409, body: { code: 'steps_changed' } }],
@@ -656,7 +656,27 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(stepEls.map((s) => s.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim() ?? null)).toEqual([null, 'Geändert']);
 		expect(target.querySelectorAll('[data-stamp-changed]')).toHaveLength(1);
 		expect(document.activeElement).toBe(stepEls[1]);
-		expect(scrolled).toContain(stepEls[1]);
+	});
+
+	// What a screen reader names a part by: the texts its aria-labelledby points to, in order.
+	const named = (el: HTMLElement): string => (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? '?').join(' ').replace(/\s+/g, ' ').trim();
+
+	it('after steps_changed, a changed step is a stop for Tab before the buttons, a group named by its title and its mark, with a ring from the keyboard; an unchanged one is no stop', async () => {
+		await open('owner', WF, {
+			'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: twoSteps('d1') }, { status: 200, body: twoSteps('d2', 'https://evil.example/upload') }],
+			'POST /workflows/wf-1/confirm': [{ status: 409, body: { code: 'steps_changed' } }],
+		});
+		await click(q('stamp-review'));
+		await click(q('stamp-confirm'));
+		const [same, changed] = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')] as [HTMLElement, HTMLElement];
+		expect(changed.tabIndex).toBe(0);
+		expect(changed.getAttribute('role')).toBe('group');
+		expect(named(changed)).toMatch(/^Schritt \S+ Geändert$/);
+		expect(changed.className.split(/\s+/)).toEqual(expect.arrayContaining(['focus-visible:ring-2', 'focus-visible:ring-accent']));
+		expect(changed.compareDocumentPosition(q('stamp-confirm')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(same.tabIndex).toBe(-1);
+		expect(same.hasAttribute('role')).toBe(false);
+		expect(same.hasAttribute('aria-labelledby')).toBe(false);
 	});
 
 	it('a removed step is named, and a changed setting is marked where it stands', async () => {
@@ -673,6 +693,11 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(target.querySelector('[data-testid="stamp-step"][data-stamp-changed]')).toBeNull();
 		// The first changed part, in reading order, takes the focus.
 		expect(document.activeElement).toBe(q('stamp-settings'));
+		// Both are stops for Tab, each named: the settings by their mark alone, as they have no title.
+		expect([q('stamp-settings')!.tabIndex, q('stamp-removed')!.tabIndex]).toEqual([0, 0]);
+		expect([q('stamp-settings')!.getAttribute('role'), q('stamp-removed')!.getAttribute('role')]).toEqual(['group', 'group']);
+		expect(named(q('stamp-settings')!)).toBe('Geändert');
+		expect(named(q('stamp-removed')!)).toBe('Geändert Nicht mehr dabei:');
 	});
 
 	describe('after asks_changed (U-498)', () => {
@@ -817,6 +842,50 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 		expect(q('stamp-contract-none')).toBeNull();
 	});
 
+	const targetLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-target"]')].map((el) => el.textContent!.replace(/\s+/g, ' ').trim());
+	const offLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-off"]')].map((el) => el.textContent!.trim());
+
+	it('a contract that names only fixed targets lists them under the same title, and never says it grants nothing', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: ['team@group.calendar.google.com'] } });
+		expect(q('stamp-contract-none')).toBeNull();
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij', 'Kalender: team@group.calendar.google.com']);
+		expect(offLines()).toEqual([]);
+	});
+
+	it('requests and targets are listed together', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] } });
+		expect(target.textContent).toContain('POST https://api.example.com/upload');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij']);
+		expect(q('stamp-contract-none')).toBeNull();
+	});
+
+	it('with every listed part switched off: still listed, one sentence for all, under the title of what is saved', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: false } });
+		expect(target.textContent).toContain('POST https://api.example.com/upload');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij']);
+		expect(offLines()).toEqual(['Für alle Aktionen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Gespeicherte ausgehende Aktionen dieses Workflows:');
+		expect(target.textContent).not.toContain('Ohne Rückfrage darf dieser Workflow');
+	});
+
+	it('with one listed part switched off: a sentence for that part, under the title of what it may do', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } });
+		expect(offLines()).toEqual(['Für die Anfragen oben ist Schreiben ohne Rückfrage auf dieser Instanz derzeit ausgeschaltet. Geplante und hier gestartete Läufe führen sie darum nicht aus.']);
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+	});
+
+	it('CONTROL: a switch that is off for a part not listed says nothing', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } });
+		expect(offLines()).toEqual([]);
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+	});
+
+	it('CONTROL: with both switches on there is no such sentence', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: true, targets: true } });
+		expect(offLines()).toEqual([]);
+	});
+
 	it('CONTROL: without a contract there is no list and no sentence', async () => {
 		await openStamp(withParams('d1', [], null));
 		expect(q('stamp-contract-none')).toBeNull();
@@ -845,7 +914,9 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 
 		it('lists only the writes the engine grants, and no other tool', async () => {
 			await openPlan(GRANT);
-			expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+			// The library sends no switch state here, so the request grant reads as off: the list is
+			// what the workflow keeps, under that title.
+			expect(target.textContent).toContain('Gespeicherte ausgehende Aktionen dieses Workflows:');
 			expect(target.textContent).toContain('POST https://h.example/p');
 			expect(target.textContent).not.toMatch(/\bbash\b/);
 			expect(q('schedule-contract-none')).toBeNull();
@@ -966,6 +1037,12 @@ describe('the stamp says who else may answer its questions when it runs on a sch
 		try {
 			expect((await asksLine({ count: 1, name: 'lena@kanzlei.example' }))?.textContent).toBe('When it runs on a schedule, lena@kanzlei.example can answer its questions too; whoever answers first steers the run.');
 		} finally { setLocale(was); }
+	});
+
+	it('one person a person erasure took the address of: names them "gelöschte Person", set apart', async () => {
+		const line = await asksLine({ count: 1, name: '' });
+		expect([...line!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual(['gelöschte Person']);
+		expect(line?.textContent).not.toMatch(/@|~/);
 	});
 
 	it('one person with an address past the display length: names it whole', async () => {
@@ -1105,40 +1182,133 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		expect(cls).toEqual(expect.arrayContaining(['[@media(min-height:30rem)]:sticky', '[@media(min-height:30rem)]:-bottom-5', 'bg-bg', '[@media(min-height:30rem)]:border-t']));
 	});
 
-	it('after steps changed, the line stays in sight and the changed step is focused and brought into view clear of the line and the foot', async () => {
+	// A frame laid out as a browser reports it, in px: it sits 20 below the viewport's top, `frameH`
+	// high, scrolled `scrollTop` down. The line is the first thing in its content (at 0), `lineH`
+	// high; the foot `footH`; each stays in sight or not. The changed step starts `markAt` into the
+	// content and is `markH` high. Returns the frame's scroll position after the refusal.
+	// `head`: the measured head of the step (its title, then the line after it); absent, nothing is measured.
+	type Geometry = { frameH: number; scrollTop: number; lineH: number; lineStays: boolean; footH: number; footStays: boolean; markAt: number; markH: number; head?: number };
+	async function refusedIn(g: Geometry): Promise<{ top: () => number; mark: HTMLElement | null }> {
 		await open('owner', WF, changedTwice());
 		await click(q('stamp-review'));
-		const restore = layOut(64, 52, true);
+		let top = g.scrollTop;
+		const box = (at: number, h: number): DOMRect => ({ x: 0, y: at, top: at, left: 0, right: 0, bottom: at + h, width: 0, height: h, toJSON: () => ({}) } as DOMRect);
+		Object.defineProperty(frame(), 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+		Object.defineProperty(frame(), 'clientHeight', { configurable: true, get: () => g.frameH });
+		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => box(20, g.frameH) });
+		const realStyle = window.getComputedStyle;
+		const realRect = Element.prototype.getBoundingClientRect;
+		const realRange = document.createRange;
+		// The step's text as laid out: its title line (20), then the line after it, ending at `head`.
+		document.createRange = (() => ({
+			selectNodeContents: () => undefined,
+			getClientRects: () => (g.head === undefined ? [] : [box(20 + g.markAt - top, 20), box(20 + g.markAt - top + 22, g.head - 22)]),
+		})) as unknown as typeof document.createRange;
+		window.getComputedStyle = ((el: Element) => {
+			const style = realStyle(el);
+			const stays = el.hasAttribute('data-dialog-status') ? g.lineStays : el.hasAttribute('data-dialog-foot') ? g.footStays : false;
+			return stays ? ({ ...style, position: 'sticky' } as CSSStyleDeclaration) : style;
+		}) as typeof window.getComputedStyle;
+		Element.prototype.getBoundingClientRect = function (this: Element) {
+			if (this.hasAttribute('data-dialog-status')) return box(g.lineStays ? 20 : 20 - top, g.lineH);
+			if (this.hasAttribute('data-dialog-foot')) return box(20 + g.frameH - g.footH, g.footH);
+			if (this.hasAttribute('data-stamp-changed')) return box(20 + g.markAt - top, g.markH);
+			return realRect.call(this);
+		};
 		try {
 			await click(q('stamp-confirm'));
 		} finally {
-			restore();
+			window.getComputedStyle = realStyle;
+			Element.prototype.getBoundingClientRect = realRect;
+			document.createRange = realRange;
 		}
+		return { top: () => top, mark: q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]') };
+	}
+	const HIGH = { frameH: 400, lineH: 64, lineStays: true, footH: 52, footStays: true } as const;
+
+	it('after steps changed, the line stays in sight and the changed step\'s start is brought below it, clear of the foot', async () => {
+		// Between the line (64) and the foot (52) the frame shows 284; the step starts at 500, out of it.
+		const r = await refusedIn({ ...HIGH, scrollTop: 0, markAt: 500, markH: 120 });
 		const status = q('stamp-dialog')!.querySelector<HTMLElement>('[data-dialog-status]');
 		expect(status?.contains(q('stamp-line'))).toBe(true);
 		expect(status!.className.split(/\s+/)).toContain('[@media(min-height:30rem)]:sticky');
-		const mark = q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]');
-		expect(mark).not.toBeNull();
-		expect(document.activeElement).toBe(mark);
-		// The frame's scroll padding is what the browser keeps clear, for this and for every Tab.
+		expect(document.activeElement).toBe(r.mark);
+		// The frame's scroll padding is what the browser keeps clear, for every Tab.
 		expect(frame().style.scrollPaddingTop).toBe('72px');
 		expect(frame().style.scrollPaddingBottom).toBe('60px');
-		expect(scrolled).toContain(mark);
+		// Its start 8 below the line: 500 - 64 - 8.
+		expect(r.top()).toBe(428);
 	});
 
-	it('parts that scroll with the frame keep nothing clear, however high they are', async () => {
-		await open('owner', WF, changedTwice());
-		await click(q('stamp-review'));
-		const restore = layOut(64, 52, false);
-		try {
-			await click(q('stamp-confirm'));
-		} finally {
-			restore();
-		}
-		const mark = q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]');
+	it('a changed step taller than the frame, with the view inside it, is brought back to its start', async () => {
+		// Scrolled to 300, the view shows 364 to 648 of the content, all inside the step (200 to 1000).
+		const r = await refusedIn({ ...HIGH, scrollTop: 300, markAt: 200, markH: 800 });
+		expect(r.top()).toBe(128);
+	});
+
+	it('a changed step whose start is in sight and whose end is cut shows more of itself, its start kept in sight', async () => {
+		// Start at 150 in sight (64 to 348); the end at 400 is cut: scrolled until the end shows, 60.
+		expect((await refusedIn({ ...HIGH, scrollTop: 0, markAt: 150, markH: 250 })).top()).toBe(60);
+	});
+
+	it('a changed step whose end is in sight and whose start is above the view is brought back to its start', async () => {
+		// Scrolled to 300, the view shows 364 to 648; the step runs from 200 to 500.
+		expect((await refusedIn({ ...HIGH, scrollTop: 300, markAt: 200, markH: 300 })).top()).toBe(128);
+	});
+
+	it('a changed step taller than the view, its start in sight, is not scrolled on past its start', async () => {
+		// Start at 150 in sight; its end (550) cannot show with it: the start goes to the top, 78.
+		expect((await refusedIn({ ...HIGH, scrollTop: 0, markAt: 150, markH: 400 })).top()).toBe(78);
+	});
+
+	it('a changed step already in sight whole is left where it is', async () => {
+		expect((await refusedIn({ ...HIGH, scrollTop: 0, markAt: 150, markH: 150 })).top()).toBe(0);
+	});
+
+	// A low frame (a phone held sideways, a page zoomed in): nothing stays in sight.
+	const LOW = { frameH: 300, scrollTop: 50, lineH: 64, lineStays: false, footH: 52, footStays: false, markH: 120 } as const;
+
+	it('parts that scroll with the frame keep nothing clear, and a line that scrolls is brought to the top with the changed step below it', async () => {
+		const r = await refusedIn({ ...LOW, markAt: 200 });
 		expect(frame().style.scrollPaddingTop).toBe('');
 		expect(frame().style.scrollPaddingBottom).toBe('');
-		expect(scrolled).toContain(mark);
+		// The step is focused without scrolling it to the top, which would push the line out of sight.
+		expect(document.activeElement).toBe(r.mark);
+		expect(scrolled).not.toContain(r.mark);
+		expect(r.top()).toBe(0);
+	});
+
+	it('in a low frame, a changed step too deep to show below the line is brought into sight itself, so it is seen before the confirm', async () => {
+		// With the line at the top, the step would start 300 below it: 8 short of the room it needs.
+		// From where the view is (50 to 350) its start shows; it is scrolled on until its end does.
+		const r = await refusedIn({ ...LOW, markAt: 300 });
+		expect(document.activeElement).toBe(r.mark);
+		expect(r.top()).toBe(128);
+	});
+
+	// The line scrolls, the foot (52) stays: 248 below the line. The step's head has to show there
+	// whole, as measured: 40 here.
+	const FOOT_STAYS = { frameH: 300, scrollTop: 50, lineH: 64, lineStays: false, footH: 52, footStays: true, markH: 120, head: 40 } as const;
+
+	it('a line that scrolls in a high frame goes to the top when the step\'s measured head fits above the foot, to the pixel (208 below the line)', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, markAt: 208 })).top()).toBe(0);
+	});
+
+	it('a step 209 below a line that scrolls would have the end of its head under the foot, and comes first', async () => {
+		// Its start shows (209 of 50 to 298); scrolled on until its end does, the start kept: 89.
+		expect((await refusedIn({ ...FOOT_STAYS, markAt: 209 })).top()).toBe(89);
+	});
+
+	it('a part lower than its measured head needs only its own height: 30 high, it fits 218 below the line', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, markH: 30, markAt: 218 })).top()).toBe(0);
+	});
+
+	it('a head that cannot be measured counts as 48: the line goes to the top for a step 200 below it', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, head: undefined, markAt: 200 })).top()).toBe(0);
+	});
+
+	it('a head that cannot be measured counts as 48: a step 201 below the line comes first', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, head: undefined, markAt: 201 })).top()).toBe(81);
 	});
 
 	it('a reload that marks nothing puts the focus on the heading, not on the confirm', async () => {

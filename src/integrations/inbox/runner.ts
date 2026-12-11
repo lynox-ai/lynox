@@ -36,7 +36,8 @@ import type { SensitiveMode } from './sensitive-content.js';
 import { createFollowUpRecorder, type AccountResolver, type FollowUpRecorderOptions, type JoinVerdict } from './thread-follow-up.js';
 import type { PrefilterRule } from '../mail/triage/rules.js';
 import type { InboxRulesLoader } from './rules-loader.js';
-import type { InboxRule } from '../../types/index.js';
+import type { InboxRule, InboxRuleMatcherKind } from '../../types/index.js';
+import { ruleReasonDe } from './rule-text.js';
 import { checkDescriptionRules } from './rule-check.js';
 import { FORWARDED_REASON_DE, isForwardedByPerson } from './classifier/forwarded.js';
 
@@ -92,6 +93,14 @@ export interface InboxQueuePayload {
    * the way the watcher files a follow-up, and this is what that path reads.
    */
   mail?: MailEnvelope | undefined;
+  /**
+   * A rule on the sender or the list-id that named the mail and would file it as handled: on the
+   * sender when the receiving server did not confirm the sender's domain, on the list-id always
+   * (the watcher hook). It applies only when the
+   * classifier also sees the mail as handled, as a description rule does; no description rule is
+   * checked for such a mail.
+   */
+  unconfirmedRule?: InboxRule | undefined;
 }
 
 /**
@@ -202,32 +211,54 @@ export function inboxSerialKey(payload: Pick<InboxQueuePayload, 'tenantId' | 'ac
 function ruleVerdict(rule: InboxRule, payload: InboxQueuePayload): ClassifyResult {
   const label = rule.name ?? 'ohne Namen';
   const base = { classifierVersion: `rule:${rule.id}`, bodyTruncated: false, confidence: 1 };
-  const named = { id: rule.id, name: rule.name, action: rule.action };
+  const named = { id: rule.id, name: rule.name, action: rule.action, matcherKind: rule.matcherKind };
   if (rule.bucket === 'auto_handled' && payload.sensitive !== undefined) {
     return { ...base, bucket: 'requires_user', reasonDe: `Sensibler Inhalt — Regel „${label}“ nicht angewandt, bitte ansehen.`, failReason: 'rule_withheld_sensitive', rule: { ...named, withheld: 'rule_withheld_sensitive' } };
   }
   if (rule.bucket === 'auto_handled' && isForwardedByPerson(payload.classifierInput)) {
     return { ...base, bucket: 'requires_user', reasonDe: FORWARDED_REASON_DE, failReason: 'forwarded_by_person', rule: { ...named, withheld: 'forwarded_by_person' } };
   }
-  return { ...base, bucket: rule.bucket, reasonDe: `Regel: ${label}`, failReason: null, rule: { ...named, withheld: false } };
+  return { ...base, bucket: rule.bucket, reasonDe: ruleReasonDe(rule), failReason: null, rule: { ...named, withheld: false } };
+}
+
+/** What the audit names as the check a rule waited for: the classifier's check of a description
+ *  rule, of a rule on a list-id, or of a rule on a sender the receiving server did not confirm. */
+function ruleStage(rule: { matcherKind: InboxRuleMatcherKind }): 'description' | 'list_id' | 'unconfirmed_sender' {
+  if (rule.matcherKind === 'matches_description') return 'description';
+  return rule.matcherKind === 'list_id' ? 'list_id' : 'unconfirmed_sender';
+}
+
+/** A rule on the sender or list-id waiting for the classifier's check: its bucket as it would
+ *  file the mail, before that check (`unconfirmedRule`). */
+function unconfirmedRuleVerdict(rule: InboxRule): ClassifyResult {
+  return {
+    classifierVersion: `rule:${rule.id}`, bodyTruncated: false, confidence: 1, bucket: rule.bucket, reasonDe: ruleReasonDe(rule),
+    failReason: null, rule: { id: rule.id, name: rule.name, action: rule.action, matcherKind: rule.matcherKind, withheld: false },
+  };
+}
+
+/** How a withheld rule is named in its reason: its name, or for a fixed rule without one what it
+ *  matches, so the reason says which rule it was. */
+function ruleLabel(rule: InboxRule): string {
+  return rule.name ?? (rule.matcherKind === 'matches_description' ? 'ohne Namen' : rule.matcherValue);
 }
 
 /** An `auto_handled` hit the classifier does not confirm: its verdict stands, the rule is named as
  *  withheld: a description rule files no mail the classifier would show. */
 function ruleOverruled(rule: InboxRule, verdict: ClassifyResult): ClassifyResult {
-  const label = rule.name ?? 'ohne Namen';
+  const label = ruleLabel(rule);
   return {
     ...verdict,
     classifierFailReason: verdict.failReason,
     reasonDe: `Regel „${label}“ nicht angewandt: ${verdict.reasonDe}`,
     failReason: 'rule_withheld_classifier',
-    rule: { id: rule.id, name: rule.name, action: rule.action, withheld: 'rule_withheld_classifier' },
+    rule: { id: rule.id, name: rule.name, action: rule.action, matcherKind: rule.matcherKind, withheld: 'rule_withheld_classifier' },
   };
 }
 
 /** An `auto_handled` hit whose check by the classifier could not run: the mail is shown. */
 function ruleUnchecked(rule: InboxRule, classifierVersion: string): ClassifyResult {
-  const label = rule.name ?? 'ohne Namen';
+  const label = ruleLabel(rule);
   return {
     bucket: 'requires_user',
     confidence: 0,
@@ -235,7 +266,7 @@ function ruleUnchecked(rule: InboxRule, classifierVersion: string): ClassifyResu
     failReason: 'rule_withheld_unchecked',
     classifierVersion,
     bodyTruncated: false,
-    rule: { id: rule.id, name: rule.name, action: rule.action, withheld: 'rule_withheld_unchecked' },
+    rule: { id: rule.id, name: rule.name, action: rule.action, matcherKind: rule.matcherKind, withheld: 'rule_withheld_unchecked' },
   };
 }
 
@@ -279,8 +310,12 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
 
   const queueOptions: ClassifierQueueOptions<InboxQueuePayload> = {
     classify: async (payload, ctx) => {
+      // A rule on a sender or list-id whose sender the receiving server did not confirm: when no
+      // check can run, the mail is shown and the rule is named as withheld.
+      const unconfirmed = payload.unconfirmedRule;
       // Circuit-breaker: local daily $ budget exhausted → no LLM call.
       if (budget?.isExceeded()) {
+        if (unconfirmed !== undefined) return ruleUnchecked(unconfirmed, versionStamp);
         return budgetExceededVerdict('Tagesbudget für Klassifizierer erreicht — manuell prüfen.');
       }
       // The instance's daily and monthly spending caps, on every instance; then the
@@ -290,6 +325,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
       // so its worst case is two single calls.
       const gate = await fireBeforeRunGate(meteredHost ?? null, 'fast', { maxCostCents: 2 * SINGLE_CALL_WORST_CASE_CENTS });
       if (gate.blockedReason !== null) {
+        if (unconfirmed !== undefined) return ruleUnchecked(unconfirmed, versionStamp);
         return budgetExceededVerdict(
           gate.capReached === 'daily' ? 'Tägliches KI-Budget erreicht — manuell prüfen.'
             : gate.capReached === 'monthly' ? 'Monatliches KI-Budget erreicht — manuell prüfen.'
@@ -300,6 +336,25 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
         signal: ctx.signal,
         classifierVersion: opts.classifierVersionOverride,
       });
+      // A rule's hit that files the mail as handled hides it, so the classifier checks it too: the
+      // rule applies only when the classifier also sees the mail as handled. A check that cannot
+      // run shows it. `secondCall`: the admission above covered one call already spent.
+      const classifierConfirms = async (hit: InboxRule, verdict: ClassifyResult, secondCall: boolean): Promise<ClassifyResult> => {
+        if (verdict.bucket !== 'auto_handled') return verdict;
+        if (budget?.isExceeded()) return ruleUnchecked(hit, versionStamp);
+        if (secondCall && meteredHost && (await fireBeforeRunGate(meteredHost, 'fast')).blockedReason !== null) {
+          return ruleUnchecked(hit, versionStamp);
+        }
+        let check: ClassifyResult;
+        try {
+          check = await classify();
+        } catch (err) {
+          if (ctx.signal.aborted) throw err;
+          return ruleUnchecked(hit, versionStamp);
+        }
+        return check.bucket === 'auto_handled' ? verdict : ruleOverruled(hit, check);
+      };
+      if (unconfirmed !== undefined) return classifierConfirms(unconfirmed, unconfirmedRuleVerdict(unconfirmed), false);
       // Description rules: one cheap call with the account's confirmed rules; a hit files the mail.
       // No rule, no call; an automatic reply is never checked. A failed call leaves the mail to the
       // classifier, unless the job itself was aborted (the classifier would share its signal).
@@ -316,24 +371,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
         } catch (err) {
           if (ctx.signal.aborted) throw err;
         }
-        if (hit !== null) {
-          const verdict = ruleVerdict(hit, payload);
-          if (verdict.bucket !== 'auto_handled') return verdict;
-          // Filing as handled hides the mail, so the classifier checks it too: the rule applies
-          // only when the classifier also sees it as handled. A check that cannot run shows it.
-          if (budget?.isExceeded()) return ruleUnchecked(hit, versionStamp);
-          if (meteredHost && (await fireBeforeRunGate(meteredHost, 'fast')).blockedReason !== null) {
-            return ruleUnchecked(hit, versionStamp);
-          }
-          let check: ClassifyResult;
-          try {
-            check = await classify();
-          } catch (err) {
-            if (ctx.signal.aborted) throw err;
-            return ruleUnchecked(hit, versionStamp);
-          }
-          return check.bucket === 'auto_handled' ? verdict : ruleOverruled(hit, check);
-        }
+        if (hit !== null) return classifierConfirms(hit, ruleVerdict(hit, payload), true);
       }
       return classify();
     },
@@ -356,7 +394,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
           // A rule either filed the item or was withheld on it; the item says which (v21, v24).
           ...(rule !== undefined && rule.withheld === false ? { matchedRuleId: rule.id } : {}),
           ...(rule !== undefined && rule.withheld !== false
-            ? { ruleWithheld: { id: rule.id, name: rule.name, reason: rule.withheld } }
+            ? { ruleWithheld: { id: rule.id, name: rule.name, reason: rule.withheld, matcherKind: rule.matcherKind } }
             : {}),
           ...envelopeFields,
         },
@@ -383,8 +421,9 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
                 ...(rule.withheld !== false ? { rule_withheld: rule.id, fail_reason: result.failReason } : { rule_id: rule.id }),
                 ...(result.classifierFailReason !== undefined ? { classifier_fail_reason: result.classifierFailReason } : {}),
                 ...(rule.name !== undefined ? { rule_name: rule.name } : {}),
-                matcher_kind: 'matches_description',
-                stage: 'description',
+                matcher_kind: rule.matcherKind,
+                // A description rule, a rule on a list-id, or a rule on a sender the server did not confirm.
+                stage: ruleStage(rule),
                 bucket: result.bucket,
                 action: rule.action,
                 ...sensitiveAudit(payload),
@@ -408,6 +447,9 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
             ...(rule !== undefined && rule.withheld === false ? { rule_id: rule.id } : {}),
             ...(rule !== undefined && rule.withheld !== false ? { rule_withheld: rule.id, rule_withheld_reason: rule.withheld } : {}),
             ...(rule !== undefined && rule.name !== undefined ? { rule_name: rule.name } : {}),
+            ...(rule !== undefined
+              ? { matcher_kind: rule.matcherKind, stage: ruleStage(rule) }
+              : {}),
             ...(result.classifierFailReason !== undefined ? { classifier_fail_reason: result.classifierFailReason } : {}),
             ...(result !== classified ? { classifier_bucket: classified.bucket } : {}),
             ...joinedSensitiveAudit(payload),

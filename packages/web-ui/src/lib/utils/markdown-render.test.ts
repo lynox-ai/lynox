@@ -46,6 +46,9 @@ import { parseHTML } from 'linkedom';
 /** What the real `DOMPurify.sanitize` was called with, recorded per test. */
 let sanitizeCalls: { html: string; opts: unknown }[] = [];
 
+/** Set by a test to have the fake answer as DOMPurify does for input it cannot parse. */
+let answerNull = false;
+
 /**
  * ⚠ THE FAKE IS NOT DOMPURIFY, and what it stands in for is narrow.
  *
@@ -60,6 +63,7 @@ vi.mock('dompurify', () => ({
 	default: {
 		sanitize: (html: string, opts: unknown) => {
 			sanitizeCalls.push({ html, opts });
+			if (answerNull) return null;
 			const { document } = parseHTML(`<html><body><template>${html}</template></body></html>`);
 			const tpl = document.querySelector('template');
 			if (!tpl) throw new Error('fake sanitizer lost its template');
@@ -103,6 +107,15 @@ const BREAKOUT = '[x](https://example.com "a><img src=/nope onerror=alert(1)>")'
 
 beforeEach(() => {
 	sanitizeCalls = [];
+	answerNull = false;
+});
+
+describe('input the sanitizer cannot parse', () => {
+	it('renders nothing when DOMPurify answers null, so no raw markup gets through', () => {
+		answerNull = true;
+		expect(renderSanitizedMarkdown('hello <script>alert(1)</script>')).toBe('');
+		expect(sanitizeCalls).toHaveLength(1);
+	});
 });
 
 describe('the attacker marker and the fake', () => {

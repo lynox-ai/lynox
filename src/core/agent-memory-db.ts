@@ -100,6 +100,8 @@ export interface RelationRow {
   description: string;
   confidence: number;
   source_memory_id: string | null;
+  /** The memory whose text the description came from (v8); never moved. Absent on rows built by hand. */
+  origin_memory_id?: string | null | undefined;
   created_at: string;
 }
 
@@ -379,6 +381,23 @@ export function listEntitiesOn(db: Database.Database, opts?: { type?: string | u
   `).all(limit, offset) as EntityRow[];
 }
 
+/** An entity row as the export walk reads it: every column but the embedding, which it never uses. */
+export type EntityExportRow = Omit<EntityRow, 'embedding'>;
+
+/**
+ * The next page of entities after the id `after` (`null` starts at the first), by primary key.
+ * The data export walks every entity with it: each page is one seek on the key, where paging by
+ * offset sorts the whole table again for every page. The embedding is not read.
+ */
+export function listEntitiesAfterOn(db: Database.Database, after: string | null, limit: number): EntityExportRow[] {
+  const safeLimit = Math.min(Math.max(limit, 1), 200);
+  const columns = 'id, canonical_name, entity_type, aliases, description, scope_type, scope_id, mention_count, metadata, first_seen_at, last_seen_at';
+  if (after === null) {
+    return db.prepare(`SELECT ${columns} FROM entities ORDER BY id LIMIT ?`).all(safeLimit) as EntityExportRow[];
+  }
+  return db.prepare(`SELECT ${columns} FROM entities WHERE id > ? ORDER BY id LIMIT ?`).all(after, safeLimit) as EntityExportRow[];
+}
+
 export function entityCountOn(db: Database.Database): number {
   return (db.prepare('SELECT COUNT(*) as cnt FROM entities').get() as { cnt: number }).cnt;
 }
@@ -602,6 +621,11 @@ export class AgentMemoryDb {
 
   listEntities(opts?: { type?: string | undefined; limit?: number | undefined; offset?: number | undefined }): EntityRow[] {
     return listEntitiesOn(this.db, opts);
+  }
+
+  /** The next page of entities after `after`, by key, without the embedding; see {@link listEntitiesAfterOn}. */
+  listEntitiesAfter(after: string | null, limit: number): EntityExportRow[] {
+    return listEntitiesAfterOn(this.db, after, limit);
   }
 
   getEntityCount(): number {
@@ -1501,8 +1525,9 @@ export class AgentMemoryDb {
   listAllRelations(opts?: { limit?: number | undefined; offset?: number | undefined }): RelationRow[] {
     const limit = Math.max(1, opts?.limit ?? 500);
     const offset = Math.max(0, opts?.offset ?? 0);
-    // A relation of a deleted source is not carried: the new store keeps no source
-    // for a backfilled edge, so it could not be hidden there afterwards.
+    // A relation of a deleted source is not carried: a backfilled edge gets its source only
+    // from the memory pass, and only where that memory exists, so it could not be hidden there
+    // afterwards.
     return this.db.prepare(`SELECT r.* FROM relations r WHERE ${sourceKeptSql('r')} ORDER BY r.id LIMIT ? OFFSET ?`)
       .all(limit, offset) as RelationRow[];
   }

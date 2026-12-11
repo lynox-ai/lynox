@@ -26,6 +26,7 @@ import { resolveTools } from '../resolve-tools.js';
 import { adjustSessionCost, checkSessionBudget, releasePersistentBudget, reservePersistentBudget } from '../../core/session-budget.js';
 import { compose, engineText, escapeXml, wrapUntrustedData, renderFence } from '../../core/data-boundary.js';
 import { withCurrentTimePrefix, GROUNDING_PROMPT_BLOCK, safeModelId, providerFamilyLabel } from '../../core/prompts.js';
+import { withNoWebSentence } from '../../core/sub-agent-web.js';
 import { childFilingContext } from '../../core/approval-filing.js';
 import {
   DEFAULT_SPAWN_BUDGET_USD,
@@ -713,6 +714,9 @@ function floorRefusal(opts: {
 
 /** The live limit; only tests shorten it (`setSpawnTimeoutMsForTests`). */
 let spawnTimeoutMs = SPAWN_TIMEOUT;
+
+/** Re-exported where it was first defined: the spawn tests and callers read it from here. */
+export { subAgentLacksWebSearch } from '../../core/sub-agent-web.js';
 
 /** Shorten the per-child time limit (for testing). `null` restores the default. */
 export function setSpawnTimeoutMsForTests(ms: number | null): void {
@@ -1652,7 +1656,7 @@ async function executeThinker(
   // A2: every sub-agent carries the grounding block. Prepend it to the
   // caller-supplied prompt, OR use it standalone when none was given — otherwise
   // the child falls through to agent.ts's bare default, which has NO grounding.
-  const systemPrompt = spec.system_prompt
+  const basePrompt = spec.system_prompt
     ? `${GROUNDING_PROMPT_BLOCK}\n\n${spec.system_prompt}`
     : GROUNDING_PROMPT_BLOCK;
   // OpenAI providers don't support thinking or effort
@@ -1670,6 +1674,9 @@ async function executeThinker(
   // parent could re-introduce tools the user explicitly disabled — the
   // exact surface the Tool-Toggle PR was meant to close.
   const tools = resolveTools(spec.tools, roleProfile, parentAgent.getAvailableTools(), SPAWN_EXCLUDED);
+  // A child the network policy keeps off the web is told so, and not to pass on an address it
+  // never opened (`SUBAGENT_NO_WEB_PROMPT_BLOCK`).
+  const systemPrompt = withNoWebSentence(basePrompt, tools, parentAgent.toolContext);
 
   // Context injection (XML-escaped to prevent tag injection)
   const task = spec.context
@@ -1819,6 +1826,9 @@ async function executeThinker(
     sessionCounters: parentAgent.sessionCounters,
     // One conversation, one record of what its searches listed (`SearchResultAddresses`).
     searchResultAddresses: parentAgent.searchResultAddresses,
+    // One conversation, one record of the files its create calls made (`CreatedDocuments`).
+    createdDocuments: parentAgent.createdDocuments,
+    allowedTargets: parentAgent.allowedTargets,
     // Share the recall blob store so a sub-agent's `recall_tool_result` can
     // resolve handles minted by the parent conversation's last compaction.
     toolResultBlobStore: parentAgent.toolResultBlobStore,

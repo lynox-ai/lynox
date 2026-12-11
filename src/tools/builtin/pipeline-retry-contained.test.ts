@@ -101,7 +101,7 @@ beforeEach(() => {
   engineDb = new EngineDb(join(dir, 'engine.db'), '');
   containment = new Containment(engineDb.getDb(), null);
   history = new RunHistory(join(dir, 'history.db'));
-  threads = fakeThreads(['chat-shop', 'chat-other', 'chat-third', 'chat-gone-1', 'chat-gone-2']);
+  threads = fakeThreads(['chat-shop', 'chat-other', 'chat-third', 'chat-gone-1', 'chat-gone-2', 'chat-gone-3']);
 });
 afterEach(() => {
   history.close();
@@ -169,7 +169,11 @@ describe('a retry of a run a contained chat started', () => {
 // A chat delete forgets the outputs of the workflows its runs executed (`forgetExecutedStatesOfChat`).
 // Each test deletes a chat of its own: the forgotten chats stay forgotten for the module.
 describe('a retry after the chat that ran the workflow was deleted', () => {
-  const NO_PREVIOUS = /No previous execution found/;
+  // The workflow runs only once and has run; with its run no longer held, a retry and a fresh run
+  // both name the one way that works, word for word (U-515).
+  const GONE = 'Error: This workflow runs only once and has already run, so it cannot be retried and cannot be run again from the start either; do not offer either. '
+    + '(The record of its last run is no longer kept, so a retry has nothing to continue from.) If the user wants it done again, offer to plan it anew as a new workflow. '
+    + 'That new workflow does every step from the start, so first tell the user that steps of the last run may already have changed something, such as sending mail or writing data.';
   // A refused retry leaves its queued answer unused, and clearing the mocks keeps it queued.
   beforeEach(() => { mockRetryManifest.mockReset(); });
 
@@ -180,7 +184,7 @@ describe('a retry after the chat that ran the workflow was deleted', () => {
     expect((mockRunManifest.mock.calls[0]![2] as { workflowId?: unknown }).workflowId).toBe(ID);
     expect((mockRetryManifest.mock.calls[0]![3] as { workflowId?: unknown }).workflowId).toBe(ID);
     forgetExecutedStatesOfChat('chat-gone-1', [ID]);
-    expect(await retry(chat('chat-third'))).toMatch(NO_PREVIOUS);
+    expect(await retry(chat('chat-third'))).toBe(GONE);
     expect(mockRetryManifest).toHaveBeenCalledTimes(1);
   });
 
@@ -191,7 +195,22 @@ describe('a retry after the chat that ran the workflow was deleted', () => {
       return runState('completed');
     });
     expect(await runWorkflowTool.handler({ workflow_id: ID, retry: true }, chat('chat-other'))).toContain('store order 1001');
-    expect(await retry(chat('chat-third'))).toMatch(NO_PREVIOUS);
+    expect(await retry(chat('chat-third'))).toBe(GONE);
+  });
+
+  it('refuses a retry and a fresh run alike with the way that works, and a new workflow then runs', async () => {
+    await firstRun('chat-gone-3');
+    // Its run still held, a fresh run is refused as already executed.
+    expect(await runWorkflowTool.handler({ workflow_id: ID }, chat('chat-other'))).toBe(`Error: Workflow "${ID}" has already been executed.`);
+    forgetExecutedStatesOfChat('chat-gone-3', [ID]);
+    expect(await retry(chat('chat-other'))).toBe(GONE);
+    expect(await runWorkflowTool.handler({ workflow_id: ID }, chat('chat-other'))).toBe(GONE);
+    expect(mockRetryManifest).not.toHaveBeenCalled();
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+    // The way it names: the same steps planned anew as a new workflow run.
+    mockRunManifest.mockResolvedValueOnce(runState('completed'));
+    expect(await runWorkflowTool.handler({ name: 'report', steps: [{ id: 's', task: 't' }] }, chat('chat-other'))).toContain('store order 1001');
+    expect(mockRunManifest).toHaveBeenCalledTimes(2);
   });
 });
 

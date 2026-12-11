@@ -225,6 +225,9 @@ Environment:
   LYNOX_WEBUI_URL               Web UI URL to open (default: http://localhost:5173)
   SEARXNG_URL                   SearXNG instance for web search (Docker: http://searxng:8080)
                                 Without it, lynox falls back to a DuckDuckGo HTML-scrape (best-effort).
+  BRAVE_SEARCH_API_KEY          Brave Search API key: Brave becomes the primary web search, with
+                                SearXNG or the fallback behind it. Optional: LYNOX_SEARCH_COUNTRY
+                                (e.g. CH) and LYNOX_SEARCH_LANG (e.g. de).
 
 Power-user modes (single-task, --watch, --manifest, --task, --output) were removed
 in favour of the Web UI and HTTP API. Drive lynox via the UI or the HTTP API.

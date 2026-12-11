@@ -4,7 +4,7 @@
 // Extracted from `Session._persistMessages` so the contract is unit-testable.
 
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
-import type { ThreadStore } from './thread-store.js';
+import type { DisplayNoteInput, ThreadStore } from './thread-store.js';
 import { buildDisplayNoteContent, sanitizeNoteDetail, type BudgetNoteRef } from './render-projection.js';
 import { getErrorMessage } from './utils.js';
 import type { SendStopCause } from './agent.js';
@@ -27,12 +27,38 @@ export interface EagerPersistInput {
   /** Called with the number of rows actually appended once the write commits,
    *  so the agent can advance its persisted mark. Not called on noop/error. */
   onPersisted?: ((count: number) => void) | undefined;
+  /** The chat client's key of the run's message (`ChatRunIdempotency`), with the question it
+   *  belongs on (`Agent.currentUserTurn`). The question is in the delta only when the Session
+   *  could not write it ahead of the run; then its row carries the key, and no other row does. */
+  clientKey?: string | undefined;
+  keyOn?: BetaMessageParam | null | undefined;
 }
 
 export type EagerPersistOutcome =
   | { kind: 'noop'; reason: 'no-threadstore' | 'no-new-messages' }
   | { kind: 'appended'; deltaLength: number; newTotal: number }
   | { kind: 'error'; error: Error };
+
+/**
+ * `ThreadStore.appendMessages` for an agent delta, with the client's key on the question it
+ * belongs on (`keyOn`, by identity), which gets it only if it is in the delta. Without a question
+ * there is no key at all: a key without `keyOn` would go on every row of the call.
+ */
+export function appendDelta(
+  threadStore: ThreadStore,
+  sessionId: string,
+  delta: BetaMessageParam[],
+  startSeq: number,
+  threadUpdates: Parameters<ThreadStore['appendMessages']>[3],
+  clientKey: string | undefined,
+  keyOn: BetaMessageParam | null | undefined,
+): void {
+  if (clientKey === undefined || keyOn === null || keyOn === undefined) {
+    threadStore.appendMessages(sessionId, delta, startSeq, threadUpdates);
+    return;
+  }
+  threadStore.appendMessages(sessionId, delta, startSeq, threadUpdates, undefined, undefined, clientKey, keyOn);
+}
 
 /**
  * Append the agent buffer's unpersisted tail into the ThreadStore. The delta is
@@ -62,9 +88,9 @@ export function persistAgentMessages(input: EagerPersistInput): EagerPersistOutc
     // — one fsync under WAL per checkpoint.
     const totalCount = threadStore.getMessageCount(sessionId);
     const seqFloor = threadStore.getNextSeq(sessionId);
-    threadStore.appendMessages(sessionId, delta, seqFloor, {
+    appendDelta(threadStore, sessionId, delta, seqFloor, {
       message_count: totalCount + delta.length,
-    });
+    }, input.clientKey, input.keyOn);
     onPersisted?.(delta.length);
     return { kind: 'appended', deltaLength: delta.length, newTotal: totalCount + delta.length };
   } catch (err) {
@@ -94,6 +120,10 @@ export interface FailedTurnDisplayInput {
    *  one would surface the internal compaction prompt as a user message in the
    *  thread (a system prompt leaking into the visible history). */
   internal?: boolean | undefined;
+  /** The chat client's key of the turn's message (`ChatRunIdempotency`), carried by the user row
+   *  this writes when the durable write of the message had failed, so the client recognises its
+   *  message there too. Without `kept` only: a kept stop writes the question with `kept.clientKey`. */
+  clientKey?: string | undefined;
   /** A stop (`run_interrupted` / `tool_loop_break` / `thinking_loop` / `continuation_loop` / `tool_call_imitation`) whose completed prefix the
    *  agent KEPT in its context (`Agent.takeInterruptKeep`). The disk then keeps
    *  the same prefix: only the rows after it turn display-only, the kept messages
@@ -108,6 +138,12 @@ export interface FailedTurnDisplayInput {
     /** `agent.getUnpersistedTail()` after the cut. */
     unpersisted: BetaMessageParam[];
     onPersisted?: ((count: number) => void) | undefined;
+    /** The run's question with its client key (`Agent.currentUserTurn`), as one pair: the
+     *  question is in `unpersisted` when it was not written ahead of the run, and then its row
+     *  carries the key (`appendDelta`). */
+    keyOn?: BetaMessageParam | null | undefined;
+    /** The key of that pair; without it the question is written without a key. */
+    clientKey?: string | undefined;
   } | undefined;
 }
 
@@ -140,9 +176,9 @@ export function persistFailedTurnDisplay(input: FailedTurnDisplayInput): FailedT
       const flipped = threadStore.markDisplayOnlyAfterApiRows(sessionId, startSeq, kept.count, kept.before ?? 0);
       let written = 0;
       if (kept.unpersisted.length > 0) {
-        threadStore.appendMessages(sessionId, kept.unpersisted, threadStore.getNextSeq(sessionId), {
+        appendDelta(threadStore, sessionId, kept.unpersisted, threadStore.getNextSeq(sessionId), {
           message_count: threadStore.getMessageCount(sessionId) + kept.unpersisted.length,
-        });
+        }, kept.clientKey, kept.keyOn);
         written = kept.unpersisted.length;
         kept.onPersisted?.(written);
       }
@@ -168,8 +204,8 @@ export function persistFailedTurnDisplay(input: FailedTurnDisplayInput): FailedT
       // user's thread. The caller keeps the full history and retries next turn.
       return { kind: 'persisted', appended: 0, flipped: footprint.marked };
     }
-    const notes: { role: 'user' | 'assistant'; content: unknown }[] = [];
-    if (!footprint.hadUserMessage) notes.push({ role: 'user', content: task });
+    const notes: DisplayNoteInput[] = [];
+    if (!footprint.hadUserMessage) notes.push({ role: 'user', content: task, ...(input.clientKey !== undefined ? { clientKey: input.clientKey } : {}) });
     // An intentional interruption shows a calm note with no raw provider detail;
     // a genuine failure keeps the sanitized provider-error snippet for debugging;
     // a hard loop break names the stuck call (ToolLoopBreakError.loopKey carries
@@ -253,6 +289,9 @@ export function persistRefusedTurn(
   sentence: string,
   code: RefusedTurnNoteCode = CONTENT_REFUSED_NOTE,
   budget?: BudgetNoteRef,
+  /** The chat client's key of the message (`ChatRunIdempotency`): the refused turn has no run to
+   *  carry it, so its user row does, and the client recognises the message by it. */
+  clientKey?: string | undefined,
 ): boolean {
   if (!threadStore) return false;
   try {
@@ -260,7 +299,7 @@ export function persistRefusedTurn(
     threadStore.appendDisplayNotes(
       sessionId,
       [
-        { role: 'user', content: task },
+        { role: 'user', content: task, ...(clientKey !== undefined ? { clientKey } : {}) },
         { role: 'assistant', content: withBudget(buildDisplayNoteContent(code, sanitizeNoteDetail(sentence)), budget) },
       ],
       threadStore.getNextSeq(sessionId),

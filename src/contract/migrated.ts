@@ -166,6 +166,13 @@ export const MIGRATED: readonly MigratedSymbol[] = [
   { name: 'AdminConsentStatusResponse', contractFile: 'http.ts', twinPattern: typeTwin('AdminConsentStatusResponse') },
   // Born in the contract: the scopes lynox's Google client asks for.
   { name: 'GOOGLE_BROKER_SCOPES', contractFile: 'http.ts', twinPattern: valueTwin('GOOGLE_BROKER_SCOPES') },
+  // Born in the contract: the key of a chat message, and the 409s of the chat run route.
+  { name: 'ChatRunIdempotency', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunIdempotency') },
+  { name: 'isChatRunClientKey', contractFile: 'http.ts', twinPattern: valueTwin('isChatRunClientKey') },
+  { name: 'CHAT_RUN_CONFLICT_CODES', contractFile: 'http.ts', twinPattern: valueTwin('CHAT_RUN_CONFLICT_CODES') },
+  { name: 'ChatRunConflictCode', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunConflictCode') },
+  { name: 'isChatRunConflictCode', contractFile: 'http.ts', twinPattern: valueTwin('isChatRunConflictCode') },
+  { name: 'ChatRunConflictBody', contractFile: 'http.ts', twinPattern: typeTwin('ChatRunConflictBody') },
   // K-W3 — the guarded-capable boot marker. The literal existed twice by hand
   // across the repo boundary; a local re-declaration is that failure returning.
   { name: 'GUARDED_CAPABLE_MARKER', contractFile: 'marker.ts', twinPattern: valueTwin('GUARDED_CAPABLE_MARKER') },

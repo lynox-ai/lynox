@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -10,6 +11,7 @@ import { getErrorMessage } from '../../core/utils.js';
 import { wrapChannelMessage } from '../../core/data-boundary.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { documentTargets } from '../../core/send-target.js';
 
 // === Types ===
 
@@ -85,6 +87,17 @@ const DOCS_WRITE_ACTIONS = new Set<DocsInput['action']>(['create', 'append', 're
 export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<DocsInput> {
   return {
     outwardWrite: (input) => (DOCS_WRITE_ACTIONS.has(input.action) ? input.action : null),
+    // The document an append or a replace writes to: checked once foreign content is in the
+    // conversation (an ID the owner did not name, or that this conversation did not create, is
+    // asked about). Read from `document_id` as the handler writes to it; an ID in any other shape
+    // is unknown. Before the handler runs, so the read before an append waits for the answer too.
+    writeTargetsWhenLatched: (input) => (input.action === 'append' || input.action === 'replace' ? documentTargets(input.document_id) : null),
+    // The document a read takes in: a later write to it after foreign content is asked about.
+    documentRead: (input) => (input.action === 'read' && typeof input.document_id === 'string' ? input.document_id : null),
+    // The document a write lands in, as the read row names it; a create names none yet.
+    outwardWriteTarget: (input) => (input.action === 'append' || input.action === 'replace'
+      ? namedTarget([['document', input.document_id === undefined ? undefined : withoutAddresses(input.document_id)]]) || null
+      : null),
     // `append` reads the document before it writes, to find its end.
     outwardRead: (input) => (input.action === 'read' || input.action === 'append' ? `${input.action} ${namedTarget([['document', input.document_id === undefined ? undefined : withoutAddresses(input.document_id)]])}`.trimEnd() : null),
     destructive: {
@@ -134,7 +147,7 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
         required: ['action'],
       },
     },
-    handler: async (input: DocsInput, _agent: IAgent): Promise<string> => {
+    handler: async (input: DocsInput, agent: IAgent): Promise<string> => {
       // Registered from boot, connected or not — see google/index.ts.
       const auth = getAuth();
       if (!auth) return GOOGLE_NOT_CONNECTED;
@@ -156,8 +169,8 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
         // with no second prompt rendered).
 
         switch (input.action) {
-          case 'read': return await handleRead(auth, input);
-          case 'create': return await handleCreate(auth, input);
+          case 'read': return await handleRead(auth, input, agent);
+          case 'create': return await handleCreate(auth, input, agent);
           case 'append': return await handleAppend(auth, input);
           case 'replace': return await handleReplace(auth, input);
           default: return `Error: Unknown action "${input.action}".`;
@@ -171,8 +184,11 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
 
 // === Action Handlers ===
 
-async function handleRead(auth: GoogleAuth, input: DocsInput): Promise<string> {
+async function handleRead(auth: GoogleAuth, input: DocsInput, agent: IAgent): Promise<string> {
   if (!input.document_id) return 'Error: "document_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment, a query or a fragment in it would reach
+  // the file under an ID the conversation does not note as read.
+  if (!isFileId(input.document_id)) return 'Error: "document_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
 
   const response = await docsFetch(auth, `${DOCS_BASE}/${input.document_id}`, { signal: currentCallSignal() ?? null });
   if (!response.ok) {
@@ -181,6 +197,8 @@ async function handleRead(auth: GoogleAuth, input: DocsInput): Promise<string> {
 
   const doc = await response.json() as DocsDocument;
   const markdown = docsToMarkdown(doc);
+  // Its title, for the question before a write to it (`CreatedDocuments.noteRead`).
+  agent.createdDocuments?.noteRead(input.document_id, doc.title);
 
   // Wrap as untrusted — both the title and body are attacker-controlled
   // when the doc is shared with edit access. Title used to live OUTSIDE
@@ -195,7 +213,7 @@ async function handleRead(auth: GoogleAuth, input: DocsInput): Promise<string> {
   return `Document ID: ${doc.documentId}\n\n${wrapped}`;
 }
 
-async function handleCreate(auth: GoogleAuth, input: DocsInput): Promise<string> {
+async function handleCreate(auth: GoogleAuth, input: DocsInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "create".';
 
   // Convert markdown to HTML, then upload via Drive API with conversion to Google Docs.
@@ -238,6 +256,8 @@ async function handleCreate(auth: GoogleAuth, input: DocsInput): Promise<string>
   }
 
   const result = await response.json() as { id: string; name: string };
+  // A write to this document later in the conversation is to a file lynox made here.
+  agent.createdDocuments?.note(result.id);
   return `Document created.\nTitle: ${result.name}\nID: ${result.id}\nURL: https://docs.google.com/document/d/${result.id}/edit`;
 }
 

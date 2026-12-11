@@ -16,6 +16,8 @@ import { BulkSourceError } from './bulk-plan.js';
 import type { ExtractSchema, ExtractSchemaProperty } from './llm-helper.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { hiddenCharAt } from './hidden-chars.js';
+import { htmlFieldsOfFormName } from './bulk-html.js';
+import { couldStandAsLiteral } from './bulk-literal.js';
 import { createHash } from 'node:crypto';
 import { isArtifactId, type ArtifactStore } from './artifact-store.js';
 
@@ -55,7 +57,12 @@ export interface JudgeRule {
   /** The verdict's shape. `envelope`: `{ keep, after }`, where `keep: true` leaves the target as it
    *  is without the model repeating it. Absent: the flat verdict over F, as every rule planned
    *  before the envelope was stored; such a rule keeps its hash, and its run its checksum. */
-  verdict?: 'envelope' | undefined;
+  verdict?: 'envelope' | 'envelope2' | undefined;
+  /** The fields of F whose value must stand in the context C word for word (`bulk-literal.ts`):
+   *  a fact the judge takes from the product's own data, never one it words. Only with an
+   *  `envelope2` verdict, never empty, and only with a context; absent for every other rule, so
+   *  a rule planned without it keeps its hash. */
+  literal?: string[] | undefined;
   /** The context C (PRD shopify-preset §20.2 item 7): fields the judge reads beside the record
    *  and never writes — disjoint from F, never the id field, on a Shopify list only
    *  {@link SHOPIFY_CONTEXT_FIELDS}. Shown to the owner before the start. Absent when none is
@@ -368,24 +375,73 @@ export function normalizeJudgeRule(
   const tier = tierRaw === undefined ? 'fast' : normalizeTier(typeof tierRaw === 'string' ? tierRaw : '');
   if (tier === undefined) throw new BulkSourceError('judge.tier must be fast, balanced or deep.');
   const context = normalizeContext(input['context'], names, opts.idField, opts.contextFields);
+  const literal = normalizeLiteral(input['literal'], properties, context, opts.htmlFields ?? []);
   // Left out, never `undefined`: `canonicalJson` writes an undefined key as null, and the rule's
   // hash would change for every rule planned without a context.
   // The source only as the caller read it (`judgeRuleFromArtifact`), never from the input: a
   // planner that wrote one itself would claim a text it typed came from a saved artifact.
-  return { rule, schema, tier, verdict: 'envelope', ...(context !== undefined ? { context } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}) };
+  return { rule, schema, tier, verdict: 'envelope2', ...(context !== undefined ? { context } : {}), ...(literal !== undefined ? { literal } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}) };
+}
+
+/** Whether a rule's verdict is the envelope `{ keep, after }`, in either version. */
+export function isEnvelopeRule(rule: Pick<JudgeRule, 'verdict'>): boolean {
+  return rule.verdict === 'envelope' || rule.verdict === 'envelope2';
+}
+
+/** The literal fields as planned: names of F, each once, only with a context that could hold their
+ *  values. Absent when none is planned, never empty. */
+function normalizeLiteral(raw: unknown, properties: Readonly<Record<string, ExtractSchemaProperty>>, context: readonly string[] | undefined, htmlFields: readonly string[]): string[] | undefined {
+  const fields = Object.keys(properties);
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.some((n) => typeof n !== 'string')) {
+    throw new BulkSourceError('judge.literal must be a list of field names of judge.schema, or left out.');
+  }
+  const names = raw as string[];
+  const unknown = names.find((n) => !fields.includes(n));
+  if (unknown !== undefined) throw new BulkSourceError(`judge.literal names ${JSON.stringify(unknown)}, which judge.schema does not decide.`);
+  if (new Set(names).size !== names.length) throw new BulkSourceError('judge.literal names a field twice.');
+  // No number is checked word for word (`bulk-literal.ts`): a number field as literal would never
+  // be written, so it is refused here, before any call is paid.
+  const number = names.find((n) => properties[n]?.type === 'number' || properties[n]?.type === 'integer');
+  if (number !== undefined) {
+    throw new BulkSourceError(`judge.literal names ${JSON.stringify(number)}, a number field: numbers are not checked word for word, so leave it out of literal; the start view then shows it as not checked.`);
+  }
+  // A field of fixed choices none of which could ever be found (`couldStandAsLiteral`) would never
+  // be written either: refused the same way.
+  const choiceless = names.find((n) => {
+    const p = properties[n];
+    return p?.type === 'string' && p.enum !== undefined && !p.enum.some((c) => couldStandAsLiteral(c));
+  });
+  if (choiceless !== undefined) {
+    throw new BulkSourceError(`judge.literal names ${JSON.stringify(choiceless)}, none of whose choices could ever be found word for word (each has a digit, markup or an ampersand, a format character, a line break or spacing other than single spaces, is not in NFC, or has no letter at its start or end), so leave it out of literal.`);
+  }
+  if (context === undefined || context.length === 0) {
+    throw new BulkSourceError('judge.literal needs judge.context: a value is checked against the fields the judge reads, and without a context there is nothing to find it in.');
+  }
+  // Only plain text is a source for a literal field (`bulk-literal.ts`): a context of formatted
+  // fields alone could never confirm a value, and every literal field would stay unwritten.
+  if (context.every((n) => htmlFields.includes(n))) {
+    throw new BulkSourceError(`judge.literal needs a plain-text field in judge.context: ${context.map((n) => JSON.stringify(n)).join(', ')} ${context.length === 1 ? 'is' : 'are'} formatted, and a formatted text is not read for a literal field.`);
+  }
+  return [...names];
 }
 
 /** The schema the judge's call is bound by: the rule's own over F, or around it the envelope
- *  `{ keep, after }`. `after` keeps F's `required` and `additionalProperties: false`, so a verdict
- *  that changes a target names every field of F and no other; only `keep` is required, because
- *  a kept target needs no `after` (a missing one on `keep: false` is refused after the call). */
+ *  `{ keep, after }`. `after` keeps `additionalProperties: false`, so a verdict names no field
+ *  outside F. The first envelope keeps F's `required` too, so a verdict that changes a target names
+ *  every field of F; `envelope2` requires none, and a field left out is not written. Only `keep` is
+ *  required, because a kept target needs no `after` (a missing one on `keep: false` is refused
+ *  after the call). */
 export function judgeCallSchema(rule: Pick<JudgeRule, 'schema' | 'verdict'>): ExtractSchema {
-  if (rule.verdict !== 'envelope') return rule.schema;
+  if (!isEnvelopeRule(rule)) return rule.schema;
+  // `envelope2`: a field left out of `after` is one the judge did not find, and it is not written
+  // (PRD shopify-preset §20.2, S20-3 as revised). The first envelope keeps F required.
+  const required = rule.verdict === 'envelope2' ? [] : rule.schema.required ?? [];
   return {
     type: 'object',
     properties: {
       keep: { type: 'boolean' },
-      after: { type: 'object', properties: rule.schema.properties, required: rule.schema.required ?? [], additionalProperties: false },
+      after: { type: 'object', properties: rule.schema.properties, required, additionalProperties: false },
     },
     required: ['keep'],
     additionalProperties: false,
@@ -445,3 +501,10 @@ function judgeOutputCap(schema: ExtractSchema): number {
 
 /** Output tokens a verdict call with an HTML field may take. */
 export const JUDGE_HTML_OUTPUT_CAP = 16_000;
+
+/** The read fields of a literal rule that are formatted on the run's list form: only plain text is
+ *  a source for a literal field (`bulk-literal.ts`), so the start view says these confirm nothing. */
+export function formattedContextOf(rule: Pick<JudgeRule, 'context'>, form: unknown): string[] {
+  const html = htmlFieldsOfFormName(form);
+  return (rule.context ?? []).filter((f) => html.includes(f));
+}

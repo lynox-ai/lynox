@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { buildReviewedContract, reviewedContractShapeError, validateContractAgainstSteps } from '../orchestrator/contract-validation.js';
 import { contractGrants, isDangerous } from '../tools/permission-guard.js';
@@ -11,6 +11,11 @@ import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
 import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
 import type { PlannedPipeline, InlinePipelineStep } from '../types/pipeline.js';
+
+// A run hands on a request grant only while its switch is on, read at run time (`decideRunGrant`).
+beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
 
 function hasher(keyed: boolean): GrantHasher {
   return {
@@ -326,6 +331,16 @@ describe('the note when a reviewed grant refuses a write for its header', () => 
     const send = call({ Prefer: 'x' }, 'https://api.bexio.com/2.0/kb_invoice/1/send');
     expect(contractGrants('http_request', { ...send, headers: {} }, bexio)).toBe(true);
     expect(refusedReviewedHeaders(send, bexio)).toBeUndefined();
+  });
+
+  it('names no header for a write of a field the outbound-effect table holds back; CONTROL: it names it for an ordinary field', () => {
+    const shop: CapabilityContract = { ...reviewed, hostPatterns: ['shop.example'], pathPatterns: ['/wp-json/wc/v3/orders/7'] };
+    const order = (body: string) => ({ url: 'https://shop.example/wp-json/wc/v3/orders/7', method: 'POST', headers: { Prefer: 'x' }, body });
+    expect(contractGrants('http_request', { ...order('{"status":"completed"}'), headers: {} }, shop)).toBe(true);
+    expect(refusedReviewedHeaders(order('{"status":"completed"}'), shop)).toBeUndefined();
+    expect(refusedReviewedHeaders(order('{"customer_note":"x"}'), shop)).toEqual(['Prefer']);
+    // The body as the tool sends it counts too: a stray closing tag it strips before sending.
+    expect(refusedReviewedHeaders({ ...order('{"status":"completed"}</x>'), headers: { Prefer: 'x', 'Content-Type': 'application/json' } }, shop)).toBeUndefined();
   });
 
   it('names no header when the call carries no header object', () => {

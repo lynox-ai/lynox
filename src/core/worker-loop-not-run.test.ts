@@ -12,10 +12,12 @@ vi.mock('./network-guard.js', async (importActual) => {
 });
 
 import { WorkerLoop, extractWatchSignal, NOT_RUN_KEYS_MAX } from './worker-loop.js';
+import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { WORKER_NOTICES, notRunReason, resetWhen } from './worker-notices.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { admissionShortfall, configurePersistentBudget, releasePersistentBudget, resetPersistentBudget, reservePersistentBudget } from './session-budget.js';
 import { RunHistory } from './run-history.js';
+import { runAsHandRun, runAsTestRun } from './hand-run-door.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager as RealTaskManager } from './task-manager.js';
 import type { Engine } from './engine.js';
@@ -87,6 +89,8 @@ function makeEngine(tm: TaskManager, session: Session, language?: string): Engin
     getAuditLog: vi.fn(() => ({ record: vi.fn() })),
     getToolContext: vi.fn(() => ({ containment: null })),
     getEngineDb: () => null,
+    // No chat wrote these plans: the people with access read them by their title (`planChatUnreadable`).
+    getRunHistory: vi.fn(() => ({ getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [], getPipelineRunOrigins: () => new Map(), getContentChats: () => [] })),
   } as unknown as Engine;
 }
 
@@ -151,7 +155,7 @@ describe('a run the admission refused', () => {
     const calls = vi.mocked(tm.recordTaskRun).mock.calls;
     expect(calls, 'recorded when told, not at every tick').toHaveLength(1);
     expect(calls[0]![2]).toBe('not_run');
-    expect(calls[0]![3], 'the trigger stays due').toEqual({ keepSchedule: true });
+    expect(calls[0]![3], 'the trigger stays due, its cause stored for the list').toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'cap', cap: 'daily', limitUSD: 100, spentUSD: 100, own: false, resetAtMs: expect.any(Number) } }) });
     expect(calls[0]![1]).toContain('The daily budget of $100.00 is reached (today $100.00). A new day starts tomorrow at');
     expect(calls[0]![1]).toContain(EN.capNextSelf);
     expect(calls[0]![1]).toContain(EN.notRunWaits);
@@ -191,7 +195,7 @@ describe('a run the admission refused', () => {
     const router = makeRouter();
     await ticks(tm, router, 2);
     expect(notRunCalls(tm)).toHaveLength(1);
-    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true });
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'too_small', cap: 'daily', limitUSD: 100, spentUSD: 99 }) }) });
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.body).toContain('Only $1.00 of the daily budget of $100.00 is left today, too little for a run of this kind (up to $50.00). A new day starts tomorrow at');
   });
@@ -230,6 +234,8 @@ describe('a run the admission refused', () => {
       restore();
     }
     expect(notRunCalls(tm)).toHaveLength(1);
+    // Stored with the moment the wait began, which the list says in the reader's zone.
+    expect(notRunCalls(tm)[0]![3]).toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'waiting', sinceMs: expect.any(Number) } }) });
     expect(router.sent).toHaveLength(1);
     const body = router.sent[0]!.body;
     expect(body).toMatch(/^Waiting since today at .+ for other runs, which hold the rest of the budget\. Runs once the other runs end\.$/);
@@ -354,7 +360,7 @@ describe('a run the admission refused', () => {
     await ticks(tm, router, 1);
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.body).toContain('The daily budget of $100.00 is reached (today $100.00).');
-    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true });
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![3]).toEqual({ keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'cap', cap: 'daily', limitUSD: 100, spentUSD: 100 }) }) });
   });
 
   it('a new period brings a new notice', async () => {
@@ -456,7 +462,7 @@ describe('a run the cap or a hook stopped inside the session', () => {
     const call = notRunCalls(tm)[0];
     expect(call, 'recorded as not run').toBeDefined();
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success'), 'never as a success').toBe(false);
-    expect(call![3], 'a cron moves on as after any run').toBeUndefined();
+    expect(call![3], 'a cron moves on as after any run; its cause stored for the list').toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'cap', cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: false, resetAtMs: expect.any(Number) } }) });
     expect(call![1]).toContain('The daily budget of $5.00 is reached (today $5.12). A new day starts tomorrow at');
     expect(call![1]).toContain(EN.capNextSelf);
     expect(call![1], 'a cron is told its time was skipped').toContain(EN.notRunSkipped);
@@ -490,6 +496,31 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(router.sent[1]!.title).toBe(router.sent[0]!.title);
   });
 
+  // A test run by hand tells the owner nothing (the push filter drops it), so it must not mark the
+  // refusal as told either: once the owner stamps the proposal, the same cap refusing it at admission
+  // is still told to the owner. Mutation: mark it told from inside the test → the owner hears nothing.
+  it('a cap that stops a test run by hand is not marked told: the owner still hears of it once the proposal is stamped', async () => {
+    const task = makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_at: undefined });
+    const tm = makeTaskManager([task]);
+    const router = makeRouter();
+    const loop = new WorkerLoop(makeEngine(tm, blockedSession('Daily spending cap ($5) reached.', { cap: 'daily', limitUSD: 5, spentUSD: 5 })), router, 60_000);
+    const { restore } = quietStderr();
+    try {
+      const marker = loop.claimHandRunMinter()('task-1', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
+      expect(await loop.runTriggerNow('task-1', marker)).toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(router.sent.map((m) => m.audience), 'the test tells its starter only').toEqual(['mandates']);
+      // The owner stamps it; the cap now refuses it at admission.
+      task.confirmed_at = '2026-01-01T00:00:00.000Z';
+      configurePersistentBudget({ costProvider: spendToday(5), dailyCapUSD: 5 });
+      await loop.tick();
+      expect(router.sent.slice(1).map((m) => [m.audience, m.title])).toEqual([['owner', '⚠ Daily Report did not run']]);
+    } finally {
+      restore();
+      loop.stop();
+    }
+  });
+
   it('a hook block: lynox\'s own sentence, the hook\'s text only in the log', async () => {
     const { tm, router, lines } = await runBlocked(blockedSession('Run blocked: tenant credit exhausted', undefined));
     expect(notRunCalls(tm)[0]![1]).toBe(`${EN.hookBlocked(false)} ${EN.notRunSkipped}`);
@@ -498,11 +529,29 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(lines.join(''), 'the reason is in the instance log').toContain('tenant credit exhausted');
   });
 
+  describe('on an instance with an exact connection', () => {
+    beforeEach(() => { reduceErrorTextForProcess(); });
+    afterEach(() => { _resetErrorEgress(); });
+
+    it('a hook block: the log line names the cause\'s kind, not the hook\'s sentence', async () => {
+      const { lines } = await runBlocked(blockedSession('Run blocked: order 4711 for Jane Roe failed', undefined));
+      const said = lines.filter((l) => l.includes('Did not run'));
+      expect(said).toEqual(['[lynox:worker] Did not run: task-1 — stopped by hook\n']);
+      expect(lines.join('')).not.toMatch(/4711|Jane Roe/);
+    });
+
+    it('a budget block: the log line names the cap as a cause, not the session\'s sentence', async () => {
+      const { lines } = await runBlocked(blockedSession('Daily spending cap ($5) reached. Today: $5.12.', { cap: 'daily', limitUSD: 5, spentUSD: 5.12 }));
+      expect(lines.filter((l) => l.includes('Did not run'))).toEqual(['[lynox:worker] Did not run: task-1 — stopped by cap\n']);
+    });
+  });
+
   it('nothing of the AI budget free: not_run with that reason, not a check before the run', async () => {
     const session = { ...blockedSession('Run blocked: Nothing is left of the AI budget for this run right now.', undefined), getLastRunHoldExhausted: () => true } as unknown as Session;
     const { tm, router } = await runBlocked(session);
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success'), 'never as a success').toBe(false);
     expect(notRunCalls(tm)[0]![1]).toBe(`${EN.holdExhausted} ${EN.notRunSkipped}`);
+    expect(notRunCalls(tm)[0]![3]).toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'hold' } }) });
     expect(router.sent[0]!.body).not.toContain(EN.hookBlocked(false));
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
   });
@@ -685,6 +734,28 @@ describe('a watch whose analysis was blocked', () => {
     expect(engine.escalateToUser).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('The price went from 10 to 12.') as unknown }));
   });
 
+  // A watch's finding in a test run by hand escalates nothing: the escalation wakes the owner and
+  // every device past the worker's push filter. The test above is the counter-test: the same finding
+  // outside a test escalates. Mutation: escalate from a test run again → this fails.
+  it('a finding in a test run by hand escalates nothing; its record keeps it', async () => {
+    vi.useRealTimers();
+    const config = { url: URL, interval_minutes: 60, last_hash: hashOf('<p>old price 10</p>'), last_summary: 'The price is 10.' };
+    const task = makeTask({ id: 'w-t', title: 'Price', source: 'watch', schedule_cron: undefined, watch_config: JSON.stringify(config) });
+    const tm = makeTaskManager([task]);
+    const engine = makeEngine(tm, watchSession(() => false, 'The price went from 10 to 12.'));
+    const loop = new WorkerLoop(engine, makeRouter(), 60_000);
+    const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
+    const { restore } = quietStderr();
+    try {
+      mockFetchPinned.mockResolvedValueOnce(new Response('<p>new price 12</p>', { status: 200 }));
+      await runAsHandRun('w-t', () => runAsTestRun('w-t', () => fire(task)));
+    } finally {
+      restore();
+    }
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('success');
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
   it('blocked for a mandate, tells the owner and that mandate, the same notice', async () => {
     vi.useRealTimers();
     const config = { url: URL, interval_minutes: 60, last_hash: hashOf('<p>old</p>'), last_summary: 'Old.' };
@@ -772,7 +843,7 @@ describe('a task the content check refused', () => {
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success')).toBe(false);
     const call = notRunCalls(tm)[0]!;
     expect(call[1]).toBe(`${EN.contentRefused} ${EN.contentNextTask} ${EN.logNamesReason} ${EN.notRunSkipped}`);
-    expect(call[3]).toBeUndefined();
+    expect(call[3]).toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'content', watch: false } }) });
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
     expect(router.sent[0]!.title).not.toContain('✓');
@@ -795,7 +866,7 @@ describe('the edges', () => {
       restore();
     }
     const call = notRunCalls(tm)[0]!;
-    expect(call[3]).toBeUndefined();
+    expect(call[3]).toEqual({ cause: expect.objectContaining({ kind: 'not_run', cause: { kind: 'hook' } }) });
     expect(call[1], 'its event has ended: not run again, never "stays due"').toBe(`${EN.hookBlocked(false)} ${EN.notRunEventNotAgain}`);
   });
 

@@ -203,6 +203,84 @@ describe('gate-record — the record itself', () => {
     expect(evaluate({ body: record({ mutations: 'lots killed' }), head: HEAD, files: CODE }).ok).toBe(false);
   });
 
+  // An equivalent mutant cannot be killed by any test. Without a slot it was argued in
+  // prose and left out of the count; the slot is worth having only with a reason per mutant.
+  describe('`mutations:` — equivalent mutants, each with a structural reason', () => {
+    const E3 = 'E3: `last` is never hidden at the check because the push and `shown()` happen in one statement';
+    const N7 = 'N7: every target name of REST_FIELD_NAMES is in SHOPIFY_CONTEXT_FIELDS, so the guard never decides';
+    const ev = (mutations: string) => evaluate({ body: record({ mutations }), head: HEAD, files: CODE });
+
+    it('accepts one and two equivalent mutants, each named with a reason (control)', () => {
+      expect(ev(`31 killed, 0 survived, 1 equivalent (${E3})`).ok).toBe(true);
+      expect(ev(`9 killed, 0 survived, 2 equivalent (${E3}; ${N7})`).ok).toBe(true);
+      // Spacing is not the author's to get exactly right.
+      expect(ev(`31 killed, 0 survived ,  1 equivalent  ( ${E3} ) `).ok).toBe(true);
+    });
+
+    it('refuses a count with no reasons, or fewer entries than the count', () => {
+      for (const m of ['31 killed, 0 survived, 1 equivalent', '31 killed, 0 survived, 1 equivalent ()', `9 killed, 0 survived, 2 equivalent (${E3})`]) {
+        const v = ev(m);
+        expect(v.ok, m).toBe(false);
+      }
+      expect(ev('31 killed, 0 survived, 1 equivalent ()').errors.join(' ')).toContain('`<empty>` is not `<name>: <reason>`');
+      expect(ev('31 killed, 0 survived, 1 equivalent').errors.join(' ')).toContain('<n> equivalent (<name>: <reason>; …)');
+      expect(ev(`9 killed, 0 survived, 2 equivalent (${E3})`).errors.join(' ')).toContain('counts 2 equivalent mutant(s) and names 1');
+    });
+
+    it('refuses more entries than the count', () => {
+      const v = ev(`9 killed, 0 survived, 1 equivalent (${E3}; ${N7})`);
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('counts 1 equivalent mutant(s) and names 2');
+    });
+
+    it('refuses a result where the structure belongs, and a reason too short to name one', () => {
+      for (const reason of ['no test kills it', 'it cannot be killed by any test', 'equivalent', 'the mutant is equivalent so no test can catch it', 'it cannot be killed by any test at all', 'we found no test that would kill it', '`no` `test` can `kill` `it` `at` `all`', 'guard is dead code']) {
+        const v = ev(`31 killed, 0 survived, 1 equivalent (E3: ${reason})`);
+        expect(v.ok, reason).toBe(false);
+        expect(v.errors.join(' '), reason).toContain('does not name why');
+      }
+    });
+
+    it('refuses an entry without a name, and a name given twice', () => {
+      const v = ev('31 killed, 0 survived, 1 equivalent (the push and shown() happen in one statement here)');
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('is not `<name>: <reason>`');
+      const twice = ev(`9 killed, 0 survived, 2 equivalent (${E3}; ${E3})`);
+      expect(twice.ok).toBe(false);
+      expect(twice.errors.join(' ')).toContain('named twice');
+    });
+
+    it('refuses a reason whose words have no letter (code-review round 1)', () => {
+      for (const reason of ['`` `` `` `` `` ``', '_ _ _ _ _ _', '1 2 3 4 5 6', '`no` _ 1 `test` 22 `kills`']) {
+        const v = ev(`31 killed, 0 survived, 1 equivalent (E3: ${reason})`);
+        expect(v.ok, reason).toBe(false);
+        expect(v.errors.join(' '), reason).toContain('does not name why');
+      }
+    });
+
+    it('names compare without case, and an empty trailing entry is counted as written', () => {
+      const v = ev(`9 killed, 0 survived, 2 equivalent (${E3}; e${E3.slice(1)})`);
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('named twice');
+      const trailing = ev(`31 killed, 0 survived, 1 equivalent (${E3}; )`);
+      expect(trailing.ok).toBe(false);
+      expect(trailing.errors.join(' ')).toContain('counts 1 equivalent mutant(s) and names 2');
+    });
+
+    it('refuses `0 equivalent`, and still refuses a survivor next to an equivalent', () => {
+      expect(ev('31 killed, 0 survived, 0 equivalent ()').errors.join(' ')).toContain('leave the clause out');
+      const v = ev(`30 killed, 1 survived, 1 equivalent (${E3})`);
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('survivor');
+    });
+
+    it('a malformed clause gets the message that names both forms', () => {
+      const v = ev('31 killed, 0 survived, 1 equivalent: E3 is fine');
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('<n> equivalent (<name>: <reason>; …)');
+    });
+  });
+
   it('rejects a gate name it does not know', () => {
     // A typo'd gate is a gate that did not run, claimed in a way that looks like
     // it did — the exact substitution this guard exists to stop.
@@ -3025,6 +3103,21 @@ describe('gate-record — `delta:` names the range its round covered', () => {
     }
   });
 
+  it('a range error on the filed form quotes the line as written and asks for the same word', () => {
+    expect(deltaRangeErrors({ from: A, to: A, head: H, tip: T, git: graph(), word: 'filed privately' })[0])
+      .toContain(`\`delta: filed privately on ${A}..${A}\` is an empty range`);
+    expect(errs(A, A)[0]).toContain(`\`delta: clean on ${A}..${A}\` is an empty range`);
+  });
+
+  it('a last round whose findings were all filed reads `filed privately on <from>..<to>`, with no count', () => {
+    expect(DELTA_RANGE.exec('filed privately on e91555e4..35644af2')?.slice(1)).toEqual(['e91555e4', '35644af2']);
+    for (const v of ['filed on e91555e4..35644af2', 'filed privately', 'filed privately on e91555e4..35644af2 (filed: 2)',
+      'filed: 2 on e91555e4..35644af2', 'filed publicly on e91555e4..35644af2', 'filed later on e91555e4..35644af2', 'Filed privately on e91555e4..35644af2', 'filed  privately on e91555e4..35644af2',
+      'findings filed privately on e91555e4..35644af2', 'clean on e91555e4..35644af2 (filed: 2)', 'filed privately or clean on e91555e4..35644af2']) {
+      expect(DELTA_RANGE.test(v), v).toBe(false);
+    }
+  });
+
   it('what it cannot read it refuses: no head, no tip, a shallow checkout, a commit it lacks, a git error', () => {
     expect(errs(A, H, graph(), '')[0]).toContain('no `--head`');
     expect(errs(A, H, graph(), H, '')[0]).toContain('no `--base-tip`');
@@ -3053,13 +3146,16 @@ describe('gate-record — `delta:` names the range its round covered', () => {
 
   it('evaluate holds a branch under the rule to the range, and hands the range to the check', () => {
     const seen: string[][] = [];
-    const strict = { predates: false, check: (f: string, t: string) => { seen.push([f, t]); return []; } };
+    const strict = { predates: false, check: (f: string, t: string, w?: string) => { seen.push(w === 'clean' ? [f, t] : [f, t, String(w)]); return []; } };
     const bare = evaluate({ body: record({ ux: 'reviewed U-001' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
     expect(bare.ok).toBe(false);
     expect(bare.errors.join('\n')).toContain('must read `clean on <from>..<to>`');
     const ranged = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'clean on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
     expect(ranged.errors ?? []).toEqual([]);
     expect(seen).toEqual([['e91555e4', 'abc1234d']]);
+    const filed = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'filed privately on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
+    expect(filed.errors ?? []).toEqual([]);
+    expect(seen).toEqual([['e91555e4', 'abc1234d'], ['e91555e4', 'abc1234d', 'filed privately']]);
     const refused = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'clean on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: { predates: false, check: () => ['nope'] } });
     expect(refused.errors).toContain('nope');
   });
@@ -3546,7 +3642,7 @@ describe('gate-record CLI — `main` hands the `security:` model transition to e
   const SEC_FILE = SEC[0];
 
   /** A repo whose base carries `script` as the gate-record script, and a head that changes a security path. */
-  function run(script: string, security: string): { code: number; out: string } {
+  function run(script: string, security: string, delta = 'clean'): { code: number; out: string } {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-gr-secm-'));
     try {
       git(dir, 'init', '--quiet', '--initial-branch=main');
@@ -3565,7 +3661,7 @@ describe('gate-record CLI — `main` hands the `security:` model transition to e
       const head = git(dir, 'rev-parse', 'HEAD');
       const body = ['## S', '', '```gate-record', `head: ${head}`,
         'gates: code-review, security, delta', 'review: 1 opus round, no findings', `security: ${security}`,
-        `delta: clean on ${base}..${head}`, 'mutations: 3 killed, 0 survived',
+        `delta: ${delta} on ${base}..${head}`, 'mutations: 3 killed, 0 survived',
         'ux: not user-facing — a test fixture', 'closes: none', '```', ''].join('\n');
       writeFileSync(join(dir, 'body.txt'), body, 'utf-8');
       writeFileSync(join(dir, 'files.txt'), `${SEC_FILE}\n`, 'utf-8');
@@ -3589,6 +3685,14 @@ describe('gate-record CLI — `main` hands the `security:` model transition to e
     expect(none.out).toContain('names no model');
     const opus = run(CURRENT, 'own round (opus), no findings');
     expect(opus.code, opus.out).toBe(0);
+  }, 60_000);
+
+  it('`delta: filed privately on <from>..<to>` passes end to end; a count in its place fails', () => {
+    const filed = run(CURRENT, 'own round (opus), no findings', 'filed privately');
+    expect(filed.code, filed.out).toBe(0);
+    const counted = run(CURRENT, 'own round (opus), no findings', 'filed: 2');
+    expect(counted.code, counted.out).toBe(1);
+    expect(counted.out).toContain('filed privately on <from>..<to>');
   }, 60_000);
 
   it('a base from before the rule: no model owed, and the run says so', () => {

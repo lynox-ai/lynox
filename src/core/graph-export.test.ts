@@ -4,12 +4,13 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, 
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentMemoryDb, AGENT_MEMORY_SCHEMA_VERSION } from './agent-memory-db.js';
+import { AgentMemoryDb, AGENT_MEMORY_SCHEMA_VERSION, listEntitiesAfterOn } from './agent-memory-db.js';
 import { EngineDb } from './engine-db.js';
 import { SubjectStore } from './subject-store.js';
 import { RelationshipStore } from './relationship-store.js';
 import { EXPORT_TABLES } from './export-tables.js';
-import { MEMORY_TEXTS_RELATIONSHIPS_NOTE, MEMORY_TEXT_EXPORT_CAP, UNREADABLE_MEMORY_TEXT, graphHoldsRowsNotExported, readHeldGraph, readMemoryTextsForExport } from './graph-export.js';
+import { MASK_TURN, MEMORY_TEXTS_RELATIONSHIPS_NOTE, collectGraphForExport, MEMORY_TEXT_EXPORT_CAP, UNREADABLE_MEMORY_TEXT, graphHoldsRowsNotExported, maskGraphForExport, readHeldGraph, readMemoryTextsForExport, readSubjectsForExport } from './graph-export.js';
+import type { EntityRecord } from '../types/memory.js';
 import { EXPORT_RELATIONS_PER_ENTITY } from './knowledge-layer.js';
 
 /**
@@ -63,6 +64,37 @@ describe('readHeldGraph', () => {
   afterEach(() => {
     engineDb.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('walks a graph past one page by key: every entity once, in key order, not in mention order', async () => {
+    const db = new AgentMemoryDb(file);
+    const ids = Array.from({ length: 450 }, (_, i) => `e${String(i).padStart(3, '0')}`);
+    for (const id of ids) db.createEntity({ id, canonicalName: `Name ${id}`, entityType: 'person', scopeType: 'global', scopeId: 'global', embedding: [0.1, 0.2, 0.3] });
+    db.close();
+    // Mention counts rise with the key, so an offset walk by mention count reads them backwards.
+    const raw = new Database(file);
+    raw.prepare("UPDATE entities SET mention_count = CAST(substr(id, 2) AS INTEGER) + 1").run();
+    raw.close();
+
+    const held = await readHeldGraph({ agentMemoryFile: file, engineDb, subjectGraph: false });
+
+    expect(held.entities.map(e => e.id), 'by key, each once').toEqual(ids);
+    expect(held.mayBeIncomplete).toBe(false);
+  });
+
+  it('reads an entity page by key without the embedding', () => {
+    const db = new AgentMemoryDb(file);
+    for (const id of ['a', 'b', 'c']) db.createEntity({ id, canonicalName: id, entityType: 'person', scopeType: 'global', scopeId: 'global', embedding: [0.5, 0.5] });
+    db.close();
+    const raw = new Database(file, { readonly: true });
+    try {
+      const first = listEntitiesAfterOn(raw, null, 2);
+      expect(first.map(r => r.id), 'first page').toEqual(['a', 'b']);
+      expect(listEntitiesAfterOn(raw, 'b', 2).map(r => r.id), 'the page after the last id').toEqual(['c']);
+      expect(Object.keys(first[0]!), 'the embedding is not read').not.toContain('embedding');
+    } finally {
+      raw.close();
+    }
   });
 
   it('reads the entities and relations a switched-off graph still holds, as complete, without changing the file', async () => {
@@ -621,6 +653,17 @@ describe('graphHoldsRowsNotExported', () => {
     expect(held(false), 'control: with it off the block reaches it through no entity').toBe(true);
   });
 
+  it('does not count a subject when the export\'s subjects block carries every one, and counts it when it does not', () => {
+    new AgentMemoryDb(file).close();
+    const subjects = new SubjectStore(engineDb);
+    const id = subjects.createSubject({ kind: 'service', name: 'Hosting' });
+    engineDb.getDb().prepare("UPDATE subjects SET archived_at = datetime('now') WHERE id = ?").run(id);
+    const whole = graphHoldsRowsNotExported({ agentMemoryFile: file, engineDb, subjectGraph: true, subjectsExported: true });
+    expect(whole, 'carried by the subjects block').toBe(false);
+    expect(graphHoldsRowsNotExported({ agentMemoryFile: file, engineDb, subjectGraph: true, subjectsExported: false }), 'CONTROL: a subjects block not read whole leaves it counted').toBe(true);
+    expect(graphHoldsRowsNotExported({ agentMemoryFile: file, engineDb: null, subjectGraph: true, subjectsExported: true }), 'without engine.db nothing was read').toBe(true);
+  });
+
   it('with the subject graph on, finds an archived subject', () => {
     const subjects = new SubjectStore(engineDb);
     const bob = subjects.createSubject({ kind: 'person', name: 'Bob' });
@@ -760,5 +803,127 @@ describe('graphHoldsRowsNotExported', () => {
     const after = fileState(image);
     expect(after.main, 'main file unchanged: no checkpoint ran').toBe(before.main);
     expect(after.wal, 'the -wal is unchanged').toBe(before.wal);
+  });
+});
+
+describe('readSubjectsForExport', () => {
+  let dir: string;
+  let engineDb: EngineDb;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-subjects-export-'));
+    engineDb = new EngineDb(join(dir, 'engine.db'), 'subjects-export-test-key');
+  });
+  afterEach(() => {
+    engineDb.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads every subject across pages, of every kind, archived ones included, each once', async () => {
+    const subjects = new SubjectStore(engineDb);
+    const made: string[] = [];
+    for (let i = 0; i < 450; i++) made.push(subjects.createSubject({ kind: i % 3 === 0 ? 'other' : 'person', name: `Subject ${String(i)}` }));
+    engineDb.getDb().prepare("UPDATE subjects SET archived_at = datetime('now') WHERE id = ?").run(made[7]);
+    const read = await readSubjectsForExport({ engineDb, mask: t => t });
+    expect(read.mayBeIncomplete).toBe(false);
+    expect(read.subjects.map(s => s.id).sort(), 'each once, across three pages').toEqual([...made].sort());
+    expect(read.subjects.find(s => s.id === made[7])?.archivedAt, 'the archived one, marked').not.toBeNull();
+    expect(read.subjects.filter(s => s.kind === 'other').length, 'a kind the graph block maps to no entity').toBe(150);
+  });
+
+  it('puts the kind, the name, every alias and the status through the mask', async () => {
+    const id = new SubjectStore(engineDb).createSubject({ kind: 'person', name: 'Jana SECRET', aliases: ['Jana', 'J SECRET'] });
+    engineDb.getDb().prepare("UPDATE subjects SET status = 'SECRET lead', kind = 'SECRET kind' WHERE id = ?").run(id);
+    const read = await readSubjectsForExport({ engineDb, mask: t => t.replaceAll('SECRET', '***') });
+    const row = read.subjects.find(s => s.id === id)!;
+    expect(row.name).toBe('Jana ***');
+    expect(row.aliases).toEqual(['Jana', 'J ***']);
+    expect(row.status).toBe('*** lead');
+    expect(row.kind, 'a kind the column holds outside the known set').toBe('*** kind');
+  });
+
+  it('marks the block when there is no engine.db, and when its store cannot be opened', async () => {
+    expect(await readSubjectsForExport({ engineDb: null, mask: t => t }), 'no engine.db').toEqual({ subjects: [], mayBeIncomplete: true });
+    const broken = { getDb: () => { throw new Error('closed'); } } as unknown as EngineDb;
+    expect(await readSubjectsForExport({ engineDb: broken, mask: t => t }), 'a store that cannot be opened').toEqual({ subjects: [], mayBeIncomplete: true });
+  });
+
+  it('keeps the rows of the pages read before a page that cannot be read, and marks the block', async () => {
+    const subjects = new SubjectStore(engineDb);
+    for (let i = 0; i < 250; i++) subjects.createSubject({ kind: 'person', name: `Subject ${String(i)}` });
+    const real = SubjectStore.prototype.listEverySubjectAfter;
+    let pages = 0;
+    SubjectStore.prototype.listEverySubjectAfter = function (this: SubjectStore, after: string | null, limit: number) {
+      pages++;
+      if (pages === 2) throw new Error('page unreadable');
+      return real.call(this, after, limit);
+    };
+    try {
+      const read = await readSubjectsForExport({ engineDb, mask: t => t });
+      expect(read.mayBeIncomplete, 'marked').toBe(true);
+      expect(read.subjects, 'the first page kept').toHaveLength(200);
+    } finally {
+      SubjectStore.prototype.listEverySubjectAfter = real;
+    }
+  });
+});
+
+describe('collectGraphForExport', () => {
+  const entity = (i: number): EntityRecord => ({ id: `e${String(i).padStart(5, '0')}`, canonicalName: `Name ${String(i)}` } as unknown as EntityRecord);
+
+  it('gives the event loop back between the pages of the walk', async () => {
+    const all = Array.from({ length: 200 * 5 }, (_, i) => entity(i));
+    let turned = false;
+    setImmediate(() => { turned = true; });
+    let turnedDuringWalk = false;
+    await collectGraphForExport({
+      listEntities: () => [],
+      listEntitiesAfter: (after, limit) => {
+        if (turned) turnedDuringWalk = true;
+        const from = after === null ? 0 : all.findIndex(e => e.id === after) + 1;
+        return all.slice(from, from + limit);
+      },
+      getEntityRelationsForExport: () => [],
+    });
+    expect(turnedDuringWalk, 'another task ran while the entities were walked').toBe(true);
+  });
+
+  it('gives the event loop back while it reads each entity\'s relations', async () => {
+    const all = Array.from({ length: MASK_TURN * 5 }, (_, i) => entity(i));
+    let turned: boolean | null = null;
+    let turnedDuringRelations = false;
+    const collected = await collectGraphForExport({
+      listEntities: () => [],
+      // The flag is armed from the first relation read, so only a turn inside the relation loop raises it.
+      listEntitiesAfter: (after) => (after === null ? all : []),
+      getEntityRelationsForExport: () => {
+        if (turned === null) { turned = false; setImmediate(() => { turned = true; }); }
+        else if (turned) turnedDuringRelations = true;
+        return [];
+      },
+    });
+    expect(turnedDuringRelations, 'another task ran while the relations were read').toBe(true);
+    expect(collected.entities).toHaveLength(MASK_TURN * 5);
+  });
+});
+
+describe('maskGraphForExport', () => {
+  const entity = (i: number): EntityRecord => ({ id: `e${String(i)}`, canonicalName: `Name ${String(i)}`, entityType: 'person', aliases: [`Alias ${String(i)}`], description: `About ${String(i)}` } as unknown as EntityRecord);
+
+  it('gives the event loop back while it masks a large graph', async () => {
+    const entities = Array.from({ length: MASK_TURN * 5 }, (_, i) => entity(i));
+    let turned = false;
+    setImmediate(() => { turned = true; });
+    let turnedBeforeDone: boolean | null = null;
+    const masked = await maskGraphForExport({ entities, relationships: [] }, t => { if (turnedBeforeDone === null && turned) turnedBeforeDone = true; return t.toUpperCase(); });
+    expect(turnedBeforeDone, 'another task ran while the graph was masked').toBe(true);
+    expect(masked.entities).toHaveLength(MASK_TURN * 5);
+    expect(masked.entities[MASK_TURN * 5 - 1]).toMatchObject({ canonicalName: `NAME ${String(MASK_TURN * 5 - 1)}`, aliases: [`ALIAS ${String(MASK_TURN * 5 - 1)}`], description: `ABOUT ${String(MASK_TURN * 5 - 1)}` });
+  });
+
+  it('masks each distinct text once', async () => {
+    const calls: string[] = [];
+    const entities: EntityRecord[] = [entity(1), entity(2)];
+    await maskGraphForExport({ entities, relationships: [] }, t => { calls.push(t); return t; });
+    expect(calls.filter(c => c === 'person'), 'a repeated type').toHaveLength(1);
   });
 });

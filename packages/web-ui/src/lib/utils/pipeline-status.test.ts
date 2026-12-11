@@ -34,6 +34,12 @@ describe('selectPendingPromptHead', () => {
 		expect(selectPendingPromptHead(null, null, null)).toBeNull();
 	});
 
+	it('hands the bar a confirmation\'s frame/value split, and none when the engine sent none', () => {
+		const segments = [{ kind: 'frame' as const, text: '**An:** ' }, { kind: 'value' as const, text: 'a@b.ch' }];
+		expect(selectPendingPromptHead({ question: '**An:** a@b.ch', segments, promptId: 'pp-1' }, null, null)?.segments).toEqual(segments);
+		expect(selectPendingPromptHead(permission('Want coffee?'), null, null)).not.toHaveProperty('segments');
+	});
+
 	it('returns the permission prompt when only one is set', () => {
 		const head = selectPendingPromptHead(permission('Want coffee?'), null, null);
 		expect(head).toEqual({

@@ -52,6 +52,9 @@ const { renderPromptSegments, VALUE_SLOT } = await import('./prompt-markdown.js'
 const NUL = String.fromCharCode(0);
 const frame = (text: string) => ({ kind: 'frame' as const, text });
 const value = (text: string) => ({ kind: 'value' as const, text });
+/** The rendered question with the pieces of each value joined again: a boxed value stands in
+ *  pieces (`<span …break-all>` per piece, `<wbr>` between), and only white space between them. */
+const unpieced = (html: string): string => html.replace(/<span class="inline-block max-w-full break-all">([^<]*)<\/span>/g, '$1').replace(/<wbr>/g, '');
 
 describe('layer 2 leaves the slot alone — the substitution path', () => {
 	// Eats NUL and nothing else. With the slot at U+E000 this is a no-op, so the
@@ -64,7 +67,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 		const out = renderPromptSegments([frame('**Host:** '), value('api.example.com')]);
 		// <strong> proves the markdown path actually ran — the degraded path has none.
 		expect(out).toContain('<strong>Host:</strong>');
-		expect(out).toContain('api.example.com');
+		expect(unpieced(out)).toContain('api.example.com');
 		expect(out).not.toContain('<pre>');
 	});
 
@@ -75,8 +78,10 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 			frame(' as '), value('editor'), frame('?'),
 		]);
 		expect(out).not.toContain('<pre>');
-		expect(out.indexOf('q3.xlsx')).toBeLessThan(out.indexOf('finance@example.com'));
-		expect(out.indexOf('finance@example.com')).toBeLessThan(out.indexOf('editor'));
+		const joined = unpieced(out);
+		expect(joined.indexOf('q3.xlsx')).toBeGreaterThan(-1);
+		expect(joined.indexOf('q3.xlsx')).toBeLessThan(joined.indexOf('finance@example.com'));
+		expect(joined.indexOf('finance@example.com')).toBeLessThan(joined.indexOf('editor'));
 	});
 
 	it('still renders a value as text, not markup', () => {

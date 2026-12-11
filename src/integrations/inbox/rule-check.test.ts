@@ -139,7 +139,7 @@ describe('rule check in the runner, between the budget check and the classifier'
         expect(item.bucket).toBe(bucket);
         expect(item.matchedRuleId).toBeUndefined();
         expect(item.reasonDe).toBe('Regel „Newsletter“ nicht angewandt: vom Klassifizierer');
-        expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_classifier' });
+        expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
         const a = audit(item.id);
         expect(a).toMatchObject({ action: 'classified', actor: 'rule_engine' });
         expect(a.payload).toMatchObject({ rule_withheld: ruleId, fail_reason: 'rule_withheld_classifier', classifier_fail_reason: null, bucket });
@@ -157,7 +157,7 @@ describe('rule check in the runner, between the budget check and the classifier'
       const item = inbox.listItems()[0]!;
       expect(item).toMatchObject({ bucket: 'requires_user', reasonDe: 'Regel „Newsletter“ nicht angewandt: Gegenprüfung nicht möglich, bitte ansehen.' });
       expect(item.matchedRuleId).toBeUndefined();
-      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_unchecked' });
+      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_unchecked', matcherKind: 'matches_description' });
       expect(audit(item.id).payload).toMatchObject({ rule_withheld: ruleId, fail_reason: 'rule_withheld_unchecked' });
     });
 
@@ -170,7 +170,7 @@ describe('rule check in the runner, between the budget check and the classifier'
       expect(item.bucket).toBe('requires_user');
       expect(item.matchedRuleId).toBeUndefined();
       expect(audit(item.id).payload).toMatchObject({ fail_reason: 'rule_withheld_classifier', classifier_fail_reason: 'json_parse_error' });
-      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_classifier' });
+      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
     });
 
     it('shows the mail without a classifier call when the rule call spent the last of the budget', async () => {
@@ -186,7 +186,7 @@ describe('rule check in the runner, between the budget check and the classifier'
       const item = inbox.listItems()[0]!;
       expect(item.bucket).toBe('requires_user');
       expect(audit(item.id).payload).toMatchObject({ rule_withheld: ruleId, fail_reason: 'rule_withheld_unchecked' });
-      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_unchecked' });
+      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_unchecked', matcherKind: 'matches_description' });
     });
 
     it('shows the mail without a classifier call when the managed credit gate refuses the check', async () => {
@@ -202,7 +202,7 @@ describe('rule check in the runner, between the budget check and the classifier'
       const item = inbox.listItems()[0]!;
       expect(item.bucket).toBe('requires_user');
       expect(audit(item.id).payload).toMatchObject({ rule_withheld: ruleId, fail_reason: 'rule_withheld_unchecked' });
-      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_unchecked' });
+      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_unchecked', matcherKind: 'matches_description' });
     });
 
     it('lets an aborted job fail as a job: the classifier check is not read as no', async () => {
@@ -321,7 +321,7 @@ describe('rule check in the runner, between the budget check and the classifier'
     const a = audit(item.id);
     expect(a.actor).toBe('rule_engine');
     expect(a.payload).toMatchObject({ rule_withheld: ruleId, fail_reason: 'rule_withheld_sensitive', sensitive_categories: ['iban'] });
-    expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Mahnungen', reason: 'rule_withheld_sensitive' });
+    expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Mahnungen', reason: 'rule_withheld_sensitive', matcherKind: 'matches_description' });
     expect(a.payload['rule_id']).toBeUndefined();
   });
 
@@ -337,7 +337,7 @@ describe('rule check in the runner, between the budget check and the classifier'
     expect(item.bucket).toBe('requires_user');
     expect(item.matchedRuleId).toBeUndefined();
     expect(audit(item.id).payload).toMatchObject({ rule_withheld: ruleId, fail_reason: 'forwarded_by_person' });
-    expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Rechnungen', reason: 'forwarded_by_person' });
+    expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Rechnungen', reason: 'forwarded_by_person', matcherKind: 'matches_description' });
   });
 
   it('still files a sensitive mail under a rule that shows it to the owner', async () => {
@@ -356,5 +356,124 @@ describe('rule check in the runner, between the budget check and the classifier'
     await queue.drain();
     const user = ruleLlm.mock.calls[0]![0].user;
     expect(user).toContain('IBAN [REDACTED:iban] bitte zahlen');
+  });
+});
+
+// A rule on a sender the receiving server did not confirm, or on a list-id (the watcher hands it
+// on as `unconfirmedRule`): it files the mail as handled only when the classifier also sees it so,
+// as a description rule does. The audit names the rule's real kind and the check it waited for.
+describe('a fixed rule that waits for the classifier (an unconfirmed sender, a list-id), in the runner', () => {
+  const fromRule = (name?: string) => {
+    const id = inbox.insertRule({ accountId: 'acct-1', matcherKind: 'from', matcherValue: 'buchhaltung@lieferant.example', bucket: 'auto_handled', action: 'archive', source: 'on_demand', ...(name !== undefined ? { name } : {}) });
+    return inbox.listConfirmedRulesForAccount('acct-1').find((r) => r.id === id)!;
+  };
+
+  it('keeps the classifier\'s verdict when it does not see the mail as handled, names the rule as withheld with its kind', async () => {
+    const r = fromRule();
+    const llm = classifierSays('requires_user');
+    const queue = buildInboxRunner({ state: inbox, llm });
+    queue.enqueue(payload({ unconfirmedRule: r }));
+    await queue.drain();
+    expect(llm).toHaveBeenCalledTimes(1);
+    const item = inbox.listItems()[0]!;
+    expect(item.bucket).toBe('requires_user');
+    expect(item.matchedRuleId ?? null).toBeNull();
+    expect(item.ruleWithheld).toEqual({ id: r.id, name: null, reason: 'rule_withheld_classifier', matcherKind: 'from' });
+    expect(item.reasonDe).toBe('Regel „buchhaltung@lieferant.example“ nicht angewandt: vom Klassifizierer');
+    expect(audit(item.id).payload).toMatchObject({ rule_withheld: r.id, fail_reason: 'rule_withheld_classifier', matcher_kind: 'from', stage: 'unconfirmed_sender', bucket: 'requires_user' });
+  });
+
+  it('names a list-id rule\'s check as its own in the audit, applied or withheld', async () => {
+    const id = inbox.insertRule({ accountId: 'acct-1', matcherKind: 'list_id', matcherValue: 'news.verein.example', bucket: 'auto_handled', action: 'archive', source: 'on_demand' });
+    const r = inbox.listConfirmedRulesForAccount('acct-1').find((x) => x.id === id)!;
+    const q1 = buildInboxRunner({ state: inbox, llm: classifierSays('requires_user') });
+    q1.enqueue(payload({ unconfirmedRule: r }));
+    await q1.drain();
+    const q2 = buildInboxRunner({ state: inbox, llm: classifierSays('auto_handled') });
+    q2.enqueue(payload({ unconfirmedRule: r, threadKey: 'imap:t2' }));
+    await q2.drain();
+    const withheld = inbox.listItems().find((i) => i.threadKey === 'imap:t1')!;
+    const applied = inbox.listItems().find((i) => i.threadKey === 'imap:t2')!;
+    expect(withheld.ruleWithheld).toMatchObject({ id: r.id, matcherKind: 'list_id' });
+    expect(audit(withheld.id).payload).toMatchObject({ matcher_kind: 'list_id', stage: 'list_id' });
+    expect(applied).toMatchObject({ bucket: 'auto_handled', matchedRuleId: r.id });
+    expect(audit(applied.id).payload).toMatchObject({ matcher_kind: 'list_id', stage: 'list_id' });
+  });
+
+  it('files the mail under the rule when the classifier also sees it as handled', async () => {
+    const r = fromRule('Lieferant');
+    const llm = classifierSays('auto_handled');
+    const ruleLlm = vi.fn(async () => '{"rule_id": null}');
+    const queue = buildInboxRunner({ state: inbox, llm, ruleCheck: { rules, llm: ruleLlm } });
+    queue.enqueue(payload({ unconfirmedRule: r }));
+    await queue.drain();
+    expect(llm).toHaveBeenCalledTimes(1);
+    expect(ruleLlm, 'a rule already named the mail: no description rule is checked').not.toHaveBeenCalled();
+    const item = inbox.listItems()[0]!;
+    expect(item).toMatchObject({ bucket: 'auto_handled', matchedRuleId: r.id, reasonDe: 'Regel: Absender = buchhaltung@lieferant.example' });
+    expect(item.ruleWithheld).toBeNull();
+    expect(audit(item.id)).toEqual({ action: 'rule_applied', actor: 'rule_engine', payload: expect.objectContaining({ rule_id: r.id, matcher_kind: 'from', stage: 'unconfirmed_sender', bucket: 'auto_handled' }) });
+  });
+
+  it('shows the mail when the check cannot run: no budget, or the classifier fails', async () => {
+    const r = fromRule();
+    const spent = new InboxCostBudget({ maxBudgetUSD: 0.000001 });
+    spent.recordCost(1);
+    const noBudget = vi.fn(async () => '{}');
+    const q1 = buildInboxRunner({ state: inbox, llm: noBudget, budget: spent });
+    q1.enqueue(payload({ unconfirmedRule: r }));
+    await q1.drain();
+    expect(noBudget).not.toHaveBeenCalled();
+    const failing = vi.fn(async () => { throw new Error('down'); });
+    const q2 = buildInboxRunner({ state: inbox, llm: failing });
+    q2.enqueue(payload({ unconfirmedRule: r, threadKey: 'imap:t2' }));
+    await q2.drain();
+    const items = inbox.listItems();
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      expect(item.bucket).toBe('requires_user');
+      expect(item.matchedRuleId ?? null).toBeNull();
+    }
+    for (const item of items) {
+      expect(item.ruleWithheld, item.threadKey).toEqual({ id: r.id, name: null, reason: 'rule_withheld_unchecked', matcherKind: 'from' });
+    }
+  });
+
+  it('shows the mail with the rule named when the managed credit gate refuses the call, and asks the gate once', async () => {
+    const r = fromRule();
+    let gateCalls = 0;
+    const meteredHost = { getHooks: () => [{ onBeforeRun: () => { gateCalls++; throw new Error('credit exhausted'); } }], getContext: () => undefined } as unknown as HookHost;
+    const llm = classifierSays('auto_handled');
+    const queue = buildInboxRunner({ state: inbox, llm, meteredHost });
+    queue.enqueue(payload({ unconfirmedRule: r }));
+    await queue.drain();
+    expect(llm).not.toHaveBeenCalled();
+    expect(gateCalls).toBe(1);
+    const item = inbox.listItems()[0]!;
+    expect(item.bucket).toBe('requires_user');
+    expect(item.ruleWithheld).toEqual({ id: r.id, name: null, reason: 'rule_withheld_unchecked', matcherKind: 'from' });
+  });
+
+  it('asks the gate once for the one call it makes when the gate admits it', async () => {
+    const r = fromRule();
+    let gateCalls = 0;
+    const meteredHost = { getHooks: () => [{ onBeforeRun: () => { gateCalls++; } }], getContext: () => undefined } as unknown as HookHost;
+    const llm = classifierSays('auto_handled');
+    const queue = buildInboxRunner({ state: inbox, llm, meteredHost });
+    queue.enqueue(payload({ unconfirmedRule: r }));
+    await queue.drain();
+    expect(llm).toHaveBeenCalledTimes(1);
+    expect(gateCalls).toBe(1);
+    expect(inbox.listItems()[0]!.matchedRuleId).toBe(r.id);
+  });
+
+  it('a description rule the classifier overrules still writes its own kind', async () => {
+    const ruleId = descriptionRule('Newsletter', 'auto_handled', 'Newsletter', 'archive');
+    const queue = buildInboxRunner({ state: inbox, llm: classifierSays('requires_user'), ruleCheck: { rules, llm: vi.fn(async () => '{"rule_id": "R1"}') } });
+    queue.enqueue(payload());
+    await queue.drain();
+    const item = inbox.listItems()[0]!;
+    expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
+    expect(audit(item.id).payload).toMatchObject({ matcher_kind: 'matches_description', stage: 'description' });
   });
 });

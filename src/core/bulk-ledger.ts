@@ -20,20 +20,22 @@ import { randomUUID } from 'node:crypto';
 import type { EngineDb } from './engine-db.js';
 import type { UndoKind } from '../types/index.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, principalFromTag, principalTag, type RequestPrincipal } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
+import { AUDIT_RETENTION_MS } from './audit-retention.js';
 import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
-import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
+import { isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
-import { canonicalHtml, htmlEqualIgnoringLayout, withinReadingBounds } from './html-tree.js';
-import { isShopifyStoreHostName, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
+import { SHOPIFY_METAFIELD_NAMESPACE, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
+import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
-import { isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
+import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
 import { contextFieldsOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
 import { containRunFromRun, containRunFromThread } from './containment.js';
@@ -68,7 +70,37 @@ export type BulkChange = 'update' | 'create' | 'delete' | 'unchanged' | 'invalid
 export type BulkRunKind = 'apply' | 'undo';
 
 /** What was at the target before: absent (the rule would create it) or a value. */
-export type BeforeImage = { absent: true } | { absent: false; value: unknown };
+/**
+ * A target's state before a write, as read. `digests`: on a Shopify metafield target, the
+ * `compareDigest` the store answered for each field (`null` for a field the product does not
+ * have) — what a write of it must still find, or the store refuses it. Stored with the image, so
+ * the checksum covers it; never part of the value, so no comparison, diff or view sees it.
+ */
+export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>> };
+
+/** A before-image as a view shows it: the digests left out. */
+function shownBefore(before: BeforeImage | null): BeforeImage | null {
+  return before === null || before.absent ? before : { absent: false, value: before.value };
+}
+
+/** One metafield a run writes: its namespace, key and the type the store's definition holds. */
+export interface BulkMetafieldBinding { readonly namespace: string; readonly key: string; readonly type: string }
+
+/**
+ * The bindings as the ledger stores and hashes them, sorted by namespace then key, or null when
+ * one does not fit: a namespace other than `custom`, a key the engine does not write, a type
+ * outside the closed list, a key twice, or none at all.
+ */
+export function canonicalMetafieldBindings(bindings: readonly BulkMetafieldBinding[]): string | null {
+  if (bindings.length === 0) return null;
+  const sorted = bindings.map((b) => ({ namespace: b.namespace, key: b.key, type: b.type }))
+    .sort((a, b) => a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  for (const [i, b] of sorted.entries()) {
+    if (b.namespace !== SHOPIFY_METAFIELD_NAMESPACE || !isShopifyMetafieldKey(b.key) || !isShopifyMetafieldType(b.type)) return null;
+    if (i > 0 && sorted[i - 1]!.key === b.key) return null;
+  }
+  return JSON.stringify(sorted);
+}
 
 /** One target as planned. `invalid` targets carry an `error` category and no after. */
 export type PlannedTarget =
@@ -231,7 +263,7 @@ void _markupRefusalsAreReasons;
  *  target does not write (deselect) or is not deselected (reselect). */
 export type BulkSelectOutcome =
   | { ok: true; checksum: string }
-  | { ok: false; reason: 'not_found' | 'wrong_phase' | 'atomic_undo' | 'checksum' | 'not_writing' };
+  | { ok: false; reason: 'not_found' | 'wrong_phase' | 'atomic_undo' | 'checksum' | 'not_writing' | 'purged' };
 
 export interface BulkRunStatus {
   id: string;
@@ -354,6 +386,9 @@ export interface BulkRunStatus {
   /** The link domains the owner allowed at the start of a judged run, besides the store's own
    *  (PRD shopify-preset §20.2 item 5, S20-4); null where none were given. */
   startDomains: string[] | null;
+  /** Its contents were emptied after 90 days without activity ({@link BulkLedger.purgeIdleRuns}):
+   *  the counts stand, and it can no longer be undone or continued. */
+  purged: boolean;
 }
 
 export interface BulkListStatus {
@@ -389,7 +424,8 @@ export type BulkProbeCause = 'none' | 'wrong_form' | 'filed_measured' | 'other_r
 export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
 /**
  * Where an approved run stands towards a probe of its own, read from its targets: `write_one`,
- * nothing applied and nothing sent yet, so writing on under a maximum of one writes the probe; `confirm`, its one
+ * nothing applied, and writing on under a maximum of one sends a target: before any send, one a
+ * resume tries again; after one, a target the host clearly refused every send to; `confirm`, its one
  * applied target is a probe the owner can confirm ({@link BulkLedger.probeKey}), and confirming it
  * would file a row this run does not hold (not confirmed yet, or another run's confirmation has
  * since taken the row); `too_many`, more
@@ -399,15 +435,59 @@ export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
  * the run has not stopped yet. One this run sent to without a clear answer and then found so is
  * `confirm` once the run stopped. Null where none of these is known:
  * a run not approved yet, one whose probe is confirmed already, one whose single applied target
- * is neither, or one that applied nothing but has sent a write ({@link sentCount}). Such a send
- * takes the one place a maximum of one allows; whether writing on sends anything then depends on
- * how it ended (one without a clear answer is never sent again, one the host clearly refused is),
- * so `write_one` is not claimed there. A fact about the run, not advice: whether a step helps also
- * depends on `missing`.
+ * is neither, or one that applied nothing and whose writing on would send nothing: no target a
+ * resume tries again (only `secret` ones left), or, after a send ({@link sentCount}), none the
+ * host clearly refused (a send without a clear answer is never sent again, and that send took the
+ * one place). A fact about the run, not advice: whether a step helps also depends on `missing`.
  */
 export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_first';
+/**
+ * The most targets a judged run may write on a host and form before an earlier judged run there
+ * was approved for at most this many, each of its rows came on screen, and the owner confirmed having
+ * looked through its verdicts.
+ */
+export const FIRST_JUDGED_RUN_MAX = 50;
+/** `bulk_runs.first_approved_max` of a run approved wide (no cap, or above 50) before the first judged
+ *  run rule, set by the migration that added it: the rule does not hold such a run, and it opens no
+ *  host and form. */
+const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
+/**
+ * How many verdicts of a judged run the engine draws at random for the owner to read before its
+ * approval, unless the run is its host and form's first ({@link FIRST_JUDGED_RUN_MAX}); all of them
+ * where a run holds fewer. The verdicts marked as different from the rest come on top.
+ */
+export const JUDGED_SAMPLE_SIZE = 30;
+/** Why a judged run may not be approved yet: the owner's page has not shown every verdict of its
+ *  sample ({@link JUDGED_SAMPLE_SIZE} drawn, plus the marked ones). */
+export interface BulkSampleBlock {
+  /** The verdicts the page must show, in plan order. */
+  seqs: number[];
+  seen: number;
+  total: number;
+}
+/** The phases in which the owner's page reports the verdict rows that came on screen, and the owner
+ *  may confirm having looked through them. A run that ended before it was confirmed never counts;
+ *  the next run within the first run's size is the way on. */
+export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
+/** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
+ *  paths, or a Shopify write form) on its host without such an earlier run. */
+export interface BulkFirstRunBlock {
+  max: number;
+  missing: string[];
+}
+
+/** Where a run writes: its host, its Shopify form if any, and the method and kinds of resource. */
+export interface BulkWriteKeys { host: string | null; form: ShopifyWriteForm | null; method: string | null; kinds: string[] }
+
 /** Why a run may not go past one target, and where it stands. */
-export interface BulkProbeBlock { missing: BulkProbeMissing[]; step: BulkProbeStep | null }
+export interface BulkProbeBlock {
+  missing: BulkProbeMissing[];
+  step: BulkProbeStep | null;
+  /** With `step` null only: writing on sends nothing because every target it could still send
+   *  failed on what it would send (`secret`); the owner takes that out before planning again.
+   *  Absent where any target is held for another reason. */
+  stuck?: 'secret';
+}
 
 /** What an undo is refused with when it would put back a run taken back before its earlier
  *  phase was stored ({@link BulkLedger} `phaseNotKept`). Read by whoever calls the HTTP API. */
@@ -435,12 +515,20 @@ export const BULK_HALT_REASONS = {
   atomicStoppedRollbackIncomplete: 'the owner stopped an atomic run, and rolling back the targets written before the stop did not complete',
   atomicTimeRolledBack: 'an atomic run used up its time budget; the targets written before were rolled back',
   atomicTimeRollbackIncomplete: 'an atomic run used up its time budget, and rolling back the targets written before did not complete',
+  // The lynox team turned bulk runs off for a pool instance (the control plane's flag, read at
+  // boot), not the owner: the run ends as the owner's stop ends it, under its own reason.
+  atomicOffRolledBack: 'the lynox team turned off bulk runs for this instance during an atomic run; the targets written before were rolled back',
+  atomicOffRollbackIncomplete: 'the lynox team turned off bulk runs for this instance during an atomic run, and rolling back the targets written before did not complete',
   unavailable: 'the target system is not available',
   credential: 'the access credential for this host cannot be attached',
   unauthorized: 'the host did not accept the stored credential',
   blocked: 'the network policy does not allow this host',
   contract: 'a target lies outside the run\'s contract',
+  // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
+  // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
+  markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
   stoppedByOwner: 'the owner stopped the run',
+  bulkRunsOff: 'the lynox team turned off bulk runs for this instance',
   mandateEnded: 'the access that planned this run has ended before it was approved',
   unrecorded: 'a read for this run could not be recorded in the instance\'s log, so it was not sent',
   runUnrecorded: 'this run could not be recorded in the instance\'s log, so nothing was read or written',
@@ -459,6 +547,9 @@ export const BULK_HALT_REASONS = {
   storeAccessEnded: 'the store connection\'s access could not be renewed and it has to be connected again',
   storeClientMisnamed: 'the store connection does not keep its app\'s client under the provider\'s vault names',
   formCost: 'the store refused a read as too costly for one request',
+  // A metafield run writes each field as the type of the store's own definition of it: one that has
+  // none lynox writes by has nothing to bind, and planning it again is the way on.
+  metafieldDefinitionRefused: 'a metafield the run writes has no definition in the store that lynox can write by: one of the store\'s own (custom), for products, of a plain type',
   shopifyReadOff: 'reading a Shopify store in a bulk run is switched off on this instance',
   shopifyWriteOff: 'writing to a Shopify store in a bulk run is switched off on this instance',
   // Why a request to a store got no pass, one reason per cause (`StoreAttachRefusal`), never
@@ -486,6 +577,8 @@ export const BULK_HALT_REASONS = {
   spendLimit: 'the daily or monthly spending limit is reached',
   creditRefused: 'the model call was refused: no credit, or the control plane could not be reached',
   judgeModel: 'the provider or endpoint that serves this run has no judge model, or the operator does not allow it',
+  // Since 2026-12-10 `judgeModel` stands for the operator's refusal only; its stored words stay.
+  judgeProvider: 'the provider or endpoint that serves this run has no judge model',
 } as const;
 export type BulkHaltReason = (typeof BULK_HALT_REASONS)[keyof typeof BULK_HALT_REASONS];
 
@@ -569,8 +662,9 @@ function leaseArgs(lease: BulkLease | null): string[] {
 
 // A target the run found already holding its planned value with no send of its own that may have
 // landed ({@link BulkLedger.recordApplied}, `already`): never sent to (`found_unsent = 1`), or, on
-// an external run, every send refused by the host before the find (`found_unsent = 2`). It counts
-// as applied, but the run changed nothing there. A send after the find (a loop that lost its
+// an external run, every send refused by the host, before the find or after it
+// ({@link BulkLedger.markRefused}) (`found_unsent = 2`). It counts as applied, but the run
+// changed nothing there. A send after the find (a loop that lost its
 // claim) makes it written again in the heads and the external undo; under `found_unsent = 1` any
 // send does, as a run from before `unknown_sends` cannot tell a refused one. A run from before
 // `unsent_tracked` leaves such a target at `found_unsent = 0`, as written. A host that applies a
@@ -629,7 +723,8 @@ export function bulkWriteCap(maxTargets: number | null, probeHolds: boolean): nu
 /** What an external target held right after the run wrote it, over the fields it wrote.
  *  `estimated`: the read-back failed and this is what was sent — an undo then finds a
  *  target the host normalised as a conflict, the safe direction. */
-export interface ActualImage { value: unknown; estimated: boolean }
+/** What a write left, read back (or, `estimated`, what was sent). `digests`: as on {@link BeforeImage}, the read-back's. */
+export interface ActualImage { value: unknown; estimated: boolean; digests?: Readonly<Record<string, string | null>> }
 
 /** Per target, the unit of a run's time budget and of its approval window. */
 export const BULK_TARGET_BUDGET_MS = 5_000;
@@ -658,6 +753,27 @@ export const BULK_APPROVAL_MAX_MS = 24 * 60 * 60_000;
  *  approve. */
 export const BULK_MAX_PREVIEWED_RUNS = 10;
 
+/** An unapproved run a new planning dropped to stay under {@link BULK_MAX_PREVIEWED_RUNS}: what
+ *  `bulk_status` shows of it, so the planner can say which plan is gone. */
+export interface BulkDroppedRun {
+  id: string; targetSystem: string;
+  /** `bulk_runs.created_at`: UTC, in `datetime('now')`'s form. */
+  createdAt: string;
+  /** Its targets: for a list plan whose list was not read to the end, the ones read so far. */
+  targets: number;
+  /** A list plan whose list was not read to the end ({@link targets} then 0 when no page was). */
+  listUnread: boolean;
+  /** Already replaced by another run the owner started with a judge (`superseded`): nothing of it
+   *  was still waiting, so there is no plan to make again. */
+  replaced: boolean;
+}
+
+/** A run just recorded, with the runs its planning dropped (empty when none was). */
+export type BulkRecordedRun = BulkRunStatus & { dropped: readonly BulkDroppedRun[] };
+
+/** Of {@link PRUNABLE_RUNS}, the runs already given up: replaced by another start, or discarded. */
+const GIVEN_UP_RUNS = `phase = 'aborted' AND halt_reason IN ('${BULK_HALT_REASONS.superseded}', '${BULK_HALT_REASONS.discarded}')`;
+
 /** The runs {@link BULK_MAX_PREVIEWED_RUNS} counts and a new planning may drop: unapproved apply
  *  runs, previewed or still to be read, and ones replaced by another judged start. A run whose
  *  judge was started holds paid verdicts: not dropped for a newer plan (PRD bulk-loop §3.1) — its
@@ -666,19 +782,26 @@ export const BULK_MAX_PREVIEWED_RUNS = 10;
  *  is in flight has spent nothing yet. */
 const PRUNABLE_RUNS = `kind = 'apply' AND (
      (phase IN ('previewed','planned') AND NOT (judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL))
-     OR (phase = 'aborted' AND halt_reason IN ('${BULK_HALT_REASONS.superseded}', '${BULK_HALT_REASONS.discarded}')))`;
+     OR (${GIVEN_UP_RUNS}))`;
 
 /**
- * A planning by someone other than the owner that the cap of unapproved runs refuses (660b): the
- * runs over it are not its own to drop. `waiting` counts the previews waiting for the owner's
+ * A planning the cap of unapproved runs refuses (660b): by someone other than the owner, when the
+ * runs over it are not its own to drop, or by the owner where the owner does not watch, when too
+ * few runs over it are already given up. `waiting` counts the previews waiting for the owner's
  * approval, whoever planned them — a number, never which runs. The text is ux's (U-052); the model
  * reads it.
  */
 export class BulkPreviewCapError extends Error {
-  constructor(readonly waiting: number) {
-    super((waiting > 0
-      ? `${String(waiting)} previews are already waiting for approval. A new one is possible only once the owner approves some.`
-      : 'Too many bulk runs are being prepared on this instance right now. A new one is possible only once the owner starts or approves waiting runs, or plans a new one. Ask the owner.')
+  /** `forOwner`: the refused planning is the owner's own, so the text speaks to the owner and names
+   *  discarding, which frees room for it; a mandate only frees room by the owner's approval. */
+  constructor(readonly waiting: number, forOwner = false) {
+    super((forOwner
+      ? (waiting > 0
+        ? `${String(waiting)} previews are already waiting for approval. A new one is possible once some of them are approved or discarded.`
+        : 'Too many bulk runs are being prepared on this instance right now. A new one is possible once waiting runs are started, approved or discarded.')
+      : (waiting > 0
+        ? `${String(waiting)} previews are already waiting for approval. A new one is possible only once the owner approves some.`
+        : 'Too many bulk runs are being prepared on this instance right now. A new one is possible only once the owner starts or approves waiting runs, or plans a new one. Ask the owner.'))
       + ' Tell the user that in one sentence; do not try again in this run.');
     this.name = 'BulkPreviewCapError';
   }
@@ -688,6 +811,78 @@ export class BulkPreviewCapError extends Error {
  *  before-images were sent to a model and are held encrypted until the owner approves the run or
  *  this runs out. */
 export const BULK_JUDGED_RETENTION_MS = 30 * 24 * 60 * 60_000;
+
+/** How long a run family keeps its contents after its last activity ({@link BulkLedger.purgeIdleRuns}). */
+export const BULK_IDLE_RETENTION_MS = 90 * 24 * 60 * 60_000;
+
+/** The planner tag an emptied run keeps once its family did nothing for as long as the instance
+ *  trail keeps a row ({@link AUDIT_RETENTION_MS}): still a mandate's, so the run never reads as the
+ *  owner's, but without the person's address ({@link BulkLedger.purgeIdleRuns}). */
+export const BULK_PLANNER_CLEARED = MANDATE_TAG_PREFIX;
+
+/** Whether the engine's sweep empties idle run families ({@link BulkLedger.purgeIdleRuns}). Off by
+ *  default: off, nothing is emptied and no run shows a deadline. */
+export function bulkRetentionEnabled(): boolean {
+  return isFeatureEnabled('bulk-retention');
+}
+
+/** What an emptied target's key holds: the column is NOT NULL, and this is never a stored key
+ *  (a stored key is ciphertext, or a URL or id without a vault key). */
+export const BULK_PURGED_TARGET_KEY = 'purged';
+
+/** The digest an emptied target whose store added markup keeps of its key. */
+const MARKUP_KEY_DIGEST = 'bulk-markup-key-v1';
+/** The digest it keeps of each value its store kept marked, in the form the check compares. */
+const MARKUP_VALUE_DIGEST = 'bulk-markup-value-v1';
+/** What a fingerprint of the hash key is taken over: digests stored under another key (an
+ *  instance moved to a new vault key) never match again, so a row carries the key it was made
+ *  under, and a row of another key counts as {@link MARKUP_KEY_UNKNOWN}. */
+const MARKUP_KEY_FINGERPRINT = 'bulk-markup-key-fingerprint-v1';
+/**
+ * In place of the key digest where the key did not decrypt when it was emptied, and how a row is
+ * read whose digests were taken under another hash key: the target it marks may be any one of the
+ * marked run's store. It counts for every product of that store (the run's `target_system`), never
+ * of another — as a mark whose key does not decrypt counted before it was emptied, there for any
+ * store. Its values still decide where they were digested under this key; where they were not,
+ * every product of that store holding one of the run's HTML fields is refused. Fail-closed.
+ */
+const MARKUP_KEY_UNKNOWN = 'unknown';
+/** A marked field whose kept value lay beyond the reading bounds: every value of it counts as marked. */
+const MARKUP_VALUE_ANY = '*';
+
+/** What an emptied marked target keeps of the values its store kept ({@link MARKUP_VALUE_DIGEST}):
+ *  `all` where they could not be read, so any value counts as marked, as it did before. */
+interface MarkupValues { fp: string; all?: true; fields?: Record<string, string> }
+
+/** The answer to an act on an emptied run, and its page's sentence in English. */
+export const BULK_PURGED_REFUSAL = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be undone or continued.';
+
+/**
+ * The last activity of the family under root `?`, as a julian day, or null without one. Every
+ * time a run or target records for an act — a plan, an approval and its window, a stop, a start of
+ * its read or judge, a claim, a write, a verdict, a deselection, an undo — and nothing a read sets: viewing a
+ * run does not move it. `julianday` reads both forms the columns hold (`datetime('now')` and ISO).
+ */
+const FAMILY_ACTIVITY_SQL =
+  `WITH RECURSIVE fam(id) AS (SELECT ? UNION SELECT r.id FROM bulk_runs r JOIN fam ON r.source_run_id = fam.id)
+   SELECT MAX(at) AS last FROM (
+     SELECT max(COALESCE(julianday(r.created_at), 0), COALESCE(julianday(r.approved_at), 0), COALESCE(julianday(r.expires_at), 0),
+                COALESCE(julianday(r.stop_requested_at), 0), COALESCE(julianday(r.judge_started_at), 0),
+                COALESCE(julianday(r.started_at), 0)) AS at
+       FROM bulk_runs r JOIN fam ON r.id = fam.id
+     UNION ALL
+     SELECT max(COALESCE(julianday(bt.claimed_at), 0), COALESCE(julianday(bt.applied_at), 0), COALESCE(julianday(bt.undone_at), 0),
+                COALESCE(julianday(bt.judged_at), 0), COALESCE(julianday(bt.judge_claimed_at), 0), COALESCE(julianday(bt.deselected_at), 0)) AS at
+       FROM bulk_targets bt JOIN fam ON bt.run_id = fam.id)`;
+
+/** The runs of the family under root `?`, the root included. */
+const FAMILY_SQL =
+  `WITH RECURSIVE fam(id) AS (SELECT ? UNION SELECT r.id FROM bulk_runs r JOIN fam ON r.source_run_id = fam.id) SELECT id FROM fam`;
+
+/** Julian day to epoch milliseconds. */
+function julianToMs(jd: number): number {
+  return Math.round((jd - 2440587.5) * 86_400_000);
+}
 /** A run never approved: still before its approval, or ended there — replaced by another
  *  judged start, planned under an access that ended, or discarded by the owner. */
 const UNAPPROVED_JUDGED = `(phase IN ('planned','previewed')
@@ -780,10 +975,10 @@ export function bulkTargetTitleCell(title: string | null | undefined): string | 
 export interface PreviewTarget {
   seq: number;
   key: string;
-  /** A Shopify product target's title as the store answered the preview's read: what people
-   *  know the product by (the targets route: the owner and read-only mandates). Absent for an
-   *  image target, a target read before titles were kept, and a product without one. Text, never
-   *  markup. */
+  /** A Shopify product target's title, or a WooCommerce product's name, as the store answered the
+   *  preview's read: what people know the product by (the targets route: the owner and read-only
+   *  mandates). Absent for an image target, any other target, a target read before titles were
+   *  kept, and a product without one. Text, never markup. */
   title?: string | undefined;
   /** External targets: fields the write sends although their value does not change —
    *  because the source named them, or the provider requires them on every edit. Shown so
@@ -868,6 +1063,8 @@ interface RunRow {
   atomic: number; kind: BulkRunKind; source_run_id: string | null; superseded_by: string | null; target_collection: string | null;
   /** The phase an undo took this run back from (v79); NULL before that or when not undone. */
   phase_before_undo: BulkPhase | null;
+  /** The markup rule's version the run was previewed under (v84); NULL before that or not previewed yet. */
+  markup_rule_version: number | null;
   rule_hash: string; approval_checksum: string | null; max_targets: number | null; expires_at: string | null;
   contract_json: string | null; created_by: string | null; principal: string | null; mandate_id: string | null;
   list_source: string | null; list_state: ListState | null; list_page: number; list_calls: number; list_bytes: number;
@@ -875,6 +1072,19 @@ interface RunRow {
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null;
+  /** When the run's contents were emptied (v91); NULL: never. */
+  purged_at: string | null;
+  /** The form its list read, kept once `list_source` is emptied (v91). */
+  list_form: string | null;
+  /** The owner's last start of its read or judge (v91). */
+  started_at: string | null;
+  /** The cap the run was first approved with (v88); a resume that widens `max_targets` leaves it. */
+  first_approved_max: number | null;
+  /** When the owner confirmed having looked through this run's verdicts (v88); offered once each of
+   *  its rows came on screen ({@link BulkLedger.confirmSeen}). */
+  seen_confirmed_at: number | null;
+  /** The metafield definitions a metafield run writes by (v92), {@link canonicalMetafieldBindings}; NULL on every other run. */
+  metafield_types: string | null;
 }
 
 /** Where the read of a run's list stands: `pending` while it is read, `done` once its targets
@@ -958,7 +1168,7 @@ export function plannerHasEnded(
   if (row.principal !== null) {
     if (row.principal === owner) return false;
     if (!isMandateTag(row.principal)) return true;
-    return row.mandate_id === null || !own.isLive(row.mandate_id);
+    return grantHasEnded(row.mandate_id, (id) => own.isLive(id));
   }
   if (row.created_by === null || row.created_at <= BULK_OWNER_THREADS_SINCE) return true;
   return own.threadCreator(row.created_by) !== owner;
@@ -1036,7 +1246,8 @@ function unmeasuredProbeKind(runId: string, kind: string): string {
 /** The `bulk_host_probes` kind a confirmation of this probe target files for `runId`: kept apart
  *  under {@link unmeasuredProbeKind} where the target's own path is an unmeasured write. */
 function probeRowKind(probe: { host: string; method: string; key: string; form: ShopifyWriteForm | null }, runId: string): string {
-  // A Shopify run's probe is filed under its write form, which no store measures yet.
+  // A Shopify run's probe is filed under its write form and widens only that run, also where the
+  // form is measured: the measurement covers Shopify, not an app or webhook in the customer's store.
   if (probe.form !== null) return unmeasuredProbeKind(runId, probe.form);
   const path = new URL(probe.key).pathname;
   const kind = resourceKindOf(path);
@@ -1065,6 +1276,53 @@ function refusesShortcode(value: string, was: string | null): boolean {
   } catch {
     return false;
   }
+}
+
+/** A stored contract as an emptied run keeps it: its methods, hosts and tools, without the paths
+ *  and parameter constraints, which can name a customer's records. Null where it does not parse. */
+function contractWithoutPaths(json: string | null): string | null {
+  if (json === null) return null;
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return JSON.stringify({ ...(parsed as Record<string, unknown>), pathPatterns: [], paramConstraints: {} });
+  } catch {
+    return null;
+  }
+}
+
+/** A row's stored {@link MarkupValues}, or null where it does not parse as one. */
+function parsedMarkupValues(cell: string | null): MarkupValues | null {
+  if (cell === null) return null;
+  try {
+    const v = JSON.parse(cell) as unknown;
+    return v !== null && typeof v === 'object' && typeof (v as { fp?: unknown }).fp === 'string' ? v as MarkupValues : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A path segment that names a kind of resource: a lowercase word, joined by `_` or `-`
+ *  (`products`, `wp-json`, `line_items`), or an API version (`v3`, `2.0`, `2026-10`). Anything else
+ *  may name one record — an id of any shape, a slug, an address — and is not kept. */
+const KIND_SEGMENT = /^(?:[a-z]+(?:[_-][a-z]+)*|v\d{1,2}(?:\.\d{1,2})?|\d{1,2}\.\d{1,2}|\d{4}-\d{2}(?:-\d{2})?)$/;
+
+/**
+ * Whether a `bulk_host_probes.kind` names kinds of resource only, so an emptied run may leave it
+ * behind: every segment of its path, percent-decoded, is a {@link KIND_SEGMENT}. The marker of an
+ * unmeasured probe and the run id it carries (`unmeasured:<run>:`) are lynox's own and not read;
+ * a Shopify form is one word. Fail-closed: a segment that does not decode, or any other shape,
+ * and the row goes with the run that confirmed it (a later run probes again).
+ */
+function probeKindKeepable(kind: string): boolean {
+  const m = /^unmeasured:(?:[^:/]+:)?(.*)$/s.exec(kind);
+  const path = m === null ? kind : m[1]!;
+  return path.split('/').every((seg) => {
+    if (seg === '') return true;
+    let decoded: string;
+    try { decoded = decodeURIComponent(seg); } catch { return false; }
+    return KIND_SEGMENT.test(decoded);
+  });
 }
 
 /** The target paths an external run's stored contract grants. */
@@ -1259,13 +1517,22 @@ export function sameValue(a: unknown, b: unknown, htmlFields: readonly string[] 
   if (htmlFields.length === 0 || !isObject(a) || !isObject(b)) return canonicalJson(a) === canonicalJson(b);
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (Object.hasOwn(a, k) !== Object.hasOwn(b, k)) return false;
-    const x = a[k];
-    const y = b[k];
-    const same = htmlFields.includes(k) && typeof x === 'string' && typeof y === 'string'
-      ? sameHtmlField(x, y) : canonicalJson(x) === canonicalJson(y);
-    if (!same) return false;
+    if (!sameField(k, a[k], b[k], htmlFields)) return false;
   }
   return true;
+}
+
+/** One field of {@link sameValue}: under `sameHtmlField` for a run's HTML field where both sides are
+ *  text, otherwise byte for byte over canonical JSON. */
+function sameField(field: string, x: unknown, y: unknown, htmlFields: readonly string[]): boolean {
+  return htmlFields.includes(field) && typeof x === 'string' && typeof y === 'string'
+    ? sameHtmlField(x, y) : canonicalJson(x) === canonicalJson(y);
+}
+
+/** The fields of `after` whose value equals the before-image's ({@link sameField}): sent, but
+ *  no change. A description the store only re-serialised counts among them. */
+export function unchangedFields(prior: Record<string, unknown>, after: Record<string, unknown>, htmlFields: readonly string[] = []): string[] {
+  return Object.keys(after).sort().filter((f) => sameField(f, prior[f], after[f], htmlFields));
 }
 
 /** What the rule would do to one target; `htmlFields` compare under `htmlEqual` ({@link sameValue}). */
@@ -1275,8 +1542,10 @@ export function classifyChange(before: BeforeImage, after: unknown, htmlFields: 
 }
 
 /** The diff between a before-image and the planned after-state. Text is diffed by
- *  line; a row (plain object) by field, over the fields the after-state names. */
-export function diffTarget(before: BeforeImage, after: unknown): TargetDiff {
+ *  line; a row (plain object) by field, over the fields the after-state names. A field in
+ *  `htmlFields` compares as {@link sameValue} does: a description the store only re-serialised
+ *  is no changed field. */
+export function diffTarget(before: BeforeImage, after: unknown, htmlFields: readonly string[] = []): TargetDiff {
   const prior = before.absent ? undefined : before.value;
   if (typeof after === 'string' && (prior === undefined || typeof prior === 'string')) {
     const a = prior === undefined ? [] : prior.split('\n');
@@ -1293,7 +1562,7 @@ export function diffTarget(before: BeforeImage, after: unknown): TargetDiff {
     const priorObj = prior !== null && typeof prior === 'object' && !Array.isArray(prior)
       ? prior as Record<string, unknown> : {};
     const fields = Object.keys(after as Record<string, unknown>).sort()
-      .filter((f) => canonicalJson(priorObj[f]) !== canonicalJson((after as Record<string, unknown>)[f]))
+      .filter((f) => !sameField(f, priorObj[f], (after as Record<string, unknown>)[f], htmlFields))
       .map((f) => ({ field: f, before: priorObj[f], after: (after as Record<string, unknown>)[f] }));
     return fields.length === 0 ? { kind: 'none' } : { kind: 'fields', fields };
   }
@@ -1343,6 +1612,10 @@ export class BulkLedger {
     planningThread?: string | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
+     *  Anything else the owner plans drops only given-up runs to stay under
+     *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
+    ownerWatching?: boolean | undefined;
     targetSystem: BulkTargetSystem;
     scope: string;
     targets: readonly PlannedTarget[];
@@ -1360,7 +1633,7 @@ export class BulkLedger {
     /** Whether the run's data-store writes carry the outside-content mark: the planning turn's
      *  (`deriveTurnUntrusted`) or its source's, which the caller ORs. Absent: marked. */
     plannerUntrusted?: boolean | undefined;
-  }): BulkRunStatus {
+  }): BulkRecordedRun {
     if (params.judge !== undefined && params.targetSystem !== 'data_store') {
       // A workspace target is text, not fields: a verdict over F has nothing to replace in it.
       throw new Error('A judged bulk run needs a data-store or an external target system.');
@@ -1388,8 +1661,8 @@ export class BulkLedger {
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    db.transaction(() => {
-      const own = this.capRoomFor(params.principal);
+    const dropped = db.transaction((): BulkDroppedRun[] => {
+      const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       // Contained before the row it governs, in the same transaction (`containment.ts`).
       containRunFromThread(db, this.mirror, params.planningThread, id);
       insertRun.run(
@@ -1419,9 +1692,9 @@ export class BulkLedger {
           grantsCell(t.beforeGrants),
         );
       });
-      this.pruneUnapproved(params.principal, own, id);
+      return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
-    return this.getStatus(id)!;
+    return { ...this.getStatus(id)!, dropped };
   }
 
   /** The two judge columns of a new run: the rule encrypted, and its keyed hash. */
@@ -1438,21 +1711,33 @@ export class BulkLedger {
    * only runs of its own planner, so it throws {@link BulkPreviewCapError} when those are too few
    * to make room — only the owner discards a preview by hand, so dropping the owner's for it would
    * leave the owner nothing to approve. Returns how many of its own the planning will drop.
+   * The owner's planning that the owner does not watch (`unattended`: anything but the owner's
+   * own chat — a workflow step, a task, a spawned child) drops only runs already given up
+   * (superseded, discarded): a run steered by what it read must not clear a preview the owner
+   * meant to check. When those are too few, it is refused like anyone else's.
    */
-  private capRoomFor(principal: RequestPrincipal): number {
-    if (isOwnerPrincipal(principal)) return 0;
+  private capRoomFor(principal: RequestPrincipal, unattended = true): number {
+    if (isOwnerPrincipal(principal) && !unattended) return 0;
     const db = this.engineDb.getDb();
     const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;
     const over = total + 1 - BULK_MAX_PREVIEWED_RUNS;
     if (over <= 0) return 0;
+    if (isOwnerPrincipal(principal)) {
+      const given = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS}`).get() as { n: number }).n;
+      if (given >= over) return over;
+      throw new BulkPreviewCapError(this.waitingForApproval(), true);
+    }
     const [tag, mandateId] = planner(principal);
     const own = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ?`)
       .get(tag, mandateId) as { n: number }).n;
     if (own >= over) return over;
-    // The runs that wait on the owner's approval, not the whole set the cap counts: that also
-    // holds runs still to be started and ones replaced by another start.
-    const waiting = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE kind = 'apply' AND phase = 'previewed'`).get() as { n: number }).n;
-    throw new BulkPreviewCapError(waiting);
+    throw new BulkPreviewCapError(this.waitingForApproval());
+  }
+
+  /** The runs that wait on the owner's approval, not the whole set the cap counts: that also
+   *  holds runs still to be started and ones replaced by another start. */
+  private waitingForApproval(): number {
+    return (this.engineDb.getDb().prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE kind = 'apply' AND phase = 'previewed'`).get() as { n: number }).n;
   }
 
   /**
@@ -1460,29 +1745,47 @@ export class BulkLedger {
    * previewed ones, and `planned` external ones whose preview is still reading. A dropped
    * planned run's preview trigger goes with it, in the caller's transaction (plan §6
    * Q3(b)); an effect already running finds no run on its next target and stops.
-   * The owner's planning drops over all planners; anyone else's drops `own` runs of its own
-   * planner, which {@link capRoomFor} counted before the new run was inserted (never that one).
+   * The owner's planning in the owner's chat drops over all planners; one the owner does not watch
+   * (`unattended`) drops `own` given-up runs, and anyone else's `own` runs of its own planner —
+   * both counted by {@link capRoomFor} before the new run was inserted (never that one).
+   * Returns the dropped runs, oldest first, so the planning can name them: nothing else keeps them.
+   * A run the owner discarded is dropped too but not returned: it was already gone for the user.
    */
-  private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null): void {
+  private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null, unattended = true): BulkDroppedRun[] {
     const db = this.engineDb.getDb();
     const [tag, mandateId] = planner(principal);
-    const doomed = isOwnerPrincipal(principal)
+    type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
+    const doomed = isOwnerPrincipal(principal) && unattended
+      // The owner's planning the owner does not watch: the given-up runs {@link capRoomFor} counted.
+      ? own <= 0 ? [] : db.prepare(
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS} AND id IS NOT ?
+         ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+      ).all(newRun, own) as Doomed[]
+      : isOwnerPrincipal(principal)
       ? db.prepare(
-        `SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
            SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS}
-           ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
-      ).all(BULK_MAX_PREVIEWED_RUNS) as { id: string }[]
+           ORDER BY created_at DESC, rowid DESC LIMIT ?)
+         ORDER BY created_at ASC, rowid ASC`,
+      ).all(BULK_MAX_PREVIEWED_RUNS) as Doomed[]
       : own <= 0 ? []
       : db.prepare(
-        `SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
-      ).all(tag, mandateId, newRun, own) as { id: string }[];
+      ).all(tag, mandateId, newRun, own) as Doomed[];
     const triggers = new TriggerStore(this.engineDb);
     const drop = db.prepare('DELETE FROM bulk_runs WHERE id = ?');
     for (const { id } of doomed) {
       triggers.remove(bulkPreviewTriggerId(id));
       drop.run(id);
     }
+    // The aborted runs the set holds (PRUNABLE_RUNS) are superseded ones and ones the owner
+    // discarded. A discarded run is deleted like the others but not named: the user threw it away,
+    // and an answer that called it gone and offered to plan it again would say the opposite.
+    return doomed.filter((d) => !(d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.discarded)).map((d) => ({
+      id: d.id, targetSystem: d.target_system, createdAt: d.created_at, targets: d.targets_total,
+      listUnread: d.list_state === 'pending', replaced: d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.superseded,
+    }));
   }
 
   /**
@@ -1503,12 +1806,16 @@ export class BulkLedger {
     planningThread?: string | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
+     *  Anything else the owner plans drops only given-up runs to stay under
+     *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
+    ownerWatching?: boolean | undefined;
     host: string;
     targets: readonly ExternalPlanned[];
     contract: CapabilityContract;
     /** A rule a model applies per target; the targets are planned with its template. */
     judge?: JudgeRule | undefined;
-  }): { ok: true; status: BulkRunStatus } | { ok: false; reason: 'external_in_progress' } {
+  }): { ok: true; status: BulkRecordedRun } | { ok: false; reason: 'external_in_progress' } {
     const seen = new Set<string>();
     for (const t of params.targets) {
       if (seen.has(t.key)) throw new Error('A bulk plan names the same target twice.');
@@ -1522,13 +1829,13 @@ export class BulkLedger {
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error)
        VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
     );
-    const recorded = db.transaction((): boolean => {
+    const recorded = db.transaction((): BulkDroppedRun[] | null => {
       this.haltDeadReads();
       const reading = db.prepare(
         `SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`,
       ).get() as { n: number };
-      if (reading.n > 0) return false;
-      const own = this.capRoomFor(params.principal);
+      if (reading.n > 0) return null;
+      const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
@@ -1555,11 +1862,10 @@ export class BulkLedger {
         // `update` until the preview reads the target; `unread` in the status says so.
         insertTarget.run(id, seq, key, 'update', 'restorable', this.engineDb.enc(JSON.stringify(t.after)), null);
       });
-      this.pruneUnapproved(params.principal, own, id);
-      return true;
+      return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
-    if (!recorded) return { ok: false, reason: 'external_in_progress' };
-    return { ok: true, status: this.getStatus(id)! };
+    if (recorded === null) return { ok: false, reason: 'external_in_progress' };
+    return { ok: true, status: { ...this.getStatus(id)!, dropped: recorded } };
   }
 
   /**
@@ -1577,23 +1883,27 @@ export class BulkLedger {
      *  is contained for the same connections in the transaction that inserts it. */
     planningThread?: string | undefined;
     principal: RequestPrincipal;
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
+     *  Anything else the owner plans drops only given-up runs to stay under
+     *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
+    ownerWatching?: boolean | undefined;
     host: string;
     source: BulkListSource;
     readContract: CapabilityContract;
     /** A rule a model applies per listed target; `source.after` is then its template. */
     judge?: JudgeRule | undefined;
-  }): { ok: true; status: BulkRunStatus } | { ok: false; reason: 'external_in_progress' } {
+  }): { ok: true; status: BulkRecordedRun } | { ok: false; reason: 'external_in_progress' } {
     const db = this.engineDb.getDb();
     const id = randomUUID();
     const targetSystem = `http:${params.host}`;
     const sourceJson = canonicalJson(params.source);
-    const recorded = db.transaction((): boolean => {
+    const recorded = db.transaction((): BulkDroppedRun[] | null => {
       this.haltDeadReads();
       const reading = db.prepare(
         `SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`,
       ).get() as { n: number };
-      if (reading.n > 0) return false;
-      const own = this.capRoomFor(params.principal);
+      if (reading.n > 0) return null;
+      const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
@@ -1608,11 +1918,10 @@ export class BulkLedger {
         ...planner(params.principal), this.engineDb.enc(sourceJson),
         ...this.judgeColumns(params.judge),
       );
-      this.pruneUnapproved(params.principal, own, id);
-      return true;
+      return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
-    if (!recorded) return { ok: false, reason: 'external_in_progress' };
-    return { ok: true, status: this.getStatus(id)! };
+    if (recorded === null) return { ok: false, reason: 'external_in_progress' };
+    return { ok: true, status: { ...this.getStatus(id)!, dropped: recorded } };
   }
 
   /**
@@ -1845,12 +2154,16 @@ export class BulkLedger {
   }
 
   /**
-   * Halt, with {@link BULK_HALT_REASONS.unavailable}, an external run that holds the read slot
-   * (`planned`, not halted) while no read trigger is left to go on with it: the trigger was
-   * deleted, or it ended without moving the run — a throw before the read began, a crash
+   * Halt, with {@link BULK_HALT_REASONS.unavailable}, a run in its read phase (`planned`, not
+   * halted) while no read trigger is left to go on with it: the trigger was deleted, or it ended
+   * without moving the run — a throw before the read began, a halt that threw itself, a crash
    * between recording a pause and re-arming for it, the feature switched off under it. Such a
-   * run blocked every other external plan and could not be resumed, since only a halted run
-   * is. Halted, the owner resumes it like any other halt.
+   * run could not be resumed, since only a halted run is, and an external one blocked every
+   * other external plan. Internal runs too: a plan lands halted, and only a start lifts the halt,
+   * in the same transaction that arms the trigger, so an unhalted planned run with no live
+   * trigger has no one left to move it. Halted, the owner resumes it like any other halt. The
+   * reason is the one the read's own catch halts with, internal runs included: what failed is
+   * lynox's side of the read, and the owner's way on is the same.
    *
    * "No read trigger left" is {@link TriggerStore.isLive} on the run's
    * {@link bulkPreviewTriggerId}, the tick's own predicate: a trigger re-armed for later, or
@@ -1864,10 +2177,10 @@ export class BulkLedger {
     for (const id of this.deadReads(onlyRunId)) halt.run(BULK_HALT_REASONS.unavailable, id);
   }
 
-  /** The external runs that hold the read slot with no live read trigger (see {@link haltDeadReads}). */
+  /** The runs in their read phase with no live read trigger, external or internal (see {@link haltDeadReads}). */
   private deadReads(onlyRunId?: string): string[] {
     const db = this.engineDb.getDb();
-    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`;
+    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL`;
     const rows = (onlyRunId === undefined
       ? db.prepare(reading).all()
       : db.prepare(`${reading} AND id = ?`).all(onlyRunId)) as { id: string }[];
@@ -1875,6 +2188,32 @@ export class BulkLedger {
     const triggers = new TriggerStore(this.engineDb);
     const now = new Date().toISOString();
     return rows.map((r) => r.id).filter((id) => !triggers.isLive(bulkPreviewTriggerId(id), now));
+  }
+
+  /**
+   * The titles a run's reads stored, by target key: what the owner's view of the actor trail
+   * names a product read by (`nameReads`). Only targets with a title; an image target and a
+   * target read before titles were kept have none. Read for the owner's answer, never stored
+   * anywhere else.
+   *
+   * Only the titles of `keys` are read: a run holds up to thousands of targets and its keys are
+   * stored encrypted, so the rows are walked in order, a title is decrypted only for a key asked
+   * for, and the walk stops once every key asked for is found. A key a run held twice gives the
+   * title of its first row by seq that has one.
+   */
+  targetTitlesOf(runId: string, keys: ReadonlySet<string>): ReadonlyMap<string, string> {
+    const found = new Map<string, string>();
+    if (keys.size === 0) return found;
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL ORDER BY seq')
+      .iterate(runId) as IterableIterator<{ target_key: string; target_title: string }>;
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      if (!keys.has(key) || found.has(key)) continue;
+      found.set(key, this.engineDb.dec(r.target_title));
+      if (found.size === keys.size) break;
+    }
+    return found;
   }
 
   /** The most recent runs, newest first, as counters. */
@@ -1897,6 +2236,8 @@ export class BulkLedger {
    * module comment).
    */
   getPreview(runId: string, opts: { offset?: number | undefined; limit?: number | undefined; changed?: boolean | undefined } = {}): PreviewTarget[] {
+    // An emptied run has no target left to show: its route refuses before it asks.
+    if (this.isPurged(runId)) return [];
     const rows = this.engineDb.getDb().prepare(
       // `written` is the rollback's own set (`listAppliedDesc`) without the `undone_at` test, and
       // a target sent to and never recorded (`listSentUnrecordedDesc`) while the rollback has not
@@ -1919,6 +2260,9 @@ export class BulkLedger {
     const contextNames = judged ? this.judgeRuleOf(run!).context ?? [] : [];
     // An undo's list is what it restores: the HTML fields of the run its family started from.
     const htmlFields = this.htmlFieldsOf(runId);
+    // The fields each target's diff and its sent-unchanged fields compare as HTML, as the run's own classification does
+    // (`comparedAsHtml`): a description the store only re-serialised shows as no change.
+    const compared = this.comparedAsHtml(runId);
     // An undo writes back a state the product held before: the owner's, or for an undo of an undo
     // the text the apply wrote, which its own preview already named. An undo is never approved
     // from a preview, so the line that counts the marks would not show either.
@@ -1926,16 +2270,16 @@ export class BulkLedger {
     // An undo's targets that take back a write never confirmed: the page names each in its row.
     const undoOpen = run?.kind === 'undo' ? this.undoOpenSeqs(runId) : new Set<number>();
     return rows.map((r) => {
-      const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const before = shownBefore(r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage);
       // A judged target without its verdict holds the template (every field null), not a plan:
       // shown as no after-state, never as a write that empties every field.
       const undecided = judged && r.judged_at === null && r.change !== 'invalid';
       const after: unknown = undecided || r.after_planned === null ? null : JSON.parse(this.engineDb.dec(r.after_planned));
       const prior = before !== null && !before.absent ? before.value : null;
       const sentUnchanged = external && prior !== null && typeof prior === 'object' && after !== null && typeof after === 'object'
-        ? Object.keys(after).sort().filter((f) => canonicalJson((prior as Record<string, unknown>)[f]) === canonicalJson((after as Record<string, unknown>)[f]))
+        ? unchangedFields(prior as Record<string, unknown>, after as Record<string, unknown>, compared)
         : undefined;
-      const diff: TargetDiff = before === null || undecided ? { kind: 'none' } : diffTarget(before, after);
+      const diff: TargetDiff = before === null || undecided ? { kind: 'none' } : diffTarget(before, after, compared);
       const markupChanges = r.change === 'update' && after !== null && typeof after === 'object'
         ? htmlFields.flatMap((f) => {
           const next = (after as Record<string, unknown>)[f];
@@ -1958,6 +2302,9 @@ export class BulkLedger {
           // The owner pastes this value into the shop by hand: a hidden character it adds is marked
           // there as in the list, and against an empty before where the before-image was not read.
           const codePoints = hiddenAddsToCopy(typeof was === 'string' ? was : null, value);
+          // A value past the reading bounds is not refused for its shortcode (`refusesShortcode`),
+          // so it does not reach here. Were it to, it is not offered to copy unmarked.
+          if (codePoints === null) return [];
           return [{ field: f, value, ...(codePoints.length > 0 ? { codePoints } : {}) }];
         })
         : [];
@@ -2018,7 +2365,7 @@ export class BulkLedger {
     let unchecked = 0;
     for (const r of rows) {
       if (r.after_planned === null || (judged && r.judged_at === null)) continue;
-      const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const before = shownBefore(r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage);
       const prior = before !== null && !before.absent ? before.value : null;
       const fields = targetHiddenAdds(prior, JSON.parse(this.engineDb.dec(r.after_planned)), htmlFields);
       if (fields.some((f) => f.unread !== true)) adds++;
@@ -2043,24 +2390,65 @@ export class BulkLedger {
   judgeOutliersOf(runId: string): Promise<OutlierResult | null> {
     const run = this.runRow(runId);
     if (run === undefined || run.judge_rule === null) return Promise.resolve(null);
-    const decided = (this.engineDb.getDb().prepare(
-      `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
-    ).get(runId) as { n: number }).n;
-    const key = `${String(decided)}:${run.judge_rule_hash ?? ''}`;
+    const key = this.outlierKeyOf(runId, run);
     const held = this.outlierCache.get(runId);
-    if (held !== undefined && held.key === key) return held.result;
-    const result = this.computeJudgeOutliers(runId, run);
+    // A run looked at again moves to the back: the one nobody looked at longest goes first.
     this.outlierCache.delete(runId);
-    this.outlierCache.set(runId, { key, result });
+    if (held !== undefined && held.key === key) {
+      this.outlierCache.set(runId, held);
+      return held.result;
+    }
+    const result = this.computeJudgeOutliers(runId, run);
+    const entry: { key: string; result: Promise<OutlierResult>; done?: OutlierResult } = { key, result };
+    this.outlierCache.set(runId, entry);
+    void result.then((out) => { entry.done = out; }, () => undefined);
     // A failed reading is not held: the next caller tries again.
     result.catch(() => { if (this.outlierCache.get(runId)?.result === result) this.outlierCache.delete(runId); });
-    // A few runs at most are approved at a time; the oldest goes first.
+    // A few runs at most are approved at a time; the one looked at longest ago goes first.
     if (this.outlierCache.size > 8) this.outlierCache.delete(this.outlierCache.keys().next().value!);
     return result;
   }
 
-  /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for. */
-  private readonly outlierCache = new Map<string, { key: string; result: Promise<OutlierResult> }>();
+  /**
+   * What {@link judgeOutliersOf} holds for the run's verdicts as they stand, never computed here: a page of
+   * a spread line's hosts is served from the result the view was given, and where that is gone (a restart,
+   * a verdict since) the view loads the run again. Null for a run without a rule or with nothing held.
+   */
+  heldJudgeOutliersOf(runId: string): Promise<OutlierResult> | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.judge_rule === null) return null;
+    const held = this.outlierCache.get(runId);
+    if (held === undefined || held.key !== this.outlierKeyOf(runId, run)) return null;
+    // A page read is a look at the run too: it moves to the back.
+    this.outlierCache.delete(runId);
+    this.outlierCache.set(runId, held);
+    return held.result;
+  }
+
+  /** The key a run's outliers are held under: how many verdicts are decided, and the rule they follow. */
+  private outlierKeyOf(runId: string, run: RunRow): string {
+    const decided = (this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
+    ).get(runId) as { n: number }).n;
+    return `${String(decided)}:${run.judge_rule_hash ?? ''}`;
+  }
+
+  /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for,
+   *  and the result once it is in. */
+  private readonly outlierCache = new Map<string, { key: string; result: Promise<OutlierResult>; done?: OutlierResult }>();
+
+  /**
+   * The verdicts {@link judgeOutliersOf} marked, only where they are already computed for the run's
+   * verdicts as they are: none for a run without a rule, undefined while they are not in. Starts
+   * nothing and waits for nothing, for a caller that must answer at once (the page's seen report).
+   */
+  markedVerdictsHeld(runId: string): number[] | undefined {
+    const run = this.runRow(runId);
+    if (run === undefined || run.judge_rule === null) return [];
+    const held = this.outlierCache.get(runId);
+    if (held === undefined || held.key !== this.outlierKeyOf(runId, run) || held.done === undefined) return undefined;
+    return held.done.flagged.map((f) => f.seq);
+  }
 
   private async computeJudgeOutliers(runId: string, run: RunRow): Promise<OutlierResult> {
     const kinds: Record<string, OutlierFieldKind> = {};
@@ -2161,7 +2549,8 @@ export class BulkLedger {
     const resumeSends = externalHostOf(row.target_system) === null ? resumeTries : Math.max(0, resumeTries - (pass.openUnclear ?? 0));
     return {
       id: row.id, createdAt: row.created_at, targetSystem: row.target_system, phase: row.phase, undo: row.undo,
-      total: row.targets_total, unread: row.phase === 'planned' ? outcome.unread ?? 0 : 0, changes, deselected, invalidReasons,
+      // An emptied planned run has no before-image left: none of its targets counts as unread.
+      total: row.targets_total, unread: row.phase === 'planned' && row.purged_at === null ? outcome.unread ?? 0 : 0, changes, deselected, invalidReasons,
       // The targets failed now, read off the targets like the conflicts — not `targets_failed`,
       // the halt's count of this pass, which a resume sets back while a `secret` target stays failed.
       applied: row.targets_applied, foundAsPlanned: outcome.foundAsPlanned ?? 0, shopAddedMarkup: outcome.shopAddedMarkup ?? 0, hostRewrote: outcome.hostRewrote ?? 0, failed: outcome.failed ?? 0,
@@ -2175,13 +2564,15 @@ export class BulkLedger {
       kind: row.kind, atomic: row.atomic === 1, sourceRunId: row.source_run_id, supersededBy: row.superseded_by ?? null,
       writeMethod: externalHostOf(row.target_system) === null ? null : parseContractMethods(row.contract_json),
       probeConfirmed: this.probeHolds(row),
-      writeForm: this.writeFormOfRun(row),
+      // An emptied run keeps no path to tell its form from: it writes nothing any more, so none.
+      writeForm: row.purged_at === null ? this.writeFormOfRun(row) : null,
       checksumBinding: this.engineDb.hashIsKeyed ? 'keyed' : 'unkeyed',
       haltReason: row.halt_reason,
       list: this.listStatus(row),
       costUsd: row.cost_usd,
       costCapUsd: row.cost_cap_usd,
       startDomains: this.startDomainsOfRow(row),
+      purged: row.purged_at !== null,
       judge: row.judge_rule === null ? null : {
         tier: this.judgeRuleOf(row).tier,
         unjudged: (db.prepare(
@@ -2275,6 +2666,12 @@ export class BulkLedger {
         yield 'start_domains';
         yield db.dec(run!.start_domains);
       }
+      // Only on a metafield run: the type each field is written as, read from the store's
+      // definition at the preview. Bound before the owner sees the run, so the approval holds it.
+      if (run!.metafield_types !== null) {
+        yield 'metafield_types';
+        yield run!.metafield_types;
+      }
       for (const r of rows) {
         yield String(r.seq);
         yield db.dec(r.target_key);
@@ -2310,24 +2707,44 @@ export class BulkLedger {
   }
 
   /**
+   * Where a run writes, as the probe and the first judged run count it: its host, and per kind of
+   * resource the method and the kind. A Shopify run's kind is its form. One function for both, so
+   * "the same host and form" cannot mean two things.
+   */
+  private writeKeysOf(run: RunRow): BulkWriteKeys {
+    const host = externalHostOf(run.target_system);
+    if (host === null) return { host: null, form: null, method: null, kinds: [] };
+    const form = this.shopifyFormOfRun(run);
+    if (form !== null) return { host, form, method: SHOPIFY_PROBE_METHOD, kinds: [form] };
+    return { host, form: null, method: parseContractMethods(run.contract_json), kinds: [...new Set(parseContractPaths(run.contract_json).map(resourceKindOf))] };
+  }
+
+  /** {@link writeKeysOf} of a stored run, or null when there is none. */
+  writeKeysOfRun(runId: string): BulkWriteKeys | null {
+    const run = this.runRow(runId);
+    return run === undefined ? null : this.writeKeysOf(run);
+  }
+
+  /**
    * {@link probeHolds} with the reason: for each kind of resource whose probe does not hold, why
    * not. One walk decides both, so a refusal and the reason given for it cannot disagree. `missing`
    * is empty where the run holds, and where it cannot hold for want of a write verb or a path.
    */
   private probeCoverage(run: RunRow): { holds: boolean; missing: BulkProbeMissing[] } {
-    const host = externalHostOf(run.target_system);
+    const keys = this.writeKeysOf(run);
+    const host = keys.host;
     if (host === null) return { holds: true, missing: [] };
-    // A Shopify run writes through its form; the form is its kind, and no form of a store is
-    // measured yet, so the probe must be this run's own (PRD shopify-preset §16.3 item 4).
-    const form = this.shopifyFormOfRun(run);
+    // A Shopify run writes through its form; the form is its kind, and the probe must be this
+    // run's own (PRD shopify-preset §16.3 item 4) — also where the form is measured: the
+    // measurement covers Shopify, not an app or a webhook in the customer's store.
+    const form = keys.form;
     if (form !== null) {
       if (run.kind === 'undo') return { holds: true, missing: [] };
       if (this.unmeasuredProbeOf(host, SHOPIFY_PROBE_METHOD, form, run.id, 'own')) return { holds: true, missing: [] };
       const other = this.unmeasuredProbeOf(host, SHOPIFY_PROBE_METHOD, form, run.id, 'any');
       return { holds: false, missing: [{ kind: form, cause: other ? 'other_run' : 'own_missing' }] };
     }
-    const method = parseContractMethods(run.contract_json);
-    const kinds = [...new Set(parseContractPaths(run.contract_json).map(resourceKindOf))];
+    const { method, kinds } = keys;
     if (method === null || kinds.length === 0) return { holds: false, missing: [] };
     // An undo writes only to targets its source wrote, with the form and the verb the source
     // already used on them: whatever that verb does to unsent fields, the source did it first.
@@ -2362,6 +2779,217 @@ export class BulkLedger {
   }
 
   /**
+   * The kinds a judged run would write more than {@link FIRST_JUDGED_RUN_MAX} targets of without
+   * an earlier judged run on the same host, method and kind ({@link writeKeysOf}) that was first
+   * approved for at most that many, each of whose rows came on screen on the owner's page, and whose
+   * verdicts the owner then confirmed having looked through ({@link confirmSeen}). A row on screen is
+   * friction, not proof of reading: the owner's confirmation is what counts. Empty where nothing is
+   * missing, and for a run without a verdict, an undo, a run off any host or one within the size.
+   * The run itself counts once it was approved within the size: its resume may then widen it.
+   * With `self` false it does not: what a later run is, the run cannot be to itself.
+   */
+  private firstJudgedRunMissing(run: RunRow, maxTargets: number, self = true): string[] {
+    if (run.kind !== 'apply' || run.judge_rule === null || maxTargets <= FIRST_JUDGED_RUN_MAX) return [];
+    // Approved wide before the rule (marked by the migration): the rule does not hold it, also when a
+    // resume widens its cap; the probe gate still does.
+    if (run.first_approved_max === APPROVED_BEFORE_FIRST_RUN_RULE) return [];
+    const keys = this.writeKeysOf(run);
+    if (keys.host === null) return [];
+    if (keys.method === null || keys.kinds.length === 0) return ['*'];
+    const db = this.engineDb.getDb();
+    const earlier = db.prepare(
+      `SELECT * FROM bulk_runs WHERE target_system = ? AND kind = 'apply' AND judge_rule IS NOT NULL AND approved_at IS NOT NULL
+         AND first_approved_max BETWEEN 1 AND ?`,
+    ).all(run.target_system, FIRST_JUDGED_RUN_MAX) as RunRow[];
+    const allSeen = db.prepare(
+      `SELECT COUNT(*) AS judged, SUM(CASE WHEN seen_at IS NULL THEN 1 ELSE 0 END) AS unseen
+         FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
+    );
+    const covered = new Set<string>();
+    for (const other of earlier) {
+      if (!self && other.id === run.id) continue;
+      const theirs = this.writeKeysOf(other);
+      // The same host by the query (`externalHostOf` reads it from `target_system` alone).
+      if (theirs.method !== keys.method) continue;
+      if (other.seen_confirmed_at === null) continue;
+      // Taken back: an undone run is no proof that its verdicts held. Its undo also clears its
+      // confirmation, so an undo of the undo brings the run back without it (fail-closed).
+      if (other.phase === 'undone') continue;
+      const seen = allSeen.get(other.id) as { judged: number; unseen: number | null };
+      if (seen.judged === 0 || (seen.unseen ?? 0) !== 0) continue;
+      for (const kind of theirs.kinds) covered.add(kind);
+    }
+    return keys.kinds.filter((kind) => !covered.has(kind));
+  }
+
+  /**
+   * Record that these targets' rows came on screen on the owner's page. Only judged targets of a run that
+   * is previewed, approved or writing are stamped, each once; returns how many were new. A verdict
+   * is written only while its run is planned ({@link recordJudgement}), so what is stamped after
+   * the approval is the verdict that was approved.
+   */
+  markSeen(runId: string, seqs: readonly number[], now: number = Date.now()): { ok: true; marked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } {
+    const run = this.runRow(runId);
+    if (!run) return { ok: false, reason: 'not_found' };
+    if (!SEEN_PHASES.includes(run.phase)) return { ok: false, reason: 'wrong_phase' };
+    const db = this.engineDb.getDb();
+    const stamp = db.prepare(`UPDATE bulk_targets SET seen_at = ? WHERE run_id = ? AND seq = ? AND judged_at IS NOT NULL AND seen_at IS NULL`);
+    let marked = 0;
+    db.transaction(() => { for (const seq of new Set(seqs)) marked += stamp.run(now, runId, seq).changes; })();
+    return { ok: true, marked };
+  }
+
+  /**
+   * Whether the owner's confirmation of this run can count: a run not yet approved, or one first
+   * approved within {@link FIRST_JUDGED_RUN_MAX} ({@link firstRunCounts}), in a phase of
+   * {@link SEEN_PHASES}. A run approved wide, or before the rule, never opens a host and form,
+   * so it is not asked.
+   */
+  seenConfirmable(runId: string): boolean {
+    const run = this.runRow(runId);
+    if (!run || run.kind !== 'apply' || !SEEN_PHASES.includes(run.phase)) return false;
+    return run.phase === 'previewed' ? run.first_approved_max === null : this.firstRunCounts(runId);
+  }
+
+  /**
+   * Record that the owner confirmed having looked through this run's verdicts. Only for a run whose
+   * confirmation can count ({@link seenConfirmable}), with verdicts, each of whose rows came on
+   * screen ({@link markSeen}); once, the first time counts.
+   */
+  confirmSeen(runId: string, now: number = Date.now()): { ok: true } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'not_all_seen' } {
+    // One transaction: the checks and the stamp see the same run, also beside another process.
+    return this.engineDb.getDb().transaction((): { ok: true } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'not_all_seen' } => {
+      const run = this.runRow(runId);
+      if (!run) return { ok: false, reason: 'not_found' };
+      if (!this.seenConfirmable(runId)) return { ok: false, reason: 'wrong_phase' };
+      const { seen, judged } = this.seenOf(runId);
+      if (judged === 0 || seen !== judged) return { ok: false, reason: 'not_all_seen' };
+      this.engineDb.getDb().prepare(`UPDATE bulk_runs SET seen_confirmed_at = ? WHERE id = ? AND seen_confirmed_at IS NULL`).run(now, runId);
+      return { ok: true };
+    }).immediate();
+  }
+
+  /** Whether approving this run for all its targets would be held to {@link FIRST_JUDGED_RUN_MAX}
+   *  ({@link firstJudgedRunMissing}): what the approval view offers as its most. */
+  firstRunCapped(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.firstJudgedRunMissing(run, this.countWriting(runId)).length > 0;
+  }
+
+  /** Whether this run was first approved within {@link FIRST_JUDGED_RUN_MAX}, so that it counts as the
+   *  first judged run on its host and form once each of its rows came on screen and the owner
+   *  confirmed having looked through its verdicts ({@link firstJudgedRunMissing}). */
+  firstRunCounts(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && run.first_approved_max !== null && run.first_approved_max >= 1 && run.first_approved_max <= FIRST_JUDGED_RUN_MAX;
+  }
+
+  /** Whether the owner's page holds this run to {@link FIRST_JUDGED_RUN_MAX}: in a phase that reports
+   *  seen verdicts ({@link SEEN_PHASES}), and {@link firstRunCapped}. */
+  seenCapped(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && SEEN_PHASES.includes(run.phase) && this.firstRunCapped(runId);
+  }
+
+  /**
+   * Whether approving this run needs its sample seen ({@link sampleOf}): a judged apply run that is
+   * not its host and form's first ({@link firstJudgedRunMissing} finds the kinds covered), and every
+   * judged run off any host. An undo and a run without a rule never do.
+   */
+  sampleRequired(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.sampleRequiredOf(run);
+  }
+
+  /**
+   * Whether a resume to `maxTargets` goes further than the run's approval: past its cap then, or to
+   * the whole run where that cap was absent. A resume that keeps the cap asks for no sample.
+   */
+  private sampleWidens(run: RunRow, maxTargets: number | null): boolean {
+    const approved = run.max_targets ?? this.countWriting(run.id);
+    return (maxTargets ?? this.countWriting(run.id)) > approved;
+  }
+
+  /**
+   * Whether a resume of this run to `maxTargets` needs its sample seen first ({@link resume}), for the
+   * route, which reads the marks only where they are asked for.
+   */
+  sampleRequiredForResume(runId: string, maxTargets: number | undefined): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.sampleAtResume(run, maxTargets ?? run.max_targets);
+  }
+
+  /**
+   * Whether a resume to `maxTargets` must find the run's sample seen: it writes further than the
+   * approval, and the run needs a sample now. Not a run approved wide before the first-run rule (the
+   * rule leaves it as it was), nor one whose every verdict the page has shown already: its sample and
+   * its marks are among them.
+   */
+  private sampleAtResume(run: RunRow, maxTargets: number | null): boolean {
+    if (!this.sampleWidens(run, maxTargets) || run.first_approved_max === APPROVED_BEFORE_FIRST_RUN_RULE) return false;
+    if (!this.sampleRequiredOf(run)) return false;
+    const { seen, judged } = this.seenOf(run.id);
+    return seen < judged;
+  }
+
+  private sampleRequiredOf(run: RunRow): boolean {
+    if (run.kind !== 'apply' || run.judge_rule === null) return false;
+    // A run whose write the engine cannot name a form for is never covered by an earlier one: it is
+    // held to the first run's size for good, and each run of it shows its sample. Covered only by
+    // itself, a run is its host and form's first, and a first run shows no sample.
+    const missing = this.firstJudgedRunMissing(run, FIRST_JUDGED_RUN_MAX + 1, false);
+    return missing.length === 0 || (missing.length === 1 && missing[0] === '*');
+  }
+
+  /**
+   * A judged run's sample: the {@link JUDGED_SAMPLE_SIZE} of its verdicts that would write with the
+   * lowest rank, or all of them where there are fewer. A verdict's rank is the engine's keyed hash over
+   * the run's `rule_hash` and the verdict's target: `rule_hash` is written when the judging ends, over
+   * the targets and their verdicts in key order (`finishJudge`), so the sample is fixed only once they
+   * are, and nothing the planner knows before (the run's id, its rule, the order of its targets) picks
+   * it. The same targets with the same verdicts, in any order, draw the same targets; any other change
+   * draws anew. Without a vault key the hash is plain and the rank follows from verdicts that can be
+   * foreseen. Nothing the page sends chooses it either. A target the owner takes out writes nothing and
+   * leaves the sample; the next in rank takes its place.
+   */
+  private sampleSeqs(run: RunRow, writing: readonly { seq: number; key: string }[]): Set<number> {
+    const ranked = writing
+      .map((t) => ({ seq: t.seq, rank: this.engineDb.keyedHash(['bulk-sample', run.rule_hash, t.key]) }))
+      .sort((x, y) => (x.rank < y.rank ? -1 : x.rank > y.rank ? 1 : x.seq - y.seq));
+    return new Set(ranked.slice(0, JUDGED_SAMPLE_SIZE).map((r) => r.seq));
+  }
+
+  /**
+   * The verdicts the owner's page must show before this run is approved: its sample
+   * ({@link sampleSeqs}) and the verdicts `marked` as different from the rest
+   * ({@link judgeOutliersOf}), each only while it would still write; and how many of them the page
+   * showed. `marked` is what the engine computed, never what a request names.
+   */
+  sampleOf(runId: string, marked: readonly number[]): BulkSampleBlock {
+    const run = this.runRow(runId);
+    if (run === undefined) return { seqs: [], seen: 0, total: 0 };
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT seq, target_key, seen_at FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { seq: number; target_key: string; seen_at: number | null }[];
+    const sampled = this.sampleSeqs(run, rows.map((r) => ({ seq: r.seq, key: this.engineDb.dec(r.target_key) })));
+    const flagged = new Set(marked);
+    const due = rows.filter((r) => sampled.has(r.seq) || flagged.has(r.seq));
+    return { seqs: due.map((r) => r.seq), seen: due.filter((r) => r.seen_at !== null).length, total: due.length };
+  }
+
+  /** How many of a run's verdict rows came on screen on the owner's page, of how many there are, and
+   *  whether the owner confirmed having looked through them ({@link confirmSeen}). */
+  seenOf(runId: string): { seen: number; judged: number; confirmed: boolean } {
+    const row = this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS judged, SUM(CASE WHEN seen_at IS NOT NULL THEN 1 ELSE 0 END) AS seen
+         FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
+    ).get(runId) as { judged: number; seen: number | null };
+    const at = (this.engineDb.getDb().prepare(`SELECT seen_confirmed_at FROM bulk_runs WHERE id = ?`).get(runId) as { seen_confirmed_at: number | null } | undefined)?.seen_confirmed_at;
+    const confirmed = at !== undefined && at !== null;
+    return { seen: row.seen ?? 0, judged: row.judged, confirmed };
+  }
+
+  /**
    * Whether an unmeasured probe of `kind` (a resource path, or a Shopify write form) is confirmed
    * on this host and verb: `own`, by run `runId`; `any`, by any run. A row belongs to its run under
    * {@link unmeasuredProbeKind}, or under the kind without a run that rows filed before carry, read
@@ -2388,6 +3016,12 @@ export class BulkLedger {
    * exactly one applied target, and the run usually goes on wide after that.
    */
   private probeWroteMeasuredForm(probeRunId: string, host: string, method: string, kind: string): boolean {
+    // A probe run that was emptied: whether its target was of this kind and a measured form is read
+    // from the probe row, where the emptying kept it ({@link purgeFamily}) without the target's path.
+    const kept = this.engineDb.getDb().prepare(
+      'SELECT target_measured FROM bulk_host_probes WHERE run_id = ? AND host = ? AND method = ? AND kind = ? AND target_measured IS NOT NULL',
+    ).get(probeRunId, host, method, kind) as { target_measured: number } | undefined;
+    if (kept !== undefined) return kept.target_measured === 1;
     const first = this.engineDb.getDb().prepare(
       'SELECT target_key FROM bulk_targets WHERE run_id = ? AND applied_at IS NOT NULL AND found_unsent = 0 ORDER BY applied_at, seq LIMIT 1',
     ).get(probeRunId) as { target_key: string } | undefined;
@@ -2416,7 +3050,23 @@ export class BulkLedger {
     const run = this.runRow(runId);
     if (!run) return null;
     const coverage = this.probeCoverage(run);
-    return coverage.holds ? null : { missing: coverage.missing, step: this.probeStep(run) };
+    if (coverage.holds) return null;
+    const step = this.probeStep(run);
+    const block: BulkProbeBlock = { missing: coverage.missing, step };
+    if (step === null && this.stuckOnSecret(run.id)) block.stuck = 'secret';
+    return block;
+  }
+
+  /** Whether every target a resume could still send has failed on what it would send: the
+   *  unwritten, not taken back targets to write, and once the run has sent, only those it sent to
+   *  (the others wait for a place the maximum does not give, they are not stuck). */
+  private stuckOnSecret(runId: string): boolean {
+    const sent = this.sentCount(runId) > 0;
+    const row = this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN error = 'secret' THEN 1 ELSE 0 END), 0) AS s FROM bulk_targets
+        WHERE run_id = ? AND ${WRITING_SQL} AND applied_at IS NULL AND undone_at IS NULL${sent ? ' AND write_sent = 1' : ''}`,
+    ).get(runId) as { n: number; s: number };
+    return row.n > 0 && row.s === row.n;
   }
 
   /** {@link BulkProbeStep} for an approved run, from its applied targets. */
@@ -2426,16 +3076,29 @@ export class BulkLedger {
       // As {@link probeCandidate}: a target found already holding its value was not written.
       'SELECT result FROM bulk_targets WHERE run_id = ? AND applied_at IS NOT NULL AND found_unsent = 0 LIMIT 2',
     ).all(run.id) as { result: string | null }[];
-    // Once anything was sent, whether writing on sends again depends on how that send ended:
-    // claim `write_one` only before any send.
+    // `write_one` only where writing on under a maximum of one sends a target: one a resume tries
+    // again (`RESUMABLE_SQL`, not a `secret` one). Before any send, any such target takes the one
+    // place. After a send, only a target already sent to goes again, and only one whose sends the
+    // host all answered (`unknown_sends = 0`): an unclear one is only read, never sent again, and
+    // a target never sent to finds the place taken.
     if (applied.length === 0) {
-      if (this.sentCount(run.id) === 0) return 'write_one';
+      const db = this.engineDb.getDb();
+      if (this.sentCount(run.id) === 0) {
+        const open = db.prepare(`SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} AND ${RESUMABLE_SQL} LIMIT 1`).get(run.id);
+        return open === undefined ? null : 'write_one';
+      }
       // An applied target found holding its value after a send the host refused: counted as
       // unchanged ({@link FOUND_SQL}), and no probe either. The send took the one place.
-      const found = this.engineDb.getDb().prepare(
+      const found = db.prepare(
         `SELECT 1 FROM bulk_targets WHERE run_id = ? AND applied_at IS NOT NULL AND write_sent = 1 AND ${FOUND_SQL} LIMIT 1`,
       ).get(run.id);
-      return found === undefined ? null : 'already_first';
+      if (found !== undefined) return 'already_first';
+      const again = db.prepare(
+        // Not a target found changed at the host since (`conflict`): writing on reads it again first
+        // and sends only if the host holds the old value once more, which the step does not count on.
+        `SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} AND ${RESUMABLE_SQL} AND write_sent = 1 AND unknown_sends = 0 AND (error IS NULL OR error != 'conflict') LIMIT 1`,
+      ).get(run.id);
+      return again === undefined ? null : 'write_one';
     }
     if (applied.length > 1) return 'too_many';
     const candidate = this.probeCandidate(run.id);
@@ -2464,7 +3127,110 @@ export class BulkLedger {
    * are written with `shopify_media_alt`; anything else on a store host with `shopify_product`.
    */
   private shopifyFormOfFamily(run: RunRow): ShopifyWriteForm {
-    return this.listFormOfFamily(run) === SHOPIFY_MEDIA_LIST_FORM ? 'shopify_media_alt' : 'shopify_product';
+    const form = this.listFormOfFamily(run);
+    return form !== null && isShopifyListForm(form) ? shopifyWriteFormOfList(form) : 'shopify_product';
+  }
+
+  /**
+   * Bind the metafield definitions a metafield run writes by, as the preview read them from the
+   * store. Only before the run is approved: a preview may bind again (the checksum then changes
+   * with it), an approved run's binding is frozen. False for a binding that does not fit
+   * ({@link canonicalMetafieldBindings}), a run that is not a metafield run, one past its preview, or
+   * an emptied one.
+   */
+  bindMetafieldTypes(runId: string, bindings: readonly BulkMetafieldBinding[]): boolean {
+    const run = this.runRow(runId);
+    const canonical = canonicalMetafieldBindings(bindings);
+    if (run === undefined || canonical === null || run.kind !== 'apply' || this.shopifyFormOfRun(run) !== 'shopify_product_metafields') return false;
+    return this.engineDb.getDb().prepare(
+      `UPDATE bulk_runs SET metafield_types = ? WHERE id = ? AND phase IN ('planned','previewed') AND approval_checksum IS NULL AND purged_at IS NULL`,
+    ).run(canonical, runId).changes === 1;
+  }
+
+  /**
+   * The type each metafield key of a metafield run is written as, from its own binding (an undo
+   * carries its source's): the one place a writer takes a type from. Null for any other run, one
+   * not bound yet, or a stored binding that no longer fits.
+   */
+  metafieldTypesOf(runId: string): Readonly<Record<string, string>> | null {
+    const run = this.runRow(runId);
+    return run === undefined ? null : this.metafieldTypesOfRow(run);
+  }
+
+  private metafieldTypesOfRow(run: RunRow): Readonly<Record<string, string>> | null {
+    if (run.metafield_types === null) return null;
+    let parsed: unknown;
+    try { parsed = JSON.parse(run.metafield_types); } catch { return null; }
+    if (!Array.isArray(parsed)) return null;
+    const bindings = parsed as BulkMetafieldBinding[];
+    // Read back through the same check it was stored through: a cell edited since is no binding.
+    if (canonicalMetafieldBindings(bindings) !== run.metafield_types) return null;
+    return Object.freeze(Object.fromEntries(bindings.map((b) => [b.key, b.type])));
+  }
+
+  /** A metafield run whose binding is missing: it is not approved, resumed or applied (fail-closed). */
+  private unboundMetafieldRun(run: RunRow): boolean {
+    return this.shopifyFormOfRun(run) === 'shopify_product_metafields' && this.metafieldTypesOfRow(run) === null;
+  }
+
+  /**
+   * {@link shopifyApplyOf} for a metafield run: each target read over every bound field, each
+   * field's definition read again before the first write, and per target the writes its row holds
+   * — a set of the fields with a value, as the bound type and with the digest the run expects
+   * (the preview's read, or for an undo its source's own write), and, on an undo only, a removal
+   * of the fields that were empty before. Null for a run without a binding (fail-closed). A
+   * target whose row a write cannot be built from — a field not bound, a digest not known, an
+   * empty value on a run that is not an undo — is left out, like a write the markup check
+   * refuses: no grant is minted for it, and the apply halts at it (`contract`). The one exception
+   * is an undo target whose source write was not read back: no digest guards a write there, and
+   * it is listed as `unguarded`, which the apply counts as a conflict.
+   */
+  private shopifyMetafieldApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields: { fields: string[]; unguarded: string[] } } | null {
+    const types = this.metafieldTypesOfRow(run);
+    if (types === null) return null;
+    const fields = Object.keys(types).sort().map(shopifyMetafieldField);
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT target_key, change, before, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null }[];
+    const reads: string[] = [];
+    const writes: ShopifyWrite[] = [];
+    const unguarded: string[] = [];
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      if (productGidNumber(key) === null) return null;
+      reads.push(key);
+      if (r.change !== 'update' || r.after_planned === null || r.before === null) continue;
+      const after = this.parsedObject(r.after_planned);
+      const before = JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      if (after === undefined || before.absent) continue;
+      const digests = before.digests ?? {};
+      const set: Record<string, unknown> = {};
+      const removed: Record<string, null> = {};
+      let fits = true;
+      let noDigest = false;
+      for (const [field, value] of Object.entries(after)) {
+        const mk = shopifyMetafieldKeyOf(field);
+        if (mk === null || !Object.hasOwn(types, mk)) fits = false;
+        else if (value === null && run.kind === 'undo') removed[field] = null;
+        else if (typeof value === 'string' && value !== '' && Object.hasOwn(digests, field)) set[field] = value;
+        else if (typeof value === 'string' && value !== '' && run.kind === 'undo') noDigest = true;
+        else fits = false;
+      }
+      if (!fits) continue;
+      // A write whose read-back failed left no digest (`estimated`): what holds there now is unknown,
+      // so the target gets no write and counts as a conflict, as an estimated image elsewhere does.
+      if (noDigest || !Object.keys(removed).every((f) => typeof digests[f] === 'string')) { unguarded.push(key); continue; }
+      // The removal first: its read decides whether the field is still the run's own, and the set
+      // after it is then guarded by its digest alone.
+      if (Object.keys(removed).length > 0) {
+        writes.push({ form: 'shopify_product_metafields', op: 'delete', gid: key, after: removed, digests: Object.fromEntries(Object.keys(removed).map((f) => [f, digests[f]!])) });
+      }
+      if (Object.keys(set).length > 0) {
+        const setDigests = Object.fromEntries(Object.keys(set).map((f) => [f, digests[f] ?? null]));
+        writes.push({ form: 'shopify_product_metafields', op: 'set', gid: key, after: set, types, digests: setDigests });
+      }
+    }
+    return { form: 'shopify_product_metafields', reads, writes, markupRuleChanged: false, metafields: { fields, unguarded } };
   }
 
   /** Whether a judged run's rule decides one of its HTML fields ({@link htmlFieldsOf}): a cut-off or
@@ -2558,6 +3324,8 @@ export class BulkLedger {
     // Bounded: a chain is one run per undo or redo, and a cycle must not hang the caller.
     for (let depth = 0; current !== undefined && depth < 64; depth++) {
       if (current.list_source !== null) return (JSON.parse(this.engineDb.dec(current.list_source)) as BulkListSource).form;
+      // An emptied run keeps its list's form alone.
+      if (current.list_form !== null) return current.list_form as BulkListSourceForm;
       current = current.source_run_id === null ? undefined : this.runRow(current.source_run_id);
     }
     return null;
@@ -2582,9 +3350,29 @@ export class BulkLedger {
   private writeFormOfRun(run: RunRow): 'measured' | 'unmeasured' | null {
     const host = externalHostOf(run.target_system);
     if (host === null || run.list_state === 'pending') return null;
-    // A Shopify run writes through its form, and no store form is measured yet.
-    if (this.shopifyFormOfRun(run) !== null) return 'unmeasured';
+    const form = this.shopifyFormOfRun(run);
+    if (form !== null) return this.shopifyRunMeasured(run, form) ? 'measured' : 'unmeasured';
     return writeFormOf(host, parseContractPaths(run.contract_json), parseContractMethods(run.contract_json));
+  }
+
+  /**
+   * Whether a Shopify run writes only measured forms: it has a target to write, and every one is an
+   * update whose approved after-state is a measured write ({@link isMeasuredShopifyWrite}) — the
+   * same after-state its apply sends ({@link shopifyApplyOf}). The form knows only `productUpdate`,
+   * so a target to create leaves the run unmeasured. Its probe is not widened by this: a Shopify
+   * run still writes its own probe first ({@link probeCoverage}).
+   */
+  private shopifyRunMeasured(run: RunRow, form: ShopifyWriteForm): boolean {
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT change, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL}`,
+    ).all(run.id) as { change: BulkChange; after_planned: string | null }[];
+    if (rows.length === 0) return false;
+    return rows.every((r) => {
+      if (r.change !== 'update' || r.after_planned === null) return false;
+      // A row that does not decrypt or parse is no measured write: unmeasured, not a throw.
+      const after = this.parsedObject(r.after_planned);
+      return after !== undefined && isMeasuredShopifyWrite(form, after);
+    });
   }
 
   /**
@@ -2599,7 +3387,8 @@ export class BulkLedger {
    * to, or after a send the host refused, it proves nothing and does not count.
    */
   confirmProbe(runId: string, params: { confirmedBy?: string | undefined; now?: number | undefined } = {}):
-    { ok: true } | { ok: false; reason: 'not_found' | 'not_a_probe' } {
+    { ok: true } | { ok: false; reason: 'not_found' | 'not_a_probe' | 'purged' } {
+    if (this.isPurged(runId)) return { ok: false, reason: 'purged' };
     const probe = this.probeCandidate(runId);
     if (probe === 'not_found') return { ok: false, reason: 'not_found' };
     if (probe === null) return { ok: false, reason: 'not_a_probe' };
@@ -2614,7 +3403,8 @@ export class BulkLedger {
     }
     this.engineDb.getDb().prepare(
       `INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (host, method, kind) DO UPDATE SET run_id = excluded.run_id, confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at`,
+       ON CONFLICT (host, method, kind) DO UPDATE SET run_id = excluded.run_id, confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at,
+         target_measured = NULL`,
     ).run(host, method, kind, runId, params.confirmedBy ?? null, new Date(params.now ?? Date.now()).toISOString());
     return { ok: true };
   }
@@ -2670,11 +3460,20 @@ export class BulkLedger {
     return this.probeToConfirm(runId)?.key ?? null;
   }
 
+  /** Whether confirming the probe {@link probeKey} names would also cover later runs: true where
+   *  {@link confirmProbe} files it under the shared row of a measured kind (host, verb, kind), false
+   *  where it is filed for this run alone — every unmeasured kind, and every Shopify run, measured
+   *  form or not ({@link probeCoverage}). False where there is no probe to confirm. For the owner's
+   *  page: it says a confirmation reaches later runs only where it does. */
+  probeWidens(runId: string): boolean {
+    return this.probeToConfirm(runId)?.widens ?? false;
+  }
+
   /** {@link probeCandidate} while confirming it would file a row this run does not hold: once its
    *  probe is confirmed, confirming again changes nothing. Where another run's confirmation has
    *  since taken a measured row, confirming files it again; an unmeasured row is the run's own and
    *  stays so. Null for a key that is not a URL, which {@link confirmProbe} could not file either. */
-  private probeToConfirm(runId: string): { host: string; method: string; key: string; found: boolean } | null {
+  private probeToConfirm(runId: string): { host: string; method: string; key: string; found: boolean; widens: boolean } | null {
     const candidate = this.probeCandidate(runId);
     if (candidate === null || candidate === 'not_found') return null;
     let kind: string;
@@ -2691,14 +3490,14 @@ export class BulkLedger {
       ? this.unmeasuredProbeOf(candidate.host, candidate.method, unmeasured, runId, 'own')
       : db.prepare('SELECT 1 FROM bulk_host_probes WHERE host = ? AND method = ? AND kind = ? AND run_id = ?')
         .get(candidate.host, candidate.method, kind, runId) !== undefined;
-    return filed ? null : candidate;
+    return filed ? null : { ...candidate, widens: unmeasured === null };
   }
 
   /** How many of the run's targets an undo would take back now — for an external run that
    *  includes a failed write, which may have landed ({@link undoEligible}). */
   countUndoable(runId: string): number {
     const run = this.runRow(runId);
-    if (!run) return 0;
+    if (!run || run.purged_at !== null) return 0;
     return (this.engineDb.getDb().prepare(
       `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(run.target_system) !== null)}`,
     ).get(runId) as { n: number }).n;
@@ -2714,7 +3513,7 @@ export class BulkLedger {
    *  but the head counts it as unchanged and the undo does not read it at all. */
   countUndoableParts(runId: string): { written: number; open: number } {
     const run = this.runRow(runId);
-    if (!run) return { written: 0, open: 0 };
+    if (!run || run.purged_at !== null) return { written: 0, open: 0 };
     const external = externalHostOf(run.target_system) !== null;
     const row = this.engineDb.getDb().prepare(
       `SELECT COALESCE(SUM(applied_at IS NOT NULL), 0) AS written,
@@ -2815,6 +3614,7 @@ export class BulkLedger {
     return db.transaction((): BulkSelectOutcome => {
       const run = this.runRow(runId);
       if (!run) return { ok: false, reason: 'not_found' };
+      if (run.purged_at !== null) return { ok: false, reason: 'purged' };
       if (run.phase !== 'previewed') return { ok: false, reason: 'wrong_phase' };
       if (run.kind === 'undo' && run.atomic === 1) return { ok: false, reason: 'atomic_undo' };
       if (params.checksum !== this.computeChecksum(runId)) return { ok: false, reason: 'checksum' };
@@ -2839,13 +3639,22 @@ export class BulkLedger {
     maxTargets?: number | undefined;
     /** The approver's explicit confirmation that the run writes an unmeasured form. */
     unmeasuredConfirmed?: boolean | undefined;
+    /** The verdicts the engine marked as different from the rest ({@link judgeOutliersOf}), for a run
+     *  whose sample must be seen ({@link sampleRequired}); absent when they could not be computed. */
+    marked?: readonly number[] | undefined;
     now?: number | undefined;
   }): { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'nothing_to_apply' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | UndoRefusal } {
+    | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
+    | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'nothing_to_apply' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
+    if (run.purged_at !== null) return { ok: false, reason: 'purged' };
     if (run.phase !== 'previewed' || run.list_state === 'pending') return { ok: false, reason: 'wrong_phase' };
+    // Not through with its preview until its definitions are bound: a checksum without them would
+    // approve values without the types they are written as.
+    if (this.unboundMetafieldRun(run)) return { ok: false, reason: 'wrong_phase' };
     if (this.isShopifyRunSwitchedOff(run)) return { ok: false, reason: 'shopify_off' };
     if (contractWritesMail(run.target_system, run.contract_json)) return { ok: false, reason: 'mail_api' };
     if (params.checksum !== this.computeChecksum(runId)) return { ok: false, reason: 'checksum' };
@@ -2861,11 +3670,25 @@ export class BulkLedger {
       const coverage = this.probeCoverage(run);
       if (!coverage.holds) return { ok: false, reason: 'probe_required', probe: { missing: coverage.missing, step: null } };
     }
+    // Before the atomic check: an atomic judged run past the first run's size is held for want of
+    // that run, which is the reason the owner can act on.
+    const firstRun = this.firstJudgedRunMissing(run, maxTargets);
+    if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
+    // Past its host's first run, a judged run is approved only once the owner's page showed its
+    // sample and every verdict marked as different. Without the marks the approval waits for them.
+    if (this.sampleRequiredOf(run)) {
+      if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
+      const sample = this.sampleOf(runId, params.marked);
+      if (sample.seen < sample.total) return { ok: false, reason: 'sample_unseen', sample };
+    }
     // An atomic run capped below its size could only ever stop half written.
     if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
     const now = params.now ?? Date.now();
     const db = this.engineDb.getDb();
     let triggerId = '';
+    // The first judged run checked again under the write lock: an undo of the earlier run that
+    // finished since the check above leaves it no proof (it is undone, its confirmation cleared).
+    let lateFirstRun: string[] = [];
     const moved = db.transaction((): UndoRefusal | boolean => {
       // In the same transaction as the arming, and an IMMEDIATE one: it takes the write lock
       // before the check, so an approve or resume of another run of the family in another
@@ -2874,11 +3697,15 @@ export class BulkLedger {
       // checked first and writes last with SQLITE_BUSY_SNAPSHOT instead of a refusal.)
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
+      // A run moved on meanwhile is refused for that (`wrong_phase`), before the first judged run.
+      if (this.runRow(runId)?.phase !== 'previewed') return false;
+      lateFirstRun = this.firstJudgedRunMissing(run, maxTargets);
+      if (lateFirstRun.length > 0) return false;
       const res = db.prepare(
         `UPDATE bulk_runs SET phase = 'approved', approved_by = ?, approved_at = ?, approval_checksum = ?,
-           max_targets = ?, expires_at = ?, halt_reason = NULL
+           max_targets = ?, first_approved_max = ?, expires_at = ?, halt_reason = NULL
          WHERE id = ? AND phase = 'previewed'`,
-      ).run(params.approvedBy ?? null, new Date(now).toISOString(), params.checksum, maxTargets,
+      ).run(params.approvedBy ?? null, new Date(now).toISOString(), params.checksum, maxTargets, maxTargets,
         this.approvalWindow(writing, now), runId);
       if (res.changes !== 1) return false;
       // An external run's preview is over once it is approved; its trigger must not fire
@@ -2888,6 +3715,7 @@ export class BulkLedger {
       return true;
     }).immediate();
     if (typeof moved === 'string') return { ok: false, reason: moved };
+    if (lateFirstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: lateFirstRun } };
     if (!moved) return { ok: false, reason: 'wrong_phase' };
     return { ok: true, status: this.getStatus(runId)!, triggerId };
   }
@@ -2898,13 +3726,24 @@ export class BulkLedger {
    * one approved; the window restarts, the halt clears, failed and conflicting targets
    * are retried, and the trigger is due again.
    */
-  resume(runId: string, params: { checksum: string; maxTargets?: number | undefined; now?: number | undefined }):
+  resume(runId: string, params: {
+    checksum: string; maxTargets?: number | undefined;
+    /** As at {@link approve}: the engine's marks, for a resume that widens a run that needs its sample seen. */
+    marked?: readonly number[] | undefined;
+    now?: number | undefined;
+  }):
     { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'mail_api' | 'shopify_off' | UndoRefusal } {
+    | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
+    | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
+    if (run.purged_at !== null) return { ok: false, reason: 'purged' };
     if (run.phase !== 'approved' && run.phase !== 'writing') return { ok: false, reason: 'wrong_phase' };
+    if (this.unboundMetafieldRun(run)) return { ok: false, reason: 'wrong_phase' };
+    // Final, as in the preview: a definition gone or changed since the approval is the plan's.
+    if (run.halt_reason === BULK_HALT_REASONS.metafieldDefinitionRefused) return { ok: false, reason: 'wrong_phase' };
     if (this.isShopifyRunSwitchedOff(run)) return { ok: false, reason: 'shopify_off' };
     if (contractWritesMail(run.target_system, run.contract_json)) return { ok: false, reason: 'mail_api' };
     if (params.checksum !== run.approval_checksum || params.checksum !== this.computeChecksum(runId)) {
@@ -2916,7 +3755,6 @@ export class BulkLedger {
       const writing = this.countWriting(runId);
       maxTargets = params.maxTargets;
       if (!Number.isInteger(maxTargets) || maxTargets < 1 || maxTargets > writing) return { ok: false, reason: 'bad_max_targets' };
-      if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
     }
     // Also when the cap stays: a run approved for more than one target under an earlier rule,
     // or before its probe stopped holding, must not go on wide.
@@ -2924,12 +3762,32 @@ export class BulkLedger {
       const coverage = this.probeCoverage(run);
       if (!coverage.holds) return { ok: false, reason: 'probe_required', probe: { missing: coverage.missing, step: this.probeStep(run) } };
     }
+    // Also when the cap stays, like the probe: a run approved wide before this rule must not go on.
+    // Before the atomic check, as in the approval: the reason the owner can act on comes first.
+    const firstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
+    if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
+    // A resume that writes further than the approval did, on a run that needs its sample seen now:
+    // as at the approval. Whether it needs one can change after the approval (the owner confirmed an
+    // earlier run on the host and form since), so it is asked here, not taken from then.
+    if (this.sampleAtResume(run, maxTargets)) {
+      if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
+      const sample = this.sampleOf(runId, params.marked);
+      if (sample.seen < sample.total) return { ok: false, reason: 'sample_unseen', sample };
+    }
+    if (params.maxTargets !== undefined && run.atomic === 1 && params.maxTargets !== this.countWriting(runId)) return { ok: false, reason: 'bad_max_targets' };
     const now = params.now ?? Date.now();
     const db = this.engineDb.getDb();
     let triggerId = '';
+    // Checked again under the write lock, as in the approval.
+    let lateFirstRun: string[] = [];
     const moved = db.transaction((): UndoRefusal | boolean => {
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
+      // As in the approval: a run moved on meanwhile is refused for that first.
+      const phaseNow = this.runRow(runId)?.phase;
+      if (phaseNow !== 'approved' && phaseNow !== 'writing') return false;
+      lateFirstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
+      if (lateFirstRun.length > 0) return false;
       const res = db.prepare(
         `UPDATE bulk_runs SET halt_reason = NULL, stop_requested_at = NULL, expires_at = ?, targets_failed = 0, max_targets = ?
          WHERE id = ? AND phase IN ('approved','writing')`,
@@ -2946,6 +3804,7 @@ export class BulkLedger {
       return true;
     }).immediate();
     if (typeof moved === 'string') return { ok: false, reason: moved };
+    if (lateFirstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: lateFirstRun } };
     if (!moved) return { ok: false, reason: 'wrong_phase' };
     return { ok: true, status: this.getStatus(runId)!, triggerId };
   }
@@ -3059,10 +3918,11 @@ export class BulkLedger {
    * finds a target someone else changed in between by that expectation: a conflict,
    * shown, not overwritten. An undo of an undo is the same mechanism.
    */
-  planUndo(sourceRunId: string, params: { createdBy?: string | undefined } = {}):
-    { ok: true; status: BulkRunStatus } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' } {
+  planUndo(sourceRunId: string, params: { createdBy?: string | undefined; ownerWatching?: boolean } = {}):
+    { ok: true; status: BulkRunStatus } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' | 'purged' } {
     const src = this.runRow(sourceRunId);
     if (!src) return { ok: false, reason: 'not_found' };
+    if (src.purged_at !== null) return { ok: false, reason: 'purged' };
     // An undo writes the same host and paths under the same contract, so it could never be
     // approved; refuse it here rather than leave a run that only waits.
     if (contractWritesMail(src.target_system, src.contract_json)) return { ok: false, reason: 'mail_api' };
@@ -3094,7 +3954,9 @@ export class BulkLedger {
       // An external target is expected to hold what the host kept of the write, read back
       // after it — not what was sent (build plan B §2.4). Local targets hold what was sent.
       const actual = r.after_actual === null ? null : JSON.parse(this.engineDb.dec(r.after_actual)) as ActualImage;
-      const expected: BeforeImage = actual === null ? t.after : { absent: false, value: actual.value };
+      // A metafield write's own digests go along: the undo's write must find exactly them.
+      const expected: BeforeImage = actual === null ? t.after
+        : actual.digests === undefined ? { absent: false, value: actual.value } : { absent: false, value: actual.value, digests: actual.digests };
       // An external undo sends, per target, only fields its source sent there: the probe its
       // source wrote under (or, for an undo, none at all — `probeHolds`) tells what the verb does
       // to fields a write leaves out, and that carries over only to the same set of fields.
@@ -3148,14 +4010,16 @@ export class BulkLedger {
       // The undo writes the same host and paths as its source, under the same contract.
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, kind,
-           source_run_id, target_collection, contract_json, principal, mandate_id, planner_untrusted)
-         VALUES (?, ?, ?, ?, ?, 'previewed', ?, ?, 'undo', ?, ?, ?, ?, ?, ?)`,
+           source_run_id, target_collection, contract_json, principal, mandate_id, planner_untrusted, metafield_types)
+         VALUES (?, ?, ?, ?, ?, 'previewed', ?, ?, 'undo', ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, params.createdBy ?? null, this.engineDb.keyedHash(hashParts()), src.target_system, runUndo,
         // Only the owner's route plans an undo (§3.13 E6), so the undo is the owner's.
         planned.length, src.atomic, sourceRunId, src.target_collection, src.contract_json, ...planner(OWNER_PRINCIPAL),
         // It writes back what its source found, into rows that keep any mark they hold: it keeps
         // the source's mark. A row it re-creates is marked by the writer (`dataStoreWriter`).
-        src.planner_untrusted === 0 ? 0 : 1);
+        src.planner_untrusted === 0 ? 0 : 1,
+        // It writes its source's metafields back as the types its source wrote them as.
+        src.metafield_types);
       planned.forEach((t, seq) => {
         if (t.tainted) {
           insertInvalid.run(id, seq, this.engineDb.enc(t.key), t.sourceSeq, 'shop_added_markup' satisfies BulkInvalidReason, t.title);
@@ -3171,8 +4035,15 @@ export class BulkLedger {
           grantsCell(t.beforeGrants), grantsCell(t.writeGrants),
         );
       });
-      // An undo is the owner's: the owner's rule, over all planners.
-      this.pruneUnapproved(OWNER_PRINCIPAL);
+      // An undo is the owner's, planned on the owner's own route. Where the owner plans it
+      // signed in by cookie (the web UI), the owner's rule, over all planners; otherwise (a token) only
+      // runs already given up go, and runs over the cap stay rather than lose a preview nobody
+      // gave up. The undo itself is not an apply run and does not count.
+      if (params.ownerWatching === true) this.pruneUnapproved(OWNER_PRINCIPAL, 0, null, false);
+      else {
+        const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;
+        this.pruneUnapproved(OWNER_PRINCIPAL, Math.max(0, total - BULK_MAX_PREVIEWED_RUNS), null, true);
+      }
     })();
     return { ok: true, status: this.getStatus(id)! };
   }
@@ -3256,19 +4127,21 @@ export class BulkLedger {
    * an image's). An undo's rows hold the source's before-images as their after-states, and its
    * form is its source's, so the same holds for it.
    */
-  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[] } | null {
+  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields?: { fields: string[]; unguarded: string[] } } | null {
     const run = this.runRow(runId);
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;
     const form = this.shopifyFormOfFamily(run);
+    if (form === 'shopify_product_metafields') return this.shopifyMetafieldApplyOf(runId, run);
     const gidNumber = form === 'shopify_media_alt' ? mediaImageGidNumber : productGidNumber;
     const rows = this.engineDb.getDb().prepare(
-      `SELECT seq, target_key, change, before, after_planned, source_seq FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
-    ).all(runId) as { seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null }[];
+      `SELECT seq, target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null; to_send: number }[];
     // `descriptionHtml` always on the product form, whatever list form is found (fail-closed).
     const html = form === 'shopify_product' ? [...new Set([...this.htmlFieldsOf(runId), 'descriptionHtml'])] : [];
     const reads: string[] = [];
     const writes: ShopifyWrite[] = [];
+    let ruleRefused = false;
     for (const r of rows) {
       const key = this.engineDb.dec(r.target_key);
       if (gidNumber(key) === null) return null;
@@ -3280,11 +4153,24 @@ export class BulkLedger {
         // Left out, not refused: no grant is minted for it, so its request is refused before it is
         // sent and the apply halts (`contract`). Nothing else changes here — this is also what the
         // approve and resume routes ask whether a run is a Shopify run.
-        if (html.length > 0 && !this.mintsHtml(run, key, r, after, html, host)) continue;
+        if (html.length > 0) {
+          const minted = this.mintsHtml(run, key, r, after, html, host);
+          if (minted !== 'minted') {
+            // Only a target still to be written names the cause: one already written is not sent again,
+            // and its refusal leaves it out as before, without halting the rest of the run.
+            if (minted === 'rule' && r.to_send === 1) ruleRefused = true;
+            continue;
+          }
+        }
         writes.push({ form, gid: key, after });
       }
     }
-    return { form, reads, writes };
+    // A write the current rule refused, in a run previewed under an older rule or before the
+    // version was kept: the run halts with that cause before anything is sent
+    // (`BULK_HALT_REASONS.markupRuleChanged`, bulk-apply.ts). In a run previewed under the current
+    // rule the same refusal stays `contract`: the rule did not change, the ledger did.
+    const markupRuleChanged = ruleRefused && (run.markup_rule_version === null || run.markup_rule_version < MARKUP_RULE_VERSION);
+    return { form, reads, writes, markupRuleChanged };
   }
 
   /**
@@ -3298,47 +4184,55 @@ export class BulkLedger {
    * the settle step. An undo is not checked against the rule: its after-state is its source's
    * before-image, which the rule would read as added. In its place each HTML field must be that
    * before-image byte for byte — the ledger checked against itself, not a security bound.
+   * `rule` where the rule's check is the one reason a write is left out, `refused` for any other.
    */
   private mintsHtml(
     run: RunRow, key: string, row: { before: string | null; source_seq: number | null }, after: Record<string, unknown>,
     html: readonly string[], host: string,
-  ): boolean {
+  ): 'minted' | 'rule' | 'refused' {
     const fields = html.filter((f) => Object.hasOwn(after, f));
-    if (fields.length === 0) return true;
+    if (fields.length === 0) return 'minted';
     if (run.kind === 'undo') {
-      if (run.source_run_id === null || row.source_seq === null) return false;
+      if (run.source_run_id === null || row.source_seq === null) return 'refused';
       const src = this.engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? AND seq = ?')
         .get(run.source_run_id, row.source_seq) as { before: string | null } | undefined;
-      if (!src || src.before === null) return false;
+      if (!src || src.before === null) return 'refused';
       const image = this.parsedImage(src.before);
-      if (image === undefined || image.absent || image.value === null || typeof image.value !== 'object') return false;
+      if (image === undefined || image.absent || image.value === null || typeof image.value !== 'object') return 'refused';
       const held = image.value as Record<string, unknown>;
-      if (!fields.every((f) => Object.hasOwn(held, f) && canonicalJson(held[f]) === canonicalJson(after[f]))) return false;
+      if (!fields.every((f) => Object.hasOwn(held, f) && canonicalJson(held[f]) === canonicalJson(after[f]))) return 'refused';
       // The planning check once more, both terms of it: the ledger may have changed since `planUndo`
       // read the chain or the marks of other families, and an after-state equal to the source's
       // before-image passes the check above.
       return !this.restoresShopAddedMarkup(run.source_run_id, row.source_seq, after, fields)
-        && this.shopMarkedWriteOf(key, after, run.source_run_id) === null;
+        && this.shopMarkedWriteOf(key, after, run.source_run_id) === null ? 'minted' : 'refused';
     }
     const image = row.before === null ? null : this.parsedImage(row.before);
     // A before-image that does not parse: the write is left out, so the apply halts
     // before it sends (`contract`), rather than this read throwing out of the grant.
-    if (image === undefined) return false;
+    if (image === undefined) return 'refused';
     const prior = image === null || image.absent || image.value === null || typeof image.value !== 'object'
       ? {} : image.value as Record<string, unknown>;
     const startDomains = this.startDomainsOfRow(run) ?? [];
-    return fields.every((f) => {
+    // `rule` only where the rule's check is the one reason: a field left out for anything else
+    // (not text, not in its canonical bytes) is the ledger's own, and stays `refused`.
+    let byRule = false;
+    for (const f of fields) {
       const value = after[f];
       const was = prior[f];
-      if (value === was) return true;
+      if (value === was) continue;
       // Canonical bytes: the parser drops what it cannot place (a `<body onload>`), so a value the
       // check passes must also be the bytes it reads.
       // The check first: it reads the value only within the reading bounds, and the canonical
       // form is parsed only for a value it passed.
-      if (typeof value !== 'string') return false;
-      if (!checkMarkup({ before: typeof was === 'string' ? was : null, after: value, storeHost: host, startDomains }).ok) return false;
-      return canonicalHtml(value) === value;
-    });
+      if (typeof value !== 'string') return 'refused';
+      if (!checkMarkup({ before: typeof was === 'string' ? was : null, after: value, storeHost: host, startDomains }).ok) {
+        byRule = true;
+        continue;
+      }
+      if (canonicalHtml(value) !== value) return 'refused';
+    }
+    return byRule ? 'rule' : 'minted';
   }
 
   /**
@@ -3385,7 +4279,71 @@ export class BulkLedger {
         return { appliedAt: r.applied_at };
       }
     }
+    // A marked write whose run was emptied ({@link purgeIdleRuns}) keeps digests of its key and of
+    // the values the store kept marked, taken where the check above reads them: the same check, on
+    // digests. Only of the asking run's store: `exceptRun` is the run that asks, or the source an
+    // undo asks for, which writes the same store.
+    const purged = this.engineDb.getDb().prepare(
+      `SELECT t.run_id, t.markup_key_hmac, t.markup_values, t.applied_at FROM bulk_targets t JOIN bulk_runs r ON r.id = t.run_id
+        WHERE t.shop_added_markup = 1 AND t.markup_key_hmac IS NOT NULL AND t.run_id != ?
+          AND r.target_system = (SELECT target_system FROM bulk_runs WHERE id = ?) ORDER BY t.applied_at DESC`,
+    ).all(exceptRun, exceptRun) as { run_id: string; markup_key_hmac: string; markup_values: string | null; applied_at: string | null }[];
+    if (purged.length === 0) return null;
+    const fingerprint = this.markupKeyFingerprint();
+    const digest = this.engineDb.keyedHash([MARKUP_KEY_DIGEST, key]);
+    for (const r of purged) {
+      const values = parsedMarkupValues(r.markup_values);
+      const thisKey = values !== null && values.fp === fingerprint;
+      if (thisKey && r.markup_key_hmac !== digest && r.markup_key_hmac !== MARKUP_KEY_UNKNOWN) continue;
+      if (!thisKey) {
+        // Digests of another key, or none that parse: neither key nor value can be told, so any
+        // product of this store holding one of the run's HTML fields counts as marked.
+        let fields: readonly string[];
+        try { fields = this.htmlFieldsOf(r.run_id); } catch { return { appliedAt: r.applied_at }; }
+        if (fields.some((f) => typeof now[f] === 'string')) return { appliedAt: r.applied_at };
+        continue;
+      }
+      if (values.all === true) return { appliedAt: r.applied_at };
+      for (const [f, kept] of Object.entries(values.fields ?? {})) {
+        const v = now[f];
+        if (typeof v !== 'string') continue;
+        if (kept === MARKUP_VALUE_ANY || !withinReadingBounds(v)
+          || this.engineDb.keyedHash([MARKUP_VALUE_DIGEST, f, htmlLayoutForm(v)]) === kept) return { appliedAt: r.applied_at };
+      }
+    }
     return null;
+  }
+
+  /** A fingerprint of the hash key the markup digests are taken under ({@link MARKUP_KEY_FINGERPRINT}). */
+  private markupKeyFingerprint(): string {
+    return this.engineDb.keyedHash([MARKUP_KEY_FINGERPRINT]);
+  }
+
+  /**
+   * What an emptied marked target keeps of the values its store kept, read as
+   * {@link shopMarkedWriteOf} reads them before it is emptied: a value that does not parse, or
+   * fields that cannot be told, counts as `all`; a field the write did not send, or that came back
+   * as sent, marks nothing; a kept value past the reading bounds marks every value of its field.
+   * Null where the row marks nothing (no kept object, or no field the store changed).
+   */
+  private markupValuesOf(runId: string, row: { after_planned: string | null; after_actual: string | null }): MarkupValues | null {
+    const fp = this.markupKeyFingerprint();
+    if (row.after_actual === null) return null;
+    const kept = (() => { try { return (JSON.parse(this.engineDb.dec(row.after_actual!)) as ActualImage).value; } catch { return undefined; } })();
+    const sent = row.after_planned === null ? undefined : this.parsedObject(row.after_planned);
+    if (kept === undefined || sent === undefined) return { fp, all: true };
+    if (kept === null || typeof kept !== 'object') return null;
+    const held = kept as Record<string, unknown>;
+    let fields: readonly string[];
+    try { fields = this.htmlFieldsOf(runId); } catch { return { fp, all: true }; }
+    const marked = fields.filter((f) => typeof sent[f] === 'string' && typeof held[f] === 'string'
+      && !sameHtmlField(sent[f] as string, held[f] as string));
+    if (marked.length === 0) return null;
+    return {
+      fp,
+      fields: Object.fromEntries(marked.map((f) => [f, withinReadingBounds(held[f] as string)
+        ? this.engineDb.keyedHash([MARKUP_VALUE_DIGEST, f, htmlLayoutForm(held[f] as string)]) : MARKUP_VALUE_ANY])),
+    };
   }
 
   /** A stored before-image, or undefined where the row does not decrypt or parse as one. */
@@ -3422,7 +4380,7 @@ export class BulkLedger {
   recordRead(
     runId: string, seq: number,
     /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
-    read: { before: Record<string, unknown> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
+    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
     /** The after-state the read completed (a Shopify target's seo pair): stored with the image, in one transaction, and classified against. */
@@ -3445,7 +4403,7 @@ export class BulkLedger {
     }
     const row = db.prepare('SELECT target_key, after_planned FROM bulk_targets WHERE run_id = ? AND seq = ?').get(runId, seq) as { target_key: string; after_planned: string | null } | undefined;
     if (!row || row.after_planned === null) return false;
-    const before: BeforeImage = { absent: false, value: read.before };
+    const before: BeforeImage = read.digests === undefined ? { absent: false, value: read.before } : { absent: false, value: read.before, digests: read.digests };
     // A before-image an earlier write left marked is the store's addition, not the
     // owner's state. Refused with the image kept, so the preview can name that write.
     const run = this.runRow(runId);
@@ -3556,9 +4514,10 @@ export class BulkLedger {
         // A run whose list is still being read has none of its targets yet: an empty unread set
         // says nothing about it.
         // A judged run is previewed by its verdicts (`finishJudge`), not by its reads.
-        `UPDATE bulk_runs SET phase = 'previewed', undo = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL
+        // The markup rule's version is the one the owner sees the values under (`MARKUP_RULE_VERSION`).
+        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, markup_rule_version = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL
            AND (list_state IS NULL OR list_state = 'done') AND judge_rule IS NULL`,
-      ).run(valid.n > 0 ? 'restorable' : 'none', runId).changes === 1;
+      ).run(valid.n > 0 ? 'restorable' : 'none', MARKUP_RULE_VERSION, runId).changes === 1;
     })();
   }
 
@@ -3625,7 +4584,7 @@ export class BulkLedger {
     ruleSourceChanged?: ((rule: JudgeRule) => JudgeRuleSourceRefusal | null) | undefined;
   } = {}):
     { ok: true; status: BulkRunStatus; triggerId: string }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'external_in_progress' | 'checksum' | 'cost_cap' | 'not_at_this_start' | 'start_domains_not_here' | 'start_domains_invalid' | 'start_domains_frozen' }
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'external_in_progress' | 'checksum' | 'cost_cap' | 'not_at_this_start' | 'start_domains_not_here' | 'start_domains_invalid' | 'start_domains_frozen' | 'purged' }
     | { ok: false; reason: 'supersede_required'; supersedable: { id: string; costUsd: number } }
     | { ok: false; reason: 'rule_refused'; message: string }
     | { ok: false; reason: 'rule_source'; refusal: JudgeRuleSourceRefusal } {
@@ -3633,7 +4592,10 @@ export class BulkLedger {
     this.freeDeadReads(runId);
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
+    if (run.purged_at !== null) return { ok: false, reason: 'purged' };
     if (run.phase !== 'planned' || run.halt_reason === null) return { ok: false, reason: 'wrong_phase' };
+    // Final: a field without a definition lynox writes by is the plan's, not a passing state.
+    if (run.halt_reason === BULK_HALT_REASONS.metafieldDefinitionRefused) return { ok: false, reason: 'wrong_phase' };
     const listPending = run.list_state === 'pending';
     // Starting a list read sends requests with the host's credential to an address the planner
     // chose: the owner presents the checksum of the list they were shown (PRD bulk-loop §3.2).
@@ -3711,9 +4673,9 @@ export class BulkLedger {
       }
       const res = db.prepare(
         `UPDATE bulk_runs SET halt_reason = NULL, cost_cap_usd = COALESCE(?, cost_cap_usd),
-           judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END
+           judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END, started_at = ?
          WHERE id = ? AND phase = 'planned' AND halt_reason IS NOT NULL`,
-      ).run(judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), runId);
+      ).run(judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), new Date(now).toISOString(), runId);
       if (res.changes !== 1) return 'gone';
       if (listJudging && !frozen) {
         // The first judge start sets the list the run is approved with, or none.
@@ -3901,8 +4863,9 @@ export class BulkLedger {
       const scope = host ?? `data_store:${run.target_collection ?? ''}`;
       const valid = targets.some((t) => !('invalid' in t));
       return db.prepare(
-        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, rule_hash = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL`,
-      ).run(valid ? run.undo === 'none' ? 'restorable' : run.undo : 'none', this.engineDb.keyedHash(rulePairs(run.target_system, scope, targets)), runId).changes === 1;
+        // As at the read phase's end: the rule's version the verdicts are shown under.
+        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, rule_hash = ?, markup_rule_version = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL`,
+      ).run(valid ? run.undo === 'none' ? 'restorable' : run.undo : 'none', this.engineDb.keyedHash(rulePairs(run.target_system, scope, targets)), MARKUP_RULE_VERSION, runId).changes === 1;
     })();
   }
 
@@ -3931,6 +4894,261 @@ export class BulkLedger {
         n += drop.run(id).changes;
       }
     })();
+    return n;
+  }
+
+  /** Whether the run's contents were emptied ({@link purgeIdleRuns}). False for a run not there. */
+  isPurged(runId: string): boolean {
+    return (this.runRow(runId)?.purged_at ?? null) !== null;
+  }
+
+  /** The first run of `runId`'s chain, followed up by `source_run_id`; a cycle ends the walk. */
+  private familyRoot(runId: string): string {
+    let root = runId;
+    const seen = new Set<string>();
+    // run-group-starter: a synchronous walk up this ledger's own rows; it ends within this call and reports no spend.
+    for (;;) {
+      seen.add(root);
+      const up = this.runRow(root)?.source_run_id ?? null;
+      if (up === null || seen.has(up)) return root;
+      root = up;
+    }
+  }
+
+  /** The family's last activity in epoch milliseconds ({@link FAMILY_ACTIVITY_SQL}), or null. */
+  private familyLastActivity(root: string): number | null {
+    const row = this.engineDb.getDb().prepare(FAMILY_ACTIVITY_SQL).get(root) as { last: number | null } | undefined;
+    return row?.last === null || row?.last === undefined || row.last <= 0 ? null : julianToMs(row.last);
+  }
+
+  /**
+   * Why emptying idle runs does not take effect although it is switched on, or null. Without a
+   * vault key the digests an emptied run keeps would be plain SHA-256 of a key that can be guessed,
+   * so nothing is emptied until a key is set; the next sweep after that catches up.
+   */
+  retentionBlocked(): 'no_vault_key' | null {
+    return bulkRetentionEnabled() && !this.engineDb.hashIsKeyed ? 'no_vault_key' : null;
+  }
+
+  /** Whether the family under `root` is not emptied whatever its age: a run of it reads now
+   *  (planned and not halted), or is a started, unapproved judged run (its own 30-day sweep
+   *  deletes that). Both can only be the root: an undo is never planned, and such a root has
+   *  written nothing, so a held family has no undo and no run that may write. A run that may write
+   *  does not hold a family: once it is idle, the sweep halts that run ({@link haltOpenRuns}). */
+  private familyHeld(family: readonly string[]): boolean {
+    const marks = family.map(() => '?').join(',');
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs WHERE id IN (${marks}) AND (
+         (phase = 'planned' AND halt_reason IS NULL)
+         OR (judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL AND judge_started_at IS NOT NULL AND ${UNAPPROVED_JUDGED})) LIMIT 1`,
+    ).get(...family) !== undefined;
+  }
+
+  /**
+   * Until when the run can still be undone, as ISO: its family's last activity plus `maxAgeMs`.
+   * Null where nothing empties it (the switch is off, or no vault key), where the family is held
+   * ({@link familyHeld}), where it was emptied, or where there is nothing to undo. Any later act in
+   * the family moves it; viewing the run does not.
+   */
+  undoDeadline(runId: string, maxAgeMs: number = BULK_IDLE_RETENTION_MS): string | null {
+    if (!bulkRetentionEnabled() || this.retentionBlocked() !== null || this.isPurged(runId) || this.countUndoable(runId) === 0) return null;
+    const root = this.familyRoot(runId);
+    const family = (this.engineDb.getDb().prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
+    if (this.familyHeld(family)) return null;
+    const last = this.familyLastActivity(root);
+    return last === null ? null : new Date(last + maxAgeMs).toISOString();
+  }
+
+  /**
+   * Empty every run family whose last activity ({@link FAMILY_ACTIVITY_SQL}) is more than `maxAgeMs`
+   * before `now`: per target the key, the values before and after, the host's answer, the context,
+   * the link domain, the title and the refusal's detail; per run the rule, its hash, the approval
+   * checksum, the collection, the list's source and the start domains, the metafield definitions it
+   * writes by, and the paths and parameters of its contract. What stays is the run with its host,
+   * principals (a delegated planner's address only until {@link clearPlanners}), phase and counts,
+   * and, for a target whose store added markup, the mark with keyed digests of its key and of the
+   * values the store kept marked, so a later run on the same product holding such a value is still
+   * refused. The family is a run with its undos and theirs (`source_run_id`), a preview's undo
+   * included, emptied whole.
+   *
+   * Never a held family ({@link familyHeld}). A halted approved run is emptied like a finished
+   * one. A run that may still write in an idle family is halted as expired first
+   * ({@link haltOpenRuns}): nothing else ends such a run, so without this it would hold its family
+   * for good. Nothing without a vault key ({@link retentionBlocked}). Freed pages are overwritten
+   * (`secure_delete`, for this pass only). A family that fails is logged by its root and left for
+   * the next pass; the others go on. Only while {@link bulkRetentionEnabled}: the engine's bulk
+   * sweep calls it. Returns how many runs were emptied.
+   *
+   * The same pass, under the same `secure_delete`, clears a delegated planner's address from an
+   * emptied family whose last activity is older than the instance trail keeps a row
+   * ({@link clearPlanners}).
+   */
+  purgeIdleRuns(now: number = Date.now(), maxAgeMs: number = BULK_IDLE_RETENTION_MS): number {
+    const db = this.engineDb.getDb();
+    // Per connection: set for this pass and put back exactly as it was (0, 1 or 2 = FAST), whatever
+    // happens in between.
+    const before = Number(db.pragma('secure_delete', { simple: true }));
+    db.pragma('secure_delete = ON');
+    try {
+      const n = this.purgeIdleFamilies(now, maxAgeMs);
+      this.clearPlanners(now);
+      return n;
+    } finally {
+      // FAST is set by its name: the pragma reads a number as a boolean.
+      db.pragma(`secure_delete = ${before === 2 ? 'FAST' : before === 1 ? 'ON' : 'OFF'}`);
+    }
+  }
+
+  /** {@link purgeIdleRuns} without the planner step, inside its `secure_delete`. */
+  private purgeIdleFamilies(now: number, maxAgeMs: number): number {
+    if (!this.engineDb.hashIsKeyed) return 0;
+    const db = this.engineDb.getDb();
+    const cutoff = now - maxAgeMs;
+    // A family's last activity is never before its first run's plan, so only roots planned before
+    // the cutoff can qualify; an emptied family's root is emptied too.
+    const roots = db.prepare(
+      `SELECT id FROM bulk_runs WHERE source_run_id IS NULL AND purged_at IS NULL AND julianday(created_at) < julianday(?) ORDER BY created_at, id`,
+    ).all(new Date(cutoff).toISOString()) as { id: string }[];
+    let n = 0;
+    for (const { id: root } of roots) {
+      try {
+        // IMMEDIATE: an approve or resume in another process waits, and then finds the run emptied.
+        n += db.transaction((): number => {
+          const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
+          // A read whose trigger is gone (a process that died) holds nothing: halted here, as the
+          // run pages halt it, so an owner who never opens them does not keep it for good.
+          for (const id of family) this.haltDeadReads(id);
+          const last = this.familyLastActivity(root);
+          if (last === null || last >= cutoff) return 0;
+          this.haltOpenRuns(family);
+          if (this.familyHeld(family)) return 0;
+          return this.purgeFamily(family, now);
+        }).immediate();
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox] emptying the bulk run family ${root} failed, it is tried again on the next pass: ${err instanceof Error ? err.name : 'error'}\n`);
+      }
+    }
+    return n;
+  }
+
+  /**
+   * Halt as expired ({@link BULK_HALT_REASONS.expired}) each run of an idle family that may still
+   * write (approved or writing, not halted), inside its {@link purgeIdleRuns} transaction. Its
+   * approval has expired: `expires_at` counts as the family's activity, so it lies before the
+   * cutoff; one with none (a row from before approvals named an end) counts as expired, as the
+   * apply loop counts it. A live loop claims and writes targets, which is activity too, so no run
+   * halted here has had any for as long.
+   */
+  private haltOpenRuns(family: readonly string[]): void {
+    this.engineDb.getDb().prepare(
+      `UPDATE bulk_runs SET halt_reason = ? WHERE id IN (${family.map(() => '?').join(',')})
+         AND phase IN ('approved','writing') AND halt_reason IS NULL`,
+    ).run(BULK_HALT_REASONS.expired, ...family);
+  }
+
+  /**
+   * Replace a delegated planner's address on the runs of every emptied family whose last activity
+   * is more than {@link AUDIT_RETENTION_MS} before `now` with {@link BULK_PLANNER_CLEARED}, and drop
+   * the grant it planned under and the conversation it planned in (that conversation names who
+   * started it): the instance trail deletes its rows of the same person after as long. The owner's
+   * runs are not touched; nor is a family not emptied. A family that fails is logged by its root
+   * and left for the next pass.
+   */
+  private clearPlanners(now: number): void {
+    const db = this.engineDb.getDb();
+    const cutoff = now - AUDIT_RETENTION_MS;
+    // A family's last activity is never before a run's plan, so only runs planned before the
+    // cutoff can qualify; a cleared run no longer matches, so the set does not grow with time.
+    const named = db.prepare(
+      `SELECT id FROM bulk_runs WHERE purged_at IS NOT NULL AND substr(principal, 1, ?) = ? AND length(principal) > ?
+         AND julianday(created_at) < julianday(?)`,
+    ).all(MANDATE_TAG_PREFIX.length, MANDATE_TAG_PREFIX, MANDATE_TAG_PREFIX.length, new Date(cutoff).toISOString()) as { id: string }[];
+    const idle = (root: string): boolean => {
+      const last = this.familyLastActivity(root);
+      return last !== null && last < cutoff;
+    };
+    const done = new Set<string>();
+    for (const { id } of named) {
+      // Until its root is read, a family is named by this run.
+      let root = id;
+      try {
+        root = this.familyRoot(id);
+        if (done.has(root)) continue;
+        done.add(root);
+        // Read first without a lock: a family still inside the time is passed over without one.
+        if (!idle(root)) continue;
+        db.transaction((): void => {
+          if (!idle(root)) return;
+          const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
+          db.prepare(
+            `UPDATE bulk_runs SET principal = ?, mandate_id = NULL, created_by = NULL WHERE id IN (${family.map(() => '?').join(',')})
+               AND purged_at IS NOT NULL AND substr(principal, 1, ?) = ?`,
+          ).run(BULK_PLANNER_CLEARED, ...family, MANDATE_TAG_PREFIX.length, MANDATE_TAG_PREFIX);
+        }).immediate();
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox] clearing the planner of the bulk run family ${root} failed, it is tried again on the next pass: ${err instanceof Error ? err.name : 'error'}\n`);
+      }
+    }
+  }
+
+  /** {@link purgeIdleRuns} for one family, inside its transaction. */
+  private purgeFamily(family: readonly string[], now: number): number {
+    const db = this.engineDb.getDb();
+    const at = new Date(now).toISOString();
+    const triggers = new TriggerStore(this.engineDb);
+    // What a probe this family confirmed vouches for is read from its one target, which is about
+    // to be emptied: whether it was of the row's kind and a measured form goes to the probe row,
+    // never its path. A row whose kind names one record (an id in the path) goes with the run.
+    for (const probe of db.prepare(
+      `SELECT host, method, kind, run_id FROM bulk_host_probes WHERE run_id IN (${family.map(() => '?').join(',')})`,
+    ).all(...family) as { host: string; method: string; kind: string; run_id: string }[]) {
+      if (!probeKindKeepable(probe.kind)) {
+        db.prepare('DELETE FROM bulk_host_probes WHERE host = ? AND method = ? AND kind = ?').run(probe.host, probe.method, probe.kind);
+        continue;
+      }
+      db.prepare('UPDATE bulk_host_probes SET target_measured = ? WHERE host = ? AND method = ? AND kind = ? AND target_measured IS NULL')
+        .run(this.probeWroteMeasuredForm(probe.run_id, probe.host, probe.method, probe.kind) ? 1 : 0, probe.host, probe.method, probe.kind);
+    }
+    const marked = db.prepare(`SELECT seq, target_key, after_planned, after_actual FROM bulk_targets WHERE run_id = ? AND shop_added_markup = 1`);
+    const digestOf = db.prepare('UPDATE bulk_targets SET markup_key_hmac = ?, markup_values = ? WHERE run_id = ? AND seq = ?');
+    const emptyTargets = db.prepare(
+      `UPDATE bulk_targets SET target_key = ?, before = NULL, after_planned = NULL, after_actual = NULL, result = NULL,
+         context = NULL, link_domain = NULL, target_title = NULL, refusal_detail = NULL WHERE run_id = ?`,
+    );
+    // `rule_hash` is NOT NULL: emptied to ''. A digest over the emptied run's keys and values is
+    // gone with them, and nothing compares against it any more: every act on the run is refused.
+    const emptyRun = db.prepare(
+      `UPDATE bulk_runs SET purged_at = ?, list_form = ?, list_source = NULL, judge_rule = NULL, start_domains = NULL, contract_json = ?,
+         rule_hash = '', approval_checksum = NULL, target_collection = NULL, metafield_types = NULL
+       WHERE id = ? AND purged_at IS NULL`,
+    );
+    let n = 0;
+    for (const id of family) {
+      const run = this.runRow(id);
+      if (!run || run.purged_at !== null) continue;
+      for (const t of marked.all(id) as { seq: number; target_key: string; after_planned: string | null; after_actual: string | null }[]) {
+        const values = this.markupValuesOf(id, t);
+        if (values === null) continue;
+        const key = this.engineDb.decStrict(t.target_key);
+        digestOf.run(key.ok ? this.engineDb.keyedHash([MARKUP_KEY_DIGEST, key.text]) : MARKUP_KEY_UNKNOWN, JSON.stringify(values), id, t.seq);
+      }
+      emptyTargets.run(BULK_PURGED_TARGET_KEY, id);
+      // A list source that does not decrypt or parse leaves the form unknown; the run is emptied all the same.
+      let listForm = run.list_form;
+      if (run.list_source !== null) {
+        const source = this.engineDb.decStrict(run.list_source);
+        try {
+          listForm = source.ok ? (JSON.parse(source.text) as BulkListSource).form ?? null : null;
+        } catch {
+          listForm = null;
+        }
+      }
+      n += emptyRun.run(at, listForm, contractWithoutPaths(run.contract_json), id).changes;
+      // The outliers read from its verdicts hold its hosts in clear: they go with the run, not with a restart.
+      this.outlierCache.delete(id);
+      triggers.remove(bulkPreviewTriggerId(id));
+      triggers.remove(`bulk-${id}`);
+    }
     return n;
   }
 
@@ -4087,6 +5305,8 @@ export class BulkLedger {
    * a write the source's target is taken back, the target that source took back stands again,
    * and so on; after a rollback it is the other way round. Called inside the caller's transaction.
    * Bounded at 64 steps like `listFormOfFamily`: a cycle in the links must not hang the write.
+   * On a cycle the walk meets a target at several distances; the nearest one decides, so the
+   * marks do not hang on the order SQLite returns the rows in.
    */
   private flipChain(undoRunId: string, seq: number, at: string, written: boolean): void {
     this.engineDb.getDb().prepare(
@@ -4099,7 +5319,7 @@ export class BulkLedger {
            WHERE r.source_run_id IS NOT NULL AND t.source_seq IS NOT NULL AND up.depth < 64
        )
        UPDATE bulk_targets SET undone_at = CASE
-           WHEN (SELECT depth FROM up WHERE up.run_id = bulk_targets.run_id AND up.seq = bulk_targets.seq) % 2 = ? THEN ?
+           WHEN (SELECT MIN(depth) FROM up WHERE up.run_id = bulk_targets.run_id AND up.seq = bulk_targets.seq) % 2 = ? THEN ?
            ELSE NULL END
          WHERE (run_id, seq) IN (SELECT run_id, seq FROM up)`,
     ).run(undoRunId, seq, written ? 1 : 0, at);
@@ -4164,7 +5384,10 @@ export class BulkLedger {
         ).run(run.id, seq, external ? 1 : 0, run.id);
       }
       db.prepare('UPDATE bulk_runs SET targets_applied = targets_applied + 1 WHERE id = ?').run(run.id);
-      if (run.kind === 'undo' && run.sourceRunId !== null) this.flipChain(run.id, seq, at, true);
+      if (run.kind === 'undo' && run.sourceRunId !== null) {
+        this.flipChain(run.id, seq, at, true);
+        this.settleChainAbove(run.id, run.sourceRunId);
+      }
       return true;
     })();
   }
@@ -4211,9 +5434,26 @@ export class BulkLedger {
    *  included), or never left (a blocked address): it did not change the target. Not a
    *  redirect. Called at most once per send. */
   markRefused(runId: string, seq: number, lease: BulkLease | null = null): BulkFenced {
-    const hit = this.engineDb.getDb().prepare(`UPDATE bulk_targets SET unknown_sends = unknown_sends - 1 WHERE run_id = ? AND seq = ? AND unknown_sends > 0${leaseWhere(lease)}`)
-      .run(runId, seq, ...leaseArgs(lease)).changes === 1;
-    return this.leaseOnly(hit, lease);
+    const db = this.engineDb.getDb();
+    return db.transaction((): BulkFenced => {
+      const hit = db.prepare(`UPDATE bulk_targets SET unknown_sends = unknown_sends - 1 WHERE run_id = ? AND seq = ? AND unknown_sends > 0${leaseWhere(lease)}`)
+        .run(runId, seq, ...leaseArgs(lease)).changes === 1;
+      // A target another loop already recorded, while this send was still open, is one the run
+      // found as planned once every send to it is refused: a successful send stays counted in
+      // `unknown_sends`, so none of the run's sends landed there. The same mark the find sets
+      // ({@link recordApplied}, `already`), external runs only, as there.
+      if (hit) {
+        const system = db.prepare('SELECT target_system FROM bulk_runs WHERE id = ?').get(runId) as { target_system: string } | undefined;
+        if (system !== undefined && externalHostOf(system.target_system) !== null) {
+          db.prepare(
+            `UPDATE bulk_targets SET found_unsent = 2
+               WHERE run_id = ? AND seq = ? AND applied_at IS NOT NULL AND undone_at IS NULL AND write_sent = 1 AND unknown_sends = 0 AND found_unsent = 0
+               AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND unsent_tracked = 1)`,
+          ).run(runId, seq, runId);
+        }
+      }
+      return this.leaseOnly(hit, lease);
+    })();
   }
 
   /** Give a claimed target back unwritten, for a loop that stops before writing it. With `held`
@@ -4302,7 +5542,10 @@ export class BulkLedger {
         .run(at, run.id, seq, ...leaseArgs(lease)).changes === 1;
       // A loop that lost its lease records nothing, the source's target included.
       if (this.leaseOnly(hit, lease) === 'lease') return 'lease';
-      if (run.kind === 'undo' && run.sourceRunId !== null) this.flipChain(run.id, seq, at, false);
+      if (run.kind === 'undo' && run.sourceRunId !== null) {
+        this.flipChain(run.id, seq, at, false);
+        this.settleChainAbove(run.id, run.sourceRunId);
+      }
       return true;
     })();
   }
@@ -4371,6 +5614,51 @@ export class BulkLedger {
   }
 
   /**
+   * Set the phase of each run above an undo's source by what of it stands, in the caller's
+   * transaction: taken back when nothing an undo takes back ({@link undoEligible}) is left, back
+   * in the phase the undo took it from when something is. Called with every write and rollback
+   * of the undo ({@link flipChain}) and at its end, so a halt, a write recorded after it, or a
+   * rollback that leaves a target standing all leave the phases as the targets stand. At the end
+   * it settles once more: an undo whose writes an older engine recorded without this reaches its
+   * end with nothing left to write. The source itself is set only at the end ({@link finish}):
+   * while the undo is on its way, what it has not taken back stands there, and a resume goes on
+   * from it.
+   * Bounded like `listFormOfFamily`: a cycle or an overlong chain ends the walk, it must not
+   * hang the write. Depths 2..64, the same runs `flipChain` reaches (it counts the source as
+   * depth 1); past them a run keeps its phase.
+   */
+  private settleChainAbove(undoRunId: string, sourceRunId: string): void {
+    const db = this.engineDb.getDb();
+    const seen = new Set<string>([undoRunId, sourceRunId]);
+    let up = this.runRow(sourceRunId)?.source_run_id ?? null, depth = 2;
+    while (up !== null && !seen.has(up) && depth <= 64) {
+      seen.add(up);
+      const r = this.runRow(up);
+      if (!r) return;
+      // Only whether anything stands decides: EXISTS stops at the first, mid-run the common case.
+      const stands = (db.prepare(
+        `SELECT EXISTS (SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(r.target_system) !== null)}) AS n`,
+      ).get(r.id) as { n: number }).n === 1;
+      if (!stands) {
+        db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone', seen_confirmed_at = NULL WHERE id = ? AND phase IN ('done','aborted','writing')`).run(r.id);
+      } else {
+        // Back in the phase the undo took it from. Taken back before that was stored (v79), a run
+        // without a halt reason stood done. One with a reason stays undone: the undo that would
+        // put it back is refused at plan, approval and resume ({@link phaseNotKept}), and only one
+        // approved before v79 and started after it reaches this point.
+        db.prepare(
+          `UPDATE bulk_runs SET phase = CASE WHEN phase_before_undo IS NOT NULL THEN phase_before_undo
+               WHEN halt_reason IS NULL THEN 'done' ELSE phase END,
+             phase_before_undo = NULL
+             WHERE id = ? AND phase = 'undone'`,
+        ).run(r.id);
+      }
+      up = r.source_run_id;
+      depth++;
+    }
+  }
+
+  /**
    * Close a run whose loop found nothing left to write: `done`. For an undo run, the
    * source becomes `undone` once none of what an undo takes back ({@link undoEligible}) is
    * left standing.
@@ -4392,39 +5680,9 @@ export class BulkLedger {
         `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(src.target_system) !== null)}`,
       ).get(run.sourceRunId) as { n: number };
       if (standing.n === 0) {
-        db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ? AND phase IN ('done','aborted','writing')`).run(run.sourceRunId);
+        db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone', seen_confirmed_at = NULL WHERE id = ? AND phase IN ('done','aborted','writing')`).run(run.sourceRunId);
       }
-      // Further up the chain each run is as this undo's write left its targets ({@link flipChain}):
-      // at an even distance its writes stand again, at an odd one they are taken back again.
-      // Bounded like `listFormOfFamily`: a cycle or an overlong chain ends the walk, it must not
-      // hang the run's last write.
-      const seen = new Set<string>([run.id, src.id]);
-      // Depths 2..64, the same runs `flipChain` reaches (it counts `src` as depth 1).
-      let up = src.source_run_id, depth = 2;
-      while (up !== null && !seen.has(up) && depth <= 64) {
-        seen.add(up);
-        const r = this.runRow(up);
-        if (!r) return true;
-        const left = (db.prepare(
-          `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(r.target_system) !== null)}`,
-        ).get(r.id) as { n: number }).n;
-        if (depth % 2 === 1 && left === 0) {
-          db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ? AND phase IN ('done','aborted','writing')`).run(r.id);
-        } else if (depth % 2 === 0 && left > 0) {
-          // Back in the phase the undo took it from. Taken back before that was stored (v79), a run
-          // without a halt reason stood done. One with a reason stays undone: the undo that would
-          // put it back is refused at plan, approval and resume ({@link phaseNotKept}), and only one
-          // approved before v79 and started after it reaches this point.
-          db.prepare(
-            `UPDATE bulk_runs SET phase = CASE WHEN phase_before_undo IS NOT NULL THEN phase_before_undo
-                 WHEN halt_reason IS NULL THEN 'done' ELSE phase END,
-               phase_before_undo = NULL
-               WHERE id = ? AND phase = 'undone'`,
-          ).run(r.id);
-        }
-        up = r.source_run_id;
-        depth++;
-      }
+      this.settleChainAbove(run.id, src.id);
       return true;
     })();
   }

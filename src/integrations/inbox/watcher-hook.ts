@@ -29,12 +29,14 @@
 
 import type { MailEnvelope } from '../mail/provider.js';
 import { prefilter } from '../mail/triage/rules.js';
+import { senderConfirmed } from '../mail/authentication-results.js';
 import { hasProviderThread, parentMessageIds, resolveThreadKey } from '../mail/thread-key.js';
-import type { InboxChannel, InboxItem, InboxRule } from '../../types/index.js';
+import type { InboxChannel, InboxItem } from '../../types/index.js';
 import type { ClassifierPromptInput } from './classifier/index.js';
 import type { InboxRulesLoader } from './rules-loader.js';
 import type { InboxQueuePayload } from './runner.js';
 import { analyzeSensitiveContent, reasonForCategories, type SensitiveMode } from './sensitive-content.js';
+import { ruleReasonDe } from './rule-text.js';
 import { envelopeToItemInputFields, type InboxStateDb, type ThreadMessageInput } from './state.js';
 import { createFollowUpRecorder, type AccountResolver, type FollowUpRecorderOptions } from './thread-follow-up.js';
 
@@ -195,8 +197,20 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     // the classifier silences it. The owner's own rules included, and a list-id rule too: any
     // sender can write a `List-Id`. A rule that files it as needing the user still applies.
     const withheldRule = rule && rule.bucket === 'auto_handled' && sensitive.isSensitive ? rule : null;
+    // A rule that files a mail as handled by its sender or its list-id: anyone can write a From or
+    // a List-Id. A rule on the sender applies at once when the receiving server confirmed the
+    // sender's domain (DMARC for the From domain). What is confirmed is the domain, not the
+    // address: anyone who may send for the domain may write any address in it. A rule on the
+    // list-id is never confirmed this way. An unconfirmed rule still applies, but only once the
+    // classifier also sees the mail as handled (the runner, as for a rule on a description);
+    // without the check the mail is shown. A rule that files a mail as needing the user applies at
+    // once, confirmed or not.
+    const unconfirmedRule = rule && !withheldRule && rule.bucket === 'auto_handled' && (
+      (rule.matcherKind === 'from' && !senderConfirmed(env.from, env.authentication))
+      || rule.matcherKind === 'list_id'
+    ) ? rule : null;
 
-    if (rule && !withheldRule) {
+    if (rule && !withheldRule && !unconfirmedRule) {
       const itemId = opts.state.insertItemWithAudit(
         {
           tenantId: opts.tenantId,
@@ -261,7 +275,7 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
           classifierVersion: 'sensitive-prefilter',
           // The item names the rule it was not filed by, with the rule's name as it is now.
           ...(withheldRule
-            ? { ruleWithheld: { id: withheldRule.id, name: withheldRule.name, reason: 'rule_withheld_sensitive' as const } }
+            ? { ruleWithheld: { id: withheldRule.id, name: withheldRule.name, reason: 'rule_withheld_sensitive' as const, matcherKind: withheldRule.matcherKind } }
             : {}),
           ...envelopeFields,
         },
@@ -312,7 +326,8 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     //     there. A user's from, subject and list-id rule decides first (a rule
     //     on a description is applied later, by the classifier's runner), and
     //     the sensitive check comes before this.
-    if (filed !== undefined && !sensitive.isSensitive) {
+    // A rule the runner checks decides before this, as a rule applied here does.
+    if (filed !== undefined && !sensitive.isSensitive && !unconfirmedRule) {
       const itemId = opts.state.insertItemWithAudit(
         {
           tenantId: opts.tenantId,
@@ -395,6 +410,7 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     // No description rule is checked for an automatic reply such as an out-of-office note (runner).
     // On Microsoft 365 the watch envelope carries no headers, so this is false there.
     if (env.isAutoReplied === true) payload.isAutoReplied = true;
+    if (unconfirmedRule) payload.unconfirmedRule = unconfirmedRule;
     if (sensitive.isSensitive) {
       payload.sensitive = {
         categories: sensitive.categories,
@@ -490,13 +506,3 @@ function writeThreadMessageFromEnvelope(
   state.insertThreadMessage(input);
 }
 
-/** The reason a rule's item shows: what the rule matched, named in words, never a field name. */
-function ruleReasonDe(rule: InboxRule): string {
-  switch (rule.matcherKind) {
-    case 'from': return `Regel: Absender = ${rule.matcherValue}`;
-    case 'subject_contains': return `Regel: Betreff enthält ${rule.matcherValue}`;
-    case 'list_id': return `Regel: Verteilerliste = ${rule.matcherValue}`;
-    // A rule on a description is applied by the classifier's runner, named.
-    case 'matches_description': return `Regel: ${rule.name ?? 'ohne Namen'}`;
-  }
-}

@@ -18,6 +18,7 @@ const KEPT_BY_DECISION = new Set([
   '.cache-salt',
   '.env',
   '.last_version',
+  '.restore-lock',
   '.tos-accepted-1',
   '.volume-check',
   'export-slot.lock',

@@ -11,6 +11,7 @@ import {
 } from './migration-crypto.js';
 import { isPortableDirEntryName, GENERIC_PORTABLE_DIRS } from './data-dir-inventory.js';
 import { _resetWorkspaceAccess } from './workspace-access.js';
+import { _resetRestoreLockForTests } from './restore-lock.js';
 
 /**
  * `apis/` and `workspace/` migrate through one GENERIC collector, because neither has
@@ -326,6 +327,9 @@ describe('portable directories survive a migration', () => {
     const manifestHash = computeManifestHash(base);
     importer.setManifest({ ...base, manifestHash });
     importer.receiveChunk(encryptChunk(data, transferKey, 0, manifestHash));
+    // Each crafted import stands for one instance's lifetime: an import that succeeded holds the
+    // restore lock until its process exits, so the next one starts on a free lock.
+    _resetRestoreLockForTests();
     try { return importer.restore(); } catch { return null; /* a refusal is a pass here; the assertions check disk */ }
   }
 

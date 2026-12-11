@@ -6,6 +6,10 @@ import { initSecrets } from './engine-init.js';
 import { SecretVault } from './secret-vault.js';
 import type { LynoxUserConfig } from '../types/index.js';
 import { _resetVaultKeySource } from './vault-key-source.js';
+import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
+
+/** A placeholder in the form of an Anthropic key: only such a value is mirrored for api.anthropic.com. */
+const USER_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'u'.repeat(24)}`;
 
 /**
  * What the boot does with an LLM key the user stored in the vault, per billing tier.
@@ -31,7 +35,7 @@ describe('initSecrets — vault LLM keys on a pool tier stay in the vault', () =
     vi.stubEnv('ANTHROPIC_API_KEY', '');
     vi.stubEnv('MISTRAL_API_KEY', '');
     const vault = new SecretVault();
-    vault.set('ANTHROPIC_API_KEY', 'user-anthropic');
+    vault.set('ANTHROPIC_API_KEY', USER_ANTHROPIC_KEY);
     vault.set('MISTRAL_API_KEY', 'user-mistral');
     vault.close();
   });
@@ -65,12 +69,12 @@ describe('initSecrets — vault LLM keys on a pool tier stay in the vault', () =
     vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
     const userConfig = boot();
     expect(process.env['MISTRAL_API_KEY']).toBe('user-mistral');
-    expect(userConfig.api_key).toBe('user-anthropic');
+    expect(userConfig.api_key).toBe(USER_ANTHROPIC_KEY);
   });
 
   it('self-host still loads the keys the user stored', () => {
     const userConfig = boot();
     expect(process.env['MISTRAL_API_KEY']).toBe('user-mistral');
-    expect(userConfig.api_key).toBe('user-anthropic');
+    expect(userConfig.api_key).toBe(USER_ANTHROPIC_KEY);
   });
 });

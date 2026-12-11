@@ -326,14 +326,14 @@ describe('an aborted run', () => {
 });
 
 describe('a run halted with no way on', () => {
-	it('gives its rest no result, as an ended run, while a run that can go on keeps it open', async () => {
+	it('gives its rest no result, as an ended run, while a run that can go on keeps it pending', async () => {
 		run = makeRun({ phase: 'writing', total: 3, changes: UPDATES(3), applied: 1, haltKey: 'checksum', haltReason: 'the run changed since it was approved', probeConfirmed: true, heads: { ...NONE, written: 1, open: 2 } });
 		await render();
 		expect(shown()).toContain(t('bulk.resume.none'));
-		expect(counts()).toBe('3 Ziele: 1 geschrieben · 0 Konflikte · 0 fehlgeschlagen · 2 ohne Ergebnis');
+		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
 		unmount(component!);
 		run = { ...run, haltKey: 'unavailable', haltReason: 'unavailable', resumeOpen: 2, resumeTries: 2, resumeSends: 2 };
 		await render();
-		expect(counts()).toBe('3 Ziele: 1 geschrieben · 0 Konflikte · 0 fehlgeschlagen · 2 offen');
+		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 	});
 });

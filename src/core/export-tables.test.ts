@@ -116,7 +116,7 @@ describe('the export decides every store and every table', () => {
 const KEYED_CALLERS: Readonly<Record<string, string>> = {
   'src/core/approval-store.ts': 'stores: approval_entries.checksum, dedup_key, family_key',
   'src/core/store-token-refresh.ts': 'stores: oauth_grant.store_binding over a refreshed token (already a registered grant path); computes only: the binding check before a refresh pass',
-  'src/core/bulk-ledger.ts': 'stores: bulk_runs.rule_hash, judge_rule_hash, approval_checksum; computes only: the list-start and resume checksums',
+  'src/core/bulk-ledger.ts': 'stores: bulk_runs.rule_hash, judge_rule_hash, approval_checksum, bulk_targets.markup_key_hmac, markup_values; computes only: the list-start and resume checksums',
   'src/core/workflow-grant.ts': 'stores: workflow_grants.checksum and the reviewedGrant stamp in workflows.definition_json',
   'src/core/workflow-stamp.ts': 'stores: the owner\'s stamp digest in workflows.definition_json ($.stamp), written by workflow-store.ts',
   'src/core/engine.ts': 'stores: the grant fingerprints, handed to ApiStore.setFingerprinter, in the API profile (connections.config_json and apis/*.json)',
@@ -162,6 +162,13 @@ describe('keyed digests never leave the instance', () => {
     const kept = withoutFingerprints({ id: 'p', name: 'p', oauth_grant: grant } as unknown as ApiProfile).oauth_grant ?? {};
     const removed = Object.keys(grant).filter(k => !(k in kept));
     expect([...removed, 'store_binding'].map(k => `$.oauth_grant.${k}`).sort()).toEqual([...GRANT_RECORD_PATHS].sort());
+  });
+
+  it('a profile whose grant record is not an object is handed out unchanged', () => {
+    for (const grant of [null, 5, 'x']) {
+      const profile = { id: 'p', name: 'p', oauth_grant: grant } as unknown as ApiProfile;
+      expect(withoutFingerprints(profile), String(grant)).toBe(profile);
+    }
   });
 
   it('the files that compute a keyed digest are exactly the ones accounted for', () => {

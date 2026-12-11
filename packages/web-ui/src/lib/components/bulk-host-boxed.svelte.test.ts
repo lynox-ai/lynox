@@ -102,20 +102,22 @@ const hostBoxes = (within: Element | null): string[] => [...(within?.querySelect
 const ownWords = (e: Element | null): string => [...(e?.childNodes ?? [])].filter((n) => !(n instanceof Element && n.matches('code[data-testid="bulk-host"]'))).map((n) => n.textContent ?? '').join('');
 
 describe('the host of a bulk run, boxed where it meets the page\'s words', () => {
-	it('boxes the host in a run\'s label in the list, beside its date and in its column, the label\'s words staying text', async () => {
+	it('boxes the host beside a run\'s date and in its column in the list, and keeps it out of the label', async () => {
 		run = makeRun({ targetSystem: `http:${HOST}`, total: 3 });
 		await renderList();
 		const label = target.querySelector('tbody button');
-		expect(label?.textContent).toBe(tf('bulk.label', { n: '3', target: HOST }));
-		expect(hostBoxes(label)).toEqual([HOST]);
-		expect(ownWords(label)).toBe(tf('bulk.label', { n: '3', target: '' }));
-		expect(hostBoxes(target.querySelector('tbody'))).toEqual([HOST, HOST, HOST]);
+		expect(label?.textContent).toBe(tf('bulk.list_label', { n: '3' }));
+		expect(hostBoxes(label)).toEqual([]);
+		expect(hostBoxes(target.querySelector('[data-testid="bulk-run-host-narrow"]'))).toEqual([HOST]);
+		expect(hostBoxes(target.querySelector('[data-testid="bulk-run-host"]'))).toEqual([HOST]);
+		expect(hostBoxes(target.querySelector('tbody'))).toEqual([HOST, HOST]);
 	});
 
 	it('names a system lynox names itself as text in the list, with no box', async () => {
 		run = makeRun({ targetSystem: 'data_store', total: 1 });
 		await renderList();
-		expect(target.querySelector('tbody button')?.textContent).toBe(tf('bulk.label_one', { n: '1', target: t('bulk.system.data_store') }));
+		expect(target.querySelector('tbody button')?.textContent).toBe(tf('bulk.list_label_one', { n: '1' }));
+		expect(target.querySelector('[data-testid="bulk-run-host"]')?.textContent).toBe(t('bulk.system.data_store'));
 		expect(hostBoxes(target.querySelector('tbody'))).toEqual([]);
 	});
 
@@ -170,14 +172,22 @@ describe('the host in the sentences of a run\'s page', () => {
 		expect([...(line?.childNodes ?? [])].filter((n) => !(n instanceof Element)).map((n) => n.textContent).join('')).toBe(tf('bulk.start.list_explain', { provider: '', address: '' }));
 	});
 
-	it('boxes the host in what the probe says and in each sentence the owner confirms', async () => {
-		run = ext({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, writeForm: 'measured', probe: { key: 'gid://shopify/Product/1', fields: ['title'] } });
+	it('boxes the host in what the probe says and in each sentence the owner confirms, later runs included where the probe widens', async () => {
+		run = ext({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, writeForm: 'measured', probe: { key: 'https://shop.example.org/wp-json/wc/v3/products/1', fields: ['price'], widens: true } });
 		await renderDetail();
 		expect(hostBoxes(target.querySelector('[data-testid="bulk-probe-explain"]'))).toEqual([HOST]);
 		const confirm = target.querySelector('[data-testid="bulk-probe-confirm"]');
 		expect(confirm?.textContent).toBe(`${tf('bulk.probe.confirm', { provider: HOST })} ${tf('bulk.probe.confirm_measured', { provider: HOST })}`);
 		expect(hostBoxes(confirm)).toEqual([HOST, HOST]);
 		expect(unboxedText(target)).not.toContain(HOST);
+	});
+
+	it('does not promise later runs where the probe covers this run only, as a measured Shopify run\'s does', async () => {
+		run = ext({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, writeForm: 'measured', probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } });
+		await renderDetail();
+		const confirm = target.querySelector('[data-testid="bulk-probe-confirm"]');
+		expect(confirm?.textContent).toBe(tf('bulk.probe.confirm', { provider: HOST }));
+		expect(hostBoxes(confirm)).toEqual([HOST]);
 	});
 
 	it('boxes the host in what the probe says when it checks the target whole', async () => {
@@ -234,6 +244,46 @@ describe('the host in the sentences of a run\'s page', () => {
 			expect(bulkHostSplit(longer, 'shop.ch')).toEqual([{ text: longer }]);
 		}
 		expect(bulkHostSplit('shop.ch', null)).toEqual([{ text: 'shop.ch' }]);
+	});
+
+	// A neighbour a browser reads as a name's character once normalized (NFKC): a fullwidth or small
+	// hyphen, a circled letter, a trade mark sign. Read as the browser reads it, not by listing more
+	// characters.
+	it('boxes no host beside a character a browser reads as part of a name', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		for (const ch of ['\uFF0D', '\uFE63', '\u24D0', '\u2122', '\uFF41', '\u2488']) {
+			for (const longer of [`shop.ch${ch}evil`, `evil${ch}shop.ch`]) {
+				expect(bulkHostSplit(longer, 'shop.ch'), JSON.stringify(longer)).toEqual([{ text: longer }]);
+			}
+		}
+	});
+
+	it('boxes no host before a dot a browser reads on into a further label', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		for (const longer of ['shop.ch.%65vil.example', 'shop.ch.-evil', 'shop.ch..evil']) {
+			expect(bulkHostSplit(longer, 'shop.ch'), longer).toEqual([{ text: longer }]);
+		}
+	});
+
+	it('still boxes a host whose dot ends the sentence, before a space, a parenthesis or the end', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		expect(bulkHostSplit('an shop.ch. Ende', 'shop.ch')).toEqual([{ text: 'an ' }, { slot: true }, { text: '. Ende' }]);
+		expect(bulkHostSplit('(an shop.ch.)', 'shop.ch')).toEqual([{ text: '(an ' }, { slot: true }, { text: '.)' }]);
+		expect(bulkHostSplit('an shop.ch.', 'shop.ch')).toEqual([{ text: 'an ' }, { slot: true }, { text: '.' }]);
+	});
+
+	it('reads a character outside the basic plane before the host whole', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		expect(bulkHostSplit('\u{1D41A}shop.ch', 'shop.ch'), 'a mathematical letter').toEqual([{ text: '\u{1D41A}shop.ch' }]);
+		expect(bulkHostSplit('\u{1F600}shop.ch', 'shop.ch'), 'CONTROL: an emoji is no part of a name').toEqual([{ text: '\u{1F600}' }, { slot: true }]);
+	});
+
+	it('still boxes a host beside a character a browser reads as a mark between words', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		for (const ch of ['\uFF0C', '\uFF08', '\u3001', '\u00A0']) {
+			expect(bulkHostSplit(`an${ch}shop.ch${ch}Ende`, 'shop.ch'), JSON.stringify(ch)).toEqual([{ text: `an${ch}` }, { slot: true }, { text: `${ch}Ende` }]);
+		}
+		expect(bulkHostSplit('shop.ch\uFF0E Ende', 'shop.ch'), 'a fullwidth full stop with no label after it').toEqual([{ slot: true }, { text: '\uFF0E Ende' }]);
 	});
 
 	it('never searches a target\'s key for the host on the probe, boxing only the sentence\'s own place', async () => {
