@@ -62,6 +62,20 @@ describe('the field reading refuses what it does not read', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'PUT', 'set_paid=1', { 'Content-Type': 'text/plain' })).toBe(true);
   });
 
+  // WordPress parses a body as a form under a type it does not know: empty, `0`, or nothing with a
+  // `/` before the first `;` (`WP_REST_Request::get_content_type`).
+  it.each([
+    ['x', ORDER, 'set.paid=1'],
+    ['form', ORDER, '%20status=completed'],
+    ['urlencoded; charset=utf-8', `${SHOP}/wp-json/wc/v3/customers/7`, '%20email=a%40example.test&%20password=x'],
+    ['x;application/json', PRODUCT, 'stock.quantity=0'],
+    ['', ORDER, 'set.paid=1'],
+    ['0', ORDER, 'set.paid=1'],
+  ])('under a type %j WordPress does not know, a form name that is not plain counts every field', (type, url, body) => {
+    expect(isOutboundEffectFieldWrite(url, 'PUT', body, { 'Content-Type': type })).toBe(true);
+    expect(isOutboundEffectFieldWrite(url, 'PATCH', body, { 'Content-Type': type })).toBe(true);
+  });
+
   const NOT_PLAIN_ROUTE = [
     '/WC/v3/orders/5',
     '/wc/v3/orders/5\t',
@@ -81,7 +95,7 @@ describe('the field reading refuses what it does not read', () => {
     expect(isOutboundEffectFieldWrite(`${SHOP}/`, 'PUT', `rest_route=${encodeURIComponent(route)}&customer_note=x`, FORM)).toBe(true);
   });
 
-  it('keeps the flow of a plain rest_route to a route the table does not hold', () => {
+  it('keeps the flow of a plain rest_route that sets no field of the table, and of one to a route it does not hold', () => {
     expect(outboundEffectOfWrite(`${SHOP}/?rest_route=/wc/v3/orders/5`, 'PUT', '{"customer_note":"x"}', { 'Content-Type': 'application/json' })).toBeNull();
     expect(outboundEffectOfWrite(`${SHOP}/?rest_route=/wp/v2/posts/1`, 'PUT', '{"title":"x"}', { 'Content-Type': 'application/json' })).toBeNull();
     expect(isOutboundEffectFieldWrite(`${SHOP}/?rest_route=/wc/v3/orders/5`, 'PUT', '{"status":"completed"}', { 'Content-Type': 'application/json' })).toBe(true);

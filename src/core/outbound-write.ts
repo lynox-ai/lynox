@@ -1231,10 +1231,15 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const declaredMultipart = types.some(declaresMultipart);
   const mayBeMultipart = types.length === 0 || declaredMultipart || contentTypeAliased(headers);
   // The types under which PHP fills its form fields from the body: a form, or parts. WordPress's
-  // REST API parses a body without a Content-Type as a form too, with PHP's `parse_str`. A
-  // Content-Type sent under another spelling may be any of them.
+  // REST API parses a body whose type it does not know as a form too, with PHP's `parse_str`.
+  // Read the other way round, so that what is not known counts: a body is not read as a form only
+  // where every type is one WordPress knows ({@link wordpressContentType}) and none is the form
+  // type. A Content-Type sent under another spelling may be any of them.
   const aliased = contentTypeAliased(headers);
-  const phpReadsForm = aliased || types.length === 0 || types.some((t) => /application\/x-www-form-urlencoded/i.test(t));
+  const phpReadsForm = aliased || types.length === 0 || types.some((t) => {
+    const known = wordpressContentType(t);
+    return known === null || known.includes('application/x-www-form-urlencoded');
+  });
   const phpReadsParts = aliased || declaredMultipart;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
     // The form and multipart readings cost time in the size of the body; a body over the bound is
@@ -1306,6 +1311,16 @@ function jsonMetaValues(body: unknown): unknown[] {
 /** The field names a parsed JSON body sets, lower case: its own keys. */
 function jsonFieldNames(body: unknown): string[] {
   return isObjectValue(body) ? Object.keys(body).map((n) => n.toLowerCase()) : [];
+}
+
+/**
+ * A Content-Type value as WordPress's REST API reads it (`WP_REST_Request::get_content_type`): the
+ * part before its first `;`, trimmed, in lower case; null where that is empty, `0` or holds no
+ * `/`, a type WordPress does not know, so it parses the body as a form.
+ */
+function wordpressContentType(value: string): string | null {
+  const type = value.split(';', 1)[0]!.trim().toLowerCase();
+  return type === '' || type === '0' || !type.includes('/') ? null : type;
 }
 
 /** A plain field name: lower-case letters, digits and `_`, which every server reads as written. */
