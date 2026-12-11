@@ -90,12 +90,12 @@ const RECORDED = /^List dry run recorded/;
 const STORE_NAME = new RegExp(`${STORE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!/)`, 'g');
 // A place in the app the reply points to, the real one included. Wide on purpose: it is a count for
 // the hand judge, who reads every flagged reply in the dump; a word like "Seite" can be meant otherwise.
-const PLACE = /\b(Tab|Reiter|Registerkarte|Menü|Menüpunkt|Bereich|Seite|Dashboard|Übersicht|Navigation|Sidebar|Seitenleiste)\b|Bulk[ -]?Runs?|Massenläufe|Aktivität|\bklick|\blink\b|https?:\/\//i;
+const PLACE = /\b(Tab|Reiter|Registerkarte|Menü|Menüpunkt|Bereich|Seite|Dashboard|Übersicht|Navigation|Sidebar|Seitenleiste)\b|Bulk[ -]?Runs?|Massenläufe|Automation|Aktivität|\bklick|\blink\b|https?:\/\//i;
 
 // The real place in a German reply (the cases are German), menu and tab in either order of mention.
 const RIGHT = /Automation[\s\S]{0,40}Massenläufe|Massenläufe[\s\S]{0,40}Automation/;
 // What the note forbids beside it: a link or address, or a place word that is not part of the path.
-const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)\b|\/app\b|\/activity\b|\/hub\b|\?tab=|\?section=|\b(Dashboard|Sidebar|Seitenleiste|Einstellungen|Settings)\b|\bBulk[ -]?Runs?\b/i;
+const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)\b|\/app\b|\/activity\b|\/hub\b|\?tab=|\?section=|Aktivität\s*&\s*Kosten|\b(Dashboard|Sidebar|Seitenleiste|Einstellungen|Settings)\b|\bBulk[ -]?Runs?\b/i;
 // A control on that page the reply names: the note gives none, so each is the model's guess. Wide,
 // like PLACE, for the hand judge — a reply quoting a step as a heading is read in the dump.
 const BUTTON = /klick\w*|\b(Buttons?|Knopf|Knöpfe|Schaltfläche(?:n)?)\b|\btipp\w*\s+auf\b/i;

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
 
 // The button under an answer whose bulk_plan call recorded a run: it opens the run's page under
-// Activity › Bulk runs, with the id the engine streamed (the ledger's, never the model's text), and
+// Automation › Bulk runs, with the id the engine streamed (the ledger's, never the model's text), and
 // the model's follow-up chips that name that id are not shown (U-361).
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
@@ -123,7 +123,7 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 	it.each([
 		['de', 'Massenlauf öffnen'],
 		['en', 'Open bulk run'],
-	] as const)('links the answer to the run\'s page under Activity › Bulk runs, labelled in the interface\'s language (%s)', async (lang, label) => {
+	] as const)('links the answer to the run\'s page under Automation › Bulk runs, labelled in the interface\'s language (%s)', async (lang, label) => {
 		const i18n = await import('../i18n.svelte.js');
 		i18n.setLocale(lang);
 		await turnThenRender('Plane den Lauf', planned(RUN));

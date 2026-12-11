@@ -15,7 +15,8 @@
 	              in the IA reorg: Activity & Cost owns *runs*, Automation owns the
 	              workflow *definitions* (Library).
 	Bulk runs moved to Automation (`/app/hub?section=bulk`). Their former address here
-	(`?tab=bulk`, with or without `&run=<id>`) leads there, with a one-time note per session.
+	(`?tab=bulk`, with or without `&run=<id>`) leads there from the route's load
+	(`routes/app/activity/+page.ts`), before this component renders.
 
 	Cost formatters come from `format.ts` (canonical SSoT — never re-implemented
 	locally). CostLimits-Page was deleted in P3-PR-X; AutomationHub Activity-Tab
@@ -30,8 +31,6 @@
 	import { loadFailedText } from '../load-failed.js';
 	import HistoryView from './HistoryView.svelte';
 	import WorkflowsView from './WorkflowsView.svelte';
-	import { addToast } from '../stores/toast.svelte.js';
-	import { formerBulkRunsTarget } from '../stores/planned-bulk-run.js';
 
 	type Tab = 'overview' | 'history' | 'workflows';
 	type Period = 'current' | 'prev' | '7d' | '30d';
@@ -48,18 +47,6 @@
 	$effect(() => {
 		const p = $page.url.searchParams.get('tab');
 		tab = p === 'history' || p === 'workflows' ? p : 'overview';
-	});
-
-	// The former Bulk runs tab: its address leads to Automation › Bulk runs, the run carried along.
-	// The note shows once per browser tab, like the one for the former /app/automation address.
-	$effect(() => {
-		const target = formerBulkRunsTarget($page.url.searchParams);
-		if (target === null) return;
-		if (typeof sessionStorage !== 'undefined' && !sessionStorage.getItem('moved_bulk_runs_to_automation')) {
-			sessionStorage.setItem('moved_bulk_runs_to_automation', '1');
-			addToast(t('hub.bulk_moved_toast'), 'info', 6000);
-		}
-		void goto(target, { replaceState: true });
 	});
 
 	function selectTab(next: Tab): void {

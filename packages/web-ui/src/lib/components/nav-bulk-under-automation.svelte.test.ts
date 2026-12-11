@@ -76,23 +76,36 @@ describe('Activity & Cost', () => {
 		expect(goto).not.toHaveBeenCalled();
 		expect(addToast).not.toHaveBeenCalled();
 	});
+});
 
-	it('leads the former Bulk runs address to Automation, with the open run, and says so once', async () => {
-		await render('ActivityOverview', `http://localhost/app/activity?tab=bulk&run=${RUN}`);
-		expect(goto).toHaveBeenCalledWith(`/app/hub?section=bulk&run=${RUN}`, { replaceState: true });
+async function loadAt(query: string): Promise<string | null> {
+	const { load } = await import('../../routes/app/activity/+page.js');
+	try {
+		await (load as (e: { url: URL }) => unknown)({ url: new URL(`http://localhost/app/activity${query}`) });
+		return null;
+	} catch (thrown) {
+		const location = (thrown as { location?: unknown }).location;
+		if (typeof location !== 'string') throw thrown;
+		return location;
+	}
+}
+
+describe('the former address of the Bulk runs tab', () => {
+	it('leads to Automation before the page renders, with the open run, and says so once per tab', async () => {
+		expect(await loadAt(`?tab=bulk&run=${RUN}`)).toBe(`/app/hub?section=bulk&run=${RUN}`);
 		expect(addToast).toHaveBeenCalledTimes(1);
 		expect(addToast).toHaveBeenCalledWith(t('hub.bulk_moved_toast'), 'info', 6000);
-
-		unmount(component!);
-		component = undefined;
-		await render('ActivityOverview', 'http://localhost/app/activity?tab=bulk');
-		expect(goto).toHaveBeenLastCalledWith('/app/hub?section=bulk', { replaceState: true });
+		expect(await loadAt('?tab=bulk')).toBe('/app/hub?section=bulk');
 		expect(addToast).toHaveBeenCalledTimes(1);
 	});
 
-	it('carries nothing but a run id from the former address', async () => {
-		await render('ActivityOverview', 'http://localhost/app/activity?tab=bulk&run=%2F%2Fexample.com');
-		expect(goto).toHaveBeenCalledWith('/app/hub?section=bulk', { replaceState: true });
+	it('carries nothing but a run id along', async () => {
+		expect(await loadAt('?tab=bulk&run=%2F%2Fexample.com')).toBe('/app/hub?section=bulk');
+	});
+
+	it('leaves every other Activity address to the page, without a note', async () => {
+		for (const q of ['', '?tab=history', '?tab=workflows', `?run=${RUN}`]) expect(await loadAt(q)).toBeNull();
+		expect(addToast).not.toHaveBeenCalled();
 	});
 });
 
