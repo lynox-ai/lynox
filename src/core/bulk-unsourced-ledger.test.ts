@@ -456,6 +456,35 @@ describe('approving a run with marked targets', () => {
     expect(approve(runId)).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
   });
 
+  it('counter: takes no acknowledgement of a list another target shows the same', async () => {
+    const restore = serve(new Map([['/wp-json/wc/v3/products/11', KANNE], ['/wp-json/wc/v3/products/12', { ...KANNE, id: 12 }]]));
+    let runId: string;
+    try {
+      runId = planRun([
+        { target: WOO(11), after: { description: '<p>Eine Kanne aus Glas, 9 l.</p>' } },
+        { target: WOO(12), after: { description: '<p>Eine Kanne aus Glas, 9 l.</p>' } },
+      ]);
+      expect((await runBulkPreview(runId, deps(client([WOO(11), WOO(12)])))).status).toBe('done');
+    } finally {
+      restore();
+    }
+    const [a, b] = ledger.getPreview(runId);
+    expect(claimIdsOf(a!.unsourced!)).toEqual(claimIdsOf(b!.unsourced!));
+    expect(a!.unsourcedHash).not.toBe(b!.unsourcedHash);
+    expect(ack(runId, b!.seq, a!.unsourcedHash!)).toEqual({ ok: true, acked: 0 });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 2, seen: 0 });
+  });
+
+  it('counter: never counts a stored acknowledgement past the most claims', async () => {
+    const ids = Array.from({ length: UNSOURCED_CLAIMS_MAX + 1 }, (_, i) => `${String(i + 1000)}|cm`).sort();
+    const runId = await previewed({ description: `<p>${ids.map((id) => id.replace('|', ' ')).join(', ')}</p>` });
+    const [t] = ledger.getPreview(runId);
+    expect(claimIdsOf(t!.unsourced!)).toEqual(ids);
+    // Whatever put it there: a stored hash of exactly this list does not count past the most.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET unsourced_ack = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc(unsourcedHash(runId, t!.seq, ids)), runId, t!.seq);
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
+  });
+
   it('counter: takes no acknowledgement once the run no longer waits for its approval', async () => {
     const runId = await twoTargets();
     const [marked] = ledger.getPreview(runId);
