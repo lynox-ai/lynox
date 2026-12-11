@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -959,6 +959,108 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a path with a semicolon on another API', 'https://api.example.com/v1/items;v=2/5', 'PUT', '{"status":"x"}'],
   ] as const)('holds nothing for %s', (_how, url, method, body) => {
     expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+  });
+
+  // Routes next to the table's that set off the same effects: a refund, an order email, a note
+  // for the customer, a WordPress user's sign-in, and two routes that nest the fields further in.
+  describe('a route next to the table', () => {
+    const WP = 'https://shop.example.com/wp-json';
+    const JSON_CT = { 'Content-Type': 'application/json' };
+    it.each([
+      ['a refund', `${WP}/wc/v3/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['a refund under an unversioned namespace', `${WP}/wc-analytics/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
+      ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
+      ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
+      ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
+      ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
+      ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
+      ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
+      ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
+      ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
+      ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
+      ['a WordPress batch behind a rest_route', 'https://shop.example.com/?rest_route=/batch/v1', 'POST', '{"requests":[]}'],
+      // WordPress lets a site rename the prefix the batch route is served under.
+      ['a batch route on a host that does not look like WordPress', 'https://api.example.com/batch/v1', 'POST', '{"requests":[]}'],
+      ['a legacy API resource other than an order', 'https://shop.example.com/wc-api/v3/coupons/5', 'PUT', '{"coupon":{"amount":"10"}}'],
+      ['a legacy API route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json', 'PUT', '{"order":{"status":"completed"}}'],
+      // The legacy API also takes its route from query variables, on any path.
+      ['a legacy API route in the query', 'https://shop.example.com/?wc-api-version=3&wc-api-route=/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a legacy API route in the query on a path no entry names', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', 'POST', '{}'],
+      ['a legacy API route in a percent-encoded query name', 'https://shop.example.com/?wc%2Dapi-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a query name encoded twice', 'https://shop.example.com/?w%2563-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a query name encoded twice in upper case', 'https://shop.example.com/?wc%252D%41PI-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a %u-encoded query name', 'https://shop.example.com/?%u0077c-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a form body', 'https://shop.example.com/', 'POST', 'wc-api-version=3&wc-api-route=%2Forders%2F5&order%5Bstatus%5D=completed'],
+      ['a legacy API route in a multipart part', 'https://shop.example.com/', 'POST', '--x\r\nContent-Disposition: form-data; name="WC-API-ROUTE"\r\n\r\n/orders/5\r\n--x--'],
+      ['a legacy API route in a JSON key with an escape', 'https://shop.example.com/', 'POST', '{"wc\\u002dapi-route":"/orders/5"}'],
+    ] as const)('holds %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
+    });
+    it.each([
+      ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
+      ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
+      ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
+      ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
+      ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
+      ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
+    ] as const)('holds nothing for %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+    // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
+    it.each([
+      ['a tab', 'https://shop.example.com/shop/x?w\tc-api-route=/orders/5'],
+      ['a line feed', 'https://shop.example.com/shop/x?wc-\napi-route=/orders/5'],
+      ['a carriage return', 'https://shop.example.com/shop/x?wc-ap\ri-route=/orders/5'],
+    ] as const)('holds a legacy API name in the query that holds %s', (_how, url) => {
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{"order":{"status":"completed"}}', JSON_CT)).toBe(true);
+    });
+    // The URL as written counts too: a backslash in its path is sent as a slash, which parts the name.
+    it('holds a legacy API name in the URL as written that the URL as parsed does not hold', () => {
+      const url = 'https://shop.example.com/wc\\u002dapi/x';
+      expect(new URL(url).href).toBe('https://shop.example.com/wc/u002dapi/x');
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{}', JSON_CT)).toBe(true);
+    });
+    // A request held because what it does cannot be named says why, in the reason that holds it.
+    it.each([
+      ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
+      ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
+      ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+    ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
+      expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
+    });
+    describe('a multipart body', () => {
+      const MULTIPART = { 'Content-Type': 'multipart/form-data; boundary=b' };
+      it.each([
+        ['a part whose name runs over two lines', '--b\r\nContent-Disposition: form-data; name="wc\r\n-api-route"\r\n\r\n/orders/5\r\n--b--'],
+        ['a part with only a Content-Type', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n'],
+      ] as const)('holds %s, which is not read, on a path no entry names', (_how, body) => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a body not declared as multipart whose part is not read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', "--b\r\nContent-Disposition: form-data; name='title'\r\n\r\nx\r\n--b--")).toBe(false);
+      });
+      it('holds a body declared as multipart that is too large to read, on a path no entry names', () => {
+        const body = `--b\r\nContent-Disposition: form-data; name="title"\r\n\r\n${'x'.repeat(GATE_READ_MAX_BYTES)}\r\n--b--`;
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a part that is read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Disposition: form-data; name="title"\r\n\r\nx\r\n--b--', MULTIPART)).toBe(false);
+      });
+    });
+    // A write under the legacy API's path says what that API does, not only that the route is unclear.
+    it.each([
+      ['an order', 'https://shop.example.com/wc-api/v3/orders/5'],
+      ['a route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json'],
+      ['a resource other than an order', 'https://shop.example.com/wc-api/v3/coupons/5'],
+    ] as const)('names the legacy API for a write to %s', (_how, url) => {
+      expect(outboundEffectField(url, { order: { status: 'completed' } })).toMatchObject({ field: null, effect: 'money', says: expect.stringContaining('legacy WooCommerce API') as unknown });
+    });
   });
 
   it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {

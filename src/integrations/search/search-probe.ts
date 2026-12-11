@@ -10,10 +10,18 @@
  * `judgeSearchProbe` is pure: the caller runs the query and passes what came back.
  * `SearchProbeRunner` runs it on a timer and keeps the last verdict for the health body.
  */
-import { hashQuery } from './search-provider.js';
+import { FallbackSearchProvider, hashQuery } from './search-provider.js';
 import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import type { SearchProbeState } from '../../contract/http.js';
+
+/**
+ * The provider the probe calls: the primary of a fallback pair, so an answer from the
+ * secondary cannot hide that the configured backend fails; any other provider as it is.
+ */
+export function probeTarget(provider: SearchProvider): SearchProvider {
+  return provider instanceof FallbackSearchProvider ? provider.primary : provider;
+}
 
 /**
  * The fixed probe query and the hosts an answer to it must reach. Constants, never caller input.

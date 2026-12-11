@@ -19297,6 +19297,49 @@ describe('LynoxHTTPApi', () => {
       expect(body.count).toBe(1);
     });
 
+    it('GET /api/secrets/status counts Brave only when the engine runs it, and says when a restart is pending', async () => {
+      repayRateWindow();
+      const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider } = await import('../integrations/search/search-provider.js');
+      const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const origSp = engineRef['getSearchProvider'];
+      const prev = process.env['BRAVE_SEARCH_API_KEY'];
+      type StatusBody = { configured: Record<string, boolean>; search_restart_pending: boolean };
+      const status = async (): Promise<{ body: StatusBody; text: string }> => {
+        const text = await (await jsonFetch('/api/secrets/status')).text();
+        return { body: JSON.parse(text) as StatusBody, text };
+      };
+      try {
+        delete process.env['BRAVE_SEARCH_API_KEY'];
+        // A key stored in the vault, the engine on the fallback: not set up, restart pending.
+        engineRef['getSearchProvider'] = (): unknown => new DuckDuckGoProvider();
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        let { body } = await status();
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(true);
+        // A key in the env the boot rejected: the engine runs the fallback, the same answer.
+        mockSecretListNames.mockReturnValue([]);
+        process.env['BRAVE_SEARCH_API_KEY'] = 'BSA-test-secret-xyz';
+        ({ body } = await status());
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(true);
+        // The engine runs Brave: set up, nothing pending, the key never in the answer.
+        engineRef['getSearchProvider'] = (): unknown => new FallbackSearchProvider(new BraveSearchProvider('BSA-test-secret-xyz'), new DuckDuckGoProvider());
+        const live = await status();
+        expect(live.body.configured.search).toBe(true);
+        expect(live.body.search_restart_pending).toBe(false);
+        expect(live.text).not.toContain('BSA-test-secret-xyz');
+        // No key anywhere: nothing pending.
+        delete process.env['BRAVE_SEARCH_API_KEY'];
+        engineRef['getSearchProvider'] = (): unknown => null;
+        ({ body } = await status());
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(false);
+      } finally {
+        engineRef['getSearchProvider'] = origSp;
+        if (prev === undefined) delete process.env['BRAVE_SEARCH_API_KEY']; else process.env['BRAVE_SEARCH_API_KEY'] = prev;
+      }
+    });
+
     it('GET /api/secrets/status gives a mandate the booleans but not the size of the owner\'s vault', async () => {
       repayRateWindow();
       mockSecretListNames.mockReturnValue(['ANTHROPIC_API_KEY', 'STRIPE_KEY', 'SHOPIFY_TOKEN']);
@@ -19746,6 +19789,36 @@ describe('LynoxHTTPApi', () => {
           }
         },
       );
+
+      it('PUT and DELETE /api/secrets/BRAVE_SEARCH_API_KEY ACCEPT user-scope on managed (the owner sets their search key)', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_HTTP_ADMIN_SECRET', 'admin-secret-token-99999');
+        vi.stubEnv('LYNOX_MANAGED_MODE', 'managed');
+        try {
+          const put = await jsonFetch('/api/secrets/BRAVE_SEARCH_API_KEY', {
+            method: 'PUT',
+            body: JSON.stringify({ value: 'BSA-owner-supplied' }),
+          });
+          expect(put.status).toBe(200);
+          expect(mockSecretSet).toHaveBeenCalledWith('BRAVE_SEARCH_API_KEY', 'BSA-owner-supplied');
+          const del = await jsonFetch('/api/secrets/BRAVE_SEARCH_API_KEY', { method: 'DELETE' });
+          expect(del.status).toBe(200);
+        } finally {
+          vi.unstubAllEnvs();
+          vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
+        }
+      });
+
+      it('the AGENT prompt path refuses BRAVE_SEARCH_API_KEY on managed', async () => {
+        vi.stubEnv('LYNOX_MANAGED_MODE', 'managed');
+        try {
+          const { predictManagedBlocked } = await import('./http-api.js');
+          expect(predictManagedBlocked('BRAVE_SEARCH_API_KEY')).toBe(true);
+        } finally {
+          vi.unstubAllEnvs();
+          vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
+        }
+      });
 
       it('PUT /api/secrets/GOOGLE_OAUTH_CLIENT_ID still rejects (the carve-out is CLIENT_, not GOOGLE_)', async () => {
         // Near-miss guard. `GOOGLE_OAUTH_*` holds the OAuth *tokens* (see

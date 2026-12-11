@@ -420,7 +420,7 @@ export class Engine {
    */
   private _configVersion = 0;
   /** Tracks which web-search provider (if any) is wired into the registry.
-   *  - 'configured' — SearXNG registered (sidecar or self-hosted URL), full quality.
+   *  - 'configured' — Brave Search API or SearXNG registered, full quality.
    *  - 'fallback'   — embedded DuckDuckGo HTML-scrape fallback (best-effort).
    *  - 'none'       — no provider registered; `web_research` tool absent.
    *  Session reads this to append the right honesty-fallback prompt suffix
@@ -434,8 +434,8 @@ export class Engine {
    * decided, and only for that URL.
    */
   private _searxngBootRefusal: { readonly url: string; readonly code: string } | null = null;
-  /** The web-search provider that landed in the registry (SearXNG or the DDG
-   *  fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
+  /** The web-search provider that landed in the registry (Brave with its fallback, SearXNG or
+   *  the DDG fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
   private _searchProvider: import('../integrations/search/index.js').SearchProvider | null = null;
   private _dataStore: DataStore | null = null;
   private _taskManager: import('./task-manager.js').TaskManager | null = null;
@@ -2404,10 +2404,10 @@ export class Engine {
   private async _initIntegrations(): Promise<void> {
 
     // Web search tool (conditional)
-    // Provider priority: SearXNG (sidecar or self-hosted URL) > DDG HTML-scrape fallback.
-    // Tavily was removed 2026-05-24 — the UI hadn't surfaced it for months,
-    // and keeping a dead env-var path was misleading. SearXNG is the only
-    // supported full-quality backend; DDG is the no-config honesty fallback.
+    // Provider priority: Brave Search API (key set) > SearXNG (sidecar or self-hosted URL)
+    // > DDG HTML-scrape fallback. With a Brave key, a search Brave fails is retried on the
+    // healthy SearXNG, else on DDG. Tavily was removed 2026-05-24.
+    const braveKey = process.env['BRAVE_SEARCH_API_KEY'];
     const searxngUrl = process.env['SEARXNG_URL'] ?? this.userConfig.searxng_url;
     // Default to 'none' — flipped to 'configured' / 'fallback' below
     // depending on which provider lands in the registry. Session reads
@@ -2417,9 +2417,10 @@ export class Engine {
     this._webSearchStatus = 'none';
     // A URL the boot refuses (`searxngUrlProblem`), as against one that is not reachable.
     let searxngRefused = false;
+    let healthySearxng: import('../integrations/search/index.js').SearXNGProvider | null = null;
     if (searxngUrl) {
       try {
-        const { SearXNGProvider, createWebSearchTool, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
+        const { SearXNGProvider, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
         const problem = searxngUrlProblem(searxngUrl);
         searxngRefused = problem !== undefined;
         this._searxngBootRefusal = problem === undefined ? null : { url: searxngUrl, code: problem.code };
@@ -2442,12 +2443,37 @@ export class Engine {
           }
         }
         if (healthy) {
-          this.registry.register(createWebSearchTool(searxng));
-          this._searchProvider = searxng;
-          this._webSearchStatus = 'configured';
+          healthySearxng = searxng;
         } else {
           process.stderr.write(`[lynox] SearXNG not reachable at ${searxngUrl} — falling back to DuckDuckGo HTML scrape. Check if SearXNG is running.\n`);
         }
+      } catch (err) {
+        process.stderr.write(`[lynox] SearXNG init failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+
+    if (braveKey) {
+      try {
+        const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        // Country and language are optional, with no default: unset means Brave decides.
+        const brave = new BraveSearchProvider(braveKey, {
+          country: process.env['LYNOX_SEARCH_COUNTRY'],
+          searchLang: process.env['LYNOX_SEARCH_LANG'],
+        });
+        const provider = new FallbackSearchProvider(brave, healthySearxng ?? new DuckDuckGoProvider());
+        this.registry.register(createWebSearchTool(provider));
+        this._searchProvider = provider;
+        this._webSearchStatus = 'configured';
+      } catch (err) {
+        process.stderr.write(`[lynox] Brave Search init failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+    if (this._webSearchStatus === 'none' && healthySearxng) {
+      try {
+        const { createWebSearchTool } = await import('../integrations/search/index.js');
+        this.registry.register(createWebSearchTool(healthySearxng));
+        this._searchProvider = healthySearxng;
+        this._webSearchStatus = 'configured';
       } catch (err) {
         process.stderr.write(`[lynox] SearXNG init failed: ${err instanceof Error ? err.message : String(err)}\n`);
       }
@@ -2485,9 +2511,9 @@ export class Engine {
     // under tests: each run is a real query.
     if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
       try {
-        const { SearchProbeRunner, observeProbeEngines } = await import('../integrations/search/search-probe.js');
+        const { SearchProbeRunner, observeProbeEngines, probeTarget } = await import('../integrations/search/search-probe.js');
         const { channels: probeChannels } = await import('./observability.js');
-        const provider = this._searchProvider;
+        const provider = probeTarget(this._searchProvider);
         this._searchProbe?.stop();
         this._searchProbe = new SearchProbeRunner({
           provider,
@@ -2839,7 +2865,7 @@ export class Engine {
     // Auto-backup on version change (protects against update regressions)
     if (this._backupManager) {
       try {
-        const { existsSync: exists, readFileSync: readF, writeFileSync: writeF } = await import('node:fs');
+        const { existsSync: exists, readFileSync: readF } = await import('node:fs');
         const versionFile = join(getLynoxDir(), '.last_version');
         let currentVersion = 'unknown';
         try {
@@ -2853,23 +2879,8 @@ export class Engine {
           }
         } catch { /* best effort */ }
 
-        const lastVersion = exists(versionFile) ? readF(versionFile, 'utf-8').trim() : null;
-
-        if (lastVersion && lastVersion !== currentVersion && currentVersion !== 'unknown') {
-          process.stderr.write(`[lynox] Version changed (${lastVersion} → ${currentVersion}) — creating pre-update backup...\n`);
-          const result = await this._backupManager.createBackup();
-          if (result.success) {
-            process.stderr.write(`[lynox] Pre-update backup created: ${result.path}\n`);
-          } else {
-            const { backupFailureDetail } = await import('./backup.js');
-            process.stderr.write(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
-          }
-        }
-
-        // Always write current version
-        if (currentVersion !== 'unknown') {
-          writeF(versionFile, currentVersion, { mode: 0o600 });
-        }
+        const { backupOnVersionChange } = await import('./backup.js');
+        await backupOnVersionChange(this._backupManager, versionFile, currentVersion, (line) => process.stderr.write(line));
       } catch {
         // Version check failed — non-critical
       }
@@ -3763,7 +3774,7 @@ export class Engine {
   getPipelinesEnabled(): boolean { return this._pipelinesEnabled; }
   getDataStoreEnabled(): boolean { return this._dataStoreEnabled; }
   /** Status of the registered web-search provider:
-   *  - 'configured' — SearXNG wired up (sidecar or self-hosted URL), full quality.
+   *  - 'configured' — Brave Search API or SearXNG wired up, full quality.
    *  - 'fallback'   — embedded DuckDuckGo HTML-scrape (best-effort, no key).
    *  - 'none'       — `web_research` tool not registered; agent will be
    *                   told to refuse search and ask for SEARXNG_URL.
@@ -3771,7 +3782,7 @@ export class Engine {
   getWebSearchStatus(): 'configured' | 'fallback' | 'none' { return this._webSearchStatus; }
   /** Why the boot did not use the configured SearXNG URL (`_searxngBootRefusal`), or null. */
   getSearxngBootRefusal(): { readonly url: string; readonly code: string } | null { return this._searxngBootRefusal; }
-  /** The web-search provider (SearXNG or DDG fallback), or null if none landed.
+  /** The web-search provider (Brave with its fallback, SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }
   /** The health body's search word: the last probe verdict, `pending` before the first, `unconfigured` without a probe. */

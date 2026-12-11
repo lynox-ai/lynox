@@ -81,7 +81,7 @@ import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
-import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
+import { BraveSearchProvider, FallbackSearchProvider, searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, poolSuppliesLLMKeys, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
@@ -1088,8 +1088,11 @@ const USER_OWNED_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^CALENDAR_FEED_/];
  * inside the product, and the blocked-name check is what stops it existing.
  * Opening the write path is a product decision; opening the prompt path is not
  * the same decision and was never made.
+ *
+ * `BRAVE_SEARCH_API_KEY` is the owner's own search key, set in Settings; the same
+ * split holds for it.
  */
-export const CUSTOMER_WRITABLE_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^GOOGLE_CLIENT_/];
+export const CUSTOMER_WRITABLE_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^GOOGLE_CLIENT_/, /^BRAVE_SEARCH_API_KEY$/];
 
 /**
  * Blocked on the CUSTOMER's own write path (`PUT`/`DELETE /api/secrets/:name`),
@@ -8937,6 +8940,9 @@ export class LynoxHTTPApi {
         llmConfigured = !!anthropicKey;
       }
       const searxngUrl = userConfig.searxng_url ?? process.env['SEARXNG_URL'];
+      // Brave is set up when the engine registered it, not when a key merely exists.
+      const liveSearch = typeof engine.getSearchProvider === 'function' ? engine.getSearchProvider() : null;
+      const braveRunning = liveSearch instanceof FallbackSearchProvider && liveSearch.primary instanceof BraveSearchProvider;
       // The boot's two rules: the URL itself (read live, so a stored URL's own problem shows at
       // once), then the egress settings, as the boot found them: until a
       // restart the engine keeps that decision, and the page says what the engine does.
@@ -8973,12 +8979,14 @@ export class LynoxHTTPApi {
         configured: {
           api_key: llmConfigured,
           // Tavily backend retired 2026-05-24 — search is "configured" only
-          // when SearXNG is wired (full quality). The DDG HTML-scrape
+          // when SearXNG or a Brave key is set (full quality). The DDG HTML-scrape
           // fallback always provides a `web_research` tool but counts as
           // best-effort, not configured.
           // A URL the boot refuses (`searxngUrlProblem`) is not search set up: the engine runs on
           // the fallback. It is still the stored URL (`searxng`), shown with its problem.
-          search: !!searxngUrl && searxngProblem === undefined,
+          // Brave counts only when the engine runs it: a key stored since the boot, or one the
+          // boot rejected, is not search set up (`search_restart_pending` below says so).
+          search: (!!searxngUrl && searxngProblem === undefined) || braveRunning,
           searxng: !!searxngUrl,
           // A PAIR or nothing. The `||` this replaces reported configured on a
           // half-filled vault, while the resolver builds nothing from half a pair —
@@ -8991,6 +8999,8 @@ export class LynoxHTTPApi {
         searxng_problem: searxngProblem?.code ?? null,
         // The environment's URL wins at boot (config.ts), so the page cannot replace it.
         searxng_from_env: !!process.env['SEARXNG_URL'],
+        // A Brave key is stored or set, but the engine does not run Brave: a restart is pending.
+        search_restart_pending: !braveRunning && (!!process.env['BRAVE_SEARCH_API_KEY'] || names.has('BRAVE_SEARCH_API_KEY')),
       });
     }, READS);
 

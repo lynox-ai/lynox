@@ -20,7 +20,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { EngineDb } from './engine-db.js';
 import type { UndoKind } from '../types/index.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
+import { AUDIT_RETENTION_MS } from './audit-retention.js';
 import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
@@ -814,6 +815,11 @@ export const BULK_JUDGED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 /** How long a run family keeps its contents after its last activity ({@link BulkLedger.purgeIdleRuns}). */
 export const BULK_IDLE_RETENTION_MS = 90 * 24 * 60 * 60_000;
+
+/** The planner tag an emptied run keeps once its family did nothing for as long as the instance
+ *  trail keeps a row ({@link AUDIT_RETENTION_MS}): still a mandate's, so the run never reads as the
+ *  owner's, but without the person's address ({@link BulkLedger.purgeIdleRuns}). */
+export const BULK_PLANNER_CLEARED = MANDATE_TAG_PREFIX;
 
 /** Whether the engine's sweep empties idle run families ({@link BulkLedger.purgeIdleRuns}). Off by
  *  default: off, nothing is emptied and no run shows a deadline. */
@@ -5219,14 +5225,14 @@ export class BulkLedger {
     return bulkRetentionEnabled() && !this.engineDb.hashIsKeyed ? 'no_vault_key' : null;
   }
 
-  /** Whether the family under `root` is not emptied whatever its age: a run of it may write, or
-   *  reads now (planned and not halted), or is a started, unapproved judged run (its own 30-day
-   *  sweep deletes that). */
-  private familyHeld(root: string, family: readonly string[]): boolean {
-    const db = this.engineDb.getDb();
-    if (db.prepare(OPEN_IN_FAMILY_SQL).get(root, null) !== undefined) return true;
+  /** Whether the family under `root` is not emptied whatever its age: a run of it reads now
+   *  (planned and not halted), or is a started, unapproved judged run (its own 30-day sweep
+   *  deletes that). Both can only be the root: an undo is never planned, and such a root has
+   *  written nothing, so a held family has no undo and no run that may write. A run that may write
+   *  does not hold a family: once it is idle, the sweep halts that run ({@link haltOpenRuns}). */
+  private familyHeld(family: readonly string[]): boolean {
     const marks = family.map(() => '?').join(',');
-    return db.prepare(
+    return this.engineDb.getDb().prepare(
       `SELECT 1 FROM bulk_runs WHERE id IN (${marks}) AND (
          (phase = 'planned' AND halt_reason IS NULL)
          OR (judge_rule IS NOT NULL AND cost_cap_usd IS NOT NULL AND judge_started_at IS NOT NULL AND ${UNAPPROVED_JUDGED})) LIMIT 1`,
@@ -5243,7 +5249,7 @@ export class BulkLedger {
     if (!bulkRetentionEnabled() || this.retentionBlocked() !== null || this.isPurged(runId) || this.countUndoable(runId) === 0) return null;
     const root = this.familyRoot(runId);
     const family = (this.engineDb.getDb().prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
-    if (this.familyHeld(root, family)) return null;
+    if (this.familyHeld(family)) return null;
     const last = this.familyLastActivity(root);
     return last === null ? null : new Date(last + maxAgeMs).toISOString();
   }
@@ -5254,18 +5260,42 @@ export class BulkLedger {
    * the link domain, the title and the refusal's detail; per run the rule, its hash, the approval
    * checksum, the collection, the list's source and the start domains, the metafield definitions it
    * writes by, and the paths and parameters of its contract. What stays is the run with its host,
-   * principals, phase and counts, and, for a target whose store added markup, the mark with keyed
-   * digests of its key and of the values the store kept marked, so a later run on the same product
-   * holding such a value is still refused. The family is a run with its undos and theirs
-   * (`source_run_id`), a preview's undo included, emptied whole.
+   * principals (a delegated planner's address only until {@link clearPlanners}), phase and counts,
+   * and, for a target whose store added markup, the mark with keyed digests of its key and of the
+   * values the store kept marked, so a later run on the same product holding such a value is still
+   * refused. The family is a run with its undos and theirs (`source_run_id`), a preview's undo
+   * included, emptied whole.
    *
    * Never a held family ({@link familyHeld}). A halted approved run is emptied like a finished
-   * one. Nothing without a vault key ({@link retentionBlocked}). Freed pages are overwritten
+   * one. A run that may still write in an idle family is halted as expired first
+   * ({@link haltOpenRuns}): nothing else ends such a run, so without this it would hold its family
+   * for good. Nothing without a vault key ({@link retentionBlocked}). Freed pages are overwritten
    * (`secure_delete`, for this pass only). A family that fails is logged by its root and left for
    * the next pass; the others go on. Only while {@link bulkRetentionEnabled}: the engine's bulk
    * sweep calls it. Returns how many runs were emptied.
+   *
+   * The same pass, under the same `secure_delete`, clears a delegated planner's address from an
+   * emptied family whose last activity is older than the instance trail keeps a row
+   * ({@link clearPlanners}).
    */
   purgeIdleRuns(now: number = Date.now(), maxAgeMs: number = BULK_IDLE_RETENTION_MS): number {
+    const db = this.engineDb.getDb();
+    // Per connection: set for this pass and put back exactly as it was (0, 1 or 2 = FAST), whatever
+    // happens in between.
+    const before = Number(db.pragma('secure_delete', { simple: true }));
+    db.pragma('secure_delete = ON');
+    try {
+      const n = this.purgeIdleFamilies(now, maxAgeMs);
+      this.clearPlanners(now);
+      return n;
+    } finally {
+      // FAST is set by its name: the pragma reads a number as a boolean.
+      db.pragma(`secure_delete = ${before === 2 ? 'FAST' : before === 1 ? 'ON' : 'OFF'}`);
+    }
+  }
+
+  /** {@link purgeIdleRuns} without the planner step, inside its `secure_delete`. */
+  private purgeIdleFamilies(now: number, maxAgeMs: number): number {
     if (!this.engineDb.hashIsKeyed) return 0;
     const db = this.engineDb.getDb();
     const cutoff = now - maxAgeMs;
@@ -5274,35 +5304,86 @@ export class BulkLedger {
     const roots = db.prepare(
       `SELECT id FROM bulk_runs WHERE source_run_id IS NULL AND purged_at IS NULL AND julianday(created_at) < julianday(?) ORDER BY created_at, id`,
     ).all(new Date(cutoff).toISOString()) as { id: string }[];
-    if (roots.length === 0) return 0;
-    // Per connection: set for this pass and put back exactly as it was (0, 1 or 2 = FAST), whatever
-    // happens in between.
-    const before = Number(db.pragma('secure_delete', { simple: true }));
-    db.pragma('secure_delete = ON');
     let n = 0;
-    try {
-      for (const { id: root } of roots) {
-        try {
-          // IMMEDIATE: an approve or resume in another process waits, and then finds the run emptied.
-          n += db.transaction((): number => {
-            const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
-            // A read whose trigger is gone (a process that died) holds nothing: halted here, as the
-            // run pages halt it, so an owner who never opens them does not keep it for good.
-            for (const id of family) this.haltDeadReads(id);
-            if (this.familyHeld(root, family)) return 0;
-            const last = this.familyLastActivity(root);
-            if (last === null || last >= cutoff) return 0;
-            return this.purgeFamily(family, now);
-          }).immediate();
-        } catch (err: unknown) {
-          process.stderr.write(`[lynox] emptying the bulk run family ${root} failed, it is tried again on the next pass: ${err instanceof Error ? err.name : 'error'}\n`);
-        }
+    for (const { id: root } of roots) {
+      try {
+        // IMMEDIATE: an approve or resume in another process waits, and then finds the run emptied.
+        n += db.transaction((): number => {
+          const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
+          // A read whose trigger is gone (a process that died) holds nothing: halted here, as the
+          // run pages halt it, so an owner who never opens them does not keep it for good.
+          for (const id of family) this.haltDeadReads(id);
+          const last = this.familyLastActivity(root);
+          if (last === null || last >= cutoff) return 0;
+          this.haltOpenRuns(family);
+          if (this.familyHeld(family)) return 0;
+          return this.purgeFamily(family, now);
+        }).immediate();
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox] emptying the bulk run family ${root} failed, it is tried again on the next pass: ${err instanceof Error ? err.name : 'error'}\n`);
       }
-    } finally {
-      // FAST is set by its name: the pragma reads a number as a boolean.
-      db.pragma(`secure_delete = ${before === 2 ? 'FAST' : before === 1 ? 'ON' : 'OFF'}`);
     }
     return n;
+  }
+
+  /**
+   * Halt as expired ({@link BULK_HALT_REASONS.expired}) each run of an idle family that may still
+   * write (approved or writing, not halted), inside its {@link purgeIdleRuns} transaction. Its
+   * approval has expired: `expires_at` counts as the family's activity, so it lies before the
+   * cutoff; one with none (a row from before approvals named an end) counts as expired, as the
+   * apply loop counts it. A live loop claims and writes targets, which is activity too, so no run
+   * halted here has had any for as long.
+   */
+  private haltOpenRuns(family: readonly string[]): void {
+    this.engineDb.getDb().prepare(
+      `UPDATE bulk_runs SET halt_reason = ? WHERE id IN (${family.map(() => '?').join(',')})
+         AND phase IN ('approved','writing') AND halt_reason IS NULL`,
+    ).run(BULK_HALT_REASONS.expired, ...family);
+  }
+
+  /**
+   * Replace a delegated planner's address on the runs of every emptied family whose last activity
+   * is more than {@link AUDIT_RETENTION_MS} before `now` with {@link BULK_PLANNER_CLEARED}, and drop
+   * the grant it planned under and the conversation it planned in (that conversation names who
+   * started it): the instance trail deletes its rows of the same person after as long. The owner's
+   * runs are not touched; nor is a family not emptied. A family that fails is logged by its root
+   * and left for the next pass.
+   */
+  private clearPlanners(now: number): void {
+    const db = this.engineDb.getDb();
+    const cutoff = now - AUDIT_RETENTION_MS;
+    // A family's last activity is never before a run's plan, so only runs planned before the
+    // cutoff can qualify; a cleared run no longer matches, so the set does not grow with time.
+    const named = db.prepare(
+      `SELECT id FROM bulk_runs WHERE purged_at IS NOT NULL AND substr(principal, 1, ?) = ? AND length(principal) > ?
+         AND julianday(created_at) < julianday(?)`,
+    ).all(MANDATE_TAG_PREFIX.length, MANDATE_TAG_PREFIX, MANDATE_TAG_PREFIX.length, new Date(cutoff).toISOString()) as { id: string }[];
+    const idle = (root: string): boolean => {
+      const last = this.familyLastActivity(root);
+      return last !== null && last < cutoff;
+    };
+    const done = new Set<string>();
+    for (const { id } of named) {
+      // Until its root is read, a family is named by this run.
+      let root = id;
+      try {
+        root = this.familyRoot(id);
+        if (done.has(root)) continue;
+        done.add(root);
+        // Read first without a lock: a family still inside the time is passed over without one.
+        if (!idle(root)) continue;
+        db.transaction((): void => {
+          if (!idle(root)) return;
+          const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
+          db.prepare(
+            `UPDATE bulk_runs SET principal = ?, mandate_id = NULL, created_by = NULL WHERE id IN (${family.map(() => '?').join(',')})
+               AND purged_at IS NOT NULL AND substr(principal, 1, ?) = ?`,
+          ).run(BULK_PLANNER_CLEARED, ...family, MANDATE_TAG_PREFIX.length, MANDATE_TAG_PREFIX);
+        }).immediate();
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox] clearing the planner of the bulk run family ${root} failed, it is tried again on the next pass: ${err instanceof Error ? err.name : 'error'}\n`);
+      }
+    }
   }
 
   /** {@link purgeIdleRuns} for one family, inside its transaction. */
