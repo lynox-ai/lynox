@@ -38,7 +38,7 @@ import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '..
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
-import { accessTokenKey, boundShopHost, callbackRebindRefusal, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
+import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
@@ -14994,17 +14994,18 @@ export class LynoxHTTPApi {
       // The profile can be re-pointed while the exchange runs: a token minted for one store is
       // stored only on a profile that still names that store, whoever started the connection.
       // (A profile with no store host gives `https://null`, which no signed shop is.)
-      // A connection bound to one shop stores no token of another: the way there is to disconnect
-      // it, which erases what lynox holds from the first shop, and connect the new one.
-      if (storeCallback !== undefined && current !== undefined && callbackRebindRefusal(boundShopHost(current), new URL(storeCallback.origin).hostname) !== null) {
-        sendOAuthHtml(res, 409, isProvisionedInstance() ? OAUTH_RESULT_TEXTS.shopRebind : OAUTH_RESULT_TEXTS.shopRebindSelf, 'apis');
-        return;
-      }
       if (storeCallback !== undefined) {
         if (current === undefined || `https://${presetStoreHost(current)}` !== storeCallback.origin) {
           sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.addressChanged, 'apis');
           return;
         }
+      }
+      // A connection bound to one shop stores no token of another, and an id whose shop cannot be
+      // told stores none at all: asked of the store's one binding decision, before the token is
+      // written (the save below asks it again).
+      if (storeCallback !== undefined && current !== undefined && !apiStore.shopBinding(signed.profileId, current, 'callback', new URL(storeCallback.origin).hostname).ok) {
+        sendOAuthHtml(res, 409, isProvisionedInstance() ? OAUTH_RESULT_TEXTS.shopRebind : OAUTH_RESULT_TEXTS.shopRebindSelf, 'apis');
+        return;
       }
       // A connection being erased stores no token, whatever its kind: the mark may have been set
       // while the exchange was out. Asked after the last await and before the vault write, so either

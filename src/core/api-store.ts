@@ -25,7 +25,7 @@ import { isProtectedSecretWrite } from './secret-store.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { OAUTH_PRESETS, presetClientKeys, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
 import { isShopifyAdminHost, isShopifyAdminUrl, normalizeHostForMatch } from './shopify-host.js';
-import { shopIdHeldText, shopRebindRefusal, shopRebindText } from './shop-binding-text.js';
+import { shopIdHeldText, shopRebindText } from './shop-binding-text.js';
 import type { SecretStoreLike } from '../types/index.js';
 import { MANDATE_TAG_PREFIX, isMandateTag, principalTag } from './request-principal.js';
 import { normalizeHostName, normalizeHostTarget } from './send-target.js';
@@ -387,25 +387,11 @@ export function namedShopHosts(profile: ApiProfile): string[] {
 }
 
 /**
- * The refusal of a save that would move a connection bound to one shop off it, or `null`. A
- * connection bound to a shop keeps naming that shop and no other: a save that names no shop is
- * refused too, or a second save could name another one once nothing is bound any more.
- */
-export function shopRebindOfSave(bound: string | null, next: ApiProfile): string | null {
-  if (bound === null) return null;
-  const named = namedShopHosts(next);
-  if (named.length === 0) return shopRebindText();
-  for (const host of named) {
-    const refusal = shopRebindRefusal(bound, host);
-    if (refusal !== null) return refusal;
-  }
-  return null;
-}
-
-/**
- * The bound shop host of a connection made before the bound host was recorded, when its profile
- * names no store-specific shop the boot could bind it to ({@link backfillBoundShops}). Not a host:
- * every save is refused against it, and only a fresh connect callback replaces it with a real one.
+ * The binding of a connection whose shop cannot be told: a connection a connect callback made
+ * before the bound host was recorded whose profile names no store-specific shop
+ * ({@link backfillBoundShops}), or an id whose chats or runs still hold a store's data with no
+ * shop on record. Not a host. It refuses every save and every connect callback: it is a dead
+ * end by design, and the way out is erasing what lynox holds from the store.
  */
 export const SHOP_HOST_UNKNOWN = 'unknown:';
 
@@ -430,12 +416,60 @@ function isStoreProfile(profile: ApiProfile): boolean {
   return isShopifyAdminUrl(profile.base_url);
 }
 
+/** Which path asks: a profile save, a connect callback, or the boot. */
+export type ShopBindingSource = 'save' | 'callback' | 'boot';
+
+/** An id's shop binding: a shop host, {@link SHOP_HOST_UNKNOWN}, or `null` (nothing bound). */
+export interface ShopBinding {
+  readonly bound: string | null;
+  /** The binding is unknown because chats or runs hold a store's data and no shop is on record. */
+  readonly held: boolean;
+}
+
 /**
- * The refusal of a connect callback for `signed` on a connection bound to `bound`, or `null`. A
- * connection whose host is unknown ({@link SHOP_HOST_UNKNOWN}) takes the shop of its next connect.
+ * The binding of an id whose stored profile is `stored` (registered or held back, or none):
+ * the host on record; for a store connection a connect callback made before the host was
+ * recorded, the one store its profile names, never the bare Shopify domain, else unknown; for an
+ * id whose chats or runs hold a store's data (`contained`, asked only when nothing above
+ * decides), unknown; otherwise nothing.
  */
-export function callbackRebindRefusal(bound: string | null, signed: string): string | null {
-  return bound === SHOP_HOST_UNKNOWN ? null : shopRebindRefusal(bound, signed);
+export function currentShopBinding(stored: ApiProfile | undefined, contained: () => boolean): ShopBinding {
+  const recorded = boundShopHost(stored);
+  if (recorded !== null) return { bound: recorded, held: false };
+  if (stored !== undefined && stored.oauth_grant?.origin === 'callback' && isStoreProfile(stored)) {
+    return { bound: storeSpecificHost(stored) ?? SHOP_HOST_UNKNOWN, held: false };
+  }
+  return contained() ? { bound: SHOP_HOST_UNKNOWN, held: true } : { bound: null, held: false };
+}
+
+/**
+ * The one decision on an id's shop binding, which every path that stores a profile or a token
+ * asks: a profile save, the connect callback (before it stores the token, and again in its
+ * save), and the boot. Invariant: an id with a connect callback's grant, or whose chats or runs
+ * hold a store's data, has a binding (a shop host or {@link SHOP_HOST_UNKNOWN}); no step names
+ * a shop other than the one bound; the unknown binding takes no save and no callback.
+ *
+ * `next` is the profile the step stores, `signed` the shop the provider signed for (callback
+ * only). The boot refuses nothing and keeps the binding as it is. Otherwise, with nothing bound,
+ * a save keeps nothing bound and a callback binds `signed`, as long as the profile names no
+ * other shop; with a shop bound, the step must name that shop and no other (a save that names
+ * none is refused too, or a second save could name another one). Returns the refusal, or the
+ * binding the stored profile carries after the step.
+ */
+export function shopBindingRefusal(
+  current: ShopBinding, source: ShopBindingSource, next: ApiProfile | undefined, signed?: string,
+): { ok: false; reason: string } | { ok: true; bound: string | null } {
+  if (source === 'boot') return { ok: true, bound: current.bound };
+  if (current.bound === SHOP_HOST_UNKNOWN) return { ok: false, reason: current.held ? shopIdHeldText() : shopRebindText() };
+  const named = next === undefined ? [] : namedShopHosts(next);
+  const target = current.bound ?? (source === 'callback' && signed !== undefined ? normalizeHostForMatch(signed) : null);
+  if (target === null) return { ok: true, bound: null };
+  const hosts = source === 'callback' ? [...named, signed ?? ''] : named;
+  if (hosts.length === 0) return { ok: false, reason: shopRebindText() };
+  for (const host of hosts) {
+    if (normalizeHostForMatch(host) !== normalizeHostForMatch(target)) return { ok: false, reason: shopRebindText() };
+  }
+  return { ok: true, bound: target };
 }
 
 /** `profile` carrying `bound` as its grant's bound shop host, whatever it carried before. */
@@ -568,9 +602,10 @@ export interface OAuthGrantRecord {
   store_binding?: string | undefined;
   /**
    * The shop host this connection is bound to (`normalizeHostForMatch`), written by the connect
-   * callback from the store the provider signed for, and by nothing else: a save keeps the stored
+   * callback from the store the provider signed for, or by the boot for a connection made before
+   * it was recorded ({@link ApiStore.backfillBoundShops}), and by nothing else: a save keeps the stored
    * value whatever the profile it saves carries. A save that would name another shop, or none, is
-   * refused while it is set (`shopRebindOfSave`).
+   * refused while it is set (`shopBindingRefusal`).
    */
   bound_shop_host?: string | undefined;
   /**
@@ -2167,23 +2202,34 @@ export class ApiStore {
   }
 
   /**
-   * The boot backfill of the bound shop: every store connection a connect callback made before
-   * the callback recorded its shop ({@link OAuthGrantRecord.bound_shop_host}) is bound to the one
-   * store its profile names, `<shop>.myshopify.com`, never to the bare Shopify domain. A profile
-   * that names no such store is bound to {@link SHOP_HOST_UNKNOWN}, so no save moves it until a
-   * fresh connect records a real host. A grant that carries the field is never touched, so a
-   * second run changes nothing. A profile rebound before this backfill ran stays on the shop it
-   * was moved to. A failed write is logged and retried at the next boot. Returns how many it bound.
+   * The binding of `id` as {@link shopBindingRefusal} decides it for `source`, against the profile
+   * stored under `id` (registered or held back) and whether its chats or runs hold a store's data.
+   * Every path that stores a profile or a token asks this, and only this.
+   */
+  shopBinding(id: string, next: ApiProfile | undefined, source: ShopBindingSource, signed?: string): ReturnType<typeof shopBindingRefusal> {
+    return shopBindingRefusal(currentShopBinding(this.storedProfile(id), () => this.containedNames?.(id) === true), source, next, signed);
+  }
+
+  /**
+   * The boot backfill of the bound shop, for every stored profile, registered or held back: a
+   * store connection a connect callback made before the callback recorded its shop
+   * ({@link OAuthGrantRecord.bound_shop_host}) gets the binding {@link shopBinding} gives it at
+   * boot, the one store its profile names or {@link SHOP_HOST_UNKNOWN}, written down. A grant
+   * that carries the field is never touched, so a second run changes nothing. A profile rebound
+   * before this backfill ran stays on the shop it was moved to. A failed write is logged and
+   * retried at the next boot. Returns how many it bound.
    */
   backfillBoundShops(): number {
     let bound = 0;
-    for (const p of [...this.profiles.values()]) {
-      const grant = p.oauth_grant;
-      if (grant?.origin !== 'callback' || grant.bound_shop_host !== undefined || !isStoreProfile(p)) continue;
-      const next = withBoundShop(p, storeSpecificHost(p) ?? SHOP_HOST_UNKNOWN);
+    for (const p of this.knownProfiles()) {
+      if (p.oauth_grant?.bound_shop_host !== undefined) continue;
+      const binding = this.shopBinding(p.id, p, 'boot');
+      if (!binding.ok || binding.bound === null) continue;
+      const next = withBoundShop(p, binding.bound);
       try {
         this._writeRow(next);
-        this.profiles.set(p.id, next);
+        if (this.profiles.has(p.id)) this.profiles.set(p.id, next);
+        else this.heldBack.set(p.id, next);
         bound++;
       } catch (err: unknown) {
         process.stderr.write(`[lynox:api-store] Bound shop of ${JSON.stringify(p.id)} not recorded, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
@@ -3090,18 +3136,11 @@ export class ApiStore {
     // A connection bound to one shop is not moved to another: the way there is to disconnect it,
     // which erases what lynox holds from the first shop, and connect the new one. The bound host is
     // the engine's own: kept from the stored record, set only by the connect callback.
-    const keptBound = boundShopHost(prev ?? heldBefore);
-    const rebind = options?.boundShopHost !== undefined
-      ? (keptBound === SHOP_HOST_UNKNOWN ? null : shopRebindOfSave(keptBound, profile) ?? shopRebindRefusal(keptBound, options.boundShopHost))
-      : shopRebindOfSave(keptBound, profile);
-    if (rebind !== null) return { ok: false, reason: rebind };
-    // An id no profile is stored under, whose earlier connection still names chats or runs that
-    // hold a store's data: no shop is connected under it until that data is erased.
-    if (prev === undefined && heldBefore === undefined && options?.boundShopHost === undefined
-      && namedShopHosts(profile).length > 0 && this.containedNames?.(profile.id) === true) {
-      return { ok: false, reason: shopIdHeldText() };
-    }
-    profile = withBoundShop(profile, options?.boundShopHost !== undefined ? normalizeHostForMatch(options.boundShopHost) : keptBound);
+    const binding = options?.boundShopHost !== undefined
+      ? this.shopBinding(profile.id, profile, 'callback', options.boundShopHost)
+      : this.shopBinding(profile.id, profile, 'save');
+    if (!binding.ok) return { ok: false, reason: binding.reason };
+    profile = withBoundShop(profile, binding.bound);
     // The endpoint mark compares against the profile itself, registered or held back, whatever
     // its grant: a held-back mandate's profile whose grant the ledger does not keep still carries
     // the token endpoint the mandate chose. A mark wrongly kept only ever writes a closing record.
