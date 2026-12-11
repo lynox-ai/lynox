@@ -3112,7 +3112,7 @@ describe('gate-record — `delta:` names the range its round covered', () => {
   it('a last round whose findings were all filed reads `filed privately on <from>..<to>`, with no count', () => {
     expect(DELTA_RANGE.exec('filed privately on e91555e4..35644af2')?.slice(1)).toEqual(['e91555e4', '35644af2']);
     for (const v of ['filed on e91555e4..35644af2', 'filed privately', 'filed privately on e91555e4..35644af2 (filed: 2)',
-      'filed: 2 on e91555e4..35644af2', 'Filed privately on e91555e4..35644af2', 'filed  privately on e91555e4..35644af2',
+      'filed: 2 on e91555e4..35644af2', 'filed publicly on e91555e4..35644af2', 'filed later on e91555e4..35644af2', 'Filed privately on e91555e4..35644af2', 'filed  privately on e91555e4..35644af2',
       'findings filed privately on e91555e4..35644af2', 'clean on e91555e4..35644af2 (filed: 2)', 'filed privately or clean on e91555e4..35644af2']) {
       expect(DELTA_RANGE.test(v), v).toBe(false);
     }
