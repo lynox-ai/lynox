@@ -418,6 +418,21 @@ describe('BackupManager', () => {
     expect(existsSync(olderGood!)).toBe(false);
   });
 
+  it('with no good backup of the old version, the newest good backup of an earlier one is the way back (a backup restored under the old version)', async () => {
+    const [olderX, x] = await backups([90, 80], ['2.19.0', '2.19.0']);
+    // Under 2.20.0 the owner restored x: the old version's only backup is the safety copy.
+    const restored = await manager.restoreBackup(x!, { allowUnverified: true });
+    expect(restored.success).toBe(true);
+    age(restored.pre_restore_backup_path, 70, '2.20.0');
+
+    await manager.backupBeforeUpdate('2.20.0');
+
+    // MUTATION THIS KILLS: no fallback when the old version has no good, unmarked backup.
+    expect(existsSync(x!)).toBe(true);
+    expect(existsSync(restored.pre_restore_backup_path)).toBe(true);
+    expect(existsSync(olderX!)).toBe(false);
+  });
+
   it('the old version\'s first-start backup is the way back when it is its only one; a pruned backup\'s mark goes with it', async () => {
     const [olderVersion, firstStart] = await backups([90, 80], ['2.19.0', '2.20.0']);
     writeFileSync(olderVersion! + '.pre-restore', '');
