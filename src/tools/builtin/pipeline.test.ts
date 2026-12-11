@@ -3311,6 +3311,8 @@ describe('the run row of a stored workflow run from a chat', () => {
     const history = ctx['runHistory'] as Record<string, unknown>;
     history['getWorkflowOriginChats'] = () => [...chats];
     history['getContentChats'] = () => [] as string[];
+    // Saved or not is read from the stored row, as the store gives it.
+    history['getWorkflowExact'] = (id: string) => getPipelineStore().get(id);
     // Whole reads, so a refusal below comes from the contained chat, not from a read that failed.
     history['getPipelineRunOrigins'] = () => new Map<string, string>();
     ctx['containment'] = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => i === 'chat-owner')) };
@@ -3342,6 +3344,27 @@ describe('the run row of a stored workflow run from a chat', () => {
     const { agent, marked } = agentAs(HELPER);
     hiddenFrom(agent, []);
     ((agent.toolContext as Record<string, unknown>)['runHistory'] as Record<string, unknown>)['getContentChats'] = (kind: string) => (kind === 'workflow' ? ['chat-owner'] : []);
+    const id = seed();
+    expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    expect(marked).not.toHaveBeenCalled();
+  });
+
+  it('judges saved by the stored row, not by the copy it loaded', async () => {
+    const { agent } = agentAs(HELPER);
+    hiddenFrom(agent, ['chat-owner']);
+    ((agent.toolContext as Record<string, unknown>)['runHistory'] as Record<string, unknown>)['getWorkflowExact'] = () => ({ template: false });
+    const id = seed({ template: true });
+    expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('refuses a person with access a workflow whose writing chat is gone', async () => {
+    const { agent, marked } = agentAs(HELPER);
+    hiddenFrom(agent, []);
+    const ctx = agent.toolContext as Record<string, unknown>;
+    ((ctx['runHistory']) as Record<string, unknown>)['getContentChats'] = (kind: string) => (kind === 'workflow' ? ['chat-deleted'] : []);
+    ctx['threadStore'] = { getThread: (tid: string) => (tid === 'chat-deleted' ? null : { created_by: 'owner' }) };
     const id = seed();
     expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
     expect(mockRunManifest).not.toHaveBeenCalled();

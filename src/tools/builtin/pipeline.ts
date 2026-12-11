@@ -1286,8 +1286,9 @@ function authorshipReadOnce(runHistory: RunHistory | null | undefined, id: strin
 /** Whether the caller of `run_workflow` may not read `planned`'s words; the owner reads every workflow. */
 function workflowHiddenFrom(deps: PipelineDeps, planned: PlannedPipeline): boolean {
   const reader = deps.parentAgent.principal;
-  // A saved workflow is the tenant's and reads whole for everyone with access, as loaded here.
-  if (isOwnerPrincipal(reader) || planned.template === true) return false;
+  // A saved workflow is the tenant's and reads whole for everyone with access. Which one is saved
+  // the rule reads from the stored row itself, not from the copy loaded here, so both agree.
+  if (isOwnerPrincipal(reader)) return false;
   try {
     return planHiddenFromReader(reader, { history: deps.runHistory, containment: deps.toolContext?.containment ?? null, threads: deps.toolContext?.threadStore }, { effect: 'run_workflow', pipeline_id: planned.id });
   } catch {
@@ -1300,9 +1301,10 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   if (!planned) {
     return `Error: Workflow "${input.workflow_id}" not found.`;
   }
-  // A person with access does not run a workflow that is not saved and ran from a chat they may not
-  // read (`planHiddenFromReader`): its steps are that chat's words, and its results would carry them
-  // back. Before anything runs, is echoed or marks it executed; a retry too. Fail-closed.
+  // A person with access does not run a workflow that is not saved and was written in or ran from a
+  // chat they may not read, or one whose writing chat is gone (`planHiddenFromReader`): its steps are
+  // that chat's words, and its results would carry them back. Before anything runs, is echoed or
+  // marks it executed; a retry too. Fail-closed.
   if (workflowHiddenFrom(deps, planned)) return `Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`;
 
   // Whom the run is for (1100): the workflow decides, as the library's Run does, and the caller
