@@ -1907,6 +1907,43 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
    ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
    ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
+  // v92: the erasure of what one store connection's containers hold, run by
+  // `containment-erasure.ts`, the only writer of the table. One row per run. A row whose
+  // `released_at` is NULL is the erasing mark: while it stands, nothing new is contained for that
+  // connection (the trigger below, under every writer of `contained`), and no token for it is
+  // fetched, refreshed or stored. `phase_no` only grows (`phase` is its name); `state` is
+  // `running`, `failed` or `done`. The JSON columns hold ids only: the containers frozen at the
+  // mark, what was derived from them, and a state and count per sink. `profile_snapshot` holds the
+  // profile as the token purge needs it, no token value, and is blanked at `done`. A failed run
+  // keeps its mark, so the connection stays fenced until the run is done. One open mark per
+  // connection (the partial unique index).
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
+   CREATE TABLE IF NOT EXISTS containment_erasures (
+     id                    TEXT PRIMARY KEY,
+     kind                  TEXT NOT NULL,
+     connection_id         TEXT NOT NULL,
+     cause                 TEXT NOT NULL CHECK (cause IN ('owner_remove')),
+     phase                 TEXT NOT NULL,
+     phase_no              INTEGER NOT NULL,
+     state                 TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done')),
+     failed_step           TEXT,
+     attempts              INTEGER NOT NULL DEFAULT 0,
+     marked_at             TEXT NOT NULL,
+     released_at           TEXT,
+     containers_json       TEXT NOT NULL DEFAULT '{}',
+     derived_json          TEXT NOT NULL DEFAULT '{}',
+     sinks_json            TEXT NOT NULL DEFAULT '{}',
+     profile_snapshot      TEXT,
+     connection_record_id  INTEGER,
+     deadline              TEXT NOT NULL,
+     done_at               TEXT,
+     wal_scrub_pending     INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE UNIQUE INDEX IF NOT EXISTS idx_containment_erasures_open
+     ON containment_erasures (kind, connection_id) WHERE released_at IS NULL;
+   CREATE TRIGGER IF NOT EXISTS contained_not_while_erasing BEFORE INSERT ON contained
+   WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
+   BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

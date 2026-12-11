@@ -35,6 +35,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { controlPlaneFromEnv } from './exact-clearance.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
+import { erasureOpenInFile, STORE_ERASURE_IMPORT_REFUSAL } from './containment-erasure.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
@@ -807,6 +808,12 @@ export class MigrationImporter {
 
   private restoreLocked(onProgress: ImportProgressCallback | undefined): ImportVerification {
     if (!this.session?.manifest) throw new Error('Cannot restore: the migration session has no manifest.');
+    // An import replaces engine.db and history.db whole, and with them the mark that fences a store
+    // connection being erased and the record of what it still has to erase: refused while one is
+    // open, before anything is read or replaced.
+    if (erasureOpenInFile(join(this.lynoxDir, 'engine.db'))) {
+      throw new Error(STORE_ERASURE_IMPORT_REFUSAL);
+    }
 
     const { manifest, receivedChunks } = this.session;
     const verification: ImportVerification = {

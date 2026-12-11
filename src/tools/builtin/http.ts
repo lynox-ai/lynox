@@ -50,7 +50,7 @@ import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
 import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
-import { clearanceRefusalCause, clearanceRefusalText, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
+import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, type ContainedConnection, type StoreContainer } from '../../core/containment.js';
@@ -2248,6 +2248,9 @@ async function mintStorePassFor(
   if (!containment || !toolContext.exactClearance) return { refusal: CONTAINMENT_UNWRITABLE };
   const threads = target.kind === 'thread' ? toolContext.threadStore : null;
   if (target.kind === 'thread' && !threads) return { refusal: CONTAINMENT_UNWRITABLE };
+  // 1b. A connection being erased contains nothing new. Asked before the clearance, which writes;
+  // engine.db's trigger refuses the row in step 3 too, for a mark set during that await.
+  if (containment.erasing(connection)) return { refusal: CONNECTION_ERASING };
   const clearance = await toolContext.exactClearance.ensure();
   if (!clearance.ok) return { refusal: clearanceRefusalText(clearance.reason, toolContext.exactClearance.heldRefusal()) };
   try {
@@ -2275,6 +2278,7 @@ const STORE_ATTACH_REFUSALS: ReadonlyMap<string, StoreAttachRefusal> = new Map<s
   [SHOPIFY_UNCONFIRMED, 'shopifyUnconfirmed'],
   [SHOPIFY_NOT_CLEARED, 'shopifyNotCleared'],
   [CONTAINMENT_UNWRITABLE, 'containmentUnwritable'],
+  [CONNECTION_ERASING, 'connectionErasing'],
 ]);
 
 /**
@@ -2314,7 +2318,7 @@ export function storeConnectOff(): 'self_hosted' | 'switched_off' | null {
  * off, a self-hosted instance, a managed one that misses a part, the control plane did not answer
  * or refused, or the callback, its token URL and the profile on the host are not one store.
  */
-export type StoreExchangeRefusal = 'switched_off' | 'self_hosted' | 'not_set_up' | 'unconfirmed' | 'not_cleared' | 'not_this_store';
+export type StoreExchangeRefusal = 'switched_off' | 'self_hosted' | 'not_set_up' | 'unconfirmed' | 'not_cleared' | 'not_this_store' | 'erasing';
 
 /**
  * The token exchange's pass (PRD Appendix B4), for the connect callback alone, once the store's
@@ -2326,6 +2330,7 @@ export type StoreExchangeRefusal = 'switched_off' | 'self_hosted' | 'not_set_up'
  *  3. exactly the callback's profile on the host, of the store preset, whose own parameter
  *     derives this host (`presetStoreHost` is `null` for any other preset), and the token URL is
  *     that store's token endpoint;
+ *  4. the connection is not being erased (`containment-erasure.ts`);
  *  6. the control plane's clearance, which records the instance as one that holds a store
  *     connection. `ensure` refuses during a refusal's backoff without a call (6a) and asks once
  *     otherwise (6b). It runs before the exchange, because the exchange needs the pass: a failed
@@ -2348,6 +2353,8 @@ export async function storeExchangePassFor(
   if (origin === null || origin !== callback.origin || parsed.pathname !== STORE_EXCHANGE_PATH || parsed.href.includes('?')) return 'not_this_store';
   const profile = toolContext.apiStore?.getByHostname(parsed.hostname);
   if (profile === undefined || profile.id !== callback.profileId || presetStoreHost(profile) !== normalizeHostForMatch(parsed.hostname)) return 'not_this_store';
+  // 4. The connection is not being erased: no token is fetched for it while its mark stands.
+  if (toolContext.containment?.erasing({ kind: 'api', connectionId: profile.id }) === true) return 'erasing';
   const clearance = await toolContext.exactClearance.ensure();
   if (!clearance.ok) return clearanceRefusalCause(clearance.reason, toolContext.exactClearance.heldRefusal());
   return mintStoreExchangePass(origin, body);
@@ -2602,6 +2609,7 @@ async function attachEngineManagedAuth(
         // Named, not silent: a token that cannot be renewed for this reason would fail on its own
         // within minutes, with nothing to say why.
         if (outcome === 'client-misnamed') return { refusal: `Error: ${storeClientMisnamedText(profile.id, false)}`, reconnect: 'client-misnamed' };
+        if (outcome === 'erasing') return { refusal: `Error: ${CONNECTION_ERASING}` };
       } else {
         process.stderr.write(`[lynox:http] oauth token renewal skipped for profile "${profile.id}": a store connection is renewed by connecting it again\n`);
       }
@@ -4508,6 +4516,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
           storeRenewed = true;
           const { storeClientMisnamedText } = await import('../../core/store-token-refresh.js');
           wrapped += `\n\n**[Engine note — the store's access could not be renewed]**\nThe ${storeClientMisnamedText(auth.profile?.id ?? '', true)}`;
+        } else if (renewal === 'erasing') {
+          // Nothing more goes out through this connection: the reminder to connect again would not help.
+          storeRenewed = true;
+          wrapped += `\n\n**[Engine note — the store's access was not renewed]**\nThe ${CONNECTION_ERASING}`;
         } else if (renewal === 'not-run') {
           // The renewal did not run this time, for a cause outside the connection: within the
           // minute of the last one, a 429 or 5xx from the store, a connect in progress, the

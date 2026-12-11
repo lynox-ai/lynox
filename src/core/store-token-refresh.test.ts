@@ -227,7 +227,7 @@ describe('the refresh of an expiring store connection', () => {
     expect(await attachStoredCredential(`${ORIGIN}/admin/api/2025-10/shop.json`, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false }, 
       apiStore: store, secretStore: c.secretStore, principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
       exactClearance: c.toolContext.exactClearance, storeBindingDigest: bind,
-      containment: { contain: () => undefined, holds: () => true, isContained: () => false } as never,
+      containment: { contain: () => undefined, holds: () => true, isContained: () => false, erasing: () => false } as never,
       vaultNameBindings: bindingsAsMigrated(store), shellIsolation: c.toolContext.shellIsolation,
     }, { bulkRunId: 'run-1' }, misnamedOut)).toBeNull();
     expect(misnamedOut.reconnect).toBe('client-misnamed');
@@ -790,7 +790,7 @@ describe('the refresh of an expiring store connection', () => {
       principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
       exactClearance: c.toolContext.exactClearance,
       storeBindingDigest: bind,
-      containment: { contain: () => undefined, holds: () => true, isContained: () => false } as never,
+      containment: { contain: () => undefined, holds: () => true, isContained: () => false, erasing: () => false } as never,
       vaultNameBindings: bindingsAsMigrated(store),
       shellIsolation: c.toolContext.shellIsolation,
     }, { bulkRunId: 'run-1' }, out);
@@ -811,7 +811,7 @@ describe('the refresh of an expiring store connection', () => {
     await attachStoredCredential(`${ORIGIN}/admin/api/2025-10/shop.json`, headers, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false }, 
       apiStore: store, secretStore: c.secretStore, principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
       exactClearance: c.toolContext.exactClearance, storeBindingDigest: bind,
-      containment: { contain: () => undefined, holds: () => true, isContained: () => false } as never,
+      containment: { contain: () => undefined, holds: () => true, isContained: () => false, erasing: () => false } as never,
       vaultNameBindings: bindingsAsMigrated(store), shellIsolation: c.toolContext.shellIsolation,
     }, { bulkRunId: 'run-1' }, {});
     expect(hold.calls).toHaveLength(0);
@@ -828,7 +828,7 @@ describe('the refresh of an expiring store connection', () => {
       hostPolicy: policy,
       apiStore: store, secretStore: c.secretStore, principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
       exactClearance: c.toolContext.exactClearance, storeBindingDigest: bind,
-      containment: { contain: () => undefined, holds: () => true, isContained: () => false } as never,
+      containment: { contain: () => undefined, holds: () => true, isContained: () => false, erasing: () => false } as never,
       vaultNameBindings: bindingsAsMigrated(store), shellIsolation: c.toolContext.shellIsolation,
     }, { bulkRunId: 'run-1' }, out);
     return { attached, out };
@@ -913,7 +913,7 @@ describe('the refresh of an expiring store connection', () => {
     const attached = await attachStoredCredential(`${ORIGIN}/admin/api/2025-10/shop.json`, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false }, 
       apiStore: store, secretStore: c.secretStore, principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
       exactClearance: c.toolContext.exactClearance, storeBindingDigest: bind,
-      containment: { contain: () => undefined, holds: () => true, isContained: () => false } as never,
+      containment: { contain: () => undefined, holds: () => true, isContained: () => false, erasing: () => false } as never,
       vaultNameBindings: bindingsAsMigrated(store), shellIsolation: c.toolContext.shellIsolation,
     }, { bulkRunId: 'run-1' }, out);
     return { attached, out };
@@ -976,7 +976,7 @@ describe('the refresh of an expiring store connection', () => {
     await attachStoredCredential(`${ORIGIN}/admin/api/2025-10/shop.json`, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false }, 
       apiStore: store, secretStore: c.secretStore, principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
       exactClearance: c.toolContext.exactClearance, storeBindingDigest: bind,
-      containment: { contain: () => undefined, holds: () => true, isContained: () => false } as never,
+      containment: { contain: () => undefined, holds: () => true, isContained: () => false, erasing: () => false } as never,
       vaultNameBindings: bindingsAsMigrated(store), shellIsolation: c.toolContext.shellIsolation,
     }, { bulkRunId: 'run-1' }, out);
     expect(hold.calls).toHaveLength(0);

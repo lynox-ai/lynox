@@ -23,8 +23,8 @@ import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { isProtectedSecretWrite } from './secret-store.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
-import { OAUTH_PRESETS, presetClientKeys, presetScopeRequest } from './oauth-presets.js';
-import { isShopifyAdminUrl } from './shopify-host.js';
+import { OAUTH_PRESETS, presetClientKeys, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
+import { isShopifyAdminHost, isShopifyAdminUrl, shopRebindRefusal } from './shopify-host.js';
 import type { SecretStoreLike } from '../types/index.js';
 import { MANDATE_TAG_PREFIX, isMandateTag, principalTag } from './request-principal.js';
 import { normalizeHostName, normalizeHostTarget } from './send-target.js';
@@ -357,6 +357,46 @@ export interface ApiProfile {
 }
 
 /** The engine-owned half of a profile's OAuth state. See {@link ApiProfile.oauth_grant}. */
+/** The host of a profile's base when that is a Shopify store host, else `null`. */
+function shopifyBaseHost(profile: ApiProfile): string | null {
+  try {
+    const host = new URL(profile.base_url).hostname;
+    return isShopifyAdminHost(host) ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The shop a store connection is bound to, once its connect callback wrote a grant
+ * (`origin: 'callback'`): the profile's store host, or, with its parameter changed away from its
+ * base, the store its base still names. A profile that was never connected is bound to no shop,
+ * and its shop can still be changed.
+ */
+export function boundShopHost(profile: ApiProfile | undefined): string | null {
+  if (profile?.oauth_grant?.origin !== 'callback') return null;
+  return presetStoreHost(profile) ?? shopifyBaseHost(profile);
+}
+
+/**
+ * The shops a profile names a token for: its store host, and its base's host when that is a
+ * Shopify store host. A parameter alone that names another store binds nothing: no token goes to
+ * a store its base does not name (`presetStoreHost`).
+ */
+export function namedShopHosts(profile: ApiProfile): string[] {
+  return [presetStoreHost(profile), shopifyBaseHost(profile)].filter((h): h is string => h !== null);
+}
+
+/** The refusal of a save that would move a connection bound to one shop to another, or `null`. */
+export function shopRebindOfSave(stored: ApiProfile | undefined, next: ApiProfile): string | null {
+  const bound = boundShopHost(stored);
+  for (const host of namedShopHosts(next)) {
+    const refusal = shopRebindRefusal(bound, host);
+    if (refusal !== null) return refusal;
+  }
+  return null;
+}
+
 export interface OAuthGrantRecord {
   /**
    * Fingerprint (`tokenFingerprint`) of the client id that minted, or last used
@@ -2944,6 +2984,10 @@ export class ApiStore {
     // a save that brings it back keeps it, or mints for the same reasons a registered one would —
     // and a new consent then ends a provider's erasure still held on it, as it does there.
     const stored = prev ?? this._heldBackGrantKept(heldBefore);
+    // A connection bound to one shop is not moved to another: the way there is to disconnect it,
+    // which erases what lynox holds from the first shop, and connect the new one.
+    const rebind = shopRebindOfSave(prev ?? heldBefore, profile);
+    if (rebind !== null) return { ok: false, reason: rebind };
     // The endpoint mark compares against the profile itself, registered or held back, whatever
     // its grant: a held-back mandate's profile whose grant the ledger does not keep still carries
     // the token endpoint the mandate chose. A mark wrongly kept only ever writes a closing record.

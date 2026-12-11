@@ -38,8 +38,9 @@ import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '..
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
-import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
+import { accessTokenKey, boundShopHost, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
+import { shopRebindRefusal } from '../core/shopify-host.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
@@ -267,6 +268,14 @@ const DEBUG_EXPORT_WHOLE_TOKEN_BELOW = MIN_ENV_SECRET_LENGTH;
 
 /** A store's connect callback that holds its profile against a refresh, by request, until the route returns. */
 const storeConnectOf = new WeakMap<IncomingMessage, string>();
+
+/**
+ * Whether an open erasure mark names this API profile's connection (`Containment.erasing`,
+ * fail-closed). An engine without a containment store holds no mark.
+ */
+function connectionBeingErased(toolContext: { readonly containment?: import('../core/containment.js').Containment | null | undefined } | undefined, profileId: string): boolean {
+  return toolContext?.containment?.erasing({ kind: 'api', connectionId: profileId }) === true;
+}
 /** A mandate may; the handler marks the act. */
 const MARK: MandateStance = { kind: 'mark' };
 /** The answer to a person with access who switches on a plan someone else set up. */
@@ -3037,6 +3046,12 @@ export class LynoxHTTPApi {
     // still the mutation the boot test fails on.
     this.clientErrorResolver = (): SecretStoreLike | null => this.engine?.getSecretStore() ?? null;
     setClientErrorSecretStore(this.clientErrorResolver);
+    // What this server holds for a thread whose store connection is erased: its run slot, parked
+    // on a question where the run's abort does not reach, and its session.
+    this.engine.getToolContext().containmentErasure?.setThreadStopper((threadId) => {
+      this.reclaimRunSlot(threadId, 'run_stopped');
+      this.sessionStore.reset(threadId);
+    });
     // Push before the loop: the loop's first tick runs at once, and a question it escalates
     // before the push channel is registered is recorded as "no channel" although push works.
     await this._initPushChannel();
@@ -14540,6 +14555,12 @@ export class LynoxHTTPApi {
         return;
       }
 
+      // A connection being erased is not connected again (`containment-erasure.ts`).
+      if (profile !== undefined && connectionBeingErased(engine.getToolContext(), profile.id)) {
+        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.storeErasing, 'apis');
+        return;
+      }
+
       // The tokens of this connection land under the profile's derived names. A profile the
       // owner, or another mandate, set up may read one of those names, and storing this
       // mandate's token there would hand that profile the token.
@@ -14974,11 +14995,26 @@ export class LynoxHTTPApi {
       // The profile can be re-pointed while the exchange runs: a token minted for one store is
       // stored only on a profile that still names that store, whoever started the connection.
       // (A profile with no store host gives `https://null`, which no signed shop is.)
+      // A connection bound to one shop stores no token of another: the way there is to disconnect
+      // it, which erases what lynox holds from the first shop, and connect the new one.
+      if (storeCallback !== undefined && current !== undefined && shopRebindRefusal(boundShopHost(current), new URL(storeCallback.origin).hostname) !== null) {
+        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.shopRebind, 'apis');
+        return;
+      }
       if (storeCallback !== undefined) {
         if (current === undefined || `https://${presetStoreHost(current)}` !== storeCallback.origin) {
           sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.addressChanged, 'apis');
           return;
         }
+      }
+      // A connection being erased stores no token, whatever its kind: the mark may have been set
+      // while the exchange was out. Asked after the last await and before the vault write, so either
+      // the mark came first and nothing is stored, or the token is stored and recorded before the
+      // erasure takes the profile's record. It only refuses: the count `beginStoreConnect` raised is
+      // lowered once, by this route's `finally`.
+      if (connectionBeingErased(engine.getToolContext(), signed.profileId)) {
+        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.storeErasing, 'apis');
+        return;
       }
       // Guarded, and the message is deliberately NOT "nothing was stored".
       //
@@ -16274,6 +16310,13 @@ export class LynoxHTTPApi {
       const engineLess = store.engineLessRefusal('remove', 'client');
       // The code lets the settings page say it in its own language.
       if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
+      // A store connection is removed only through its erase dialog (`POST /api/connections/:id/erase`),
+      // switch on or off: removing it erases what its containers hold, which this route does not.
+      const { isStoreProfileId, STORE_REMOVAL_DIALOG_TEXT } = await import('../core/containment-erasure.js');
+      if (isStoreProfileId(store, engine.getToolContext().containment, params['id']!)) {
+        errorResponse(res, 409, STORE_REMOVAL_DIALOG_TEXT, 'store_erasure_dialog');
+        return;
+      }
       // Read before the delete: the tokens to purge are named on the profile, registered or held
       // back by the boot.
       const existing = store.storedProfile(params['id']!);
@@ -16309,6 +16352,31 @@ export class LynoxHTTPApi {
       const purge = existing ? purgeRecordedTokens(store, existing, secrets) : undefined;
       jsonResponse(res, 200, purge ? { ok: true, purge } : { ok: true });
     }, ownerOnly('delete an API profile')));
+
+    // The one HTTP entrance to removing a store connection: the settings page's erase dialog. It
+    // starts the erasure of what the connection's containers hold (`containment-erasure.ts`) and
+    // names the run; it does not wait for it. Owner-only, and refused while the erasure is switched
+    // off, with the way to lynox support.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/connections/:id/erase', async (_req, res, params) => {
+      const id = params['id']!;
+      const { containmentErasureEnabled, STORE_REMOVAL_SUPPORT_TEXT, STORE_UNREADABLE_TEXT } = await import('../core/containment-erasure.js');
+      if (!containmentErasureEnabled()) { errorResponse(res, 409, STORE_REMOVAL_SUPPORT_TEXT, 'store_erasure_off'); return; }
+      const store = engine.getApiStore();
+      if (!requireService(res, store, 'API store')) return;
+      const engineLess = store.engineLessRefusal('remove', 'client');
+      if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return;
+      const begun = erasure.begin(id);
+      switch (begun.kind) {
+        case 'off': errorResponse(res, 409, STORE_REMOVAL_SUPPORT_TEXT, 'store_erasure_off'); return;
+        case 'not_store': errorResponse(res, 404, 'Not a store connection'); return;
+        case 'refused': errorResponse(res, 409, begun.text); return;
+        case 'unreadable': errorResponse(res, 409, STORE_UNREADABLE_TEXT, 'store_unreadable', { erasureId: begun.id }); return;
+        case 'existing': jsonResponse(res, 202, { erasureId: begun.id, existing: true }); return;
+        case 'started': jsonResponse(res, 202, { erasureId: begun.id }); return;
+      }
+    }, ownerOnly('erase a store connection')));
 
     // The provider erasures the owner is told about on the profile they concern (an erasure a
     // provider's revocation started, still to run, before its deadline, of a grant of the profile
