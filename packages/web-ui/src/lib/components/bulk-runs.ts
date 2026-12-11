@@ -99,6 +99,9 @@ export interface BulkRun {
 	shopAddedMarkup?: number | undefined;
 	/** Written targets whose store kept a description otherwise than sent, without outside markup: counted, not halted. */
 	hostRewrote?: number | undefined;
+	/** Its contents were emptied after 90 days without activity: counts stand, no undo, no resume.
+	 *  Absent on an older engine, which reads as not emptied. */
+	purged?: boolean | undefined;
 	undone: number;
 	/** Every target in exactly one class; the classes sum to `total`. Absent on an older engine. */
 	heads?: BulkHeads | undefined;
@@ -201,10 +204,15 @@ export interface BulkRunDetailData extends BulkRun {
 	listStartChecksum: string | null;
 	/** An undone run: the undo that took it back and when its last target was taken back. Absent on an older engine. */
 	undoneBy?: { runId: string; at: string } | null | undefined;
+	/** Until when what the run wrote can be taken back (its last activity plus 90 days). Null or
+	 *  absent where nothing empties it, nothing is to undo, or it was emptied. */
+	undoUntil?: string | null | undefined;
+	/** Emptying idle runs is on and has no effect on this instance (no vault key). Absent on an older engine. */
+	retentionBlocked?: 'no_vault_key' | null | undefined;
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */
-	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined } | null;
+	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined; literal?: string[] | undefined; formattedContext?: string[] | undefined } | null;
 	/** Set when the rule is an artifact's text, taken word for word; `title` is the artifact's title
 	 *  as planned. The owner's only, as the rule is; absent on an older engine. */
 	ruleFromArtifact?: { title?: string | undefined } | null | undefined;
@@ -292,7 +300,7 @@ export function bulkStartKind(run: Pick<BulkRunDetailData, 'phase' | 'haltKey' |
  *  (`bulk.halt.<key>`). The waiting halts (`awaitingStart`, `listed`) are starts, not restarts. */
 const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
-	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
+	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
 	// Turned off by the lynox team: the page opens only once bulk runs are on again, so going on helps.
 	'bulkRunsOff',
@@ -368,7 +376,7 @@ export function bulkHaltText(
 ): { cause: string; before: string | null } | null {
 	const key = run.haltKey;
 	if (run.phase !== 'planned' || key === null || !(BULK_RESTART_AS_IS.has(key) || BULK_RESTART_NONE.has(key))) return null;
-	if (key === 'judgeModel') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+	if (key === 'judgeModel' || key === 'judgeProvider') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
 	// An external run's name is its host, so `{provider}` and `{host}` read the same there.
 	const name = bulkSystemName(run.targetSystem, i18n);
 	const vars = {
@@ -2146,6 +2154,16 @@ export function bulkWhen(value: string, locale: string, withYear: boolean): stri
 	});
 }
 
+/** The line under an undo offer: until which day the run can still be taken back, in the
+ *  viewer's date format. Null where the engine names no such day, or a value that is no time. */
+export function bulkUndoUntilText(run: Pick<BulkRunDetailData, 'undoUntil'>, locale: string, i18n: BulkI18n): string | null {
+	if (!run.undoUntil) return null;
+	const d = bulkTime(run.undoUntil);
+	if (d === null) return null;
+	const date = d.toLocaleDateString(locale === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' });
+	return i18n.tf('bulk.undo.until', { date });
+}
+
 /** The sentence over an undone run: when it was taken back and how many targets have their value
  *  back. Null for a run that is not undone, or an engine that does not name its undo. */
 export function bulkUndoneText(
@@ -2743,4 +2761,22 @@ export function bulkUncheckedCountText(n: number | null | undefined, shopify: bo
 /** Whether the engine could not check this field of a target for hidden characters. */
 export function bulkHiddenUnchecked(target: Pick<BulkTarget, 'hiddenUnchecked'>, field: string): boolean {
 	return target.hiddenUnchecked?.includes(field) === true;
+}
+
+/**
+ * How a judged field is checked against the product's data, as the start view says it beside the
+ * field: `literal` when its value must stand in the context word for word; `unchecked` for any
+ * other number field, whose value nothing checks against a source; `free` for any other field of a
+ * rule that names literal fields (the judge words it); null otherwise.
+ */
+export function bulkFieldSourceCheck(
+	rule: Pick<NonNullable<BulkRunDetailData['judgeRule']>, 'literal'>,
+	field: string,
+	shape: unknown,
+): 'literal' | 'free' | 'unchecked' | null {
+	const literal = rule.literal ?? [];
+	if (literal.includes(field)) return 'literal';
+	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
+	if (type === 'number' || type === 'integer') return 'unchecked';
+	return literal.length > 0 ? 'free' : null;
 }

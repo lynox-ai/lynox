@@ -12,7 +12,7 @@ import {
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
@@ -618,7 +618,7 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
-	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed', 'bulkRunsOff'];
+	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed', 'bulkRunsOff'];
 	const NONE = ['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff'];
 	const base = { phase: 'planned' as const, listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false };
 	const judged = { judge: { tier: 'fast', unjudged: 3 }, judgeServedBy: { provider: 'mistral', label: 'Mistral Medium' } } as unknown as Pick<BulkRunDetailData, 'judge' | 'judgeServedBy'>;
@@ -710,7 +710,7 @@ describe('going on from a run that halted', () => {
 		({ phase: 'planned' as BulkRunDetailData['phase'], haltKey, targetSystem: 'http:shop.example.invalid', costUsd: 0, costCapUsd: null, judge: null, listFirstPage: null, judgeServedBy: null, judgeOwnKey: false, ...o });
 
 	it('has a sentence in both languages for every halt it restarts or refuses', () => {
-		for (const key of [...AS_IS.filter((k) => k !== 'judgeModel'), 'costCap', ...NONE]) {
+		for (const key of [...AS_IS.filter((k) => k !== 'judgeModel' && k !== 'judgeProvider'), 'costCap', ...NONE]) {
 			for (const [lang, table] of [['de', de], ['en', en]] as const) expect(table[`bulk.halt.${key}`], `${lang} ${key}`).toBeTruthy();
 		}
 		for (const key of ['read', 'list', 'judge', 'kept', 'kept_list', 'cap_low', 'cap_whole', 'none']) {
@@ -804,6 +804,7 @@ describe('going on from a run that halted', () => {
 		// A refused access has a stored one, so no "no profile" clause, and the run continues after (ux U-105).
 		expect(bulkHaltText(at('unauthorized'), true, DE, true)?.before).toBe(`${reconnect} Danach kannst du fortsetzen.`);
 		expect(bulkHaltText(at('judgeModel'), true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
+		expect(bulkHaltText(at('judgeProvider'), true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
 		expect(bulkHaltText(at('expired'), true, DE, true)).toBeNull();
 		expect(bulkHaltText(at('awaitingStart'), true, DE, true)).toBeNull();
 	});
@@ -1066,7 +1067,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel',
+		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
@@ -2959,6 +2960,27 @@ describe('the list of every host behind a spread line', () => {
 		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
 		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
 		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
+	});
+});
+
+describe('bulkFieldSourceCheck — how the start view says a judged field is checked', () => {
+	const num = { type: 'number' };
+	const int = { type: 'integer' };
+	const str = { type: 'string', maxLength: 40 };
+	it('marks a literal field literal, every other number field unchecked, and every other field of that rule free', () => {
+		const rule = { literal: ['material'] };
+		expect(bulkFieldSourceCheck(rule, 'material', str)).toBe('literal');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBe('free');
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'price', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+	});
+	it('marks a number field of a rule without literal fields unchecked, and says nothing of its text fields', () => {
+		const rule = {};
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBeNull();
+		expect(bulkFieldSourceCheck(rule, 'odd', null)).toBeNull();
 	});
 });
 

@@ -159,6 +159,18 @@ describe('model-presets Wave 1 — new model registrations', () => {
     expect(m.provenance).toBe('CN');
   });
 
+  it('Nemotron 3 Ultra (Fireworks) — verified $0.60/$2.40 + $0.12 cached, 262k ctx, text-only, US provenance, reasoning off below the bound', () => {
+    const m = MODEL_CAPABILITIES['accounts/fireworks/models/nemotron-3-ultra-nvfp4']!;
+    expect(m.provider).toBe('openai');
+    // Read from the Fireworks pricing page 2026-12-10 (marked Preview there); context from its model page.
+    expect(m.pricing).toEqual({ input: 0.60, output: 2.40, cacheWrite: 0.60, cacheRead: 0.12 });
+    expect(m.contextWindow).toBe(262_144);
+    expect(m.features.vision).toBe(false);
+    // Non-CN (NVIDIA open weights).
+    expect(m.provenance).toBe('US');
+    expect(m.defaultReasoningEffort).toBe('none');
+  });
+
   // The 2026-08-09 second candidate wave — all read from their Fireworks pages.
   it('GPT-OSS 120B (Fireworks) — verified $0.15/$0.60 + $0.014 cached, 131k ctx, text-only, US provenance', () => {
     const m = MODEL_CAPABILITIES['accounts/fireworks/models/gpt-oss-120b']!;

@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -160,9 +160,9 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
-import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
+import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
@@ -3866,10 +3866,10 @@ export class LynoxHTTPApi {
    * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
    * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
    * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
-   * cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * cannot be read hides the words. `known` is what the caller already read (`PlanKnown`).
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
-  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: { workflow: PlannedPipeline | undefined }): boolean {
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: PlanKnown): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
@@ -11000,6 +11000,15 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
+      // The chats the runs of the list's workflows started from, read once for the whole list
+      // rather than once for each plan (the list reloads every few seconds). Only a reader who is
+      // not the owner is judged by them. A read that fails leaves each plan to read its own, which
+      // hides its words where that read fails too.
+      let originChats: ReadonlyMap<string, readonly string[]> | undefined;
+      if (!isOwnerPrincipal(principal)) {
+        const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
+        try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
+      }
       const triggers = rows
         .map((trigger) => {
           const starter = loop?.runningStarterTag(trigger.id);
@@ -11046,7 +11055,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
-          return this._planChatUnreadable(principal, trigger, { workflow }) ? withoutChatWords(row) : row;
+          return this._planChatUnreadable(principal, trigger, { workflow, ...(originChats !== undefined ? { originChats } : {}) }) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
@@ -11880,6 +11889,7 @@ export class LynoxHTTPApi {
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
       not_writing: [409, 'lynox does not change this target in this run, so there is nothing to take out. Reload the run to see its current state.'],
       not_taken_out: [409, 'This target is not taken out of the run. Reload the run to see its current state.'],
+      purged: [409, BULK_PURGED_REFUSAL],
       not_all_seen: [409, 'Not every row of this run has come on screen on its page yet. The confirmation is offered once they all have.'],
     };
     // Every response a run is approved from, or whose checksum it carries, says whether
@@ -11917,7 +11927,7 @@ export class LynoxHTTPApi {
       // Offered only where confirm-probe can succeed: a target found already holding its
       // value and never sent to by this run is no probe, and a run still writing has not
       // stopped at its probe.
-      if (status.probeConfirmed) return null;
+      if (status.probeConfirmed || status.purged) return null;
       const key = ledger.probeKey(status.id);
       const written = key === null ? undefined : ledger.listAppliedDesc(status.id).find((t) => t.key === key);
       if (!written) return null;
@@ -12014,11 +12024,19 @@ export class LynoxHTTPApi {
       }
       refuse(res, out.reason);
     };
+    /** A run whose contents were emptied after 90 days without activity: refused before any check
+     *  reads its targets, which hold nothing any more. True where it answered. */
+    const refusePurged = (res: import('node:http').ServerResponse, ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): boolean => {
+      if (!ledger.isPurged(runId)) return false;
+      refuse(res, 'purged');
+      return true;
+    };
 
     this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding) });
+      // Why emptying idle runs does not take effect although it is on (no vault key), or null.
+      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
@@ -12042,12 +12060,13 @@ export class LynoxHTTPApi {
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
-      const actionable = status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing';
+      // An emptied run is none of these: nothing of it can be approved or resumed any more.
+      const actionable = !status.purged && (status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing');
       // A list still to be read is started against what the owner sees here: the address its
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
       // Each spread line's hosts cut to what the view shows before its button: the rest comes a page at a time.
-      const outliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      const outliers = status.phase === 'previewed' && !status.purged ? await ledger.judgeOutliersOf(params['id']!) : null;
       const judgeOutliers = outliers === null ? null : outlierView(outliers);
       // The marks the sample is shown with: at the approval those of the list; at the probe only once
       // they are in (asked for here, never waited on), and a refused resume has the page load again.
@@ -12106,7 +12125,12 @@ export class LynoxHTTPApi {
         probeOwn: ledger.probeOwn(params['id']!),
         // The context C goes to the judge's provider with the record (PRD shopify-preset §20.2 item 7):
         // the owner sees it before the start the hash binds, never only the fields it decides.
-        judgeRule: judgeRule ? { rule: judgeRule.rule, schema: judgeRule.schema, tier: judgeRule.tier, ...(judgeRule.context !== undefined ? { context: judgeRule.context } : {}) } : null,
+        judgeRule: judgeRule ? { rule: judgeRule.rule, schema: judgeRule.schema, tier: judgeRule.tier, ...(judgeRule.context !== undefined ? { context: judgeRule.context } : {}), ...(judgeRule.literal !== undefined ? {
+          literal: judgeRule.literal,
+          // The read fields that are formatted: only plain text is a source for a literal field,
+          // so the page says these confirm nothing (`bulk-literal.ts`).
+          formattedContext: formattedContextOf(judgeRule, status.list === null ? null : ledger.getListRun(params['id']!)?.source.form),
+        } : {}) } : null,
         judgeRuleHash: judgeRule?.hash ?? null,
         // A rule taken word for word from a saved artifact is not lynox's wording: the page says
         // where it came from, by the title it had when the run was planned. Read from the stored
@@ -12129,7 +12153,7 @@ export class LynoxHTTPApi {
         probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' || bulkHaltKey(status.haltReason) === 'maxTargets' ? ledger.probeBlockFor(status.id) : null,
         // The fields a connection confirmed under no or another text does not cover, for the halt's
         // sentence: the same check the apply ran, read under no grant.
-        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' ? bulkConsentFieldsOf(ledger, status.id) : null,
+        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' && !status.purged ? bulkConsentFieldsOf(ledger, status.id) : null,
         // What an undo would take back now; for an external run that includes a failed write,
         // which may have landed although its answer never came back.
         undoable: ledger.countUndoable(status.id),
@@ -12148,6 +12172,11 @@ export class LynoxHTTPApi {
           : null,
         // An undone run names the undo that took it back and when, so its page says it is no longer live.
         undoneBy: ledger.undoneBy(status.id),
+        // Until when what the run wrote can be taken back: its family's last activity plus 90 days,
+        // while emptying idle runs is on. Null where it is off, nothing is to undo, or it was emptied.
+        undoUntil: ledger.undoDeadline(status.id),
+        // Emptying idle runs is on and has no effect: no vault key. The page says so.
+        retentionBlocked: ledger.retentionBlocked(),
       });
     }, READS));
 
@@ -12155,6 +12184,7 @@ export class LynoxHTTPApi {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const num = (name: string): number | undefined => {
         const v = Number(url.searchParams.get(name));
@@ -12173,6 +12203,7 @@ export class LynoxHTTPApi {
       if (!ledger) return;
       const status = ledger.getStatus(params['id']!);
       if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const whole = (raw: string | null, fallback: number): number | null => {
         if (raw === null) return fallback;
@@ -12390,6 +12421,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Link domains are given when you start the judging, not when you approve.', 'not_at_this_start');
         return;
       }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       if (!checksum) { errorResponse(res, 400, 'Missing "checksum" — approve what you were shown.'); return; }
       const rawMax = (body as Record<string, unknown>)['maxTargets'];
@@ -12422,6 +12454,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      // An emptied run shows no verdict rows, so none can come on screen and none can be confirmed.
+      if (refusePurged(res, ledger, params['id']!)) return;
       const confirmed = (body as Record<string, unknown> | null)?.['confirmed'];
       if (confirmed !== undefined) {
         if (confirmed !== true || (body as Record<string, unknown>)['seqs'] !== undefined) {
@@ -12474,6 +12508,7 @@ export class LynoxHTTPApi {
       this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', `/api/bulk/runs/:id/targets/:seq/${verb}`, async (_req, res, params, body) => {
         const ledger = bulkLedger(res);
         if (!ledger) return;
+        if (refusePurged(res, ledger, params['id']!)) return;
         const checksum = checksumOf(body);
         if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
         const seq = Number(params['seq']);
@@ -12500,6 +12535,7 @@ export class LynoxHTTPApi {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       // A halted external preview has nothing approved to confirm: resuming it reads on.
       if (ledger.getStatus(params['id']!)?.phase === 'planned') {
@@ -12603,6 +12639,7 @@ export class LynoxHTTPApi {
       // Confirming the probe releases the remaining writes: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.confirmProbe(params['id']!, { confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }) });
       if (!out.ok) { refuse(res, out.reason); return; }
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
@@ -12612,6 +12649,7 @@ export class LynoxHTTPApi {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
       const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }

@@ -143,6 +143,7 @@ const DE_HALT_REST: Readonly<Partial<Record<keyof typeof BULK_HALT_REASONS, stri
   // To the owner, on whose device the push lands (U-324).
   discarded: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
   judgeModel: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+  judgeProvider: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen. Ein Lauf mit einem Modell von Anthropic lässt sich beurteilen.',
 };
 /** The German of each bulk lead, as ux wrote it (Rest-P), compared whole. */
 const DE_BULK: Readonly<Record<string, string>> = {
@@ -749,7 +750,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff',
     'shopifySelfHosted', 'storeRequestRefused', 'shopifyNoApiVersion', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
-    'creditRefused', 'judgeModel',
+    'creditRefused', 'judgeModel', 'judgeProvider',
   ]);
 
   it('sorts every stored halt reason into one whose way only the owner takes or one that holds for any reader', () => {

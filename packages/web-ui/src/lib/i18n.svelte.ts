@@ -336,7 +336,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// Bulk runs (PRD bulk-changes-reversible §3.9). The unmeasured note and its confirmation are the approved texts, word for word.
 	'bulk.title': { de: 'Massenläufe', en: 'Bulk runs' },
 	'bulk.chat.open_run': { de: 'Massenlauf öffnen', en: 'Open bulk run' },
-	'bulk.intro': { de: 'Änderungen über viele Ziele. Jeder Lauf zeigt erst eine Vorschau und schreibt erst nach deiner Freigabe. Was lynox geschrieben hat, kannst du zurücknehmen, solange es seither niemand geändert hat. Was versendet wurde, lässt sich nicht zurückholen.', en: 'Changes across many targets. Every run shows a preview first and writes only after you approve it. You can take back what lynox wrote, as long as nobody has changed it since. Anything that was sent cannot be taken back.' },
+	'bulk.intro': { de: 'Änderungen über viele Ziele. Jeder Lauf zeigt erst eine Vorschau und schreibt erst nach deiner Freigabe. Was lynox geschrieben hat, kannst du zurücknehmen, solange es seither niemand geändert hat und der Lauf nicht 90 Tage lang ruht. Was versendet wurde, lässt sich nicht zurückholen.', en: 'Changes across many targets. Every run shows a preview first and writes only after you approve it. You can take back what lynox wrote as long as nobody has changed it since and the run has not been idle for 90 days. Anything that was sent cannot be taken back.' },
 	'bulk.col.run': { de: 'Lauf', en: 'Run' },
 	'bulk.col.target': { de: 'Ziel', en: 'Target' },
 	'bulk.col.status': { de: 'Stand', en: 'Status' },
@@ -717,6 +717,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.approve.rule_from_artifact_untitled': { de: 'Diese Regel wurde beim Planen wörtlich aus einem gespeicherten Artefakt übernommen. Prüf, ob sie sagt, was du willst, bevor du freigibst.', en: 'This rule was taken word for word from a saved artifact when the run was planned. Check that it says what you want before you approve.' },
 	'bulk.start.fields': { de: 'Felder, die das Modell setzt', en: 'Fields the model sets' },
 	'bulk.start.context_fields': { de: 'Felder, die das Modell nur liest', en: 'Fields the model only reads' },
+	'bulk.start.field_literal': { de: 'nur übernommen, wenn der Wert wörtlich in den gelesenen Feldern unten steht; sonst bleibt der alte', en: 'taken only if the value stands word for word in the read fields below; otherwise the old value stays' },
+	'bulk.start.context_formatted': { de: 'formatierter Text: ein Wert, der nur hier steht, wird nicht übernommen', en: 'formatted text: a value found only here is not taken' },
+	'bulk.start.field_free': { de: 'vom Modell bestimmt, nicht nachgeprüft', en: 'decided by the model, not checked' },
+	'bulk.start.field_unchecked': { de: 'vom Modell bestimmt, nicht nachgeprüft', en: 'decided by the model, not checked' },
 	'bulk.start.context_explain': { de: 'Ihre Werte gehen zusammen mit den Feldern oben an {provider}, damit das Modell besser urteilen kann. lynox schreibt sie nie.', en: 'Their values go to {provider} together with the fields above, so the model can judge better. lynox never writes them.' },
 	'bulk.start.cap_prefix': { de: 'Höchstens', en: 'At most' },
 	'bulk.start.cap_suffix': { de: 'USD KI-Kosten für diesen Lauf.', en: 'USD AI cost for this run.' },
@@ -880,7 +884,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.halt.wait_owner_only': { de: 'Starten kann diesen Lauf nur der Inhaber der Instanz.', en: 'Only the owner of the instance can start this run.' },
 	// A mandate's session sees a run without the owner's acts, and reads the sentences that name
 	// them as the owner's (`BULK_MANDATE_KEYS`, ux U-111).
-	'bulk.intro_mandate': { de: 'Änderungen über viele Ziele. Jeder Lauf zeigt erst eine Vorschau und schreibt erst nach der Freigabe des Inhabers. Was lynox geschrieben hat, kann der Inhaber zurücknehmen, solange es seither niemand geändert hat. Was versendet wurde, lässt sich nicht zurückholen.', en: 'Changes across many targets. Every run shows a preview first and writes only once the owner approves it. The owner can take back what lynox wrote, as long as nobody has changed it since. Anything that was sent cannot be taken back.' },
+	'bulk.intro_mandate': { de: 'Änderungen über viele Ziele. Jeder Lauf zeigt erst eine Vorschau und schreibt erst nach der Freigabe des Inhabers. Was lynox geschrieben hat, kann der Inhaber zurücknehmen, solange es seither niemand geändert hat und der Lauf nicht 90 Tage lang ruht. Was versendet wurde, lässt sich nicht zurückholen.', en: 'Changes across many targets. Every run shows a preview first and writes only once the owner approves it. The owner can take back what lynox wrote as long as nobody has changed it since and the run has not been idle for 90 days. Anything that was sent cannot be taken back.' },
 	'bulk.deselect.taken_out_mandate': { de: 'Vom Inhaber herausgenommen.', en: 'Taken out by the owner.' },
 	'bulk.skipped.products_mandate': { de: '{n} Produkte lässt lynox aus.', en: 'lynox skips {n} products.' },
 	'bulk.skipped.products_mandate_one': { de: '1 Produkt lässt lynox aus.', en: 'lynox skips 1 product.' },
@@ -1116,6 +1120,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.resume.allows_no_failure_stop_one_undo': { de: 'Wegen Fehlschlägen hält der Lauf dann nicht mehr an. Es ist nur noch ein Ziel übrig.', en: 'The run then no longer stops because of failures. Only one target is left.' },
 	'bulk.undo.title': { de: 'Zurücknehmen', en: 'Take back' },
 	'bulk.undo.explain': { de: 'Die Rücknahme stellt bei jedem geschriebenen Ziel den Wert von vorher her. Hat jemand ein Ziel seither geändert, lässt sie es stehen und zeigt es dir. Sie sagt dir zuerst, wie viele Ziele ihren Wert von vorher zurückbekommen, und braucht eine zweite Freigabe.', en: 'Taking back restores the previous value of every written target. If someone has changed a target since, it leaves that target as it is and shows it to you. It first tells you how many targets get their previous value back, and needs a second approval.' },
+	'bulk.purged.marker': { de: 'Inhalte geleert', en: 'Contents cleared' },
+	'bulk.purged.sentence': { de: 'Dieser Lauf hat 90 Tage lang nichts mehr getan, darum hat lynox seine Inhalte geleert: die Werte vor und nach dem Lauf, die Ziele und die Regel. Was der Lauf geschrieben hat, bleibt, wo es ist. Zurücknehmen oder fortsetzen lässt er sich nicht mehr.', en: 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be undone or continued.' },
+	'bulk.retention.no_vault_key': { de: 'Diese Instanz hat keinen Vault-Schlüssel, darum leert lynox alte Läufe nicht nach 90 Tagen. Sobald ein Schlüssel gesetzt ist, leert lynox auf einmal jeden Lauf, der dann seit 90 Tagen ruht; zurücknehmen lässt er sich danach nicht mehr.', en: 'This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be undone after that.' },
+	'bulk.undo.until': { de: 'Zurücknehmen geht bis {date}.', en: 'You can take it back until {date}.' },
 	'bulk.undone.sentence': { de: '{n} Ziele haben ihren Wert von vorher zurück. Zurückgenommen am {date} um {time}.', en: '{n} targets have their previous value back. Undone on {date} at {time}.' },
 	'bulk.undone.sentence_one': { de: '1 Ziel hat seinen Wert von vorher zurück. Zurückgenommen am {date} um {time}.', en: '1 target has its previous value back. Undone on {date} at {time}.' },
 	'bulk.undone.open': { de: 'Zur Rücknahme', en: 'Go to the undo run' },
@@ -2539,6 +2547,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.note.no-result': { de: 'Ein Ergebnis ist nicht festgehalten.', en: 'No result is recorded.' },
 	'access_trail.decided_by_owner': { de: 'von dir', en: 'by you' },
 	'access_trail.decided_by': { de: 'von {who}', en: 'by {who}' },
+	'access_trail.target_unnamed': { de: 'Ziel nicht von dir genannt', en: 'Target not named by you' },
 	// PRD-LIGHT-MODE (2026-05-19) — Appearance: theme preference
 	'settings.account.appearance': { de: 'Darstellung', en: 'Appearance' },
 	'settings.account.appearance_desc': { de: 'Theme wählen — System, Hell oder Dunkel.', en: 'Choose theme — System, Light or Dark.' },

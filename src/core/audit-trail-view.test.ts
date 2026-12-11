@@ -1112,3 +1112,36 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
     expect([...shown]).toHaveLength(TRAIL_NAME_MAX);
   });
 });
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+  it('stores the mark on the attempt and shows only that step as not named', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trail-unnamed-'));
+    const db = new EngineDb(join(dir, 'engine.db'));
+    try {
+      const log = new AuditLog(db.getDb());
+      const principal: RequestPrincipal = { kind: 'mandate', ...EVA };
+      const write = (id: string, targetNamed: boolean | undefined): void => {
+        const c = newCorrelationId();
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'attempt', ...(targetNamed !== undefined ? { targetNamed } : {}) });
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'returned' });
+      };
+      write('doc-not-named-01', false);
+      write('doc-named-000001', true);
+      write('doc-before-mark1', undefined);
+      const stored = db.getDb().prepare("SELECT target, target_named FROM audit_log WHERE phase = 'attempt' ORDER BY id").all();
+      expect(stored).toEqual([
+        { target: 'google_docs replace document=doc-not-named-01', target_named: 0 },
+        { target: 'google_docs replace document=doc-named-000001', target_named: 1 },
+        { target: 'google_docs replace document=doc-before-mark1', target_named: null },
+      ]);
+      const { rows, complete } = readTrailPage(db.getDb(), { limit: 50 });
+      const steps = buildTrail(rows, quiet, { complete }).filter((e): e is TrailStep => e.kind === 'step');
+      const marked = steps.filter((s) => s.unnamed === true).map((s) => s.target);
+      expect(marked).toEqual(['google_docs replace document=doc-not-named-01']);
+      expect(steps).toHaveLength(3);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

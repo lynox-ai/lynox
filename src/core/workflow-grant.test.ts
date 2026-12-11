@@ -333,6 +333,16 @@ describe('the note when a reviewed grant refuses a write for its header', () => 
     expect(refusedReviewedHeaders(send, bexio)).toBeUndefined();
   });
 
+  it('names no header for a write of a field the outbound-effect table holds back; CONTROL: it names it for an ordinary field', () => {
+    const shop: CapabilityContract = { ...reviewed, hostPatterns: ['shop.example'], pathPatterns: ['/wp-json/wc/v3/orders/7'] };
+    const order = (body: string) => ({ url: 'https://shop.example/wp-json/wc/v3/orders/7', method: 'POST', headers: { Prefer: 'x' }, body });
+    expect(contractGrants('http_request', { ...order('{"status":"completed"}'), headers: {} }, shop)).toBe(true);
+    expect(refusedReviewedHeaders(order('{"status":"completed"}'), shop)).toBeUndefined();
+    expect(refusedReviewedHeaders(order('{"customer_note":"x"}'), shop)).toEqual(['Prefer']);
+    // The body as the tool sends it counts too: a stray closing tag it strips before sending.
+    expect(refusedReviewedHeaders({ ...order('{"status":"completed"}</x>'), headers: { Prefer: 'x', 'Content-Type': 'application/json' } }, shop)).toBeUndefined();
+  });
+
   it('names no header when the call carries no header object', () => {
     expect(refusedReviewedHeaders({ url: 'https://api.example.com/v1/reports', method: 'POST', headers: null }, reviewed)).toBeUndefined();
     expect(refusedReviewedHeaders({ url: 'https://api.example.com/v1/reports', method: 'POST' }, reviewed)).toBeUndefined();
