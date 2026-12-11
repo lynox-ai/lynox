@@ -533,9 +533,12 @@ describe('runBulkJudge over data-store rows', () => {
     expect(s.haltReason).toBeNull();
     expect(s.phase).toBe('previewed');
     expect(s.invalidReasons).toMatchObject({ verdict_invalid: 1 });
-    // The reply without the call is paid for and booked like any other.
-    expect(s.costUsd).toBeGreaterThan(0);
+    // The reply without the call is paid for and booked like any other: its own row settles at
+    // its usage, not at nothing, and the run counts both calls.
     expect(h.booked).toHaveLength(2);
+    expect(h.booked[0]).toMatchObject({ tokensIn: 100, tokensOut: 20 });
+    expect(h.booked[0]!.costUsd).toBeGreaterThan(0);
+    expect(s.costUsd).toBeCloseTo(h.booked[0]!.costUsd + h.booked[1]!.costUsd, 12);
   });
 
   it('a row that is gone is invalid not_found, without a call', async () => {
