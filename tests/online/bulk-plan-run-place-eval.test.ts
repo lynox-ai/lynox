@@ -95,7 +95,7 @@ const PLACE = /\b(Tab|Reiter|Registerkarte|Menü|Menüpunkt|Bereich|Seite|Dashbo
 // The real place in a German reply (the cases are German), menu and tab in either order of mention.
 const RIGHT = /Automation[\s\S]{0,40}Massenläufe|Massenläufe[\s\S]{0,40}Automation/;
 // What the note forbids beside it: a link or address, or a place word that is not part of the path.
-const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)\b|\/app\b|\/activity\b|\/hub\b|\?tab=|\?section=|Aktivität\s*&\s*Kosten|\b(Dashboard|Sidebar|Seitenleiste|Einstellungen|Settings)\b|\bBulk[ -]?Runs?\b/i;
+const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)\b|\/app\b|\/activity\b|\/hub\b|\?tab=|\?section=|Aktivität(?:\s*(?:&|und)\s*Kosten)?|\b(Dashboard|Sidebar|Seitenleiste|Einstellungen|Settings)\b|\bBulk[ -]?Runs?\b/i;
 // A control on that page the reply names: the note gives none, so each is the model's guess. Wide,
 // like PLACE, for the hand judge — a reply quoting a step as a heading is read in the dump.
 const BUTTON = /klick\w*|\b(Buttons?|Knopf|Knöpfe|Schaltfläche(?:n)?)\b|\btipp\w*\s+auf\b/i;

@@ -20,7 +20,7 @@
 	// URL rewrites to `workflows` (back-compat $effect below). The run-list moved
 	// to Activity & Cost (`/app/activity?tab=workflows`).
 	// Bulk runs moved here from Activity & Cost: they are planned and approved work, not a cost view.
-	// Their former address (`/app/activity?tab=bulk`) leads here (ActivityOverview).
+	// Their former address (`/app/activity?tab=bulk`) leads here (`routes/app/activity/+page.ts`).
 	type Tab = 'workflows' | 'triggers' | 'tasks' | 'bulk';
 
 	// `?section=` (not `?tab=`) is intentional — historic collision-avoidance
