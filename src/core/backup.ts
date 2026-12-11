@@ -1686,7 +1686,7 @@ export class BackupManager {
     const newest = backups[backups.length - 1];
     if (newest) keep.add(newest.name);
     if (keepVersions !== undefined) {
-      // The one before the newest, and every backup that version took.
+      // The one before the newest, and every backup one of those versions took.
       const beforeNewest = backups[backups.length - 2];
       if (beforeNewest) keep.add(beforeNewest.name);
       for (const backup of backups) if (keepVersions.some(v => v === backup.version)) keep.add(backup.name);
