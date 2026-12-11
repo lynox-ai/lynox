@@ -569,7 +569,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
   });
 
-  it('halts the pass on a forbidden answer to the read after the wait, as on any read, with no second removal', async () => {
+  it('halts the pass on a forbidden answer to the read after the wait as a refused read, as on any read, with no second removal', async () => {
     const id = await written();
     let forbidden = false;
     limitFirstRemoval(() => {
@@ -590,7 +590,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(removalsOf20().some((r) => at(r) < at(removals10[0]))).toBe(true);
     expect(stored(20)).toEqual({});
     expect(removals10).toHaveLength(1);
-    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, failed: 0, sentUnknown: 0 });
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenRead, failed: 0, sentUnknown: 0 });
     expect(stored(10)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
   });
 

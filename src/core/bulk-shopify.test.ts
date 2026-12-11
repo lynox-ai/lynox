@@ -3146,8 +3146,9 @@ describe('the context C of a judged Shopify run (PRD shopify-preset §20.2 item 
       const j = judging(id, { keep: false, after: { seo_title: 'New', seo_description: 'Neu' } });
       expect((await runBulkJudge(id, j.deps)).status).toBe('done');
       expect(j.users).toHaveLength(1);
-      expect(j.users[0]).toContain('<context>');
-      const context = JSON.parse(j.users[0]!.slice(j.users[0]!.indexOf('<context>') + 9, j.users[0]!.indexOf('</context>'))) as unknown;
+      const contextLine = j.users[0]!.split('\n').findIndex((line) => /^<context-[0-9a-f]{32}>$/.test(line));
+      expect(contextLine).toBeGreaterThan(0);
+      const context = JSON.parse(j.users[0]!.split('\n')[contextLine + 1]!) as unknown;
       expect(context).toEqual({ title: 'T1', descriptionHtml: '<p>1</p>', productType: 'Mug', vendor: 'Acme', tags: ['bio', 'cup'] });
       // Stored beside the image, never in it; never in the planned after-state, the diff or the change.
       expect(column(id, 'context')).toEqual(context);
