@@ -17435,11 +17435,11 @@ export class LynoxHTTPApi {
         const secretStore = reach('secrets', engine.getSecretStore(), 'vault.db');
         // A SecretStore can stand without its vault (a key problem at boot leaves it
         // in memory only): then the names below are not the vault's, and the deletes
-        // cannot reach `vault.db`. Not the file alone decides here: opening a vault
-        // without a key creates `vault.db` before it throws, so a keyless install
-        // carries an empty one. What decides is whether it holds secret rows, read
-        // without a key; a file that cannot be read, or has no secrets table,
-        // counts as holding them.
+        // cannot reach `vault.db`. Not the file alone decides here: a keyless open
+        // from before that open stopped ahead of the file left an empty `vault.db`
+        // behind, and such a file can still lie on an install. What decides is
+        // whether it holds secret rows, read without a key; a file that cannot be
+        // read, or has no secrets table, counts as holding them.
         const vaultHoldsSecrets = (): boolean => {
           const file = join(dataDir, 'vault.db');
           if (!existsSync(file)) return false;
