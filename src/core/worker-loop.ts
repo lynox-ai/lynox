@@ -96,6 +96,9 @@ const DISMISSED_ANSWER = '__dismissed__';
 /** Above this many waiting triggers in one tick, one summary replaces the single reminders. */
 const CONSENT_REMINDER_BATCH = 3;
 
+/** What a stop ends a run with: lynox's own sentence (`RunAbortedError`'s default), never a run's words. */
+const runAbortedText = (): string => new RunAbortedError().message;
+
 /**
  * The reminders for the triggers whose reminder a tick just claimed.
  *
@@ -2941,9 +2944,16 @@ export class WorkerLoop {
           // not its title, without the follow-ups, which carry its title and instruction.
           const { followUps: _followUps, ...withoutFollowUps } = failure;
           // Where not, also without the error or the stop's result: it can carry the chat's words.
-          const hiddenBody = stopped
-            ? (pushedMsg.length > 0 ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
-            : notices.failedUnshared;
+          // A timeout's text is lynox's own sentence (the deadline above), so it stays as everyone
+          // reads it. A stop says only that it stopped: "on your instruction" would be untrue for a
+          // reader who did not stop it, and lynox's own stop sentence (`RunAbortedError`) adds
+          // nothing; any other stop text is left out by name (U-541 N5). Told by the run's own
+          // message, not the pushed one: a contained run pushes the class name, never that sentence.
+          const hiddenBody = status === 'timeout'
+            ? failure.body
+            : stopped
+              ? (rawErrorMsg.length > 0 && rawErrorMsg !== runAbortedText() ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
+              : notices.failedUnshared;
           await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
         }
       }

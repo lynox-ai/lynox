@@ -37,7 +37,7 @@ type Engine = {
   createSession(): Session;
   getThreadStore(): { createThread(id: string, row: { title: string; created_by: string }): unknown } | null;
   getMandateEnds(): { record: (p: RequestPrincipal, issuedAtS: number) => void } | null;
-  getBulkLedger(): { planUndo(id: string, params: { ownerWatching?: boolean }): unknown } | null;
+  getBulkLedger(): { planUndo(id: string, params: { ownerWatching?: boolean }): unknown; isPurged(id: string): boolean } | null;
 };
 
 /** A real API on a free port, with or without the instance secret. */
@@ -205,7 +205,8 @@ describe('which chat runs the owner watches, on an instance with a secret (real 
 
   it('the undo route plans as watched only for the owner in the web UI, not for the same owner\'s token', async () => {
     const planUndo = vi.fn(() => ({ ok: false as const, reason: 'not_found' as const }));
-    const ledgerSpy = vi.spyOn(engineOf(it_.api()), 'getBulkLedger').mockReturnValue({ planUndo });
+    // The route asks whether the run was emptied before it plans the undo: here it was not.
+    const ledgerSpy = vi.spyOn(engineOf(it_.api()), 'getBulkLedger').mockReturnValue({ planUndo, isPurged: () => false });
     try {
       await it_.call('POST', '/api/bulk/runs/u1/undo', 'cookie');
       await it_.call('POST', '/api/bulk/runs/u1/undo', 'bearer');

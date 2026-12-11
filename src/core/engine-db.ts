@@ -1884,14 +1884,37 @@ const MIGRATIONS: string[] = [
        WHEN substr(covered_created_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_created_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_created_id
      END
      WHERE substr(text_by, 1, 8) = 'mandate:';`,
-  // v90: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
+  // v90: whether the owner had named the file, folder or calendar a mandate's write went to, held
+  // on its attempt row when the write was tried (`AuditEntry.targetNamed`). 1 named, 0 not; NULL on
+  // every other row and on every row written before: what the owner had named then is not known
+  // now, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (90);
+   ALTER TABLE audit_log ADD COLUMN target_named INTEGER CHECK (target_named IN (0, 1));`,
+  // v91: emptying a bulk run family idle for 90 days (`BulkLedger.purgeIdleRuns`). On `bulk_runs`:
+  // `purged_at`, when its contents were cleared (NULL: never); `list_form`, the form its list read,
+  // kept when `list_source` goes, so the run's write form and HTML fields stay known; `started_at`,
+  // the owner's last start of its read or judge, an activity like any other. On `bulk_targets`, for
+  // a target whose store added markup: `markup_key_hmac`, a keyed digest of its key, and
+  // `markup_values`, keyed digests of the values the store kept marked with the fingerprint of the
+  // key they were taken under (JSON), so a later run on the same product holding that value is
+  // still refused once key and value are gone. On `bulk_host_probes`: `target_measured`, whether
+  // the probe's one target was of the row's kind and a measured write form, read from that target
+  // before it was emptied. NULL on every existing row: nothing was emptied yet.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (91);
+   ALTER TABLE bulk_runs ADD COLUMN purged_at TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN list_form TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN started_at TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
+   ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
+  // v92: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
   // bulk-unsourced.ts), encrypted, as a JSON list of `value|unit` keys and never as text: the
   // preview marks a number the new text states that neither the before-image nor this read carries.
   // NULL on every existing target (read before it was kept) and on one whose read did not plan.
   // And the owner's acknowledgement that a target's list of such claims came on screen: encrypted,
   // the hash of exactly the claims it listed, bound to the run and the target (U-638). Apart from
   // `seen_at`, which counts a judged run's verdicts.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (90);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
    ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;
    ALTER TABLE bulk_targets ADD COLUMN unsourced_ack TEXT;`,
 ];

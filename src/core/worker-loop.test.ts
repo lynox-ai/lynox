@@ -6,7 +6,7 @@ import { currentWorkerRunStart, type WorkerRunStart } from './worker-run-start.j
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
-import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
+import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8087,6 +8087,40 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(m!.followUps).toBeUndefined();
     expect(JSON.stringify(m)).not.toContain('Quarterly');
     expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
+  // A timeout's text is lynox's own sentence, not the run's words: it stays. A stop with lynox's own
+  // sentence or with none says only that it stopped: "on your instruction" would be untrue for a
+  // reader who did not stop it.
+  it.each([
+    ['lynox\'s own stop sentence', undefined, '\u23F9', 'The run was stopped.'],
+    ['a stop with no text', '', '\u23F9', 'The run was stopped.'],
+    ['a timeout', null, '\u2717', 'Task failed: Task timed out after 300s'],
+    // A contained run pushes the error's class, not its sentence: still lynox's own stop.
+    ['lynox\'s own stop sentence, on a contained run', 'reduced', '\u23F9', 'The run was stopped.'],
+  ] as const)('%s tells them lynox\'s sentence under the name, and no word of the run', async (_label, how, mark, body) => {
+    const { RunAbortedError } = await import('./agent.js');
+    const stopText = how === 'reduced' ? undefined : how;
+    if (how === 'reduced') reduceErrorTextForProcess();
+    onTestFinished(() => _resetErrorEgress());
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async () => {
+      // A timeout (`null`) carries the run's words in its message: lynox's sentence replaces them.
+      if (stopText === null) throw Object.assign(new Error('the run wrote Quarterly invoices'), { name: 'TimeoutError' });
+      (loop as unknown as { activeTasks: Map<string, { stopRequested?: boolean }> }).activeTasks.get('hr-wf')!.stopRequested = true;
+      throw new RunAbortedError(stopText);
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `${mark} ${NAME}`]);
+    expect(m!.body).toBe(body);
+    expect(m!.followUps).toBeUndefined();
+    expect(JSON.stringify(m)).not.toContain('Quarterly');
+    expect(JSON.stringify(m)).not.toContain(task.title);
+    // The contained case ran reduced: its push held the class, not the sentence.
+    if (how === 'reduced') expect(isErrorTextReducedForProcess()).toBe(true);
   });
 
   // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
