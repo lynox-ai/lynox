@@ -483,11 +483,15 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
           if (builds === 1) await gate;
           return original(pair, opts);
         });
+        // A pass-through, so the test knows the revoke reached the engine before it looks for a wait.
+        const entered = vi.spyOn(engineOf(), 'withGoogleAuthToRevoke');
         try {
           const reloading = engineOf().reloadGoogle();
           for (let i = 0; i < 200 && builds === 0; i++) await new Promise((r) => setImmediate(r));
           expect(builds, 'fixture: the reload is building').toBe(1);
           const revoking = call('POST', '/api/google/revoke');
+          for (let i = 0; i < 200 && entered.mock.calls.length === 0; i++) await new Promise((r) => setImmediate(r));
+          expect(entered, 'fixture: the revoke reached the engine').toHaveBeenCalledTimes(1);
           for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
           expect(googleFetchMock, 'the revoke waits for the creation').not.toHaveBeenCalled();
 
@@ -502,6 +506,9 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
           expect(built!.holdsGrant).toBe(false);
           expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
         } finally {
+          // Never leave the creation pending: every later creation in this file would wait on it.
+          open();
+          entered.mockRestore();
           spy.mockRestore();
         }
       });
