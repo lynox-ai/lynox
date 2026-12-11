@@ -18,6 +18,7 @@
   import { setPendingModel } from '../stores/chat.svelte.js';
   import { t } from '../i18n.svelte.js';
   import Icon from '../primitives/Icon.svelte';
+  import { Z_ABOVE_TOAST } from '../utils/layers.js';
 
   // Balanced + deep only (drop fast — the background tier). Ordered balanced→deep.
   let tiers = $state<ModelTier[]>([]);
@@ -74,11 +75,12 @@
     {#if open}
       <!-- backdrop to close on outside click -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="fixed inset-0 z-40" onclick={() => (open = false)} onkeydown={() => {}}></div>
+      <div class="fixed inset-0 {Z_ABOVE_TOAST}" onclick={() => (open = false)} onkeydown={() => {}}></div>
+      <!-- Above a standing toast, as its backdrop (see ToastContainer.svelte). -->
       <ul
         role="listbox"
         aria-label={t('chat.model_picker.label')}
-        class="absolute right-0 top-full mt-1 z-50 min-w-[15rem] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg py-1"
+        class="absolute right-0 top-full mt-1 {Z_ABOVE_TOAST} min-w-[15rem] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg py-1"
       >
         {#each tiers as tier (tier)}
           <li role="option" aria-selected={selected === tier}>

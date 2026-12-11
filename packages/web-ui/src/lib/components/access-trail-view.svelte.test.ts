@@ -213,6 +213,52 @@ describe('each kind of entry', () => {
 	});
 });
 
+describe('a refused attempt and a revoke', () => {
+	it('a refused attempt is named an attempt, refused, with the route behind it; a refused reveal by what it tried', async () => {
+		await render([
+			{ kind: 'event', action: 'GET /api/secrets', target: '/api/secrets', phase: 'refused', at: NOW, person: IDA },
+			{ kind: 'event', action: 'GET /api/vault/key', target: '/api/vault/key?reveal=true', phase: 'refused', at: NOW, person: IDA },
+			{ kind: 'event', action: 'GET /api/auth/token', target: '/api/auth/token?reveal=true', phase: 'refused', at: NOW, person: IDA },
+			{ kind: 'event', action: 'GET /api/vault/key', target: '/api/vault/key', phase: 'read', at: NOW, person: IDA },
+		]);
+		const [plain, vault, token, status] = items();
+		// A refused read says what was tried, by the word of its route (U-306 N1).
+		expect(text(plain)).toContain('Versuch: Namen der gespeicherten Schlüssel (verweigert)');
+		expect(text(plain)).toContain('GET /api/secrets');
+		expect(text(vault)).toContain('Versuch, den Tresorschlüssel anzuzeigen (verweigert)');
+		expect(text(token)).toContain('Versuch, das Zugangstoken anzuzeigen (verweigert)');
+		// The plain status read of the same route stays a read access: only the refused reveal says reveal.
+		expect(text(status)).toContain('Lesezugriff');
+		expect(text(status)).not.toContain('verweigert');
+	});
+
+	it('the refused words in EN', async () => {
+		const before = getLocale();
+		setLocale('en');
+		try {
+			await render([
+				{ kind: 'event', action: 'GET /api/secrets', target: '/api/secrets', phase: 'refused', at: NOW, person: IDA },
+				{ kind: 'event', action: 'GET /api/vault/key', target: '/api/vault/key?reveal=true', phase: 'refused', at: NOW, person: IDA },
+				{ kind: 'event', action: 'mandate:revoke', target: null, phase: 'done', at: NOW, person: IDA },
+			]);
+			const [plain, vault, revoke] = items();
+			expect(text(plain)).toContain('Attempt: Names of the stored keys (refused)');
+			expect(text(vault)).toContain('Attempt to reveal the vault key (refused)');
+			expect(text(revoke)).toContain('Access revoked');
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('a revoke is named, and its engine action does not show', async () => {
+		await render([{ kind: 'event', action: 'mandate:revoke', target: null, phase: 'done', at: NOW, person: IDA }]);
+		const [revoke] = items();
+		expect(text(revoke)).toContain('Zugang widerrufen');
+		expect(text(revoke)).not.toContain('mandate:revoke');
+		expect(text(revoke)).not.toContain('Ereignis');
+	});
+});
+
 describe('statuses and notes come from the engine and are named', () => {
 	const WORDS: Record<string, string> = {
 		running: 'Läuft', done: 'Abgeschlossen', halted: 'Angehalten', ended: 'Beendet',
@@ -379,5 +425,37 @@ describe('filters and older pages', () => {
 		[...target.querySelectorAll('button')].find((b) => text(b) === 'Ältere laden')?.click();
 		await settle();
 		expect(text(target.querySelector('[data-state="incomplete"]'))).toBe('Einige Einträge sind hier nicht ganz zu sehen.');
+	});
+});
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+	const step = (over: Record<string, unknown>): unknown => ({
+		kind: 'step', action: 'google_docs:replace', target: 'google_docs replace document=doc-id-00000001', at: NOW, person: IDA, status: 'ended', ...over,
+	});
+
+	it('marks the step and keeps its target and status', async () => {
+		await render([step({ unnamed: true })]);
+		const [li] = items();
+		expect(text(li?.querySelector('[data-unnamed]'))).toBe('Ziel nicht von dir genannt');
+		expect(text(li?.querySelector('[data-route]'))).toContain('doc-id-00000001');
+		expect(text(li?.querySelector('[data-status]'))).toBe('Beendet');
+	});
+
+	it('shows no mark for a step whose target the owner named', async () => {
+		await render([step({})]);
+		const [li] = items();
+		expect(li?.querySelector('[data-unnamed]')).toBeNull();
+	});
+
+	it('says it in English', async () => {
+		const before = getLocale();
+		setLocale('en');
+		try {
+			await render([step({ unnamed: true })]);
+			const [li] = items();
+			expect(text(li?.querySelector('[data-unnamed]'))).toBe('Target not named by you');
+		} finally {
+			setLocale(before);
+		}
 	});
 });

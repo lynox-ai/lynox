@@ -74,6 +74,51 @@ export function principalTag(p: RequestPrincipal): string {
   }
 }
 
+/** The prefix of the tag a trigger's run writes with (`runAuthorTag`). */
+export const TRIGGER_AUTHOR_PREFIX = 'trigger:';
+/** The prefix of the tag a workflow step writes with (`workflowAuthorTag`). */
+export const WORKFLOW_AUTHOR_PREFIX = 'workflow:';
+
+/**
+ * The tag a run's own writes carry: the message it persists as its typed turn, and every row
+ * it writes into the data store. A run a trigger started carries `trigger:<id>` whoever the
+ * trigger runs for, the owner included: nobody typed that turn, and a later check must not
+ * read it as something the owner wrote. Every other run carries its principal's tag. A trigger
+ * named by its origin alone still gets the trigger tag, with `unknown` for the id.
+ */
+export function runAuthorTag(principal: RequestPrincipal, run?: { triggerId?: string | undefined; triggerOrigin?: string | undefined } | undefined): string {
+  if (run?.triggerId !== undefined || run?.triggerOrigin !== undefined) return `${TRIGGER_AUTHOR_PREFIX}${run.triggerId ?? 'unknown'}`;
+  return principalTag(principal);
+}
+
+/** The tag a workflow step's writes carry: never `owner`, whoever started the workflow. */
+export function workflowAuthorTag(runId: string | undefined): string {
+  return `${WORKFLOW_AUTHOR_PREFIX}${runId ?? 'unknown'}`;
+}
+
+/** The tag a run under the owner's principal records on a trigger when the run's author is not known. */
+export const UNKNOWN_RUN_TAG = 'unknown';
+
+/**
+ * The writer a trigger records in `text_by` when the model wrote its title or description through
+ * a tool. It names no principal: whoever's turn it was, the words are the model's, and a surface
+ * that shows the text says so. A person who enters the text over the API is recorded by
+ * {@link principalTag} instead.
+ */
+export const MODEL_TEXT_AUTHOR = 'lynox';
+
+/**
+ * Whether a recorded tag names a run rather than a person: a trigger's run, a workflow step, or a
+ * run whose author is not known. A trigger such a run created or rewrote acts for the owner (it is
+ * not someone else's plan), but its instruction is not words the owner wrote
+ * ({@link ownerInstructionCounts}), and the owner's stamp does not make it so
+ * (`TriggerStore.setConfirmedAt`).
+ */
+export function isRunTag(tag: string | null | undefined): boolean {
+  return typeof tag === 'string'
+    && (tag.startsWith(TRIGGER_AUTHOR_PREFIX) || tag.startsWith(WORKFLOW_AUTHOR_PREFIX) || tag === UNKNOWN_RUN_TAG);
+}
+
 /**
  * Whether a trigger waits for the owner's stamp because a mandate created or last changed
  * it (PRD customer-granted-operator-access §3.12, §3.13). Pure and exported so the rule is
@@ -92,15 +137,57 @@ export function isMandateTag(tag: string | null | undefined): boolean {
 }
 
 /**
+ * What a person erasure writes in place of the address of a person with access, in a plan's marks
+ * and in a pause's record: this mark and the grant id, never an address. An address always holds
+ * an `@` and the pseudonym never does, so neither can be read as the other.
+ */
+export const ERASED_MANDATE_MARK = '~';
+
+/**
+ * Whether a mandate's address, as a mark or a pause's record holds it, is a pseudonym a person
+ * erasure wrote. Every output to the owner gives no address for it: one test for every place an
+ * address leaves the engine.
+ */
+export function isErasedMandateEmail(email: string | null | undefined): boolean {
+  return typeof email === 'string' && email.startsWith(ERASED_MANDATE_MARK) && !email.includes('@');
+}
+
+/** The pseudonym for one access, by its grant: two accesses of one person stay two. A grant id
+ *  that is missing, or that could read as an address, gives the bare mark. */
+export function erasedMandateEmail(grantId: string | null | undefined): string {
+  return ERASED_MANDATE_MARK + (typeof grantId === 'string' && !grantId.includes('@') ? grantId : '');
+}
+
+/** A mandate's address as an output may name it: none for a pseudonym. */
+export function shownMandateEmail(email: string): string {
+  return isErasedMandateEmail(email) ? '' : email;
+}
+
+/**
+ * Who wrote a plan's text (`text_by`) as an output to the owner may name it: a pseudonym's tag
+ * becomes the prefix and the bare mark, so the heading can say a deleted person wrote it without
+ * the grant id. Any other value is passed as it is.
+ */
+export function shownTextBy(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX + ERASED_MANDATE_MARK : tag;
+}
+
+/** A tag as an output may name it: a pseudonym's tag keeps the prefix and loses the rest. */
+export function shownMandateTag(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX : tag;
+}
+
+/**
  * Whether a plan was set up or last changed by someone other than the owner: the last mandate
  * that changed it, else its creator. The owner's stamp and the owner's later edit leave
  * `mandate_editor` as it is, and so the text as written (PRD customer-granted-operator-access B6).
  * Fail-closed: any tag but the owner's (or none: a row from before tags, or the owner's agent)
- * counts.
+ * counts. A run's tag ({@link isRunTag}) is not someone else: such a run acted under the owner's
+ * principal, and a trigger it created is the owner's plan, as it was when that left no tag.
  */
 export function setUpByOther(t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined }): boolean {
   const tag = t.mandate_editor ?? t.created_by;
-  return !(tag === undefined || tag === null || tag === principalTag(OWNER_PRINCIPAL));
+  return !(tag === undefined || tag === null || tag === principalTag(OWNER_PRINCIPAL) || isRunTag(tag));
 }
 
 /** A mandate's address an escalation title or a diagnosis may name, and whether it set the plan up or changed it. */
@@ -143,6 +230,16 @@ export function ownedBy(row: { readonly created_by?: string | null | undefined }
 }
 
 /**
+ * Whether a mandate's grant has ended, asked where only the grant's id is at hand (a release, a
+ * question, a connection a mandate made): when there is no id, or the grant is not live. The rule
+ * {@link principalHasEnded} applies to a mandate, so a place that holds an id and not a principal
+ * asks the same question.
+ */
+export function grantHasEnded(mandateId: string | null | undefined, isLive: (mandateId: string) => boolean): boolean {
+  return mandateId === undefined || mandateId === null || !isLive(mandateId);
+}
+
+/**
  * Whether the grant a principal acts under has ended (PRD customer-granted-operator-access
  * §3.13 B8): never for the owner; for a mandate, when it names no grant or its grant is not
  * live. A mandate without a grant cannot be told apart from an ended one, so it counts as
@@ -152,7 +249,7 @@ export function ownedBy(row: { readonly created_by?: string | null | undefined }
 export function principalHasEnded(p: RequestPrincipal, isLive: (mandateId: string) => boolean): boolean {
   switch (p.kind) {
     case 'owner': return false;
-    case 'mandate': return p.mandateId === undefined || !isLive(p.mandateId);
+    case 'mandate': return grantHasEnded(p.mandateId, isLive);
     // It acts under no grant, so it counts as ended, like a mandate that names none: nothing that
     // asks for a live grant passes for it.
     case 'cp-admin': return true;
@@ -298,4 +395,28 @@ export function planMembers(trigger: PlanMandate | undefined, workflow: PlanMand
 export function principalFromTag(tag: string | null | undefined): RequestPrincipal {
   if (tag === CP_ADMIN_TAG) return CP_ADMIN_PRINCIPAL;
   return isMandateTag(tag) ? { kind: 'mandate', email: tag!.slice(MANDATE_TAG_PREFIX.length) } : OWNER_PRINCIPAL;
+}
+
+/**
+ * Whether a trigger's instruction (its title and description) counts as words the owner wrote,
+ * so the send targets it names are owner-known in that trigger's own run. Only when the owner set
+ * it up (`created_by`), no turn that had read outside content created or rewrote it
+ * (`created_untrusted`, which an edit only adds to), no mandate ever changed it
+ * (`mandate_editor`, which only a mandate's change writes and nothing clears: neither the owner's
+ * later edit nor a confirmation takes it back, since confirming agrees to the run, not to its
+ * targets), and the last party that changed it is the owner. A trigger from before these columns
+ * names no creator and does not count, nor does one a run created or last rewrote: its tag is the
+ * run's ({@link isRunTag}). What its run reads or produces never counts.
+ */
+export function ownerInstructionCounts(t: {
+  readonly created_by?: string | null | undefined;
+  readonly created_untrusted?: string | null | undefined;
+  readonly edited_by?: string | null | undefined;
+  readonly mandate_editor?: string | null | undefined;
+}): boolean {
+  const untrusted = t.created_untrusted;
+  return t.created_by === principalTag(OWNER_PRINCIPAL)
+    && (untrusted === undefined || untrusted === null || untrusted === '' || untrusted === 'none')
+    && (t.mandate_editor === undefined || t.mandate_editor === null)
+    && (t.edited_by === undefined || t.edited_by === null || t.edited_by === principalTag(OWNER_PRINCIPAL));
 }

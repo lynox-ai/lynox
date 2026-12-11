@@ -136,13 +136,15 @@ export interface PlannedPipeline {
    */
   mode: PipelineMode;
   /**
-   * Failure strategy honoured by headless runs (`runSavedWorkflow`): `'stop'`
-   * halts at the first failed step, `'continue'` runs the rest, `'notify'`
-   * continues + flags. Round-trips for free (the whole pipeline is
+   * Failure strategy of a stored workflow: `'stop'` halts at the first failed
+   * step, `'continue'` runs the rest. `'notify'`, which older workflows may
+   * carry, runs as `'continue'`. Round-trips for free (the whole pipeline is
    * JSON-stringified by `insertPlannedPipeline`) and is backfilled to `'stop'`
-   * on read for legacy rows. The in-session `run_workflow` tool still honours
-   * its per-call `on_failure` input; this is the stored default for unattended
-   * runs that have no caller input. A producer that sets a non-`'stop'` value
+   * on read for legacy rows. It is part of the owner stamp. Headless runs
+   * (`runSavedWorkflow`) use it, and so does `run_workflow` with a
+   * `workflow_id` when the call gives no `on_failure`; an unattended caller
+   * cannot run it with a different value, while a chat may change it for one
+   * run. A producer that sets a non-`'stop'` value
    * (the edit-via-chat tool) lands in Slice C; the consumer is wired here so the
    * headless path stops hardcoding `'stop'`.
    */
@@ -341,6 +343,12 @@ export interface TriggerRecord {
   last_run_at?: string | undefined;
   last_run_result?: string | undefined;
   last_run_status?: string | undefined;
+  /** Why the last run failed, as a stored cause (`RunCause` JSON); read only through `storedRunCause`. */
+  last_run_cause?: string | undefined;
+  /** The member-connection lines of the last run, apart from its result; absent: none. Only
+   *  the owner reads them, and only through `lastRunResultFor`, which no reader of the trigger skips.
+   *  The run's own record in the run history is a separate store and not covered by this. */
+  last_run_member_notes?: string[] | undefined;
   /** When a parked trigger stops waiting (ISO-8601). Set only while `status` is
    *  `waiting`; undefined otherwise. Written by the park, read by the expiry
    *  sweep — see {@link TriggerStatus}. */
@@ -384,6 +392,16 @@ export interface TriggerRecord {
   edited_by?: string | undefined;
   /** Who stamped `confirmed_at`. Only the owner stamps. */
   confirmed_by?: string | undefined;
+  /** Who wrote this trigger's own text (its title and description), set only where that text is
+   *  written: `lynox` when the model wrote it through a tool, the writer's principal tag (`owner`,
+   *  `mandate:<address>`) when a person entered it over the API. Absent for rows from before
+   *  engine.db v86 and wherever no text was written (a workflow plan named by its workflow).
+   *  Unlike {@link created_by} and {@link edited_by}, it says who formulated the text, not who
+   *  asked; a stamp, an enable or a takeover leaves it as it is. Not part of the stamp digest. */
+  text_by?: string | undefined;
+  /** The grant id of the mandate in {@link text_by}, written only together with it. Absent when
+   *  `text_by` names no mandate. */
+  text_by_mandate_id?: string | undefined;
   /** The grant id of the mandate in {@link created_by}, set with it and never after. Absent
    *  for the owner's triggers and for a mandate's from before engine.db v44: such a mandate
    *  cannot be told live, so it counts as ended. */
@@ -402,6 +420,17 @@ export interface TriggerRecord {
    *  `not_delivered` (channels were there, none delivered), `no_channel` (none registered),
    *  `unconfirmed` (started, no answer from the channels yet — or none will come). */
   last_escalation_outcome?: 'delivered' | 'not_delivered' | 'no_channel' | 'unconfirmed' | undefined;
+  /** Why a `not_delivered` escalation reached nobody: no live push subscription of the owner's
+   *  (`no_subscription`), or a send that was tried and did not get through (`send_failed`).
+   *  Absent for any other outcome, for a `not_delivered` one whose push reached only someone
+   *  else's device (whether the owner had one is not known), and for an escalation recorded
+   *  before this was kept. */
+  last_escalation_case?: 'no_subscription' | 'send_failed' | undefined;
+  /** The chat where that escalation's question (`question`: the run's own chat) or alert
+   *  (`alert`: the escalation's chat) stands. Absent for an alert that had none (no thread store,
+   *  a mandate's thread) and for an escalation recorded before this was kept. A route names it
+   *  only while that chat exists. */
+  last_escalation_chat?: { threadId: string; kind: 'question' | 'alert' } | undefined;
   /** The bulk run a `bulk_apply` / `bulk_undo` trigger writes (or a `bulk_preview`
    *  trigger reads), from `condition_json.run_id`. Set only by the bulk approval route
    *  and, for a preview, the external bulk plan. */

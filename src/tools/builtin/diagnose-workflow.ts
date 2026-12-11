@@ -3,10 +3,13 @@ import { CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '..
 import { chatThreadOf } from './private-thread.js';
 import { stripHidden } from '../../core/hidden-text.js';
 import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '../../orchestrator/run-source.js';
-import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR } from '../../orchestrator/workflow-stop.js';
-import { GateExpiredError, GateRejectedError } from '../../types/orchestration.js';
-import { isStepIdShape, shownStepId, storedStepOrder } from '../../orchestrator/step-id.js';
-import { setUpByOther, shownMandate, type ShownMandate } from '../../core/request-principal.js';
+import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
+import { GateExpiredError, GateSkippedError, GateRejectedError } from '../../types/orchestration.js';
+import { shownRunStepId, storedSteps } from '../../orchestrator/step-id.js';
+import { OWNER_PRINCIPAL, setUpByOther, shownMandate, type ShownMandate } from '../../core/request-principal.js';
+import { workflowAuthorshipFor } from '../../core/foreign-marks.js';
+import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor } from '../../core/plan-chat-words.js';
+import { otherRunTextBlock, setUpByPhrase } from '../../core/other-run-text.js';
 
 interface DiagnoseInput {
   run_id?: string | undefined;
@@ -75,6 +78,7 @@ export const DIAGNOSE_ERRORS_QUOTED = 'Quoted errors are text as recorded: a ste
 /** The run errors only the runner writes, word for word: lynox's own account, shown as it is. */
 export const OWN_RUN_ERRORS: ReadonlySet<string> = new Set([
   WORKFLOW_STOPPED_ERROR,
+  WORKFLOW_CALLER_ENDED_ERROR,
   WORKFLOW_QUESTION_UNANSWERED_ERROR,
   WORKFLOW_QUESTION_NOT_ASKED_ERROR,
   WORKFLOW_QUESTION_THREAD_DELETED_ERROR,
@@ -120,6 +124,7 @@ function shownError(error: string, at: { run: boolean; stepIds: readonly string[
   for (const id of at.stepIds) {
     if (at.run && recordedBy.some(by => by !== id)) continue;
     if (error === new GateExpiredError(id).message) return { text: `Gate timed out for step ${step(id)}`, quoted: false };
+    if (error === new GateSkippedError(id).message) return { text: `Gate skipped for step ${step(id)}: the run had already ended`, quoted: false };
     const rejected = new GateRejectedError(id).message;
     if (error === rejected) return { text: `Gate rejected step ${step(id)}`, quoted: false };
     if (error.startsWith(`${rejected}: `)) {
@@ -156,12 +161,19 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
     if (!runHistory) return 'Error: Run history is not available.';
     if (!input.run_id) return 'Error: run_id is required.';
 
-    const run = runHistory.getPipelineRun(input.run_id);
+    // A person with access names a run by its whole id, and reads it only where they may read the
+    // chat it started from and the chats its workflows ran from (`runUnreadableFor`), before this
+    // chat is contained for it.
+    const reader = agent.principal ?? OWNER_PRINCIPAL;
+    const run = runHistory.getPipelineRun(input.run_id, reader);
     if (!run) return `Error: Run "${input.run_id}" not found.`;
+    const tc = agent.toolContext;
+    if (runUnreadableFor(reader, { history: runHistory, containment: tc.containment, threads: tc.threadStore }, run.id)) {
+      return `Error: ${RUN_NOT_SHARED_REFUSAL}`;
+    }
     // A run started from a contained chat carries that chat's data: this chat is contained
     // too before anything of the run is shown, or nothing is shown.
     const origin = runHistory.getPipelineRunOrigin(run.id);
-    const tc = agent.toolContext;
     if (origin && threadIsContained(tc.containment, origin)) {
       try {
         containThreadFrom({ containment: tc.containment, threadStore: tc.threadStore }, origin, chatThreadOf(agent));
@@ -174,11 +186,9 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
     // A step id stored before ids had a shape (`step-id.ts`) is shown by its position in the workflow
     // (`#2`, as update_workflow_steps takes it), or by the note alone when the workflow is gone.
     const planned = run.workflow_id ? runHistory.getPlannedPipeline(run.workflow_id) : undefined;
-    const order = storedStepOrder(planned);
-    const shownId = (id: string): string => {
-      const at = order?.indexOf(id) ?? -1;
-      return isStepIdShape(id) ? id : shownStepId(id, at === -1 ? undefined : at);
-    };
+    // A run names such a step by its run name (`step-2`): it is shown with its position and the bridge.
+    const stored = storedSteps(planned);
+    const shownId = (id: string): string => shownRunStepId(id, stored);
     const failed = steps.filter(s => s.status === 'failed' || s.error);
 
     const stepErrors = new Map<string, string[]>();
@@ -188,9 +198,24 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
 
     // The plan's maker: a name a mandate wrote is that person's words (U-204), and so is one whose
     // record read failed. A plan with no record, or a run of no saved plan, names its plan as
-    // before (see planMakerOf). The run's texts keep their labels either way.
+    // before (see planMakerOf). The run's texts keep their labels either way. A person with access
+    // reads the record as task_list does (`workflowAuthorshipFor`): a plan another mandate set up
+    // or changed says "someone you let in", never that mandate's address.
     const workflowId = run.workflow_id;
-    const maker: PlanMaker = workflowId ? planMakerOf(() => runHistory.getWorkflowAuthorship(workflowId)) : { kind: 'owner' };
+    const principal = reader;
+    const maker: PlanMaker = workflowId ? planMakerOf(() => workflowAuthorshipFor(runHistory.getWorkflowAuthorship(workflowId), principal)) : { kind: 'owner' };
+
+    // Someone else's plan, or one whose maker cannot be read: every recorded text goes into one
+    // fenced block that names the plan's maker, and its line points there. lynox's own texts stay.
+    const otherRun = maker.kind === 'other'
+      ? `this run of a workflow ${setUpByPhrase(maker.by)}`
+      : maker.kind === 'unknown' ? 'this run of a workflow whose author cannot be read' : undefined;
+    const fenced: string[] = [];
+    const shown = (e: ShownError, at: string): string => {
+      if (otherRun === undefined || !e.quoted) return e.text;
+      fenced.push(`${at}: ${e.text}`);
+      return `in the block below, as ${at}`;
+    };
 
     const lines: string[] = [];
     if (maker.kind === 'other') lines.push(helperPlanNotice(maker.by));
@@ -202,7 +227,7 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
         : `Run ${run.id} · workflow "${flat(run.manifest_name)}" · status: ${run.status}`);
     if (run.workflow_id) lines.push(`Workflow id: ${run.workflow_id}`);
     if (runError?.quoted === true || [...stepError.values()].some(e => e.quoted)) lines.push(DIAGNOSE_ERRORS_QUOTED);
-    if (runError) lines.push(`Run error${runError.recordedLabel ? `, ${runError.recordedLabel}` : ''}: ${runError.text}`);
+    if (runError) lines.push(`Run error${runError.recordedLabel ? `, ${runError.recordedLabel}` : ''}: ${shown(runError, 'run')}`);
     lines.push(`Cost: $${run.total_cost_usd.toFixed(4)}`);
     lines.push('');
     if (steps.length === 0) {
@@ -212,9 +237,10 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
       for (const s of steps) {
         const cost = `$${s.cost_usd.toFixed(4)}`;
         const err = stepError.get(s);
-        lines.push(`  [${s.status}] ${shownId(s.step_id)} (${cost})${err ? ` · error${err.recordedLabel ? ` ${err.recordedLabel}` : ''}: ${err.text}` : ''}`);
+        lines.push(`  [${s.status}] ${shownId(s.step_id)} (${cost})${err ? ` · error${err.recordedLabel ? ` ${err.recordedLabel}` : ''}: ${shown(err, `step ${shownId(s.step_id)}`)}` : ''}`);
       }
     }
+    if (otherRun !== undefined && fenced.length > 0) lines.push(otherRunTextBlock(otherRun, fenced.join('\n')));
     lines.push('');
     // Only steer the user to edit the workflow if it still EXISTS — a run can
     // outlive a deleted workflow, and naming a gone id would send the agent into

@@ -6,7 +6,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
-import { ThreadStore } from './thread-store.js';
+import { ThreadStore, allowedTargetsKey } from './thread-store.js';
 import type Database from 'better-sqlite3';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 
@@ -14,6 +14,7 @@ function freshDb(): Database.Database {
   const db = new BetterSqlite3(':memory:');
   db.exec(`
     CREATE TABLE deleted_threads (id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE allowed_link_targets (key TEXT NOT NULL, address TEXT NOT NULL, source TEXT NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (key, address));
     CREATE TABLE threads (
       created_by TEXT,
       id TEXT PRIMARY KEY,
@@ -42,6 +43,7 @@ function freshDb(): Database.Database {
       content_json TEXT NOT NULL,
       usage_json TEXT,
       display_only INTEGER NOT NULL DEFAULT 0,
+      author TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
@@ -120,6 +122,23 @@ describe('ThreadStore.appendMessages with threadUpdates (P1 contract)', () => {
       { seq: 1, role: 'assistant' },
       { seq: 2, role: 'user' },
     ]);
+  });
+
+  it('with keyOn puts the client key on that very message only, even next to an equal user row', () => {
+    db.exec('ALTER TABLE thread_messages ADD COLUMN client_key TEXT');
+    const earlier = makeMessage('user', 'same words');
+    const question = makeMessage('user', 'same words');
+    const keyed = () => db.prepare('SELECT seq, client_key FROM thread_messages WHERE thread_id = ? ORDER BY seq').all('t1');
+    store.appendMessages('t1', [earlier, makeMessage('assistant', 'a'), question, makeMessage('assistant', 'b')], 0, undefined, undefined, undefined, 'k1', question);
+    expect(keyed()).toEqual([
+      { seq: 0, client_key: null },
+      { seq: 1, client_key: null },
+      { seq: 2, client_key: 'k1' },
+      { seq: 3, client_key: null },
+    ]);
+    // Without keyOn the key goes on every row of the call, as for the one-row write ahead of a run.
+    store.appendMessages('t1', [makeMessage('user', 'c')], 4, undefined, undefined, undefined, 'k2');
+    expect(keyed().at(-1)).toEqual({ seq: 4, client_key: 'k2' });
   });
 });
 
@@ -465,3 +484,44 @@ describe('ThreadStore.createThread records who opened it (v57)', () => {
   });
 });
 
+
+describe('ThreadStore — allowed link targets', () => {
+  it('records a target once per key, keeps the first source, and lists only that key\'s', () => {
+    const store = new ThreadStore(freshDb());
+    store.addAllowedTarget('thread:a', 'listed', 'https://x.example/');
+    store.addAllowedTarget('thread:a', 'read', 'https://x.example/');
+    store.addAllowedTarget('thread:b', 'read', 'https://y.example/');
+    expect(store.allowedTargets('thread:a')).toEqual([{ address: 'https://x.example/', source: 'listed' }]);
+    expect(store.allowedTargets('thread:c')).toEqual([]);
+  });
+
+  it('deleting a thread deletes its targets and no other\'s', () => {
+    const store = new ThreadStore(freshDb());
+    store.createThread('a');
+    store.createThread('b');
+    store.addAllowedTarget(allowedTargetsKey({ thread: 'a' }), 'read', 'https://x.example/');
+    store.addAllowedTarget(allowedTargetsKey({ thread: 'b' }), 'read', 'https://y.example/');
+    store.deleteThread('a');
+    expect(store.allowedTargets('thread:a')).toEqual([]);
+    expect(store.allowedTargets('thread:b')).toEqual([{ address: 'https://y.example/', source: 'read' }]);
+  });
+
+  it('a run still going after its thread was deleted writes no target back', () => {
+    const store = new ThreadStore(freshDb());
+    store.createThread('a');
+    store.deleteThread('a');
+    store.addAllowedTarget(allowedTargetsKey({ thread: 'a' }), 'read', 'https://x.example/');
+    expect(store.allowedTargets('thread:a')).toEqual([]);
+    store.addAllowedTarget(allowedTargetsKey({ thread: 'live' }), 'read', 'https://x.example/');
+    expect(store.allowedTargets('thread:live')).toHaveLength(1);
+  });
+
+  it('deleting every thread deletes every thread\'s targets, not a run\'s', () => {
+    const store = new ThreadStore(freshDb());
+    store.addAllowedTarget('thread:a', 'read', 'https://x.example/');
+    store.addAllowedTarget(allowedTargetsKey({ run: 'r1' }), 'read', 'https://z.example/');
+    store.deleteAllThreads();
+    expect(store.allowedTargets('thread:a')).toEqual([]);
+    expect(store.allowedTargets('run:r1')).toEqual([{ address: 'https://z.example/', source: 'read' }]);
+  });
+});

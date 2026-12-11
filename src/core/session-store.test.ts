@@ -12,6 +12,8 @@ function makeMockSession(): Session {
   return {
     sessionId: `mock-session-${sessionCounter}`,
     _isMockSession: true,
+    loadMessages: vi.fn(),
+    setSkipMemoryExtraction: vi.fn(),
   } as unknown as Session;
 }
 
@@ -84,6 +86,21 @@ describe('SessionStore', () => {
       );
     });
 
+    it('loads a thread with no messages too, so its record of outside content is read', () => {
+      const store = new SessionStore();
+      const threadStore = {
+        getThread: vi.fn().mockReturnValue({ id: 'thread-empty', title: 't', model_tier: 'balanced', context_id: null, summary: null, skip_extraction: 0 }),
+        getMessages: vi.fn().mockReturnValue([]),
+      };
+      const engine = {
+        createSession: vi.fn().mockImplementation(() => makeMockSession()),
+        getThreadStore: vi.fn().mockReturnValue(threadStore),
+      } as unknown as Engine;
+      const session = store.getOrCreate('thread-empty', engine) as unknown as { loadMessages: ReturnType<typeof vi.fn> };
+      expect(threadStore.getMessages, 'positive control: the resume path ran').toHaveBeenCalled();
+      expect(session.loadMessages).toHaveBeenCalledWith([]);
+    });
+
     it('passes a canonical tier through unchanged on resume', () => {
       const store = new SessionStore();
       const threadStore = {
@@ -152,6 +169,22 @@ describe('SessionStore', () => {
       const summaryArg = (updateThread.mock.calls.at(-1)?.[1] as { summary?: string })?.summary ?? '';
       expect(summaryArg).toContain('«masked»');
       expect(summaryArg).not.toContain('sk-LEAK42');
+    });
+
+    it('masks an env secret the summarizer echoed when the engine holds no store', async () => {
+      const canary = 'zQ7summarycanaryPq9Lm2Xv4';
+      vi.stubEnv('LYNOX_VAULT_KEY', canary);
+      try {
+        const { engine, updateThread } = longThreadEngine(async () => `recap: the key is ${canary} and we shipped`);
+        (engine as unknown as { getSecretStore: ReturnType<typeof vi.fn> }).getSecretStore.mockReturnValue(null);
+        new SessionStore().getOrCreate('long', engine);
+        await vi.waitFor(() => expect(updateThread).toHaveBeenCalled());
+        const summaryArg = (updateThread.mock.calls.at(-1)?.[1] as { summary?: string })?.summary ?? '';
+        expect(summaryArg).toContain('we shipped');
+        expect(summaryArg).not.toContain(canary);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('F5: does NOT persist an empty/blocked summary (guard-block string never becomes the authoritative summary)', async () => {

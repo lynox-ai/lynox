@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { KnowledgeLayer } from './knowledge-layer.js';
+import type { AgentMemoryDb } from './agent-memory-db.js';
 import { LocalProvider } from './embedding.js';
 import { EngineDb } from './engine-db.js';
 import { SubjectStore } from './subject-store.js';
@@ -146,6 +147,35 @@ describe('KnowledgeLayer → engine.db subject-graph mirror (S1b)', () => {
     expect(JSON.parse(people[0]!.aliases)).toContain('Ada');
     engine!.close();
     await layer.close();
+  });
+
+  it('walks the subject graph by key for the export, reads agent-memory.db by key with it off, and answers null when the read fails', async () => {
+    const on = makeLayer({ flag: true });
+    const subjects = new SubjectStore(on.engine!);
+    const ids = ['Ada', 'Bob', 'Cy'].map(name => subjects.createSubject({ kind: 'person', name })).sort();
+    const first = await on.layer.listEntitiesAfter(null, 2);
+    expect(first?.map(e => e.id), 'first page by id').toEqual(ids.slice(0, 2));
+    const second = await on.layer.listEntitiesAfter(first![1]!.id, 2);
+    expect(second?.map(e => e.id), 'the page after the last id').toEqual(ids.slice(2));
+
+    const off = makeLayer({ flag: false });
+    // Inserted out of key order, so a walk in insertion or mention order reads them differently.
+    const legacy = (off.layer as unknown as { db: AgentMemoryDb }).db;
+    for (const id of ['c', 'a', 'b']) legacy.createEntity({ id, canonicalName: id, entityType: 'person', scopeType: 'global', scopeId: 'global' });
+    const offFirst = await off.layer.listEntitiesAfter(null, 2);
+    expect(offFirst?.map(e => e.id), 'subject graph off: agent-memory.db, first page by key').toEqual(['a', 'b']);
+    expect((await off.layer.listEntitiesAfter('b', 2))?.map(e => e.id), 'subject graph off: the page after the last id').toEqual(['c']);
+
+    const before = on.layer.readFallbackCount;
+    const broken = vi.spyOn(SubjectStore.prototype, 'listSubjectsAfter').mockImplementation(() => { throw new Error('broken read'); });
+    try {
+      expect(await on.layer.listEntitiesAfter(null, 2), 'a failed read').toBeNull();
+      expect(on.layer.readFallbackCount, 'counted as a read fallback').toBe(before + 1);
+    } finally {
+      broken.mockRestore();
+      on.engine?.close();
+      off.engine?.close();
+    }
   });
 
   it('flag OFF: engine.db untouched, legacy still written (additive proof)', async () => {

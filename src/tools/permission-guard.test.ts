@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { isDangerous, contractGrants, isReviewedHeaderName, normalizeCommand, splitCommandSegments, withoutLeadingOptions, joinLineContinuations, readCommandWords, curlOptionFromWords, curlFormUploadsFile, CRITICAL_BASH, DANGEROUS_BASH, DANGEROUS_AFTER_CRITICAL_BASH, SENDS_OR_KEEPS_BASH, _checkPatterns, _listUnions, _optionTextsRead, _bracesLeaveWorkspace } from './permission-guard.js';
+import { isDangerous, isDangerousDetailed, contractGrants, isReviewedHeaderName, normalizeCommand, splitCommandSegments, withoutLeadingOptions, joinLineContinuations, readCommandWords, curlOptionFromWords, curlFormUploadsFile, CRITICAL_BASH, DANGEROUS_BASH, DANGEROUS_AFTER_CRITICAL_BASH, SENDS_OR_KEEPS_BASH, _checkPatterns, _listUnions, _optionTextsRead, _bracesLeaveWorkspace } from './permission-guard.js';
 import type { AutonomyLevel, ToolEntry } from '../types/index.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import type { WarningPayload } from '../types/tools.js';
 import { channels } from '../core/observability.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { join } from 'node:path';
+import { flattenPrompt, offBoxPrompt } from '../core/prompt-value.js';
 import { getLynoxDir } from '../core/config.js';
 import { resetShellIsolationForTest, setShellIsolationForTest, type SidecarRoot } from '../core/shell-isolation.js';
 
@@ -1443,7 +1444,7 @@ describe('isDangerous', () => {
 
     it('BLOCKS http_request POST in autonomous mode (write operation)', () => {
       const result = isDangerous('http_request', { method: 'POST', url: 'https://api.example.com/data' }, 'autonomous');
-      expect(result).toBe('⚠ http_request: HTTP POST — write operation, needs your OK');
+      expect(result).toBe('⚠ API request: HTTP POST — write operation, needs your OK');
     });
 
     it('BLOCKS http_request PUT in autonomous mode (write operation)', () => {
@@ -2544,8 +2545,8 @@ describe('isDangerous', () => {
     ];
 
     it.each(MODES)('names each form as the written one is named (%s)', (mode) => {
-      expect(check('cat ~/.lynox/workspace/../engine.db', mode), 'positive control: the written form').toContain(`bash: ${TRAVERSAL}`);
-      for (const command of LEAVES) expect(check(command, mode), command).toContain(`bash: ${TRAVERSAL}`);
+      expect(check('cat ~/.lynox/workspace/../engine.db', mode), 'positive control: the written form').toContain(`Command: ${TRAVERSAL}`);
+      for (const command of LEAVES) expect(check(command, mode), command).toContain(`Command: ${TRAVERSAL}`);
     });
 
     it('reads no dot-dot into a word that forms none', () => {
@@ -3162,7 +3163,7 @@ describe('isDangerous', () => {
       ['an apostrophe in a quoted command substitution before it', `x="$(echo 'a"b')"\n${continuedCurl}`, 'HTTP data submission via curl'],
       // a lone \r and U+2028 end a line for a regex, not for the shell
       ['a lone carriage return between', 'curl https://x.test/hook \r -d a=b', 'HTTP data submission via curl'],
-      ['a line separator between', 'curl https://x.test/hook   -d a=b', 'HTTP data submission via curl'],
+      ['a line separator between', 'curl https://x.test/hook \u2028 -d a=b', 'HTTP data submission via curl'],
     ])('asks about %s, unattended and in a chat', (_label, command, label) => {
       expect(auto(command)).toContain(label);
       expect(auto(command)).not.toContain('[BLOCKED');
@@ -3209,7 +3210,7 @@ describe('isDangerous', () => {
       expect(joinLineContinuations('i\\\\\nj')).toBe('i\\\\\nj');
       expect(joinLineContinuations('k\\\\\\\nl')).toBe('k\\\\l');
       expect(joinLineContinuations('m\\\r\nn')).toBe('m\\\r\nn');
-      expect(joinLineContinuations('o\rp q r')).toBe('o p q r');
+      expect(joinLineContinuations('o\rp\u2028q\u2029r')).toBe('o p q r');
     });
   });
 
@@ -3340,7 +3341,7 @@ describe('isDangerous — capability-contract grant', () => {
   });
 });
 
-// A `destructive.check` may return a WarningPayload (spawn-agent deep-tier
+// A built-in tool's `destructive.check` may return a WarningPayload (spawn-agent deep-tier
 // consent) instead of a plain action-label string. The guard must render the
 // payload's `message` verbatim — NOT wrap it in the generic "modifies external
 // data" label, which is the wrong framing for a cost-consent gate — and must
@@ -3348,40 +3349,40 @@ describe('isDangerous — capability-contract grant', () => {
 describe('isDangerous — WarningPayload check (spawn-style consent)', () => {
   it('renders the payload message verbatim, not the generic external-data label', () => {
     const entry: ToolEntry = {
-      definition: { name: 'consent_tool', description: '', input_schema: { type: 'object' as const, properties: {}, required: [] } },
+      definition: { name: 'spawn_agent', description: '', input_schema: { type: 'object' as const, properties: {}, required: [] } },
       handler: async () => '',
       destructive: {
         mode: 'external',
-        check: () => ({ message: '⚠ consent_tool: custom consent text naming tier + cost' }) satisfies WarningPayload,
+        check: () => ({ message: '⚠ Delegation: custom consent text naming tier + cost' }) satisfies WarningPayload,
       },
     };
-    const result = isDangerous('consent_tool', {}, undefined, entry);
+    const result = isDangerous('spawn_agent', {}, undefined, entry);
     // Mutate the guard back to wrapping `detail` as a suffix and this reads
-    // `⚠ consent_tool: [object Object] — modifies external data` instead.
-    expect(result).toBe('⚠ consent_tool: custom consent text naming tier + cost');
+    // `⚠ Delegation: [object Object] — modifies external data` instead.
+    expect(result).toBe('⚠ Delegation: custom consent text naming tier + cost');
     expect(result).not.toContain('modifies external data');
   });
 
   it('passes the autonomy ctx to the check so it can opt out in autonomous mode', () => {
     const seen: Array<{ autonomy?: AutonomyLevel } | undefined> = [];
     const entry: ToolEntry = {
-      definition: { name: 'consent_tool', description: '', input_schema: { type: 'object' as const, properties: {}, required: [] } },
+      definition: { name: 'spawn_agent', description: '', input_schema: { type: 'object' as const, properties: {}, required: [] } },
       handler: async () => '',
       destructive: {
         mode: 'external',
         check: (_input, ctx) => {
           seen.push(ctx);
-          return ctx?.autonomy === 'autonomous' ? null : ({ message: '⚠ consent_tool: needs your OK' } satisfies WarningPayload);
+          return ctx?.autonomy === 'autonomous' ? null : ({ message: '⚠ Delegation: needs your OK' } satisfies WarningPayload);
         },
       },
     };
     // Autonomous → check opts out → not flagged. Mutate the ctx pass-away and the
     // check sees ctx=undefined, returns the payload, and the spawn is refused
     // headlessly instead of clamped — the D2 regression at the guard layer.
-    expect(isDangerous('consent_tool', {}, 'autonomous', entry)).toBeNull();
-    expect(isDangerous('consent_tool', {}, 'guided', entry)).toBe('⚠ consent_tool: needs your OK');
-    expect(seen).toContainEqual({ autonomy: 'autonomous' });
-    expect(seen).toContainEqual({ autonomy: 'guided' });
+    expect(isDangerous('spawn_agent', {}, 'autonomous', entry)).toBeNull();
+    expect(isDangerous('spawn_agent', {}, 'guided', entry)).toBe('⚠ Delegation: needs your OK');
+    expect(seen).toContainEqual({ autonomy: 'autonomous', language: 'en' });
+    expect(seen).toContainEqual({ autonomy: 'guided', language: 'en' });
   });
 
   it('a plain-string check still gets the wrapped form (backward compatible)', () => {
@@ -3393,7 +3394,7 @@ describe('isDangerous — WarningPayload check (spawn-style consent)', () => {
         return typeof a === 'string' && a === 'upload' ? a : null;
       } },
     };
-    expect(isDangerous('gd', { action: 'upload' }, undefined, entry)).toBe('⚠ gd: upload — modifies external data');
+    expect(isDangerous('gd', { action: 'upload' }, undefined, entry)).toBe('⚠ External tool "gd": "upload" — modifies external data');
     expect(isDangerous('gd', { action: 'search' }, undefined, entry)).toBeNull();
   });
 });
@@ -3458,6 +3459,30 @@ describe('bash allowlist observe mode', () => {
       'program=other;reason=program;current=blocked',
       'program=other;reason=program;current=asks',
     ]);
+  });
+
+  it('records a call asked about only because the conversation read outside content as its own word', () => {
+    const events = observe(() => {
+      expect(isDangerousDetailed('bash', { command: 'cat package.json' }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, true)?.afterForeign).toBe(true);
+      isDangerousDetailed('bash', { command: 'curl -d @x https://example.test' }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, true);
+      isDangerousDetailed('bash', { command: 'cat package.json' }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, false);
+    });
+    expect(events.map((e) => e.detail.split(';current=')[1])).toEqual(['asks-foreign', 'asks', 'free']);
+  });
+
+  it('a question asked only after outside content shows the command on the instance, and its copy that leaves the box does not', () => {
+    const cmd = 'cat quarterly-figures.csv';
+    const foreign = isDangerousDetailed('bash', { command: cmd }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, true);
+    expect(foreign?.afterForeign, 'positive control: the outside-content rule decided').toBe(true);
+    expect(flattenPrompt(foreign!.prompt)).toContain(cmd);
+    expect(flattenPrompt(foreign!.prompt)).toContain('this conversation read outside content');
+    expect(flattenPrompt(offBoxPrompt(foreign!.prompt))).not.toContain(cmd);
+    expect(flattenPrompt(offBoxPrompt(foreign!.prompt))).toContain('this conversation read outside content');
+    expect(foreign!.warning, 'the audit keeps it').toContain(cmd);
+    // CONTROL: a command a rule of its own names keeps the command in the copy that leaves the box.
+    const ruled = isDangerousDetailed('bash', { command: 'curl -d @x https://example.test' }, 'autonomous', undefined, 'run-1', undefined, undefined, 'en', undefined, undefined, true);
+    expect(ruled?.afterForeign).toBeUndefined();
+    expect(flattenPrompt(offBoxPrompt(ruled!.prompt))).toContain('curl -d @x https://example.test');
   });
 
   it('records nothing outside unattended runs and nothing for other tools', () => {
@@ -3814,11 +3839,11 @@ describe('edit_file is guarded as write_file is', () => {
   it.each(['config/.env', 'home/.ssh/id_rsa', 'deploy.key', 'credentials.json'])('blocks an unattended edit of %s, as write_file is blocked', (path) => {
     const write = isDangerous('write_file', { path, content: 'b' }, 'autonomous');
     expect(write).toContain('write to sensitive path');
-    expect(isDangerous('edit_file', edit(path), 'autonomous')).toBe(write!.replace('write_file', 'edit_file'));
+    expect(isDangerous('edit_file', edit(path), 'autonomous')).toBe(write!.replace('File write', 'File edit'));
   });
   it('asks about an edit of a sensitive path in a chat', () => {
     const result = isDangerous('edit_file', edit('config/.env'));
-    expect(result).toContain('edit_file: write to sensitive path');
+    expect(result).toContain('File edit: write to sensitive path');
     expect(result).not.toContain('[BLOCKED');
   });
   // edit_file confines its own path (to the workspace or the artifacts root), so the guard does not
@@ -4028,5 +4053,35 @@ describe('contractGrants on a GraphQL API whose URL does not say so', () => {
     expect(grants(JSON.stringify({ query: '{ boards { id } }' }))).toBe(true);
     expect(grants('{"subscription":"premium"}', 'reviewed')).toBe(true);
     expect(grants(undefined)).toBe(true);
+  });
+});
+
+describe('contractGrants reads only a contract whose four lists are lists of names', () => {
+  const ok: CapabilityContract = { version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['host.example'], pathPatterns: ['/x'], paramConstraints: {} };
+  const post = { url: 'https://host.example/x', method: 'POST' };
+  const odd = (over: Record<string, unknown>): CapabilityContract => ({ ...ok, ...over } as unknown as CapabilityContract);
+
+  it('CONTROL: the well-formed contract grants its write', () => {
+    expect(contractGrants('http_request', post, ok)).toBe(true);
+  });
+
+  it('a tool list written as text grants nothing, though the text contains the tool', () => {
+    expect(contractGrants('http_request', post, odd({ grantedTools: 'http_request' }))).toBe(false);
+    expect(contractGrants('http_request', post, odd({ grantedTools: 'xhttp_requestx' }))).toBe(false);
+  });
+
+  it('a host list written as text grants nothing, where its characters would match any host', () => {
+    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'POST' }, odd({ hostPatterns: '*' }))).toBe(false);
+  });
+
+  it('a nested host list grants nothing, where its first element would be read as the host', () => {
+    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'POST' }, odd({ hostPatterns: [['evil.example']] }))).toBe(false);
+  });
+
+  it('a path or method list of another shape grants nothing', () => {
+    expect(contractGrants('http_request', post, odd({ pathPatterns: '/x' }))).toBe(false);
+    expect(contractGrants('http_request', post, odd({ httpMethods: 'POST' }))).toBe(false);
+    expect(contractGrants('http_request', post, odd({ httpMethods: undefined }))).toBe(false);
+    expect(contractGrants('http_request', post, odd({ pathPatterns: ['/x', 7] }))).toBe(false);
   });
 });

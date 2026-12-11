@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { channels } from '../../core/observability.js';
 import type { ToolContext } from '../../core/tool-context.js';
 import { assertEgressAllowed } from './content-extractor.js';
-import { joinCallSignal } from '../../core/call-connection.js';
+import { isPrivateIP } from '../../core/network-guard.js';
+import { currentCallSignal, joinCallSignal } from '../../core/call-connection.js';
 
 export interface SearchResult {
   title: string;
@@ -11,6 +12,8 @@ export interface SearchResult {
   content?: string | undefined;
   publishedDate?: string | undefined;
   source?: string | undefined;
+  /** The engines of a SearXNG backend that brought this hit; absent for a backend that names none. */
+  engines?: string[] | undefined;
 }
 
 /**
@@ -37,7 +40,7 @@ export interface WebSearchEvent {
 }
 
 /** Stable, opaque, GDPR-safe identifier for query grouping. Truncated for compactness. */
-function hashQuery(query: string): string {
+export function hashQuery(query: string): string {
   return createHash('sha256').update(query).digest('hex').slice(0, 16);
 }
 
@@ -61,11 +64,17 @@ export interface SearchProvider {
 // Tavily backend removed 2026-05-24 — the UI hadn't surfaced it since the
 // IA-V2 hotfix, and keeping a dead env-var path (`TAVILY_API_KEY`) was
 // misleading users into thinking a Tavily key would still enable search.
-// SearXNG (sidecar or `SEARXNG_URL`) is the supported full-quality
-// backend; the DuckDuckGo HTML-scrape fallback below is the no-config
-// honesty alternative.
+// SearXNG (sidecar or `SEARXNG_URL`) and the Brave Search API
+// (`BRAVE_SEARCH_API_KEY`) are the full-quality backends; the DuckDuckGo
+// HTML-scrape fallback below is the no-config honesty alternative.
 
 // --- SearXNG ---
+
+/** The engines that brought a SearXNG hit: all of a merged hit, else the one it names. */
+function hitEngines(r: { engine?: string | undefined; engines?: string[] | undefined }): string[] {
+  if (Array.isArray(r.engines) && r.engines.length > 0) return [...new Set(r.engines.filter((e): e is string => typeof e === 'string'))];
+  return [r.engine ?? ENGINE_UNATTRIBUTED];
+}
 
 interface SearXNGResult {
   title: string;
@@ -73,6 +82,8 @@ interface SearXNGResult {
   content: string;
   publishedDate?: string | undefined;
   engine?: string | undefined;
+  /** Every engine that brought this URL; SearXNG merges the same URL from several engines into one hit. */
+  engines?: string[] | undefined;
 }
 
 interface SearXNGResponse {
@@ -80,23 +91,112 @@ interface SearXNGResponse {
   unresponsive_engines?: Array<[string, string]> | undefined;
 }
 
-/** Validate that a URL uses http/https and is not a cloud metadata endpoint. */
-function validateSearxngUrl(url: string): void {
+/**
+ * Why a SearXNG URL cannot serve as the search backend, or undefined when it can. Checked where
+ * the URL is taken (boot, the settings check), so a URL every search would be refused for never
+ * counts as configured: the engine falls back and the model is told so in its prompt.
+ *
+ * A literal private, loopback or reserved IP is refused here because `search` sends through
+ * `assertEgressAllowed`, which refuses every such literal, whatever the policy (network-guard.ts,
+ * `isPrivateIP` on the parsed hostname). The same parse and the same function, so the two cannot
+ * disagree. A hostname is not resolved here or there: `http://searxng:8080` and
+ * `http://localhost:8888`, the documented forms, work.
+ */
+/** Why a SearXNG URL cannot serve; `private-ip` is the one the settings page names on its own. */
+export interface SearxngUrlProblem { code: 'invalid' | 'protocol' | 'metadata' | 'private-ip'; message: string }
+
+export function searxngUrlProblem(url: string): SearxngUrlProblem | undefined {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { throw new Error('Invalid SearXNG URL'); }
+  try { parsed = new URL(url); } catch { return { code: 'invalid', message: 'Invalid SearXNG URL' }; }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Blocked: SearXNG URL must use http:// or https:// (got ${parsed.protocol})`);
+    return { code: 'protocol', message: `Blocked: SearXNG URL must use http:// or https:// (got ${parsed.protocol})` };
   }
-  // Block cloud metadata endpoints (link-local)
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  // Cloud metadata endpoints (link-local); named on their own, before the private-IP rule.
   if (hostname === '169.254.169.254' || hostname.startsWith('169.254.')) {
-    throw new Error('Blocked: cloud metadata endpoint');
+    return { code: 'metadata', message: 'Blocked: cloud metadata endpoint' };
   }
+  if (isPrivateIP(hostname)) {
+    // The hostname way reaches the same address; that is intended for a URL the operator
+    // sets (env or the owner's settings), never the model.
+    return {
+      code: 'private-ip',
+      message: `SearXNG URL ${parsed.origin} names the IP address ${hostname}, and lynox sends no search to a private, loopback or reserved IP written as a number. `
+        + 'Name the host instead: http://localhost:<port> for a SearXNG on this machine, the service name for one in Docker Compose (http://searxng:8080), or a hostname for one on your network. '
+        + 'If enforce_https is on, any host other than localhost needs https; if network_policy is allow-list, the host has to be on that list.',
+    };
+  }
+  return undefined;
+}
+
+/** The URL a search sends to: one place, so the boot's policy check reads what a search sends. */
+function searxngSearchUrl(baseUrl: string, params: URLSearchParams): string {
+  return `${baseUrl.replace(/\/+$/, '')}/search?${params.toString()}`;
+}
+
+/**
+ * Why every search to this SearXNG URL would be refused under `ctx`'s egress settings
+ * (`enforce_https`, `network_policy`), or undefined when a search would go out. The request
+ * host policy reads the host and scheme only, so one search URL answers for all.
+ * `searxngUrlProblem` comes first: this assumes a URL that parses.
+ */
+export function searxngPolicyRefusal(baseUrl: string, ctx: ToolContext | undefined): PolicyRefusal | undefined {
+  return policyRefusal(searxngSearchUrl(baseUrl, new URLSearchParams({ q: 'lynox', format: 'json' })), ctx);
+}
+
+/**
+ * Which egress rule refuses a search, for the settings page to name its way out:
+ * `https` (enforce_https, http to a host other than localhost), `deny` (network_policy deny-all),
+ * `allowlist` (the host not on the allow-list), `policy` for any other refusal. Read in the order
+ * `assertHostPolicy` checks them; `message` is its own refusal.
+ */
+export interface PolicyRefusal { rule: 'https' | 'deny' | 'allowlist' | 'policy'; message: string }
+
+/** The code a SearXNG refused by policy is reported with: \`policy-<rule>\`, or \`policy\` for no named rule. */
+export function policyRefusalCode(refusal: PolicyRefusal): string {
+  return refusal.rule === 'policy' ? 'policy' : `policy-${refusal.rule}`;
+}
+
+function policyRefusal(url: string, ctx: ToolContext | undefined): PolicyRefusal | undefined {
+  try {
+    assertEgressAllowed(url, ctx);
+    return undefined;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^\[|\]$/g, '');
+    const rule = ctx?.enforceHttps === true && parsed.protocol === 'http:' && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' ? 'https'
+      : ctx?.networkPolicy === 'deny-all' ? 'deny'
+        : ctx?.networkPolicy === 'allow-list' ? 'allowlist'
+          : 'policy';
+    return { rule, message };
+  }
+}
+
+/** The URL a fallback search sends to: one place, so the policy check reads what a search sends. */
+function duckDuckGoSearchUrl(query: string): string {
+  return `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+}
+
+/**
+ * Why every DuckDuckGo fallback search would be refused under `ctx`'s egress settings right now,
+ * or undefined when a search would go out. The fallback stays registered under such a policy (each
+ * call refused with the reason); this lets the prompt say so instead of pointing at SearXNG.
+ * Read per call: it follows a policy changed at runtime.
+ */
+export function duckDuckGoPolicyRefusal(ctx: ToolContext | undefined): PolicyRefusal | undefined {
+  return policyRefusal(duckDuckGoSearchUrl('lynox'), ctx);
+}
+
+function validateSearxngUrl(url: string): void {
+  const problem = searxngUrlProblem(url);
+  if (problem !== undefined) throw new Error(problem.message);
 }
 
 export class SearXNGProvider implements SearchProvider {
   readonly name = 'searxng';
-  constructor(private readonly baseUrl: string) {
+  /** The SearXNG base URL, as configured: the prompt reads it against the network settings of the moment. */
+  constructor(readonly baseUrl: string) {
     validateSearxngUrl(baseUrl);
   }
 
@@ -126,7 +226,7 @@ export class SearXNGProvider implements SearchProvider {
       params.set('categories', categoryMap[opts.topic]!);
     }
 
-    const url = `${this.baseUrl.replace(/\/+$/, '')}/search?${params.toString()}`;
+    const url = searxngSearchUrl(this.baseUrl, params);
     assertEgressAllowed(url, ctx);
     // Bound the request — a hung SearXNG socket would otherwise stall the run
     // indefinitely (Node fetch has no default timeout). Matches the DDG fallback
@@ -149,6 +249,7 @@ export class SearXNGProvider implements SearchProvider {
       snippet: r.content,
       publishedDate: r.publishedDate ?? undefined,
       source: 'searxng',
+      engines: hitEngines(r),
     }));
 
     const unresponsive = (data.unresponsive_engines ?? [])
@@ -157,8 +258,7 @@ export class SearXNGProvider implements SearchProvider {
     if (channels.webSearch.hasSubscribers) {
       const engineHits: Record<string, number> = {};
       for (const r of sliced) {
-        const name = r.engine ?? ENGINE_UNATTRIBUTED;
-        engineHits[name] = (engineHits[name] ?? 0) + 1;
+        for (const name of hitEngines(r)) engineHits[name] = (engineHits[name] ?? 0) + 1;
       }
       const event: WebSearchEvent = {
         provider: this.name,
@@ -213,7 +313,7 @@ export class DuckDuckGoProvider implements SearchProvider {
   async search(query: string, opts?: SearchOptions, ctx?: ToolContext | undefined): Promise<SearchResult[]> {
     const start = Date.now();
     const maxResults = Math.min(opts?.maxResults ?? 5, 10);
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+    const url = duckDuckGoSearchUrl(query);
     assertEgressAllowed(url, ctx);
     let response: Response;
     try {
@@ -363,13 +463,233 @@ function unwrapDdgRedirect(href: string): string | null {
   }
 }
 
+// --- Brave Search API ---
+
+const BRAVE_SEARCH_ENDPOINT = 'https://api.search.brave.com/res/v1/web/search';
+/** Upper bound for the extra snippets kept per result, in characters. */
+const BRAVE_EXTRA_SNIPPETS_MAX = 1_500;
+const BRAVE_FRESHNESS: Readonly<Record<NonNullable<SearchOptions['timeRange']>, string>> = {
+  day: 'pd', week: 'pw', month: 'pm', year: 'py',
+};
+
+export interface BraveSearchOptions {
+  /** Two-letter country code, e.g. `CH`. Anything else is dropped. */
+  country?: string | undefined;
+  /** Short language code, e.g. `de` or `pt-br`. Anything else is dropped. */
+  searchLang?: string | undefined;
+  safesearch?: 'off' | 'moderate' | 'strict' | undefined;
+}
+
+/** The URL a Brave search sends to. The key travels in a header, never here. */
+function braveSearchUrl(params: URLSearchParams): string {
+  return `${BRAVE_SEARCH_ENDPOINT}?${params.toString()}`;
+}
+
+/**
+ * Why every Brave search would be refused under `ctx`'s egress settings, or undefined when a
+ * search would go out. Host and scheme decide, so one URL answers for all queries.
+ */
+export function bravePolicyRefusal(ctx: ToolContext | undefined): PolicyRefusal | undefined {
+  return policyRefusal(braveSearchUrl(new URLSearchParams({ q: 'lynox' })), ctx);
+}
+
+function normalizeCountry(country: string | undefined): string | undefined {
+  if (country === undefined) return undefined;
+  const c = country.trim();
+  return /^[A-Za-z]{2}$/.test(c) ? c.toUpperCase() : undefined;
+}
+
+function normalizeSearchLang(lang: string | undefined): string | undefined {
+  if (lang === undefined) return undefined;
+  const l = lang.trim().toLowerCase();
+  return /^[a-z]{2}(-[a-z]{2,4})?$/.test(l) ? l : undefined;
+}
+
+/** A Brave error code from an error body, when it has the expected short form; never free text. */
+function braveErrorCode(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const error = (body as Record<string, unknown>)['error'];
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = (error as Record<string, unknown>)['code'];
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
+}
+
+function stringField(o: Record<string, unknown>, key: string): string | undefined {
+  const v = o[key];
+  return typeof v === 'string' ? v : undefined;
+}
+
+function isHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** One Brave web result as a `SearchResult`, or null when it carries no usable http(s) URL. */
+function mapBraveResult(raw: unknown): SearchResult | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const url = stringField(r, 'url');
+  if (url === undefined || !isHttpUrl(url)) return null;
+  const extras = Array.isArray(r['extra_snippets'])
+    ? (r['extra_snippets'] as unknown[]).filter((s): s is string => typeof s === 'string').map((s) => stripHtml(s).trim()).filter((s) => s.length > 0)
+    : [];
+  // Extra snippets go into `snippet`, not `content`: the search tool fetches the full page only
+  // for results without `content`.
+  const description = stripHtml(stringField(r, 'description') ?? '').trim();
+  // One line: the tool prints the snippet on an indented line of its own.
+  const extra = extras.length > 0 ? extras.join(' | ').slice(0, BRAVE_EXTRA_SNIPPETS_MAX) : '';
+  return {
+    title: stripHtml(stringField(r, 'title') ?? '').trim(),
+    url,
+    snippet: extra === '' ? description : description === '' ? extra : `${description} | ${extra}`,
+    publishedDate: stringField(r, 'page_age') ?? undefined,
+    source: 'brave',
+  };
+}
+
+/**
+ * Web search over the Brave Search API. The key is sent only in the `X-Subscription-Token`
+ * header; it is never part of the URL, an error message or a published event.
+ */
+export class BraveSearchProvider implements SearchProvider {
+  readonly name = 'brave';
+  readonly #apiKey: string;
+  readonly #country: string | undefined;
+  readonly #searchLang: string | undefined;
+  readonly #safesearch: 'off' | 'moderate' | 'strict';
+
+  constructor(apiKey: string, opts?: BraveSearchOptions) {
+    const key = apiKey.trim();
+    // A header value with control characters makes fetch throw with the value in its message.
+    if (key.length === 0 || !/^[\x21-\x7e]+$/.test(key)) {
+      throw new Error('Brave Search API key is empty or contains invalid characters');
+    }
+    this.#apiKey = key;
+    this.#country = normalizeCountry(opts?.country);
+    this.#searchLang = normalizeSearchLang(opts?.searchLang);
+    this.#safesearch = opts?.safesearch ?? 'strict';
+  }
+
+  async search(query: string, opts?: SearchOptions, ctx?: ToolContext | undefined): Promise<SearchResult[]> {
+    const start = Date.now();
+    const maxResults = Math.min(Math.max(opts?.maxResults ?? 5, 1), 20);
+    const params = new URLSearchParams({
+      q: query,
+      count: String(maxResults),
+      extra_snippets: 'true',
+      text_decorations: 'false',
+      safesearch: this.#safesearch,
+    });
+    if (this.#country !== undefined) params.set('country', this.#country);
+    if (this.#searchLang !== undefined) params.set('search_lang', this.#searchLang);
+    if (opts?.timeRange !== undefined) params.set('freshness', BRAVE_FRESHNESS[opts.timeRange]);
+    // `topic` is not mapped: the web endpoint has no category filter, and news is a separate endpoint.
+
+    const url = braveSearchUrl(params);
+    assertEgressAllowed(url, ctx);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        headers: { Accept: 'application/json', 'X-Subscription-Token': this.#apiKey },
+        signal: joinCallSignal(AbortSignal.timeout(10_000)),
+      });
+    } catch (err) {
+      throw new Error(`Brave Search request failed: ${this.#scrub(err instanceof Error ? err.message : String(err))}`);
+    }
+
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => undefined);
+      const code = braveErrorCode(body);
+      throw new Error(`Brave Search API error ${response.status}${code === undefined ? '' : ` (${code})`}`);
+    }
+
+    const data: unknown = await response.json();
+    const web = typeof data === 'object' && data !== null ? (data as Record<string, unknown>)['web'] : undefined;
+    const rawResults = typeof web === 'object' && web !== null ? (web as Record<string, unknown>)['results'] : undefined;
+    const results: SearchResult[] = [];
+    if (Array.isArray(rawResults)) {
+      for (const raw of rawResults as unknown[]) {
+        if (results.length >= maxResults) break;
+        const mapped = mapBraveResult(raw);
+        if (mapped !== null) results.push(mapped);
+      }
+    }
+
+    if (channels.webSearch.hasSubscribers) {
+      const event: WebSearchEvent = {
+        provider: this.name,
+        queryHash: hashQuery(query),
+        queryLength: query.length,
+        resultCount: results.length,
+        engines: results.length > 0 ? { brave: results.length } : {},
+        unresponsiveEngines: [],
+        durationMs: Date.now() - start,
+      };
+      channels.webSearch.publish(event);
+    }
+
+    return results;
+  }
+
+  /** Defence in depth: no message leaves this provider with the key in it. */
+  #scrub(message: string): string {
+    return message.split(this.#apiKey).join('[redacted]');
+  }
+}
+
+// --- Fallback chain ---
+
+/**
+ * Searches `primary`; when it throws, and only then, searches `secondary`. An empty result list
+ * from `primary` is an answer and is returned as is. Without a secondary the error is rethrown,
+ * so a failed search is reported as failed. Each provider publishes its own `WebSearchEvent`.
+ */
+export class FallbackSearchProvider implements SearchProvider {
+  readonly name: string;
+  #primaryFailing = false;
+
+  constructor(readonly primary: SearchProvider, readonly secondary: SearchProvider | null) {
+    this.name = primary.name;
+  }
+
+  /**
+   * True while the last primary call threw (a stopped run does not count), false once it
+   * answers again. A key or a country the API rejects fails every call; the prompt reads this
+   * so it describes the provider that actually answers.
+   */
+  get primaryFailing(): boolean { return this.#primaryFailing; }
+
+  async search(query: string, opts?: SearchOptions, ctx?: ToolContext | undefined): Promise<SearchResult[]> {
+    let results: SearchResult[];
+    try {
+      results = await this.primary.search(query, opts, ctx);
+    } catch (err) {
+      // A stopped run stops here: the secondary would be aborted by the same signal.
+      if (currentCallSignal()?.aborted === true) throw err;
+      this.#primaryFailing = true;
+      if (this.secondary === null) throw err;
+      // The provider's own message (status and error code); never the query.
+      const reason = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`[lynox] ${this.primary.name} search failed (${reason.slice(0, 200)}), using ${this.secondary.name}\n`);
+      return this.secondary.search(query, opts, ctx);
+    }
+    this.#primaryFailing = false;
+    return results;
+  }
+}
+
 // --- Factory ---
 
-export type SearchProviderType = 'searxng' | 'duckduckgo-fallback';
+export type SearchProviderType = 'searxng' | 'duckduckgo-fallback' | 'brave';
 
 export function createSearchProvider(type: SearchProviderType, apiKeyOrUrl: string): SearchProvider {
   switch (type) {
     case 'searxng': return new SearXNGProvider(apiKeyOrUrl);
     case 'duckduckgo-fallback': return new DuckDuckGoProvider();
+    case 'brave': return new BraveSearchProvider(apiKeyOrUrl);
   }
 }

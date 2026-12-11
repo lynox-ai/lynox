@@ -2,20 +2,41 @@ import { randomUUID } from 'node:crypto';
 import type { UntrustedCause } from './untrusted-signals.js';
 import type { RunHistory } from './run-history.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, TaskStatus, TaskPriority, MemoryScopeRef, PipelineMode, ModelTier } from '../types/index.js';
-import type { DeliverySummary } from './notification-router.js';
+import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { BulkTriggerEffect } from '../types/pipeline.js';
 import { isValidCron, nextOccurrence } from './cron-parser.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
+import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
 import { isHandRunOf } from './hand-run-door.js';
-import { isMandateTag, isOwnerPrincipal, ownedBy, type RequestPrincipal } from './request-principal.js';
+import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
 import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
 import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
 import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
+import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
+import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
+import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+
+/**
+ * The start of the title the engine gave a workflow scheduled without one, before it stored the
+ * workflow's name alone: such plans still carry it. Read only by {@link titleIsWorkflowName}.
+ */
+export const SCHEDULED_TITLE_PREFIX = 'Scheduled: ';
+
+/**
+ * Whether a plan's title is the name of the workflow it runs: as the engine titles a workflow
+ * scheduled without a title (the name alone, or, on plans from before, the prefix and the name).
+ * The view then puts its own words in front of the name in the reader's language. A title that
+ * starts with the prefix but goes on with anything else is not the name, and stays whole.
+ */
+export function titleIsWorkflowName(title: string, workflowName: string): boolean {
+  if (workflowName === '') return false;
+  return title === workflowName || title === `${SCHEDULED_TITLE_PREFIX}${workflowName}`;
+}
 
 /**
  * Derive the clean trigger axes {@link TriggerSource} (what FIRES it) +
@@ -96,6 +117,41 @@ function refuseForeignTodo(task: TaskRecord, by: RequestPrincipal | undefined, w
 function refuseBulkTrigger(trigger: TriggerRecord): void {
   if (Object.hasOwn(BULK_EFFECTS, trigger.effect)) throw new BulkTriggerLockedError();
 }
+
+/** The `task_update` fields a scheduled plan can change, by the names the tool takes. A test
+ *  holds this to the tool's schema, so a field added there fails until it is named here or listed
+ *  as a to-do's. The refusal below names them, so the model is told what it can do instead. A
+ *  plan started by a webhook takes no run time or schedule (`WebhookTriggerScheduleError`). */
+export const PLAN_UPDATE_FIELDS: readonly string[] = ['title', 'description', 'status', 'assignee', 'run_at', 'schedule'];
+const WEBHOOK_PLAN_UPDATE_FIELDS: readonly string[] = PLAN_UPDATE_FIELDS.filter((f) => f !== 'run_at' && f !== 'schedule');
+
+/**
+ * A change of a trigger that names only fields a trigger does not carry (a priority, a due date,
+ * tags: those are a to-do's). Nothing would be written, so it is refused rather than answered
+ * as a missing row.
+ */
+export class TriggerFieldsNotCarriedError extends Error {
+  /** What the model reads: the refusal plus what it can do instead, in the tool's field names
+   *  (U-284). An API client reads only `message`: its field names are not the tool's. */
+  readonly forModel: string;
+  constructor(readonly fields: readonly string[], webhook = false) {
+    super(fields.length > 0
+      ? `This is a scheduled plan, not a to-do: it has no ${fields.join(', ')}. Nothing was changed.`
+      : 'This change names no field of a scheduled plan. Nothing was changed.');
+    const can = `A scheduled plan can change ${(webhook ? WEBHOOK_PLAN_UPDATE_FIELDS : PLAN_UPDATE_FIELDS).join(', ')}.`;
+    this.forModel = fields.length > 0
+      ? `${this.message} ${can} Tell the user that ${fields.join(', ')} ${fields.length === 1 ? 'belongs' : 'belong'} to to-dos rather than trying again.`
+      : `${this.message} ${can}`;
+    this.name = 'TriggerFieldsNotCarriedError';
+  }
+}
+
+/**
+ * Called by `update` and `complete` with the trigger they are about to write, after every check
+ * they make and before the write. A request marks its change here (`markEditedBy`), so a change
+ * the manager refuses leaves no mark and takes no stamp off.
+ */
+export type BeforeTriggerWrite = (trigger: TriggerRecord) => void;
 
 /** A schedule on a `webhook` trigger: it would make the trigger due without an event. */
 export class WebhookTriggerScheduleError extends Error {
@@ -185,6 +241,16 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
+  /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
+   *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
+  contentChat?: string | undefined;
+  /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
+   *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
+   *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
+  textBy?: string | undefined;
+  /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). A trigger
+   *  keeps it as `text_by_mandate_id`; a to-do does not record it. */
+  textMandateId?: string | undefined;
 }
 
 export interface TaskUpdateParams {
@@ -209,6 +275,13 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
+  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
+   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
+  contentChat?: string | undefined;
+  /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
+   *  with a title or description change on a trigger; a change without it leaves the writer
+   *  unknown. */
+  textBy?: string | undefined;
 }
 
 /** Whether a trigger with this effect starts an agent session, the only kind of run a
@@ -383,6 +456,9 @@ export class TaskManager {
         createdBy: params.createdBy,
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
+        contentChat: params.contentChat,
+        textBy: params.textBy,
+        textMandateId: params.textMandateId,
       });
 
       return this.history.getTrigger(id)!;
@@ -399,7 +475,7 @@ export class TaskManager {
       dueDate: params.dueDate ? params.dueDate.slice(0, 10) : undefined,
       tags: params.tags ? JSON.stringify(params.tags) : undefined,
       parentTaskId: params.parentTaskId,
-      ...(isMandateTag(params.createdBy) ? { createdBy: params.createdBy } : {}),
+      ...(isMandateTag(params.createdBy) || params.createdBy === principalTag(OWNER_PRINCIPAL) ? { createdBy: params.createdBy } : {}),
     });
 
     return this.history.getTask(id)!;
@@ -478,8 +554,9 @@ export class TaskManager {
   }
 
   /** @param by The request's principal, when a request completes it: a mandate completes only
-   *  a to-do of its own, and only its own subtasks with it. Absent for the engine. */
-  complete(id: string, scopeFilter?: Array<{ type: string; id: string }> | undefined, by?: RequestPrincipal): TaskRecord | TriggerRecord | undefined {
+   *  a to-do of its own, and only its own subtasks with it. Absent for the engine.
+   *  @param beforeTriggerWrite See {@link BeforeTriggerWrite}; not called for a to-do. */
+  complete(id: string, scopeFilter?: Array<{ type: string; id: string }> | undefined, by?: RequestPrincipal, beforeTriggerWrite?: BeforeTriggerWrite): TaskRecord | TriggerRecord | undefined {
     const scopeOpts = scopeFilter && scopeFilter.length > 0 ? { scopeFilter } : undefined;
 
     // An AGENT-TRIGGER has no subtask cascade — just flip its status. Carry
@@ -489,6 +566,7 @@ export class TaskManager {
     const trigger = this.history.getTrigger(id, scopeOpts);
     if (trigger) {
       refuseBulkTrigger(trigger);
+      beforeTriggerWrite?.(trigger);
       const ok = this.history.updateTrigger(trigger.id, { status: 'completed' }, scopeOpts);
       if (!ok) return undefined;
       return this.history.getTrigger(trigger.id, scopeOpts);
@@ -562,8 +640,9 @@ export class TaskManager {
   }
 
   /** @param by The request's principal, when a request changes it: a mandate changes only a
-   *  to-do of its own. Absent for the engine. */
-  update(id: string, params: TaskUpdateParams, scopeFilter?: Array<{ type: string; id: string }> | undefined, by?: RequestPrincipal): TaskRecord | TriggerRecord | undefined {
+   *  to-do of its own. Absent for the engine.
+   *  @param beforeTriggerWrite See {@link BeforeTriggerWrite}; not called for a to-do. */
+  update(id: string, params: TaskUpdateParams, scopeFilter?: Array<{ type: string; id: string }> | undefined, by?: RequestPrincipal, beforeTriggerWrite?: BeforeTriggerWrite): TaskRecord | TriggerRecord | undefined {
     const scopeOpts = scopeFilter && scopeFilter.length > 0 ? { scopeFilter } : undefined;
 
     if (params.status && !VALID_STATUSES.has(params.status)) {
@@ -613,8 +692,12 @@ export class TaskManager {
         scheduleCron?: string | null | undefined;
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
+        contentChat?: string | undefined;
+        textBy?: string | undefined;
+        textMandateId?: string | undefined;
       } = {};
       if (params.title !== undefined) triggerUpdate.title = params.title;
+      if (params.contentChat !== undefined) triggerUpdate.contentChat = params.contentChat;
       if (params.untrusted !== undefined && params.untrusted !== 'none') triggerUpdate.editedUntrusted = params.untrusted;
       if (params.modelTier !== undefined) {
         // Clearing is allowed on any trigger; setting only where a run would read it.
@@ -624,6 +707,14 @@ export class TaskManager {
       if (params.description !== undefined) triggerUpdate.description = params.description;
       if (params.status !== undefined) triggerUpdate.status = params.status;
       if (params.assignee !== undefined) triggerUpdate.assignee = params.assignee;
+      // The writer goes with the text only: a change that leaves both alone keeps the one recorded.
+      if ((params.title !== undefined || params.description !== undefined) && params.textBy !== undefined) {
+        triggerUpdate.textBy = params.textBy;
+        // The writer's grant comes from the request's own principal, never from the parameters:
+        // only the principal that is the writer names it.
+        const grant = by !== undefined && principalTag(by) === params.textBy ? mandateIdOf(by) : undefined;
+        if (grant !== undefined) triggerUpdate.textMandateId = grant;
+      }
 
       // Schedule fields move as a pair: both nextRunAt and scheduleCron
       // are kept consistent so the worker-loop ("next_run_at <= now") and
@@ -651,6 +742,17 @@ export class TaskManager {
         }
       }
 
+      // Only these reach a column (`trigger-store.ts` › `updateFields`; an assignee counts as a
+      // touch there). Without one the write would set nothing and its `false` would read as
+      // a missing row.
+      const { title, description, status, assignee, nextRunAt, scheduleCron, modelTier } = triggerUpdate;
+      if ([title, description, status, assignee, nextRunAt, scheduleCron, modelTier].every((v) => v === undefined)) {
+        const named = ([['priority', params.priority], ['due date', params.dueDate], ['tags', params.tags]] as const)
+          .filter(([, v]) => v !== undefined).map(([name]) => name);
+        throw new TriggerFieldsNotCarriedError(named, trigger.source === 'webhook');
+      }
+
+      beforeTriggerWrite?.(trigger);
       const ok = this.history.updateTrigger(trigger.id, triggerUpdate, scopeOpts);
       if (!ok) return undefined;
       return this.history.getTrigger(trigger.id, scopeOpts);
@@ -772,7 +874,12 @@ export class TaskManager {
     return { overdue, dueToday: todayTasks, dueThisWeek: weekTasks, inProgress };
   }
 
-  getBriefingSummary(scopes?: MemoryScopeRef[]): string {
+  /**
+   * The first-turn task overview. `titleOf` names a plan for the session's reader: a plan whose
+   * words that reader may not read is named by the notice its caller gives instead of its title
+   * (`Engine.getTaskBriefing`). Absent, every plan is named by its title, as the owner reads it.
+   */
+  getBriefingSummary(scopes?: MemoryScopeRef[], titleOf?: (t: TriggerRecord) => string): string {
     const summary = this.getWeekSummary(scopes);
     const lynoxTasks = this.getAssignedToLynox(scopes);
     const parts: string[] = [];
@@ -807,7 +914,7 @@ export class TaskManager {
         // scheduled fire instead when present.
         // A paused plan says so instead of a next run that will not come (`plan-pause.ts`).
         const next = isPaused(t) ? `, ${PAUSED_MODEL_TEXT}` : t.next_run_at ? `, next run ${t.next_run_at}` : '';
-        parts.push(`  - "${stripHidden(t.title)}" [${t.status}]${next}`);
+        parts.push(`  - "${stripHidden(titleOf ? titleOf(t) : t.title)}" [${t.status}]${next}`);
       }
     }
 
@@ -948,6 +1055,14 @@ export class TaskManager {
     return this.history.markTriggerEditedBy(trigger.id, editor, clearStamp);
   }
 
+  /** A run's change of a trigger under the owner's principal: see `TriggerStore.markEditedByRun`. */
+  markEditedByRun(id: string, runTag: string): boolean {
+    const trigger = this.history.getTrigger(id);
+    if (!trigger) return false;
+    refuseBulkTrigger(trigger);
+    return this.history.markTriggerEditedByRun(trigger.id, runTag);
+  }
+
   /** Create a watch/monitor AGENT-TRIGGER → source='watch', effect='run_agent', assignee='lynox', computes next_run_at from interval. */
   createWatch(params: TaskCreateParams & {
     watchUrl: string;
@@ -1000,13 +1115,13 @@ export class TaskManager {
   }
 
   /** Mark that an escalation of a trigger started; its outcome reads `unconfirmed` until recorded. */
-  startEscalation(id: string, at: string, onlyIfLater = false): boolean {
-    return this.history.startEscalation(id, at, onlyIfLater);
+  startEscalation(id: string, at: string, onlyIfLater = false, chat?: DeliveryDetail['chat']): boolean {
+    return this.history.startEscalation(id, at, onlyIfLater, chat);
   }
 
   /** Record whether the escalation that started at `startedAt` reached anyone. */
-  recordEscalationOutcome(id: string, outcome: DeliverySummary, startedAt: string): boolean {
-    return this.history.recordEscalationOutcome(id, outcome, startedAt);
+  recordEscalationOutcome(id: string, outcome: DeliverySummary, startedAt: string, detail?: DeliveryDetail): boolean {
+    return this.history.recordEscalationOutcome(id, outcome, startedAt, detail);
   }
 
   /** Every parked trigger, deadline or not (§0 A10) — the tick's re-arm pass. */
@@ -1096,6 +1211,14 @@ export class TaskManager {
    * `'interrupted'` is a run the engine lost mid-way and did not resume. It IS a run
    * that did not finish, so it is scheduled exactly like `failed` (the same retry, the same
    * `failed` status); the word only keeps it apart from a tool or provider failure.
+   *
+   * `'not_run'` is a run that never started: the instance's spending cap, or a check before
+   * the run, did not let it begin. Nothing went wrong in it and nothing of it happened, so it
+   * is neither `failed` (no retry, a cron keeps its status) nor `success`. A cron or a watch
+   * goes on to its next time as after any run: the time it missed is missed, and its notice
+   * says so. A ONE-SHOT keeps its schedule, as `keepSchedule` does, and is due again at
+   * `opts.retryAt` when the caller names one (when the cap opens): due at once, the same cause
+   * would stop it again at every tick.
    */
   /**
    * @param opts.noRetry No retry for this run, whatever the trigger's retries say: a run a
@@ -1107,12 +1230,36 @@ export class TaskManager {
    *   its due time for when it is taken over, and is not in `getDue` meanwhile. And for a
    *   one-shot whose workflow waits for the owner's stamp, switched off with its time kept
    *   (`worker-loop.ts`), so switching it on again makes it due.
+   * @param opts.retryAt For a one-shot recorded `not_run`: when it is due again. Ignored for any
+   *   other status, a schedule kept for another reason, a cron and a watch.
    * @returns Whether this scheduled a retry of the run. The caller reports a failure only
    *   when it did not, so this is the one place that decides — a second copy of the retry
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
    *   and its failures were reported nowhere).
    */
-  recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined }): boolean {
+  recordTaskRun(
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+  ): boolean {
+    // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
+    //   in one transaction with the check: for a bulk run, whose loop another engine process may
+    //   have taken over. Nothing is booked, and no retry scheduled, when it does not.
+    // @param opts.onLeaseLost Called when nothing was booked because the holder no longer holds
+    //   the lease, read in the same transaction: `false` alone also means "no retry", so a caller
+    //   that tells the owner about the run tells the two apart here.
+    const holder = opts?.leaseHolder;
+    if (holder !== undefined) {
+      const booked = this.history.underTriggerLease(id, holder, () => this.#recordTaskRun(id, result, status, opts));
+      if (!booked.held) opts?.onLeaseLost?.();
+      return booked.held && booked.value;
+    }
+    return this.#recordTaskRun(id, result, status, opts);
+  }
+
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined }): boolean {
+    // Written with the status on every run end, cleared when this run has none: a cause is never
+    // older than the status it explains.
+    const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
     const task = this.history.getTrigger(id);
     // The schedule was deleted while this run was in flight: deleting removes the row and
     // leaves the run going, so there is nothing left to record the run against.
@@ -1131,7 +1278,10 @@ export class TaskManager {
     // that union breaks the build here rather than silently disarming the guard.
     // A stop withholds the status for the reason given above; a parked trigger
     // withholds it because its wait is still open. Two causes, one mechanism.
-    const mayWriteStatus = task.status !== 'waiting' && status !== 'stopped' && status !== 'halted';
+    // A run that never started says nothing about the schedule either (`'not_run'` above).
+    const mayWriteStatus = task.status !== 'waiting' && status !== 'stopped' && status !== 'halted' && status !== 'not_run';
+    // A one-shot that did not start keeps its time and stays due; a cron or a watch moves on below.
+    const oneShotNotRun = status === 'not_run' && !task.schedule_cron && !task.watch_config;
 
     // A test run by hand (hand-run-door.ts; decided at dispatch and carried by the run)
     // records what happened and leaves the schedule exactly as it was: no status, no next
@@ -1142,12 +1292,15 @@ export class TaskManager {
     // provider sends, one ledger row each. It has no cron, so
     // the branches below would read it as a one-shot and set it `completed` or `failed` — and a
     // trigger in either state accepts no further delivery.
-    if (isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true) {
+    const scheduleKept = isHandRunOf(task.id) || task.source === 'webhook' || opts?.keepSchedule === true;
+    if (scheduleKept || oneShotNotRun) {
       this.history.updateTriggerRunResult(id, {
         lastRunAt: new Date().toISOString(),
         lastRunResult: result.length > MAX_RUN_RESULT_CHARS ? result.slice(0, MAX_RUN_RESULT_CHARS) : result,
         lastRunStatus: status,
-        nextRunAt: undefined,
+        lastRunCause,
+        lastRunMemberNotes: opts?.memberNotes,
+        nextRunAt: !scheduleKept && oneShotNotRun ? opts?.retryAt : undefined,
         retryCount: undefined,
       });
       return false;
@@ -1242,6 +1395,8 @@ export class TaskManager {
       lastRunAt: now.toISOString(),
       lastRunResult: truncatedResult,
       lastRunStatus: status,
+      lastRunCause,
+      lastRunMemberNotes: opts?.memberNotes,
       nextRunAt,
       retryCount,
     });
@@ -1257,6 +1412,110 @@ export class TaskManager {
 }
 
 const MAX_RUN_RESULT_CHARS = 10_000;
+
+/**
+ * Why a trigger's last run failed or never started, as a cause lynox knows: stored with the run
+ * (`last_run_cause`) and never read from its result, which can carry a model's reply or a page's
+ * text. Carries no string of its own.
+ */
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause;
+
+/**
+ * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
+ * `GET /api/triggers`): a cause, never text, which the view says in its own language. Two
+ * meanings in one field: why the next run is held now (a watch the network policy refuses,
+ * read at load), or why the last run failed (a stored {@link RunCause}). The first wins.
+ */
+export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
+
+/** The run status each kind of stored cause explains; after any other it is not shown. */
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run' };
+
+/**
+ * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
+ * status than the cause explains, or the column holds anything but a cause lynox writes
+ * (`parseWatchFetchCause`, `parseStoredNotRunCause`).
+ */
+export function storedRunCause(trigger: { readonly last_run_status?: string | undefined; readonly last_run_cause?: string | undefined }): RunCause | null {
+  if (trigger.last_run_cause === undefined) return null;
+  let value: unknown;
+  try { value = JSON.parse(trigger.last_run_cause); } catch { return null; }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v['kind'] === 'watch_fetch') {
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.watch_fetch || Object.keys(v).length !== 2 || !Object.hasOwn(v, 'cause')) return null;
+    const cause = parseWatchFetchCause(v['cause']);
+    return cause === null ? null : { kind: 'watch_fetch', cause };
+  }
+  if (v['kind'] === 'not_run') {
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    // A self-hosted instance has no control plane, so none supplies its model key.
+    if (v['managed'] && v['selfHosted']) return null;
+    const cause = parseStoredNotRunCause(v['cause']);
+    return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
+  }
+  return null;
+}
+
+const DENY_ALL_REFUSAL = 'Blocked: network access denied for this tool (network_policy=deny-all)';
+const ALLOW_LIST_REFUSAL_START = 'Blocked: hostname "';
+const ALLOW_LIST_REFUSAL_END = '" not in network allow-list';
+const HTTPS_REFUSAL_START = 'Blocked: HTTP not allowed';
+
+/**
+ * Why `network_policy` keeps a watch from reading `url`, or null when it may. A watch is a
+ * credential-free read, so it gets the `discovery` surface, as every other such read: under
+ * `allow-list` a host outside the list is refused, under `deny-all` every host, under `guarded`
+ * and `allow-all` it passes. Asked at creation and before every poll, so a watch the policy forbids
+ * is neither created nor read, and one created before the policy changed stops being read.
+ * The reason is told by the whole refusal, never by a word in it, since a host name can carry one.
+ */
+export function watchPolicyRefusal(url: string, ctx: HostPolicyContext | undefined): { why: string; wayOut: string; reason: WatchPolicyReason; alsoHttps?: true; shown: BlockedReason | null; privateAddress?: true } | null {
+  const refused = (reason: WatchPolicyReason, shown: BlockedReason | null, extra: { alsoHttps?: true; privateAddress?: true } = {}) =>
+    ({ ...watchPolicyWordsEn(reason, extra.alsoHttps === true), reason, ...(extra.alsoHttps ? { alsoHttps: true as const } : {}), shown, ...(extra.privateAddress ? { privateAddress: true as const } : {}) });
+  try {
+    assertHostPolicy(url, { surface: 'discovery' }, ctx);
+    return null;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('Blocked: unsupported protocol') || err instanceof TypeError) return refused({ kind: 'protocol' }, null);
+    // enforce_https is checked first; when the policy would refuse the https address too, that
+    // reason is the one to tell, since switching to https alone would not help, and the way out
+    // names both steps.
+    if (message.startsWith(HTTPS_REFUSAL_START) && /^http:/i.test(url)) {
+      const deeper = watchPolicyRefusal(`https:${url.slice('http:'.length)}`, ctx);
+      if (deeper !== null && deeper.shown !== null) return refused(deeper.reason, deeper.shown, { alsoHttps: true });
+      // Refused at https for a reason the view has no kind for (a private address, a policy this
+      // code does not know): that reason, told as is.
+      if (deeper !== null) return deeper;
+    }
+    if (message === DENY_ALL_REFUSAL) return refused({ kind: 'deny_all' }, { kind: 'watch_deny_all' });
+    if (message.startsWith(ALLOW_LIST_REFUSAL_START) && message.endsWith(ALLOW_LIST_REFUSAL_END)) {
+      // The host as the allow-list compared it (an IPv6 literal without its brackets), so an
+      // operator who copies it adds the entry that matches.
+      const host = message.slice(ALLOW_LIST_REFUSAL_START.length, -ALLOW_LIST_REFUSAL_END.length);
+      return refused({ kind: 'allow_list', host }, { kind: 'watch_allow_list', host });
+    }
+    if (message.startsWith(HTTPS_REFUSAL_START)) return refused({ kind: 'https' }, { kind: 'watch_https' });
+    // A private address literal (the host check resolves no name): the poll tells it as lynox's
+    // own sentence, as a fetch refused for the same reason (`watch-fetch-cause.ts`).
+    const privateAddress = message.startsWith('Blocked: private IP address "');
+    return refused({ kind: 'other', detail: message.replace(/^Blocked:\s*/, '') }, null, privateAddress ? { privateAddress: true } : {});
+  }
+}
+
+/**
+ * What the Triggers view says about a watch the policy keeps from its page, from the policy as it
+ * is now (the poll asks the same): null for a trigger that is no watch, a watch whose page is read,
+ * or one refused for a reason only the poll knows.
+ */
+export function watchRefusedNow(trigger: Pick<TriggerRecord, 'source' | 'watch_config'>, ctx: HostPolicyContext | undefined): BlockedReason | null {
+  if (trigger.source !== 'watch' || typeof trigger.watch_config !== 'string') return null;
+  let url: unknown;
+  try { url = (JSON.parse(trigger.watch_config) as { url?: unknown }).url; } catch { return null; }
+  if (typeof url !== 'string' || url === '') return null;
+  return watchPolicyRefusal(url, ctx)?.shown ?? null;
+}
 
 /** After "its address" or "watch_url": why an address a server may run as a write is not watched (`readAddressWrites`). */
 export const WATCH_OVERRIDE_REFUSAL = 'carries a method override (such as `_method=DELETE`) or a GraphQL mutation, which a server may run as a write instead of showing a page.';

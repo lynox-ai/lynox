@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { WORKFLOW_STOPPED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, workflowBoundError } from './workflow-stop.js';
+import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, workflowBoundError } from './workflow-stop.js';
 import { pinnedModelOfConfig } from '../core/profile-pair.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { join } from 'node:path';
@@ -13,17 +13,17 @@ import type { SessionCounters } from '../types/agent.js';
 import type { IMemory } from '../types/memory.js';
 import { loadAgentDef } from './agent-registry.js';
 import { buildStepContext, contextForEventRun, resolveTaskTemplate, resolveInputTemplate } from './context.js';
+import { runStepsIssue } from './template-refs.js';
 import { shouldRunStep, buildConditionContext } from './conditions.js';
 import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
 import { computePhases } from './graph.js';
-import { channels } from '../core/observability.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
-import { parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
+import { maxStepsFor, parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
 import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR, heldSource, isAuthorStop, sourceRefusal, type RunSource } from './run-source.js';
 import { childFilingContext } from '../core/approval-filing.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
@@ -213,6 +213,13 @@ export interface RunManifestOptions {
    */
   stopSignal?: AbortSignal | undefined;
   /**
+   * Aborted when the run that started this one ended, whatever ended it (a chat's stop, its time
+   * limit, the timeout of the step that ran it). Read where `stopSignal` is read, after it, so an
+   * owner's stop keeps its own cause; the run then starts no further step and ends with
+   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
+   */
+  endSignal?: AbortSignal | undefined;
+  /**
    * The question channel's state, for a scheduled run whose steps may ask its owner (PRD 3b-2
    * §4.5, G5): a question that went unanswered halts the run, after the owner's stop, and the
    * time spent waiting for answers does not count against the wall clock. Absent for every run
@@ -300,6 +307,13 @@ export interface RunCtxInput {
    * ending the step agents in flight is `abortScope`'s job, so a caller passes both.
    */
   stopSignal?: AbortSignal | undefined;
+  /**
+   * Aborted when the run that started this one ended, whatever ended it (a chat's stop, its time
+   * limit, the timeout of the step that ran it). Read where `stopSignal` is read, after it, so an
+   * owner's stop keeps its own cause; the run then starts no further step and ends with
+   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
+   */
+  endSignal?: AbortSignal | undefined;
   /** See `RunManifestOptions.questionWait`. */
   questionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined;
   /** See `RunManifestOptions.chatOrigin`. */
@@ -348,6 +362,7 @@ export function buildRunCtx(input: RunCtxInput): StartedRunOptions {
     runTaint: input.runTaint,
     abortScope: input.abortScope,
     stopSignal: input.stopSignal,
+    endSignal: input.endSignal,
     questionWait: input.questionWait,
     chatOrigin: input.chatOrigin,
     parentChangeset: input.parentChangeset,
@@ -363,6 +378,16 @@ function stoppedByOwner(options: RunManifestOptions, state: RunState): boolean {
   if (state.status !== 'running') return true;
   state.status = 'failed';
   state.error = WORKFLOW_STOPPED_ERROR;
+  state.completedAt = new Date().toISOString();
+  return true;
+}
+
+/** Whether the run that started this one ended; if so, end this one with that cause. */
+function endedWithCaller(options: RunManifestOptions, state: RunState): boolean {
+  if (options.endSignal?.aborted !== true) return false;
+  if (state.status !== 'running') return true;
+  state.status = 'failed';
+  state.error = WORKFLOW_CALLER_ENDED_ERROR;
   state.completedAt = new Date().toISOString();
   return true;
 }
@@ -574,6 +599,24 @@ async function runManifestInGroup(
     throw new Error(`Invalid manifest: agents.${preApproving.id}.pre_approve: ${PRE_APPROVE_REMOVED}`);
   }
 
+  // A nested run's steps are a `runtime: 'pipeline'` step's `pipeline` list, which no saved workflow
+  // holds. That list has the same step limit as a workflow's own list: the tools that start a run
+  // check that one, and nothing else bounds the list a pipeline step carries.
+  const nested = depth > 0;
+  const stepLimit = maxStepsFor(config);
+  if (nested && manifest.agents.length > stepLimit) {
+    throw new Error(`Invalid manifest: a nested pipeline has ${String(manifest.agents.length)} steps, more than the limit of ${String(stepLimit)}.`);
+  }
+
+  // Every manifest that runs, a nested pipeline's and a direct caller's included: a step id the
+  // context already uses, or a reference no run resolves (`template-refs.ts`).
+  // A caller outside the type system may leave `context` out, as the run's own spread allows.
+  // The context checked is the one the run builds below (`globalContext`), `_manifestName` included:
+  // a step with that id would replace the workflow's name for every step that reads it.
+  const runContext: Record<string, unknown> = { ...(manifest.context as Record<string, unknown> | undefined), _manifestName: manifest.name };
+  const stepsIssue = runStepsIssue(manifest.agents, runContext, nested ? 'pipeline' : 'agents', { saved: !nested });
+  if (stepsIssue !== null) throw new Error(`Invalid manifest: ${nested ? 'in a nested pipeline, ' : ''}${stepsIssue}`);
+
   assertGatesEnforceable(manifest, options.gateAdapter !== undefined);
   const agentsDir = options.agentsDir ?? config.agents_dir ?? join(process.cwd(), 'agents');
   if (options.mockResponses === undefined) await assertToolGatesWrappable(manifest, agentsDir);
@@ -655,7 +698,7 @@ async function runManifestInGroup(
     manifestName: manifest.name,
     startedAt: new Date().toISOString(),
     status: 'running',
-    globalContext: { ...manifest.context, _manifestName: manifest.name },
+    globalContext: runContext,
     outputs: new Map(),
   };
 
@@ -907,8 +950,9 @@ async function runSequential(
  *
  * Mirrors `Promise.allSettled` semantics exactly: every item runs to
  * completion (no fast-fail), rejections land as `{status:'rejected'}`, and the
- * caller evaluates halts AFTER the full set settles — so a gate-rejected
- * step's siblings still finish + record (the existing runParallel contract).
+ * caller evaluates halts AFTER the full set settles — so the siblings already
+ * started when a step fails or a gate halts still finish + record. Which of the
+ * items still waiting start at all is `fn`'s decision (runParallel's pool).
  */
 async function mapAllSettledWithConcurrency<T, R>(
   items: readonly T[],
@@ -934,6 +978,30 @@ async function mapAllSettledWithConcurrency<T, R>(
   await Promise.all(Array.from({ length: pool }, () => worker()));
   return results;
 }
+
+/**
+ * The runs a step ended under `on_failure: 'stop'`, or at a gate that was rejected or expired under
+ * any `on_failure` — read by runParallel's pool, which then starts none of the steps it still
+ * holds. A latch, not `state.status`: a sibling's gate rejection that settles later overwrites the
+ * status with 'rejected', and the held steps would start after all. Only the stop branch and the
+ * gate branch of executeStep's catch add to it. The other ways a run ends need no
+ * entry, because executeStep's halt block reads them again for every step: the owner's stop and
+ * the caller's end from their signals, an unanswered question from its wait, and the makers'
+ * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
+ * or, when a sibling's rejection was written first, only by that fresh check.
+ */
+const stoppedOnFailure = new WeakSet<RunState>();
+
+/**
+ * The runs whose cause an owner's rejection at a gate may still replace: a step's own failure under
+ * `on_failure: 'stop'` or a gate's expiry, neither of them a decision, as executeStep's catch wrote
+ * them. A rejection is a decision on consent, and readers of the run's status act on it. The mark
+ * goes once a cause that must stand is in force: the rejection that replaced it, and a sub-run's
+ * end for its makers' access (an ended access or a failed check of it) that a step's run reports
+ * after the run ended. A stop, a caller's end and an unanswered question stay in force through
+ * their signals, which the catch reads before a rejection; bounds are checked between phases.
+ */
+const replaceableCause = new WeakSet<RunState>();
 
 async function runParallel(
   manifest: Manifest,
@@ -977,8 +1045,23 @@ async function runParallel(
     // one outcome a limiter must never produce. `parallelStepCapFor` maps a
     // present-but-malformed value to the tightest bound (1) instead.
     const cap = parallelStepCapFor(options.limits?.maxParallelSteps, 1);
+    // Under `on_failure: 'stop'` a failed step ends the run, and under any `on_failure` so does a gate
+    // that was rejected or expired, so the pool starts none of the steps
+    // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
+    // could write or send after the owner said to stop on failure, or after the owner said no
+    // at a gate (or nobody answered it). The first `cap` start
+    // together, as every step of an uncapped phase does, and finish: whether one of them starts
+    // must not depend on whether a sibling happened to fail before its first await. Read when a
+    // worker takes the step and before executeStep, so a held step does nothing at all. A step
+    // the retry already has an output for is not held back: it runs nothing, and its row keeps
+    // the retry's count and cost the same whatever the timing.
+    const held = new Set(cap !== undefined ? phase.stepIds.slice(cap) : []);
+    const runPooled = (stepId: string): Promise<StepResult> =>
+      held.has(stepId) && stoppedOnFailure.has(state) && options.cachedOutputs?.has(stepId) !== true
+        ? Promise.resolve('halt')
+        : runStep(stepId);
     const settled = cap !== undefined
-      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runStep)
+      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runPooled)
       : await Promise.allSettled(phase.stepIds.map(runStep));
 
     options.hooks?.onPhaseComplete?.(phase.phaseIndex);
@@ -1102,11 +1185,14 @@ async function executeStep(
   // next sequential step, the first step of the next phase, and a step of a wide phase the
   // pool hands out after the stop (the scope can only abort agents that already exist).
   if (stoppedByOwner(options, state)) return 'halt';
+  if (endedWithCaller(options, state)) return 'halt';
   if (questionUnanswered(options, state)) return 'halt';
   // A run already ended for its makers' access — by a sibling's sub-run, or by a check that threw
   // once — starts no further step, even when reading the access again would now let it: the
-  // pool of a capped phase hands out every step it holds. Only that cause: a sibling's gate
-  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says.
+  // pool of a capped phase hands out every step it holds. Only that cause is read here: a
+  // sibling's failure leaves the steps of its phase to finish, as the parallel contract says (under
+  // `on_failure: 'stop'`, and after a gate was rejected or expired under any `on_failure`, the pool
+  // of a capped phase starts none it still holds: runParallel).
   if (state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
   if (stopForEndedAuthor(options, state)) return 'halt';
 
@@ -1264,6 +1350,10 @@ async function executeStep(
 
     // Gate point check after step completes (real and mock paths)
     if (manifest.gate_points.includes(step.id) && options.gateAdapter) {
+      // A sibling in the same phase already ended the run (failed under `stop`, or rejected):
+      // nothing after this phase starts, so the owner is not asked to approve an output no step
+      // will use. The catch records what the step cost and leaves the run's cause as it is.
+      if (state.status !== 'running') throw new GateSkippedError(step.id);
       const gateContext = {
         ...buildStepContext(state.globalContext, step, state.outputs, config.pipeline_context_limit),
         [step.id]: { result: r.result, costUsd },
@@ -1334,7 +1424,7 @@ async function executeStep(
     // 2a/B3: record the failed step in pipeline_step_results too (result=''), so
     // it shows in the /:id/steps list even under on_failure='stop', which halts
     // WITHOUT adding the step to state.outputs (the batch writer's blind spot).
-    // Covers every caught mode (stop/notify/continue/gate) exactly once here —
+    // Covers every caught mode (stop/continue/gate) exactly once here —
     // carrying its REAL cost, which a gate-rejected step has already incurred.
     if (stepRows && options.runHistory) {
       recordStepRow(options.runHistory, state.runId, step, {
@@ -1347,6 +1437,7 @@ async function executeStep(
     // A step that failed while the owner's stop is out ended because of it (its agent was
     // aborted) or ends the run anyway: a stopped run does not carry on to the next step.
     if (stoppedByOwner(options, state)) return 'halt';
+    if (endedWithCaller(options, state)) return 'halt';
     if (questionUnanswered(options, state)) return 'halt';
     // …and so does a sub-run that stopped for its makers' access: the run that holds it ends with
     // that cause as the sub-run read it, whatever `on_failure` says. Only that error: a step that
@@ -1357,29 +1448,56 @@ async function executeStep(
         state.error = err.runError;
         state.completedAt = new Date().toISOString();
       }
+      // A sub-run's end is in force from now on, whatever cause the run named first.
+      replaceableCause.delete(state);
       return 'halt';
     }
     // A sibling in the same phase already ended the run for its makers' access: the two branches
     // below that would write the run's own cause leave it. This step's failure or rejection may
     // follow from the same end, and only that cause tells the worker to stop the plan and the model
-    // not to start it again (1184, review r2). Under `continue` and `notify` nothing overwrites it,
-    // so the step's failure is still recorded and notified there (review r3).
+    // not to start it again (review r2). Under `continue` (and `notify`, which runs as
+    // `continue`) nothing overwrites it, so the step's failure is still recorded there (review r3).
     const overwritesCause = err instanceof GateRejectedError || err instanceof GateExpiredError || manifest.on_failure === 'stop';
     if (overwritesCause && state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
 
+    // The run had already ended when this step reached its gate: its row is recorded above, and
+    // the run keeps the cause it ended with.
+    if (err instanceof GateSkippedError) return 'halt';
+
+    // Siblings of a phase run to the end, so several of them can end badly; the run names one
+    // cause, and a later one does not overwrite it. The one exception is the owner's rejection at
+    // a gate: it replaces a cause that is no decision (a step's own failure, a gate's expiry),
+    // since a run that names that cause would hide the decision — a nested run would not halt its
+    // caller, the model would put the declined gate to the owner again, the escalation would not
+    // name it. It replaces nothing while a stop, a caller's end, an unanswered question or a
+    // sub-run's end for its makers' access is in force (whichever came first), and never another
+    // rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      state.status = 'rejected';
-      state.error = error.message;
-      state.completedAt = new Date().toISOString();
+      // The owner's no (or a gate nobody answered) ends the run whatever `on_failure` says, so the
+      // pool of a capped phase starts none of the steps it still holds, as under a stop.
+      stoppedOnFailure.add(state);
+      const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
+      if (state.status === 'running' || outranks) {
+        if (err instanceof GateExpiredError) replaceableCause.add(state);
+        else replaceableCause.delete(state);
+        state.status = 'rejected';
+        state.error = error.message;
+        state.errorReportedBy = undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
-      state.status = 'failed';
-      state.error = error.message;
-      state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
-      state.completedAt = new Date().toISOString();
+      stoppedOnFailure.add(state);
+      if (state.status === 'running') {
+        replaceableCause.add(state);
+        state.status = 'failed';
+        state.error = error.message;
+        state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
@@ -1398,14 +1516,8 @@ async function executeStep(
       ...(reported ? { reportedFailure: true as const } : {}),
     });
 
-    // 'notify' = continue + notification
-    if (manifest.on_failure === 'notify') {
-      options.hooks?.onStepNotify?.(step.id, error);
-      channels.dagNotify.publish({
-        runId: state.runId, stepId: step.id, agentName: step.agent,
-        manifestName: manifest.name, error: error.message,
-      });
-    }
+    // `notify` runs as `continue`: older workflows still carry the value, and it reports nothing
+    // beyond what `continue` records.
     return 'ok';
   }
 }

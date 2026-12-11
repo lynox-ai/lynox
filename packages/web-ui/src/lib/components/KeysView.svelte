@@ -1,14 +1,17 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
 	import { t } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { clearError } from '../stores/chat.svelte.js';
 	import { secretWriteRefusal } from '../utils/secret-write-refusal.js';
 	import { isMandateSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
-	// Only the client secret of a built-in provider gets its own advice here; every other
+	// Only the client secret of a built-in provider (live or no longer offered) gets its own advice here; every other
 	// refusal keeps the generic message this view always showed.
 	async function refusalText(res: Response): Promise<string> {
-		return (await secretWriteRefusal(res)) === 'preset_client' ? t('secrets.preset_client_use_form') : t('common.save_failed');
+		const why = await secretWriteRefusal(res);
+		if (why === 'preset_client') return t('secrets.preset_client_use_form');
+		return why === 'retired_preset_client' ? t('secrets.retired_preset_client') : t('common.save_failed');
 	}
 
 	let names = $state<string[]>([]);
@@ -32,11 +35,11 @@
 			const res = await fetch(`${getApiBase()}/secrets`);
 			await viewerRead;
 			if (isMandateSession()) { loading = false; return; }
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as { names: string[] };
 			names = data.names;
-		} catch {
-			error = t('common.load_failed');
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 	}
@@ -107,7 +110,7 @@
 	async function deleteSecret(name: string) {
 		try {
 			const res = await fetch(`${getApiBase()}/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' });
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			if (editingName === name) cancelEdit();
 			await loadSecrets();
 		} catch {

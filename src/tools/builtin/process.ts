@@ -8,8 +8,53 @@ import { getErrorMessage, logErrorChain } from '../../core/utils.js';
 import { randomUUID } from 'node:crypto';
 import { inferPipelineMode } from '../../orchestrator/human-in-the-loop.js';
 import { assertPlannedPipelineIsValid } from '../../orchestrator/validate.js';
+import { turnIsLocked } from '../../core/mandate-tool-lock.js';
 import { INLINE_NAMED_ONLY_TOOLS } from '../../orchestrator/runtime-adapter.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
+import { runStepIds } from '../../orchestrator/step-id.js';
+import { isShownParamName } from '../../orchestrator/workflow-params.js';
+import { extractionFailureForModel } from '../../core/extraction-failure.js';
+import { chatThreadOf } from './private-thread.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
+import { containedThreadStates } from '../../core/containment.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
+
+/** save_workflow's answer when the session analysis names a parameter outside the allowed form. */
+export const SESSION_PARAM_NAME_REFUSAL =
+  'Error: The analysis of this session named a parameter in a form lynox does not accept ' +
+  '(1 to 40 characters: ASCII letters, digits, _ or -). No workflow was saved. ' +
+  'Call save_workflow once more to analyse the session again; if it is refused again, plan the steps ' +
+  'yourself with plan_task and save that plan with save_workflow and its workflow_id. ' +
+  'A workflow saved that way takes no parameters; tell the user so.';
+
+/**
+ * save_workflow's answer when the session analysis fails. It names the error class and the HTTP
+ * status (`extractionFailureForModel`), so the user and the run history keep the cause, and never
+ * the provider's message: an endpoint may echo what it was sent, the session's tool calls included.
+ */
+export function sessionAnalysisFailed(err: unknown): string {
+  return `Error: The analysis of this session failed: ${extractionFailureForModel(err)}. No workflow was saved. ` +
+    'Call save_workflow once more to retry; if it fails again, tell the user that lynox could not analyse ' +
+    'the session and name the cause in brackets, and offer to plan the steps with plan_task instead ' +
+    '(a workflow saved that way takes no parameters).';
+}
+
+/**
+ * Reads save_workflow's own answer for a call that saved nothing, so the run history records it as
+ * a failed call and not as a saved workflow. The reason is a fixed phrase per kind of answer and
+ * never text from the answer: a refusal can carry a workflow id the model passed, a thrown error's
+ * message, or a cause the provider reported. A saved or already reusable workflow is answered in
+ * JSON and reads as done.
+ */
+export function saveWorkflowFailure(answer: string): string | null {
+  if (answer === SESSION_PARAM_NAME_REFUSAL) return 'not saved: a parameter name outside the accepted form';
+  if (answer.startsWith('Error: The analysis of this session failed:')) return 'not saved: the session analysis failed';
+  if (answer.startsWith('No tool calls found in this session.') || answer.startsWith('No actionable steps were found in this session.')) {
+    return 'not saved: nothing in this session to save';
+  }
+  if (answer.startsWith('Error')) return 'not saved: an error stopped the save';
+  return null;
+}
 
 // Dependencies accessed via agent.toolContext (runHistory, userConfig)
 
@@ -136,6 +181,47 @@ export function processToSteps(record: ProcessRecord): InlinePipelineStep[] {
   });
 }
 
+/** What `save_workflow` answers a reader who may not read the chats the workflow ran from. */
+export const PROMOTE_NOT_SHARED_REFUSAL = 'Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.';
+
+/** What `save_workflow` answers for a workflow that ran in a contained chat: judged by where it ran, not by what it holds. */
+// "Private mode" is the word the chat itself shows.
+export const PROMOTE_CONTAINED_REFUSAL = 'Error: this workflow ran in a chat in private mode, so lynox keeps it out of the reusable workflows, which everyone with access can read. To keep it, set it up again in a new chat that is not in private mode, and save it there.';
+
+/** What `save_workflow` answers where lynox cannot read whether a chat the workflow ran in was contained. */
+export const PROMOTE_CONTAINED_UNKNOWN_REFUSAL = 'Error: lynox cannot check right now whether the chat this workflow ran in read data that must stay in that chat, so it treats it as if it had, and the workflow cannot be saved as a reusable workflow. This affects all chats right now and is a fault of this instance; a new chat does not help. Try again later.';
+
+/**
+ * Why `existing`, a workflow that is not saved, may not become a saved one for `agent`'s reader,
+ * or null. A saved workflow is the tenant's and reads whole (`planChatUnreadable`), so a copy would
+ * carry what the chats it ran from held to everyone with access:
+ *  - a person with access who may not read one of those chats is refused, by the rule the trigger
+ *    routes and the worker follow; a read that fails refuses (fail-closed);
+ *  - a workflow that ran in a contained chat is refused for anyone, the owner too: a contained
+ *    chat cannot save a workflow (`CONTAINED_TOOLS`), and a save from another chat would lift that.
+ */
+function promoteRefusal(existing: PlannedPipeline, agent: IAgent): string | null {
+  const tc = agent.toolContext;
+  const history = tc.runHistory;
+  const reader = agent.principal ?? OWNER_PRINCIPAL;
+  if (!isOwnerPrincipal(reader) && planChatUnreadable({ effect: 'run_workflow', pipeline_id: existing.id }, history, {
+    unreadable: (chats) => chatsReaderCannotRead(reader, history, tc.containment, tc.threadStore, chats),
+    gone: (chats) => chatsGone(tc.threadStore, chats),
+  }, { workflow: existing })) {
+    return PROMOTE_NOT_SHARED_REFUSAL;
+  }
+  // A chat whose state cannot be read counts as contained (enforcement), and is told apart: a new
+  // chat does not help then (U-546).
+  try {
+    const origins = history?.getWorkflowOriginChats(existing.id) ?? [];
+    const states = containedThreadStates(tc.containment, origins);
+    if (states.contained.size > 0) return PROMOTE_CONTAINED_REFUSAL;
+    return states.unknown.size > 0 ? PROMOTE_CONTAINED_UNKNOWN_REFUSAL : null;
+  } catch {
+    return PROMOTE_CONTAINED_UNKNOWN_REFUSAL;
+  }
+}
+
 /**
  * Source A — promote an existing plan_task pipeline to a reusable template.
  * Atomic: flips `template` on a fresh copy and stores it; no partial state.
@@ -145,20 +231,24 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   if (!runHistory) {
     return 'Error: Workflow save not available. Run history is not initialized.';
   }
-  const existing = getPipeline(input.workflow_id!, runHistory);
+  const existing = getPipeline(input.workflow_id!, runHistory, agent.principal);
   if (!existing) {
     return `Error: Workflow "${input.workflow_id}" not found. Pass a workflow_id returned by plan_task, or omit it to save this session's work.`;
   }
 
   if (existing.template) {
+    // The stored name is left out: it can be text a prior turn brought in from outside, and the
+    // caller already holds the id it passed.
     return JSON.stringify({
       workflow_id: existing.id,
-      name: existing.name,
       steps: existing.steps.length,
       already_reusable: true,
       next: `Workflow "${existing.id}" is already a reusable template. Call run_workflow with this workflow_id to run it.`,
     }, null, 2);
   }
+
+  const refusal = promoteRefusal(existing, agent);
+  if (refusal !== null) return refusal;
 
   // Store a reusable copy under a new id — keeps the original plan intact.
   const reusableId = randomUUID();
@@ -189,10 +279,14 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
     // A plan_task pipeline carries no capture parameters; preserve any the
     // source already had (legacy rows backfill to []).
     parameters: existing.parameters ?? [],
+    // A step id stored before ids had a shape (an old plan_task cut a phase name only to 60
+    // characters) is saved as `step-<n>`, its references with it: the save takes no other id, and
+    // the model cannot choose ids here.
+    steps: runStepIds(existing.steps),
   };
 
   // Save-time gate — same as plan_task.
-  assertPlannedPipelineIsValid(reusable);
+  assertPlannedPipelineIsValid(reusable, turnIsLocked(agent.principal));
   // Commit the durable engine.db workflow definition FIRST — it runs the
   // fail-closed contract validator and throws on a bad contract, so the volatile
   // in-memory store is only populated once the durable write succeeded (no
@@ -202,7 +296,8 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   // The copy holds the source's steps, so it carries the source's mandate mark too.
   const sourceId = existing.id;
   return withInstanceWrite(agent, { site: 'save_workflow#copy', kind: 'create', store: 'workflows', target: () => [['workflow', reusableId], ['from', sourceId]], main: ['pipeline'] }, (w) => {
-    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id), ifReturned);
+    // The chat it is saved from wrote its words (`content-chats.ts`); the source's chats stay the source's.
+    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent)), ifReturned);
     w.created('pipeline', reusableId);
     storePipeline(reusableId, reusable);
 
@@ -284,6 +379,7 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
       // Account the annotation's pool-key spend to the local session cap +
       // the tenant balance (no-op on self-host / BYOK).
       meteredHost: agent.toolContext.meteredHost,
+      chargeRun: (usd: number) => { agent.chargeExternalCost?.(usd); },
       sessionCounters: agent.sessionCounters,
       // A stop of the run, or the tool's time limit, ends the extraction call.
       signal: currentCallSignal(),
@@ -293,12 +389,22 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     if (currentCallSignal()?.aborted === true) throw processCaptureStopped();
     logErrorChain('save_workflow:extract', err);
     // Nothing has been persisted yet — safe to retry.
-    return `Error: Workflow extraction failed (${getErrorMessage(err)}). No workflow was saved. This is a transient analysis failure — call save_workflow again to retry.`;
+    return sessionAnalysisFailed(err);
   }
 
   // Stopped after the reply arrived: nothing is saved. Everything from here to the last write
   // is synchronous, so no stop can land between this check and the writes.
   if (currentCallSignal()?.aborted === true) throw processCaptureStopped();
+
+  // The parameter names come from the analysis, which read the session's tool calls, outside
+  // content included, and the result below returns them. A name outside the form a refusal may
+  // quote (`isShownParamName`) refuses the whole capture: dropping only that name would leave a
+  // step's `{{name}}` in its task as raw text, the name included, since only listed names move
+  // under `params.` and an unknown one passes the save as a possible context key. Nothing is
+  // stored yet, and the name is not quoted.
+  if (!record.parameters.every((p) => isShownParamName(p.name))) {
+    return SESSION_PARAM_NAME_REFUSAL;
+  }
 
   // --- Phase 2: build the reusable pipeline from the extracted steps ---
   const pipelineSteps = processToSteps(record);
@@ -333,20 +439,32 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     };
 
     // Save-time gate — same as plan_task.
-    assertPlannedPipelineIsValid(planned);
+    assertPlannedPipelineIsValid(planned, turnIsLocked(agent.principal));
 
     // Commit the durable engine.db workflow definition FIRST — it runs
     // the fail-closed contract validator and throws on a bad contract, so the
     // volatile in-memory store is only populated after the durable write
     // succeeded. Then the ProcessRecord for lineage/audit (D11 — internal,
-    // never agent-facing); stamping the promotion link last keeps the
-    // ProcessRecord consistent with the pipeline that exists.
+    // never agent-facing), written last.
+    // A failure of that last write is not a failed save: the workflow is stored and runs.
+    // Answering "not saved" there sent the model to save the same workflow again, and a second
+    // copy was stored. Only `insertProcess` is caught; an error from any write before it,
+    // `storePipeline` included, still answers "not saved".
     return withInstanceWrite(agent, { site: 'save_workflow#session', kind: 'create', store: 'workflows', target: () => [['workflow', pipelineId]], main: ['pipeline'] }, (w) => {
-      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal), ifReturned);
+      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
       w.created('pipeline', pipelineId);
       storePipeline(pipelineId, planned);
       record.promotedToPipelineId = pipelineId;
-      runHistory.insertProcess(record);
+      // This catch takes every error from `insertProcess`, so a check added inside it later
+      // would fail here without stopping the save: only the logs and `lineage=lost` on a mandate's
+      // trail row would show it.
+      try {
+        runHistory.insertProcess(record);
+      } catch (err) {
+        logErrorChain('save_workflow:lineage', err);
+        console.warn(`[lynox:workflow] workflow ${pipelineId} saved without its capture record (${lineageFailureClass(err)})`);
+        w.counts([['lineage', 'lost']]);
+      }
 
       const paramNames = record.parameters.map(p => p.name);
       return JSON.stringify({
@@ -363,6 +481,19 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     logErrorChain('save_workflow:promote', err);
     return `Error: Could not save the workflow (${getErrorMessage(err)}). No workflow was saved.`;
   }
+}
+
+/** The error classes a lineage write is known to throw; any other is named `Error`. */
+const LINEAGE_FAILURE_CLASSES: ReadonlySet<string> = new Set(['SqliteError', 'TypeError', 'RangeError']);
+
+/**
+ * The class of a lineage write's failure, for the warning line: a name from a fixed list, never
+ * the message, and never a class name the list does not hold (a class can be named by any code).
+ */
+export function lineageFailureClass(err: unknown): string {
+  let name = '';
+  try { name = err instanceof Error ? String(err.constructor?.name ?? '') : ''; } catch { /* a getter that throws names nothing */ }
+  return LINEAGE_FAILURE_CLASSES.has(name) ? name : 'Error';
 }
 
 export const saveWorkflowTool: ToolEntry<SaveWorkflowInput> = {
@@ -402,4 +533,5 @@ export const saveWorkflowTool: ToolEntry<SaveWorkflowInput> = {
       return `Error saving workflow: ${getErrorMessage(err)}`;
     }
   },
+  failureOf: saveWorkflowFailure,
 };

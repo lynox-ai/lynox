@@ -443,16 +443,25 @@ function mountKey(fd: number): string {
 /** lstat of one entry; a symlink is reported as `symlink`, never followed. Null if absent. */
 export function statEntry(anchor: WorkspaceAnchor, rel: string): EntryInfo | null {
   const parts = splitRel(rel);
+  const leaf = parts.at(-1);
+  const st = lstatAt(anchor, rel);
+  return st === null ? null : info(Buffer.from(leaf ?? '', 'utf8'), st);
+}
+
+/**
+ * As {@link statEntry}, the kernel's own record: times and link count too. A symlink is not
+ * followed, and a link on the way to it is refused. Null if absent.
+ */
+export function lstatAt(anchor: WorkspaceAnchor, rel: string): Stats | null {
+  const parts = splitRel(rel);
   const leaf = parts.pop();
   if (leaf === undefined) {
     assertLive(anchor);
-    return info(Buffer.alloc(0), fstatSync(anchor.fd));
+    return fstatSync(anchor.fd);
   }
   const dir = walkDir(anchor, parts);
   try {
-    const name = Buffer.from(leaf, 'utf8');
-    const st = lstatOrNull(dir, name);
-    return st === null ? null : info(name, st);
+    return lstatOrNull(dir, Buffer.from(leaf, 'utf8'));
   } finally {
     closeDir(dir, anchor);
   }
@@ -627,6 +636,19 @@ export function isStageName(name: string): boolean {
   return STAGE_NAME.test(name);
 }
 
+/**
+ * Prefix of the temps a restore of the data dir stages through `stageIn` (`temps: 'restore'`):
+ * `.lynox-restore-stage-` plus 24 hex characters. A shape of its own, so the restore can sweep a
+ * crashed restore's leftovers without touching the stage temps other writers make while they run.
+ */
+export const RESTORE_STAGE_PREFIX = '.lynox-restore-stage-';
+const RESTORE_STAGE_NAME = /^\.lynox-restore-stage-[0-9a-f]{24}$/;
+
+/** Whether `name` is exactly the shape of a restore's own stage temp (`RESTORE_STAGE_PREFIX`). */
+export function isRestoreStageName(name: string): boolean {
+  return RESTORE_STAGE_NAME.test(name);
+}
+
 /** The fold probe's file, of exactly this shape; a crash between writing and removing it leaves it behind. */
 export const FOLD_PROBE_NAME = /^\.lynox-fold-probe-[0-9a-f]{12}-éa$/;
 
@@ -634,12 +656,25 @@ export const FOLD_PROBE_NAME = /^\.lynox-fold-probe-[0-9a-f]{12}-éa$/;
  * Whether the filesystem holding the directory `relDir` folds names: one file is made there under a
  * lower-case name with an accent in NFC form (O_EXCL|O_NOFOLLOW), then looked up in upper case and in
  * NFD form, each without following a link. Either lookup that finds an entry folds. The file is
- * removed again. `relDir` must exist; a link on the way to it is refused.
+ * removed again. `relDir` must exist; a link on the way to it is refused. A probe an earlier call
+ * left there (a crash between writing and removing it) is removed first: files and links of exactly
+ * `FOLD_PROBE_NAME`'s shape, through the folder's handle, never followed.
  */
 export function namesFoldAt(anchor: WorkspaceAnchor, relDir: string): boolean {
   const base = `.lynox-fold-probe-${randomBytes(6).toString('hex')}-éa`;
   const dir = walkDir(anchor, splitRel(relDir));
   try {
+    for (const left of readNames(dir)) {
+      const { text, exact } = decode(left);
+      if (!exact || !FOLD_PROBE_NAME.test(text)) continue;
+      const st = lstatOrNull(dir, left);
+      if (st === null || st.isDirectory()) continue;
+      try {
+        unlinkSync(at(dir, left));
+      } catch (err) {
+        if (errno(err) !== 'ENOENT') throw err;
+      }
+    }
     const name = Buffer.from(base, 'utf8');
     closeSync(openSync(at(dir, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600));
     try {
@@ -653,8 +688,8 @@ export function namesFoldAt(anchor: WorkspaceAnchor, relDir: string): boolean {
   }
 }
 
-function tempName(): Buffer {
-  return Buffer.from(STAGE_PREFIX + randomBytes(12).toString('hex'), 'utf8');
+function tempName(prefix: string = STAGE_PREFIX): Buffer {
+  return Buffer.from(prefix + randomBytes(12).toString('hex'), 'utf8');
 }
 
 function writeAll(fd: number, data: string | Uint8Array): number {
@@ -672,8 +707,8 @@ function assertNotDir(dir: DirHandle, leaf: Buffer): void {
 }
 
 /** Write a new temp file in `dir` (O_EXCL|O_NOFOLLOW), fill, fchown (with `group`), fchmod, fsync. Returns its name. */
-function writeTemp(dir: DirHandle, fileMode: number, data: string | Uint8Array, group?: number): { tmp: Buffer; bytes: number } {
-  const tmp = tempName();
+function writeTemp(dir: DirHandle, fileMode: number, data: string | Uint8Array, group?: number, prefix?: string): { tmp: Buffer; bytes: number } {
+  const tmp = tempName(prefix);
   const fd = openSync(at(dir, tmp), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600);
   let open = true;
   try {
@@ -1029,6 +1064,11 @@ export async function copyOutAsync(
 export interface StageOptions {
   readonly fileMode: number;
   readonly dirMode: number;
+  /**
+   * The temps' name shape: the generic stage shape (`STAGE_PREFIX`) by default, or with `'restore'`
+   * the restore's own (`RESTORE_STAGE_PREFIX`), which only a restore writes and sweeps.
+   */
+  readonly temps?: 'stage' | 'restore' | undefined;
 }
 
 /** One file to write in: a path relative to the staged directory, and its content. */
@@ -1125,7 +1165,7 @@ export function stageIn(anchor: WorkspaceAnchor, rel: string, source: Iterable<S
       const dir = walkDir(anchor, parts, { dirMode: opts.dirMode });
       try {
         assertNotDir(dir, leaf);
-        const written = writeTemp(dir, opts.fileMode, entry.data);
+        const written = writeTemp(dir, opts.fileMode, entry.data, undefined, opts.temps === 'restore' ? RESTORE_STAGE_PREFIX : STAGE_PREFIX);
         staged.push({ key, dirParts: parts, leaf, tmp: written.tmp });
         bytes += written.bytes;
       } finally {

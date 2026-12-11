@@ -1,5 +1,8 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
-import { currentCallSignal } from '../../core/call-connection.js';
+import { currentCallLiftedTarget, currentCallSignal, currentCallTargetOrigin } from '../../core/call-connection.js';
+import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originUnreadable, type OriginTargets, type SendOrigin } from '../../core/origin-notices.js';
+import { noticeLanguage } from '../../core/notice-language.js';
+import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
 import { GOOGLE_NOT_CONNECTED } from './not-connected.js';
@@ -7,9 +10,14 @@ import { refuseUnlessScoped } from './action-scopes.js';
 import { getErrorMessage } from '../../core/utils.js';
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import { pv, joinPrompts } from '../../core/prompt-value.js';
+import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
+import type { ConsentAction } from '../../contract/prompt.js';
+import { GOOGLE_DIALOG, type DialogLanguage } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
-import { ADDRESS_PLACEHOLDER, namedTarget } from '../../core/audit-log.js';
+import { ADDRESS_PLACEHOLDER, namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { resolveContractTargets } from './contract-targets.js';
+import { calendarTargets, mailTargets, normalizeMailTarget, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
 
 // === Types ===
 
@@ -144,9 +152,68 @@ function formatAttendees(attendees: CalendarEvent['attendees']): string {
 
 const CALENDAR_WRITE_ACTIONS = new Set<CalendarInput['action']>(['create_event', 'update_event', 'delete_event']);
 
+/** The fields a new event in a fixed contract calendar may carry: none of them invites anyone. */
+const LIFTABLE_EVENT_KEYS = new Set(['action', 'calendar_id', 'summary', 'description', 'location', 'start', 'end', 'all_day', 'timezone', 'recurrence']);
+
+/**
+ * The calendar a call writes to, when the call has the one form a fixed target of a reviewed
+ * contract lifts: a `create_event` in a calendar named by its ID in normal form, with no guests and
+ * no field outside the list above. An update, a delete, guests, or the account's own `primary`
+ * are `null` and stay asked. Read by the agent before the guard (`contractTargetOf`) and by the
+ * handler again; the handler refuses when the two differ and sends no update mail (`sendUpdates=none`).
+ */
+export function liftableCalendarTarget(input: unknown): SendTarget | null {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null;
+  const o = input as Record<string, unknown>;
+  if (o['action'] !== 'create_event') return null;
+  if (!Object.keys(o).every((k) => LIFTABLE_EVENT_KEYS.has(k) && o[k] !== undefined)) return null;
+  try {
+    const [target] = calendarTargets(o['calendar_id']);
+    // As written: the handler puts the ID into the request, so the ID lifted is the ID written to.
+    return target !== undefined && target.value === o['calendar_id'] ? target : null;
+  } catch (err: unknown) {
+    if (err instanceof UnknownSendTargetError) return null;
+    throw err;
+  }
+}
+
 export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<CalendarInput> {
   return {
+    contractTargetOf: (input) => liftableCalendarTarget(input),
+    // A fixed contract target, read again from Google at the moment of the write: still the
+    // account's own calendar, shared with no one (`resolveContractTargets`, the check the grant was
+    // accepted under). Not connected, a failed read or any other answer is `false`.
+    targetPrivateNow: async (target, stop) => {
+      if (target.kind !== 'calendar') return false;
+      const auth = getAuth();
+      if (auth === null) return false;
+      const resolved = await resolveContractTargets(auth, { documents: [], calendars: [target.value] }, undefined, stop);
+      return resolved.ok;
+    },
     outwardWrite: (input) => (CALENDAR_WRITE_ACTIONS.has(input.action) ? input.action : null),
+    // The guests the event invites, read from the very body the request sends, so a guest given
+    // in `updates.attendees` counts as one given in `attendees`. A body that cannot be built is
+    // not sent, and names no one.
+    sendTargets: (input) => calendarSendTargets(input),
+    // The calendar a write goes to, once the conversation read something from outside: one the
+    // owner did not name is asked about (`Agent._checkSendOrigin`). The account's own calendar
+    // (`primary`, or its own address) is never a target: no outside text can make it someone
+    // else's. Read in a pass of its own after the guests, which are checked on every call.
+    writeTargetsWhenLatched: (input) => {
+      if (!CALENDAR_WRITE_ACTIONS.has(input.action)) return null;
+      const own = getAuth()?.grantEmail?.trim().toLowerCase();
+      const targets = calendarTargets(input.calendar_id);
+      return own === undefined || own === '' ? targets : targets.filter((t) => t.value !== own);
+    },
+    // The calendar and the event a write lands in, as the read row names them; a calendar that is
+    // not the account's own stands as a placeholder, like a read's (it carries its owner's address).
+    outwardWriteTarget: (input) => {
+      if (!CALENDAR_WRITE_ACTIONS.has(input.action)) return null;
+      const own = getAuth()?.grantEmail?.trim().toLowerCase();
+      const id = input.calendar_id ?? 'primary';
+      const shown = id === 'primary' || (own !== undefined && own !== '' && id.trim().toLowerCase() === own) ? id : ADDRESS_PLACEHOLDER;
+      return namedTarget([['calendar', shown], ['event', input.event_id === undefined ? undefined : withoutAddresses(input.event_id)]]) || null;
+    },
     // Which calendars were read, never what they hold. A calendar id reads only as `primary` or
     // the connected account's own address; any other is someone else's (a shared calendar
     // carries its owner's address) and is replaced, since a recipient is not named in a row.
@@ -262,6 +329,12 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
           if (refusal) return refusal;
         }
 
+        // Each ID goes into the request's path as one segment; one that is not a plain identifier
+        // is refused before the handler's questions and any request (the origin check before the
+        // handler may already have asked about the calendar; nothing went out then either).
+        const idProblem = pathIdProblem(input);
+        if (idProblem !== null) return idProblem;
+
         // Built once: the confirmation shows this object and the request sends it.
         const built = input.action === 'update_event' ? buildEventUpdates(input) : { ok: true as const, updates: {} };
         if (!built.ok) return built.error;
@@ -270,31 +343,66 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
         if (!created.ok) return created.error;
         const newEvent = created.event;
 
+        // An event the agent lifted for a fixed calendar of the reviewed contract of this run: the
+        // call must still have exactly that form and calendar, the contract must still name it, and
+        // the event invites no one. It is then created without a question and without update mail.
+        const lifted = currentCallLiftedTarget();
+        let unasked = false;
+        if (lifted !== undefined) {
+          const own = liftableCalendarTarget(input);
+          if (own === null || own.kind !== lifted.kind || own.value !== lifted.value || agent.contractNamesTarget?.(own) !== true || 'attendees' in newEvent) {
+            return 'Error: this event does not match the calendar named in the workflow\'s grant, and nothing was created.';
+          }
+          unasked = true;
+        }
+
         // Confirmation — fail-safe: block if no prompt available
-        if (CONFIRM_ACTIONS.has(input.action) && !agent.promptUser) {
+        if (CONFIRM_ACTIONS.has(input.action) && !unasked && !agent.promptUser) {
           return `Error: "${input.action}" requires user confirmation but no interactive prompt is available (autonomous/background mode). Use assistant mode for this action.`;
         }
-        if (CONFIRM_ACTIONS.has(input.action) && agent.promptUser) {
+        // The guests already on an event the update changes, before anything is asked.
+        const guestCheck: GuestCheck = input.action === 'update_event' && agent.promptUser
+          ? await checkExistingGuests(auth, input, agent)
+          : { kind: 'pass' };
+        if (guestCheck.kind === 'refused') return guestCheck.text;
+        if (CONFIRM_ACTIONS.has(input.action) && !unasked && agent.promptUser) {
           // `pv` splits frame from value — this prompt has a real FIELD
           // STRUCTURE (`Time:` on its own line), which is exactly what a
           // newline in a value used to be able to imitate. The renderer puts
           // values in text nodes, so a forged field line is no longer possible
           // rather than merely unlikely. See core/prompt-value.ts.
+          const language = agent.dialogLanguage ?? 'en';
           let confirmMsg: PromptText = pv``;
+          let action: ConsentAction = 'create';
           switch (input.action) {
-            case 'create_event': confirmMsg = describeEventCreate(input.calendar_id, newEvent); break;
-            case 'update_event': confirmMsg = describeEventUpdate(input.event_id, input.calendar_id, eventUpdates); break;
-            case 'delete_event': confirmMsg = pv`Delete event ${input.event_id ?? '(unknown)'}${calendarLine(input.calendar_id)}\nThis cannot be undone.`; break;
+            case 'create_event': confirmMsg = describeEventCreate(input.calendar_id, newEvent, language); action = 'create'; break;
+            case 'update_event': confirmMsg = describeEventUpdate(input.event_id, input.calendar_id, eventUpdates, language); action = 'update'; break;
+            case 'delete_event': confirmMsg = GOOGLE_DIALOG[language].deleteEvent(input.event_id ?? GOOGLE_DIALOG[language].unknown, calendarLine(input.calendar_id, language)); action = 'delete'; break;
           }
-          const answer = await agent.promptUser(confirmMsg, ['Yes', 'No']);
-          if (answer.toLowerCase() !== 'yes' && answer !== '1') {
-            return 'Action cancelled by user.';
+          // One question: a guest already invited whom the owner did not name is asked about in
+          // the confirmation of the update itself, which is then a blocked question.
+          if (guestCheck.kind === 'ask') {
+            const lang = agent.noticeLanguage ?? noticeLanguage(undefined);
+            confirmMsg = pv`${confirmMsg}\n\n${originAsk('google_calendar', input, 'mail', guestCheck.targets, guestCheck.origin, lang)}`;
+          }
+          const answer = await agent.promptUser(confirmMsg, consentOptions('google'), consentMeta('google', guestCheck.kind === 'ask' ? { blocked: true } : undefined, action));
+          // Before the key is read: a run nobody watches refuses the blocked question as such, not as
+          // a question nobody answered.
+          if (guestCheck.kind === 'ask' && answer === UNATTENDED_BLOCK_ANSWER) {
+            return guestCheck.refused(originRefusedUnattended(guestCheck.targets, guestCheck.origin));
+          }
+          // Only the `confirm` key goes ahead; its button names `action`, which decides nothing.
+          const consent = decideConsent('google', answer);
+          if (consent !== 'confirm') {
+            // The guests named by position follow the refusal's own sentences, why-not-understood included.
+            if (guestCheck.kind !== 'ask') return consentRefusal(consent, 'Action cancelled by user.');
+            return `${consentRefusal(consent, originDenied(guestCheck.targets, guestCheck.origin, 'mail', false))}${heldTargets(guestCheck.targets, 'mail')}`;
           }
         }
 
         switch (input.action) {
           case 'list_events': return await handleListEvents(auth, input);
-          case 'create_event': return await handleCreateEvent(auth, input, newEvent);
+          case 'create_event': return await handleCreateEvent(auth, input, newEvent, unasked);
           case 'update_event': return await handleUpdateEvent(auth, input, eventUpdates);
           case 'delete_event': return await handleDeleteEvent(auth, input);
           case 'free_busy': return await handleFreeBusy(auth, input);
@@ -385,31 +493,34 @@ export function buildEventCreate(input: CalendarInput): { ok: true; event: Recor
 }
 
 /** Every field the new event carries, one line each; each guest and each rule is its own value. */
-export function describeEventCreate(calendarId: string | undefined, event: Record<string, unknown>): PromptText {
+export function describeEventCreate(calendarId: string | undefined, event: Record<string, unknown>, language: DialogLanguage = 'en'): PromptText {
+  const said = GOOGLE_DIALOG[language];
   const when = (v: unknown): string => {
     const t = v as { date?: string; dateTime?: string; timeZone?: string };
     return t.date ?? (t.timeZone ? `${t.dateTime ?? '?'} (${t.timeZone})` : (t.dateTime ?? '?'));
   };
   const lines: PromptText[] = [
-    pv`Create event "${String(event['summary'])}"${calendarLine(calendarId)}`,
-    pv`Time: ${when(event['start'])} – ${when(event['end'])}`,
+    said.createEvent(String(event['summary']), calendarLine(calendarId, language)),
+    said.time(when(event['start']), when(event['end'])),
   ];
-  if (typeof event['location'] === 'string') lines.push(pv`Location: ${event['location']}`);
+  if (typeof event['location'] === 'string') lines.push(said.location(event['location']));
   if (Array.isArray(event['recurrence'])) {
-    lines.push(pv`Repeats: ${joinPrompts((event['recurrence'] as unknown[]).map((r) => pv`${String(r)}`), '; ')}`);
+    lines.push(said.repeats(joinPrompts((event['recurrence'] as unknown[]).map((r) => pv`${String(r)}`), '; ')));
   }
-  if (typeof event['description'] === 'string') lines.push(pv`Description: ${event['description']}`);
+  if (typeof event['description'] === 'string') lines.push(said.description(event['description']));
   if (Array.isArray(event['attendees'])) {
-    lines.push(pv`Guests: ${joinPrompts((event['attendees'] as { email: string }[]).map((g) => pv`${g.email}`), ', ')}`);
-    lines.push(pv`Everyone listed under Guests can see this event.`);
+    lines.push(said.guests(joinPrompts((event['attendees'] as { email: string }[]).map((g) => pv`${g.email}`), ', ')));
+    lines.push(said.guestsSee);
   }
   return joinPrompts(lines, '\n');
 }
 
-async function handleCreateEvent(auth: GoogleAuth, input: CalendarInput, event: Record<string, unknown>): Promise<string> {
+async function handleCreateEvent(auth: GoogleAuth, input: CalendarInput, event: Record<string, unknown>, noUpdates = false): Promise<string> {
   const calendarId = input.calendar_id ?? 'primary';
 
-  const response = await calendarFetch(auth, `${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId)}/events`, {
+  // A lifted event sends Google's update mail to no one (`sendUpdates=none`).
+  const query = noUpdates ? '?sendUpdates=none' : '';
+  const response = await calendarFetch(auth, `${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId)}/events${query}`, {
     method: 'POST',
     body: JSON.stringify(event),
   });
@@ -432,6 +543,43 @@ const UPDATABLE_EVENT_FIELDS: ReadonlySet<string> = new Set([
   'summary', 'description', 'location', 'start', 'end', 'attendees',
   'colorId', 'transparency', 'visibility', 'reminders', 'recurrence', 'status',
 ]);
+
+/**
+ * Why an ID of the call cannot go into the request's path, or `null`. Each is put in as one
+ * segment (`encodeURIComponent`), which leaves `.` as it is. A calendar ID has the form of an
+ * address, dots included, so one that is empty, is `.` or `..`, or holds `/` or `%` is refused; an
+ * event ID is an opaque identifier, refused when it is empty or holds `.`, `/` or `%`.
+ */
+function pathIdProblem(input: CalendarInput): string | null {
+  const calendarId: unknown = input.calendar_id;
+  if (calendarId !== undefined && (typeof calendarId !== 'string' || calendarId === '' || calendarId === '.' || calendarId === '..' || /[/%]/.test(calendarId))) {
+    return 'Error: "calendar_id" is not a calendar ID. Pass the calendar ID as Google gives it, or leave it out for the main calendar. Nothing was done.';
+  }
+  const eventId: unknown = input.event_id;
+  if (eventId !== undefined && (typeof eventId !== 'string' || eventId === '' || /[./%]/.test(eventId))) {
+    return 'Error: "event_id" is not a plain event identifier. Pass the event ID as list_events gives it. Nothing was done.';
+  }
+  return null;
+}
+
+/** The guest addresses a create or update would invite; `null` for an action that invites no one. */
+function calendarSendTargets(input: CalendarInput): SendTarget[] | null {
+  let body: Record<string, unknown>;
+  if (input.action === 'create_event') {
+    const built = buildEventCreate(input);
+    if (!built.ok) return [];
+    body = built.event;
+  } else if (input.action === 'update_event') {
+    const built = buildEventUpdates(input);
+    if (!built.ok) return [];
+    body = built.updates;
+  } else {
+    return null;
+  }
+  const guests = body['attendees'];
+  if (!Array.isArray(guests)) return [];
+  return mailTargets((guests as { email: string }[]).map((g) => g.email));
+}
 
 /** A guest as Google will invite it: by address only, so the confirmation shows all of it. */
 function normaliseGuest(entry: unknown): { email: string } | null {
@@ -484,30 +632,99 @@ export function buildEventUpdates(input: CalendarInput): { ok: true; updates: Re
 }
 
 /** `Calendar: <id>` when the action targets a calendar other than the person's own. */
-function calendarLine(calendarId: string | undefined): PromptText {
-  return calendarId !== undefined && calendarId !== 'primary' ? pv`\nCalendar: ${calendarId}` : pv``;
+function calendarLine(calendarId: string | undefined, language: DialogLanguage): PromptText {
+  return calendarId !== undefined && calendarId !== 'primary' ? GOOGLE_DIALOG[language].calendar(calendarId) : pv``;
 }
 
 /** One line per field the update changes; each guest is its own value. */
-export function describeEventUpdate(eventId: string | undefined, calendarId: string | undefined, updates: Record<string, unknown>): PromptText {
-  const head = pv`Update event ${eventId ?? '(unknown)'}${calendarLine(calendarId)}`;
+export function describeEventUpdate(eventId: string | undefined, calendarId: string | undefined, updates: Record<string, unknown>, language: DialogLanguage = 'en'): PromptText {
+  const said = GOOGLE_DIALOG[language];
+  const head = said.updateEvent(eventId ?? said.unknown, calendarLine(calendarId, language));
   const keys = Object.keys(updates);
-  if (keys.length === 0) return pv`${head}\nNothing changes.`;
+  if (keys.length === 0) return said.nothingChanges(head);
   const lines = keys.map((key) => {
     const value = updates[key];
     if (key === 'attendees' && Array.isArray(value)) {
       const guests = (value as { email: string }[]).map((g) => pv`${g.email}`);
-      return guests.length === 0
-        ? pv`Guests: none — every current guest is removed`
-        : pv`Guests (replace the current list): ${joinPrompts(guests, ', ')}`;
+      return guests.length === 0 ? said.guestsNone : said.guestsReplace(joinPrompts(guests, ', '));
     }
-    return pv`${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`;
+    return said.field(key, typeof value === 'string' ? value : JSON.stringify(value));
   });
   const guestsChange = keys.includes('attendees');
   return joinPrompts(
-    [pv`${head}\nThese fields change:`, ...lines, ...(guestsChange ? [pv`Everyone listed under Guests can see this event.`] : [])],
+    [said.fieldsChange(head), ...lines, ...(guestsChange ? [said.guestsSee] : [])],
     '\n',
   );
+}
+
+/**
+ * The guests of the event an update changes, read before the update. `null` when they could not
+ * be read: then none of them is known, and the check counts that as a guest the owner did not name.
+ */
+async function existingGuests(auth: GoogleAuth, input: CalendarInput): Promise<string[] | null> {
+  if (!input.event_id) return [];
+  try {
+    const calendarId = input.calendar_id ?? 'primary';
+    const response = await calendarFetch(auth, `${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(input.event_id)}`, { method: 'GET' });
+    if (!response.ok) return null;
+    const event = await response.json() as { attendees?: unknown };
+    if (event.attendees === undefined) return [];
+    if (!Array.isArray(event.attendees)) return null;
+    const out: string[] = [];
+    for (const a of event.attendees) {
+      const email = typeof a === 'object' && a !== null ? (a as { email?: unknown }).email : undefined;
+      if (typeof email !== 'string') return null;
+      // The calendar's own entry for the owner is not a guest the change goes out to.
+      if ((a as { self?: unknown }).self === true) continue;
+      out.push(email);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** What the check of an event's existing guests found before an update. */
+type GuestCheck =
+  | { readonly kind: 'pass' }
+  | { readonly kind: 'refused'; readonly text: string }
+  | { readonly kind: 'ask'; readonly targets: OriginTargets; readonly origin: SendOrigin; readonly refused: (text: string) => string };
+
+/**
+ * The guests already on the event an update changes, checked before the confirmation, so the
+ * owner is never asked a yes that is then refused. A guest list that cannot be read, or a guest
+ * that does not read as an address, refuses the update unasked; a guest the owner did not name is
+ * refused in a session of someone else and otherwise asked about in the same question as the
+ * update itself.
+ *
+ * Read, then changed: a guest someone adds to the event between this read and the update is not
+ * checked. The update sends only the fields it changes, so Google keeps that guest and notifies
+ * them. The window is the length of the confirmation; closing it needs a conditional update
+ * (an ETag), which this tool does not send yet.
+ */
+async function checkExistingGuests(auth: GoogleAuth, input: CalendarInput, agent: IAgent): Promise<GuestCheck> {
+  const guests = await existingGuests(auth, input);
+  const report = (targets: OriginTargets, origin: SendOrigin): void => {
+    try { agent.onOriginRefused?.({ targets, noun: 'mail', origin }); } catch { /* the refusal stands */ }
+  };
+  if (guests === null || guests.some((g) => normalizeMailTarget(g) === null)) {
+    report({ values: [], unreadable: true }, { kind: 'unknown' });
+    return { kind: 'refused', text: originUnreadable('mail') };
+  }
+  // The guest list was read: a guest on it comes from it, and every sentence says so.
+  const origin: SendOrigin = { kind: 'eventGuests' };
+  const checked = new Set(currentCallTargetOrigin()?.known ?? []);
+  const unnamed: string[] = [];
+  for (const g of guests) {
+    const target = normalizeMailTarget(g)!;
+    if (checked.has(target.value)) continue;
+    if ((agent.ownerKnown?.known(target) ?? 'foreign') !== 'known') unnamed.push(target.value);
+  }
+  if (unnamed.length === 0) return { kind: 'pass' };
+  const targets: OriginTargets = { values: unnamed, unreadable: false };
+  const refused = (text: string): string => { report(targets, origin); return text; };
+  if (agent.principal.kind !== 'owner') return { kind: 'refused', text: refused(originRefusedMandate(targets, origin, 'mail')) };
+  return { kind: 'ask', targets, origin, refused };
 }
 
 async function handleUpdateEvent(auth: GoogleAuth, input: CalendarInput, updates: Record<string, unknown>): Promise<string> {

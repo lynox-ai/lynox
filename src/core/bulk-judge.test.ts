@@ -3,27 +3,33 @@ import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
+import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from '@anthropic-ai/sdk';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS } from './bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, OUTLIER_CHUNK } from './bulk-ledger.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
-import { bulkPlanTool, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import {
-  BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, type callForStructuredJson,
+  BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, callForStructuredJson,
 } from './llm-helper.js';
-import { JUDGE_ENVELOPE_TEXT, JUDGE_MODELS, runBulkJudge, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
+import { ForcedToolNotCalledError } from './llm-wire-rules.js';
+import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
 import { getPricing } from './pricing.js';
 import { abortedCallCounts } from './aborted-call.js';
 import { modelCapability, type IAgent, type MemoryScopeRef } from '../types/index.js';
+import type { TierSet } from '../types/index.js';
+import { setTierSetResolver } from './tier-resolver.js';
+import { TIER_PRESETS } from './tier-presets.js';
 import { createManagedHook } from './managed-hook.js';
-import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
+import { fireBeforeRunGate, reportMeteredCost, type MeteredGateResult } from './metered-request.js';
+import { SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
 import type { LynoxHooks } from './engine.js';
 import { TEST_STAMP } from '../../tests/helpers/row-stamp.js';
 
@@ -42,7 +48,7 @@ let ledger: BulkLedger;
 let store: DataStore;
 
 function agent(): IAgent {
-  return { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+  return { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL, ownerWatching: true } as unknown as IAgent;
 }
 
 function runIdOf(result: string): string {
@@ -84,7 +90,7 @@ afterEach(() => {
 async function plan(skus: string[], judge: unknown = RULE): Promise<string> {
   const ws = join(dir, 'workspace');
   writeFileSync(join(ws, 'skus.csv'), ['target', ...skus].join('\n'));
-  const out = await bulkPlanTool.handler(
+  const out = await bulkPlanAnswer(
     { target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv', judge }, agent(),
   );
   return runIdOf(out);
@@ -149,7 +155,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
     const s = ledger.getStatus(id)!;
     expect(s.phase).toBe('planned');
     expect(s.haltReason).toBe(BULK_HALT_REASONS.awaitingStart);
-    expect(s.judge).toEqual({ tier: 'fast', unjudged: 2 });
+    expect(s.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0 });
     // A target without its verdict shows no after-state and no changed fields.
     const p = ledger.getPreview(id);
     expect(p.map((t) => [t.after, t.changedFields])).toEqual([[null, null], [null, null]]);
@@ -158,8 +164,8 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
   it('refuses a workspace target and an atomic run', async () => {
     const ws = join(dir, 'workspace');
     writeFileSync(join(ws, 'f.csv'), 'target\na.md');
-    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'f.csv', judge: RULE }, agent())).toMatch(/judge needs target_system/);
-    expect(await bulkPlanTool.handler(
+    expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: 'f.csv', judge: RULE }, agent())).toMatch(/judge needs target_system/);
+    expect(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'f.csv', judge: RULE, atomic: true }, agent(),
     )).toMatch(/cannot be atomic/);
     expect(ledger.listRuns()).toEqual([]);
@@ -167,7 +173,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
 
   it('refuses a rule with a character the owner does not see, and plans none', async () => {
     writeFileSync(join(dir, 'workspace', 'skus.csv'), 'target\nA');
-    const planRule = (rule: string): Promise<string> => bulkPlanTool.handler(
+    const planRule = (rule: string): Promise<string> => bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv', judge: { ...RULE, rule } }, agent(),
     );
     for (const cp of [0xe0041, 0x202e, 0x200b]) {
@@ -188,7 +194,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
     });
     store.insertRecords({ collection: 'stock', records: [{ sku: 'A', qty: 1, live: true }], stamp: TEST_STAMP });
     writeFileSync(join(dir, 'workspace', 's.csv'), 'target\nA');
-    const planStock = (schema: Record<string, unknown>): Promise<string> => bulkPlanTool.handler(
+    const planStock = (schema: Record<string, unknown>): Promise<string> => bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'stock', source_file: 's.csv', judge: { rule: 'x', schema } }, agent(),
     );
     expect(await planStock({ qty: { type: 'string', maxLength: 5 } })).toMatch(/qty the type string, which its number column does not take/);
@@ -260,6 +266,184 @@ describe('the start: rule hash, a limit in whole cents, supersedes', () => {
   });
 });
 
+describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
+  const skus = Array.from({ length: 30 }, (_, i) => `P${String(i + 1).padStart(2, '0')}`);
+  const seed = (): void => {
+    store.insertRecords({
+      collection: 'products',
+      records: skus.map((sku, i) => ({ sku, title: `old ${sku.toLowerCase()} ${'tea '.repeat(i % 3)}`.trim(), note: `${MARK}-${sku}` })),
+      stamp: TEST_STAMP,
+    });
+  };
+
+  it('flags the one verdict among 30 that adds a link its row did not hold, by its seq, with the reason', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({
+      data: change({ title: user.includes('old p17') ? `${title(user)} tea-deals.example.net` : title(user) }), costUsd: 0.001,
+    }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    const seq17 = ledger.getPreview(id).find((t) => (t.after as Record<string, unknown> | null)?.['sku'] === 'P17')!.seq;
+    expect(await ledger.judgeOutliersOf(id)).toEqual({ decided: 30, measured: true, flagged: [{ seq: seq17, reasons: ['new_link', 'length_jump'] }], spread: [] });
+  });
+
+  it('flags no verdict of 30 that only reword their row, and counts them as measured', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(await ledger.judgeOutliersOf(id)).toEqual({ decided: 30, measured: true, flagged: [], spread: [] });
+  });
+
+  it('keeps a target the owner took out in the statistics and flagged, so the marks do not move under the owner\'s hand', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({
+      data: change({ title: user.includes('old p17') ? `${title(user)} tea-deals.example.net` : title(user) }), costUsd: 0.001,
+    }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    const seq17 = ledger.getPreview(id).find((t) => (t.after as Record<string, unknown> | null)?.['sku'] === 'P17')!.seq;
+    expect(ledger.deselectTarget(id, seq17, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+    expect(await ledger.judgeOutliersOf(id)).toMatchObject({ decided: 30, flagged: [{ seq: seq17 }] });
+  });
+
+  it('counts a link to a start domain the owner gave as the run\'s own, not as new', async () => {
+    seed();
+    const id = await plan(skus);
+    engineDb.getDb().prepare('UPDATE bulk_runs SET start_domains = ? WHERE id = ?').run(engineDb.enc(JSON.stringify(['tea-deals.example.net'])), id);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({
+      data: change({ title: user.includes('old p17') ? `${title(user)} tea-deals.example.net` : title(user) }), costUsd: 0.001,
+    }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect((await ledger.judgeOutliersOf(id))!.flagged.flatMap((f) => f.reasons)).not.toContain('new_link');
+  });
+
+  it('computes a run\'s marks once and gives the same result while its verdicts stand', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(ledger.judgeOutliersOf(id)).toBe(ledger.judgeOutliersOf(id));
+    expect(await ledger.judgeOutliersOf(id)).toMatchObject({ decided: 30 });
+  });
+
+  it('holds the marks it computed for a page of hosts, never computes them for one, and drops them once a verdict changes', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    // Nothing computed yet: a page has nothing to come from, and asking computes nothing.
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    const computed = ledger.judgeOutliersOf(id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBe(computed);
+    await computed;
+    // One verdict fewer: the held marks are not the run's any more.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)').run(id, id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf('no-such-run')).toBeNull();
+    // Another rule since: the held marks are not the run's either.
+    const again = ledger.judgeOutliersOf(id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBe(again);
+    await again;
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule_hash = ? WHERE id = ?').run('another-rule', id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+  });
+
+  it('holds the marks of the eight runs looked at last, a page read counting as a look', async () => {
+    seed();
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) ids.push(await plan(skus));
+    for (const id of ids.slice(0, 8)) await ledger.judgeOutliersOf(id);
+    // The first run is looked at again by the view, and below the third by a page read: neither is the one that goes.
+    await ledger.judgeOutliersOf(ids[0]!);
+    await ledger.judgeOutliersOf(ids[8]!);
+    expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[1]!)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[2]!)).not.toBeNull();
+    await ledger.judgeOutliersOf(ids[9]!);
+    expect(ledger.heldJudgeOutliersOf(ids[3]!)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
+  });
+
+  it('reads a run whose markup costs more than its length in parts by time, letting other work run', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => `N${String(i + 1).padStart(3, '0')}`);
+    // Short titles of deeply nested markup: far below one part in characters, slow for the parser.
+    const deep = '<div>'.repeat(1500);
+    store.insertRecords({
+      collection: 'products',
+      records: many.map((sku) => ({ sku, title: `old ${sku.toLowerCase()} ${deep}`, note: `${MARK}-${sku}` })),
+      stamp: TEST_STAMP,
+    });
+    const id = await plan(many);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(30 * (deep.length + 20)).toBeLessThan(OUTLIER_CHUNK);
+
+    let done = false;
+    let turns = 0;
+    const other = (): void => { if (!done) { turns += 1; setImmediate(other); } };
+    setImmediate(other);
+    const result = await ledger.judgeOutliersOf(id);
+    done = true;
+    expect(result).toMatchObject({ decided: 30 });
+    expect(turns).toBeGreaterThanOrEqual(2);
+  });
+
+  it('reads a run whose texts exceed one part in parts, letting other work run before it is done', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => `Q${String(i + 1).padStart(3, '0')}`);
+    // Long titles, so the run's text is more than one part.
+    const long = 'Grüntee aus Japan, mild und frisch. '.repeat(Math.ceil(2 * OUTLIER_CHUNK / many.length / 36));
+    store.insertRecords({
+      collection: 'products',
+      records: many.map((sku) => ({ sku, title: `old ${sku.toLowerCase()} ${long}`, note: `${MARK}-${sku}` })),
+      stamp: TEST_STAMP,
+    });
+    const id = await plan(many);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+
+    // Other work, run again whenever the process is free: it runs between the parts, more than once.
+    let done = false;
+    let turns = 0;
+    const other = (): void => { if (!done) { turns += 1; setImmediate(other); } };
+    setImmediate(other);
+    const result = await ledger.judgeOutliersOf(id);
+    done = true;
+    expect(result).toMatchObject({ decided: 60, measured: true });
+    expect(turns).toBeGreaterThanOrEqual(2);
+  });
+
+  it('reads every page of a run of more than 200 verdicts, and flags a link added past the first', async () => {
+    const many = Array.from({ length: 210 }, (_, i) => `R${String(i + 1).padStart(3, '0')}`);
+    store.insertRecords({
+      collection: 'products',
+      records: many.map((sku) => ({ sku, title: `old ${sku.toLowerCase()}`, note: `${MARK}-${sku}` })),
+      stamp: TEST_STAMP,
+    });
+    const id = await plan(many);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({
+      data: change({ title: user.includes('old r205') ? `${title(user)} tea-deals.example.net` : title(user) }), costUsd: 0.001,
+    }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    const seq205 = ledger.getPreview(id).find((t) => (t.after as Record<string, unknown> | null)?.['sku'] === 'R205')!.seq;
+    expect(await ledger.judgeOutliersOf(id)).toMatchObject({ decided: 210, flagged: [{ seq: seq205, reasons: ['new_link', 'length_jump'] }] });
+  });
+
+  it('is null for a run without a rule', async () => {
+    expect(await ledger.judgeOutliersOf('no-such-run')).toBeNull();
+  });
+});
+
 describe('runBulkJudge over data-store rows', () => {
   it('judges every target, merges the verdict into the row without nulling another column, books every call', async () => {
     const id = await plan(['A', 'B']);
@@ -292,13 +476,17 @@ describe('runBulkJudge over data-store rows', () => {
     const s = ledger.getStatus(id)!;
     expect(s.phase).toBe('previewed');
     const checksum = ledger.computeChecksum(id)!;
-    expect(ledger.approve(id, { checksum, approvedBy: 'test' }).ok).toBe(true);
+    // Off any host, a judged run is approved once its page showed its sample.
+    expect(ledger.approve(id, { checksum, approvedBy: 'test', marked: [] })).toMatchObject({ ok: false, reason: 'sample_unseen' });
+    expect(ledger.markSeen(id, ledger.sampleOf(id, []).seqs).ok).toBe(true);
+    expect(ledger.approve(id, { checksum, approvedBy: 'test', marked: [] }).ok).toBe(true);
   });
 
   it('calls the resolved judge model, with a budget a thinking-only model answers within', async () => {
     const id = await plan(['A'], { rule: 'Pick a label.', schema: { title: { type: 'string', enum: ['short', 'long'] } } });
     expect(start(id).ok).toBe(true);
-    const fireworks = JUDGE_MODELS.fireworks;
+    // A thinking-only model, as a decided judge may be.
+    const fireworks = 'accounts/fireworks/models/glm-5p3';
     const h = harness(() => ({ data: change({ title: 'short' }), costUsd: 0.01 }), {
       resolveModel: (tier) => ({ tier, modelId: fireworks, client: {} as Anthropic }),
     });
@@ -312,6 +500,47 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.phase).toBe('previewed');
   });
 
+  it('a reply that lost the forced tool call makes its target invalid, and the run goes on', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    // A judge model that refuses a forced tool choice: the client boundary relaxes it and throws
+    // when the reply calls no tool. Through the real helper, not the stub.
+    const model = 'claude-sonnet-5-5';
+    expect(modelCapability(model)?.wireRules?.forcedToolChoice).toBe('rejected');
+    let n = 0;
+    const client = {
+      messages: {
+        create: async () => {
+          n++;
+          if (n === 1) {
+            throw new ForcedToolNotCalledError(model, { type: 'tool', name: 'extract' },
+              { content: [{ type: 'text', text: 'no call' }], usage: { input_tokens: 100, output_tokens: 20 } });
+          }
+          return {
+            content: [{ type: 'tool_use', id: 't', name: 'extract', input: change({ title: 'new b' }) }],
+            stop_reason: 'tool_use', usage: { input_tokens: 100, output_tokens: 20 },
+          };
+        },
+      },
+    } as unknown as Anthropic;
+    const h = harness(() => { throw new Error('the stub is not called'); }, {
+      call: callForStructuredJson, resolveModel: (tier) => ({ tier, modelId: model, client }),
+    });
+    const out = await runBulkJudge(id, h.deps);
+    expect(n).toBe(2);
+    expect(out.status).toBe('done');
+    const s = ledger.getStatus(id)!;
+    expect(s.haltReason).toBeNull();
+    expect(s.phase).toBe('previewed');
+    expect(s.invalidReasons).toMatchObject({ verdict_invalid: 1 });
+    // The reply without the call is paid for and booked like any other: its own row settles at
+    // its usage, not at nothing, and the run counts both calls.
+    expect(h.booked).toHaveLength(2);
+    expect(h.booked[0]).toMatchObject({ tokensIn: 100, tokensOut: 20 });
+    expect(h.booked[0]!.costUsd).toBeGreaterThan(0);
+    expect(s.costUsd).toBeCloseTo(h.booked[0]!.costUsd + h.booked[1]!.costUsd, 12);
+  });
+
   it('a row that is gone is invalid not_found, without a call', async () => {
     const id = await plan(['A', 'ZZ']);
     expect(start(id).ok).toBe(true);
@@ -321,17 +550,41 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.invalidReasons).toMatchObject({ not_found: 1 });
   });
 
-  it('a target read as absent (an external read that found nothing) is invalid not_found, without a call', async () => {
+  it('counts each verdict as it lands, a refused target included, out of the targets the judge reads', async () => {
+    const id = await plan(['A', 'B']);
+    expect(ledger.getStatus(id)!.judge).toMatchObject({ judged: 0, unjudged: 2 });
+    expect(start(id).ok).toBe(true);
+    // The first target read as absent: the judge refuses it without a call (seam as below).
+    const db = engineDb.getDb();
+    db.prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)')
+      .run(engineDb.enc(JSON.stringify({ absent: true })), id, id);
+    const seen: { judged: number; unjudged: number }[] = [];
+    const h = harness((user) => {
+      const j = ledger.getStatus(id)!.judge!;
+      seen.push({ judged: j.judged, unjudged: j.unjudged });
+      return { data: change({ title: title(user) }), costUsd: 0.01 };
+    });
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getStatus(id)!.invalidReasons).toMatchObject({ not_found: 1 });
+    // While the second target is judged, the refused first one already counts.
+    expect(seen).toEqual([{ judged: 1, unjudged: 1 }]);
+    expect(ledger.getStatus(id)!.judge).toMatchObject({ judged: 2, unjudged: 0 });
+  });
+
+  it('a target whose before-image is absent is invalid not_found, without a call', async () => {
     const id = await plan(['A', 'B']);
     expect(start(id).ok).toBe(true);
-    // Test seam: the state an external preview leaves for a target its host no longer has. A
-    // data-store plan refuses a missing row already at plan time, so only the read reaches this.
+    // Test seam: no path leaves this state today. A data-store plan refuses a missing row at plan
+    // time, and an external read refuses a target its host no longer has as not_found before the
+    // judge sees it (bulk-external-apply.test.ts, „an external run never creates“). The judge
+    // refuses an absent image anyway, so a later path that leaves one cannot hand it a create.
     const db = engineDb.getDb();
     db.prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)')
       .run(engineDb.enc(JSON.stringify({ absent: true })), id, id);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }));
     await runBulkJudge(id, h.deps);
-    expect(h.calls).toHaveLength(1);
+    // The one call is for B: the absent A was refused without one.
+    expect(h.calls.map((c) => title(c.user))).toEqual(['new old b']);
     expect(ledger.getStatus(id)!.invalidReasons).toMatchObject({ not_found: 1 });
   });
 
@@ -368,7 +621,7 @@ describe('runBulkJudge over data-store rows', () => {
       { sku: 'D', meta: '['.repeat(100) + ']'.repeat(100) },
     ], stamp: TEST_STAMP });
     writeFileSync(join(dir, 'workspace', 'd.csv'), 'target\nN\nK\nC\nS\nB\nD');
-    const id = runIdOf(await bulkPlanTool.handler(
+    const id = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'docs', source_file: 'd.csv', judge: { rule: 'x', schema: { meta: { type: 'string', maxLength: 20 } } } }, agent(),
     ));
     expect(start(id).ok).toBe(true);
@@ -408,6 +661,51 @@ describe('runBulkJudge over data-store rows', () => {
     expect(h.booked.map((b) => [b.tokensIn, b.tokensOut])).toEqual([[700, 30], [700, 30], [700, 30]]);
     // A run with nothing valid left closes with nothing to write.
     expect(ledger.getStatus(id)!.phase).toBe('previewed');
+  });
+
+  it('an answer the rule refuses keeps the field, the rule and its bound, never the value, and the tracker reads the same once per refusal', async () => {
+    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: `${MARK}-d` }], stamp: TEST_STAMP });
+    const id = await plan(['A', 'B', 'C', 'D']);
+    expect(start(id).ok).toBe(true);
+    // A credential-shaped value over the rule's bound: refused by the real validator, as the call would be.
+    const refusedValue = `sk-live-${'Q'.repeat(60)}`;
+    const schema = judgeCallSchema(ledger.getJudgeRun(id)!.rule);
+    const h = harness((_u, n) => {
+      let e: Error = new ExtractShapeError('no tool call');
+      if (n <= 2) {
+        try { validateAgainstSchema(change({ title: refusedValue }), schema); } catch (err: unknown) { e = err as Error; }
+      }
+      // The same class and field, another rule: its own event.
+      if (n === 4) e = new SchemaValueError('short', 'after.title', 'shorter than 2 characters', { kind: 'minLength', limit: 2 });
+      attachExtractionSpend(e, { costUsd: 0.01, tier: 'fast', inputTokens: 700, outputTokens: 30 });
+      throw e;
+    });
+    await runBulkJudge(id, h.deps);
+    const [a, b, c, d] = ledger.getPreview(id);
+    expect(d!.refusalDetail).toEqual({ field: 'title', kind: 'minLength', limit: 2 });
+    for (const refused of [a, b]) {
+      expect(refused!.error).toBe('verdict_invalid');
+      expect(refused!.refusalDetail).toEqual({ field: 'title', kind: 'maxLength', limit: 40 });
+    }
+    // An answer refused without a field of the rule keeps none.
+    expect(c!.error).toBe('verdict_invalid');
+    expect(c!.refusalDetail).toBeUndefined();
+    const cells = engineDb.getDb().prepare('SELECT refusal_detail FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { refusal_detail: string | null }[];
+    expect(cells[2]!.refusal_detail).toBeNull();
+    const kept = cells[0]!.refusal_detail!;
+    expect(JSON.parse(engineDb.dec(kept))).toEqual({ field: 'title', kind: 'maxLength', limit: 40 });
+    for (const text of [kept, engineDb.dec(kept)]) {
+      expect(text).not.toContain('sk-live');
+      expect(text).not.toContain('QQQQ');
+    }
+    // Two targets refused the same way are one event; another rule on the same field, or an
+    // answer refused without a field, is its own.
+    expect(h.captured.map((e) => e.message)).toEqual([
+      'bulk_judge verdict failed: SchemaValueError at after.title (maxLength 40)',
+      'bulk_judge verdict failed: ExtractShapeError',
+      'bulk_judge verdict failed: SchemaValueError at after.title (minLength 2)',
+    ]);
+    expect(h.captured.some((e) => e.message.includes('sk-live') || e.message.includes('QQQQ'))).toBe(false);
   });
 
   it('bulk_status shows, while a judge is running, what is judged, what is invalid, the spend and the limit', async () => {
@@ -455,6 +753,24 @@ describe('runBulkJudge over data-store rows', () => {
     expect((await runBulkJudge(id, ok.deps)).status).toBe('done');
   });
 
+  it('a call the signal aborted leaves its target unjudged, gives its claim back, and pauses the run without halting it', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const stop = new AbortController();
+    const h = harness(() => {
+      stop.abort();
+      throw new APIUserAbortError({ message: `Request was aborted. ${MARK}` });
+    }, { signal: stop.signal });
+    const out = await runBulkJudge(id, h.deps);
+    expect([out.status, out.summary]).toEqual(['pending', 'Bulk judge paused. Judged 0, invalid 0, without a verdict 2 of 2 targets.']);
+    expect(h.calls).toHaveLength(1);
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([null, 2, 0]);
+    // The claim is free at once: a new loop takes the target without waiting for it to expire.
+    expect(ledger.claimJudge(id, ledger.listUnjudged(id)[0]!, 'next-loop', Date.now(), 60 * 60_000)).toBe(true);
+    expect(h.captured).toEqual([]);
+  });
+
   it('any other failure halts the run, never invalid, and reports only the class', async () => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
@@ -473,18 +789,48 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
   });
 
-  it('a call with no answer at all keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async () => {
+  // The judge model the provider no longer serves (a model in preview can go): the run is not
+  // judged by it, nor by anything in its place. It halts with the judging run's general sentence
+  // (model or target system not reachable), the same one a timeout gets.
+  it.each([
+    ['as the OpenAI-compatible wire reports it', () => new Error('OpenAI-compatible API error 404: {"error":{"code":"model_not_found"}}')],
+    ['with an HTTP status', () => Object.assign(new Error('model not found'), { status: 404 })],
+  ])('a judge model the provider answers 404 for, %s: halts the run, judges nothing, writes no verdict and says so', async (_name, failure) => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => { throw failure(); });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    expect(h.calls).toHaveLength(1);
+    const s = ledger.getStatus(id)!;
+    expect([s.phase, s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual(['planned', BULK_HALT_REASONS.unavailable, 2, 0]);
+    expect(out.summary).toContain('AI model or target system not reachable');
+  });
+
+  // A timeout, and a connection the network dropped: no status, no reply — the provider may have
+  // billed it. The SDK's own errors, as its client throws them: the dropped connection carries the
+  // failed fetch as its cause.
+  it.each([
+    ['a timeout', () => new APIConnectionTimeoutError()],
+    ['a dropped connection (ECONNRESET)', () => new APIConnectionError({ cause: Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }) })],
+  ])('a call with no answer at all, %s: halts the run as unavailable, leaves its target unjudged and none invalid, keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async (_name, failure) => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
-    // A timeout or a dropped connection: no status, no reply — the provider may have billed it.
     const before = abortedCallCounts().notBilled['bulk_judge.unanswered'] ?? 0;
-    const h = harness(() => { throw Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }); });
-    expect((await runBulkJudge(id, h.deps)).status).toBe('halted');
+    const err = failure();
+    const h = harness(() => { throw err; });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([BULK_HALT_REASONS.unavailable, 1, 0]);
     expect(h.booked).toHaveLength(1);
     expect(h.booked[0]!.costUsd).toBeGreaterThan(0);
-    expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
+    expect(s.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
     expect(h.reports).toHaveLength(0);
     expect(abortedCallCounts().notBilled['bulk_judge.unanswered']).toBe(before + 1);
+    // The tracker reads the class, never the message the error carried.
+    expect(h.captured.map((e) => e.message)).toEqual([`bulk_judge call failed: ${err.name}`]);
+    expect(out.summary).not.toContain(MARK);
   });
 
   it('a call the helper refuses before sending it is taken back', async () => {
@@ -528,6 +874,23 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.costCap);
     expect(gates).toBe(h.calls.length);
     expect(ledger.getStatus(id)!.costUsd).toBeLessThanOrEqual(0.01);
+  });
+
+  it('tells the gate each call\'s own worst case in cents: the amount it then books provisionally', async () => {
+    // Kills: a gate asked without the call's worst case (the default single-call amount would be held).
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const asked: (number | undefined)[] = [];
+    const provisional: number[] = [];
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }), {
+      gate: async (_tier, maxCostCents) => { asked.push(maxCostCents); return { runId: `g${String(asked.length)}`, blockedReason: null, capReached: null, refusedWithinBalance: false }; },
+    });
+    const book = h.deps.bookSpend;
+    h.deps = { ...h.deps, bookSpend: (e) => { provisional.push(e.costUsd); return book(e); } };
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(provisional).toHaveLength(2);
+    expect(provisional.every((c) => c > 0)).toBe(true);
+    expect(asked).toEqual(provisional.map((c) => Math.ceil(c * 100)));
   });
 
   it('the daily limit and a refused gate halt with fixed reasons, before the call', async () => {
@@ -658,6 +1021,98 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModel);
   });
 
+  it('a run on an endpoint without a judge halts judgeProvider before its first model call: nothing judged, nothing booked', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), {
+      resolveModel: (tier) => resolveJudgeModel({ account_tier: undefined, max_tier: 'deep', blocked_model_ids: undefined, api_base_url: 'https://llm.example.invalid/v1' }, tier, {} as Anthropic, 'openai'),
+    });
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeProvider);
+    expect(h.calls).toHaveLength(0);
+    expect(h.booked).toHaveLength(0);
+  });
+
+  it('a run on the Fireworks axis is judged on its decided model', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const set = Object.fromEntries(Object.entries(TIER_PRESETS.efficient.tier_set).map(([t, s]) => [t, { ...s, api_key: 'k' }])) as TierSet;
+    setTierSetResolver({ routingMode: 'hybrid', tierSet: set });
+    try {
+      const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
+        resolveModel: (tier) => resolveJudgeModel({ account_tier: undefined, max_tier: 'deep', blocked_model_ids: undefined, api_base_url: undefined }, tier, {} as Anthropic, 'anthropic'),
+      });
+      await runBulkJudge(id, h.deps);
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
+      expect(h.calls.length).toBeGreaterThan(0);
+      expect(h.calls.every((c) => c.model === 'accounts/fireworks/models/nemotron-3-ultra-nvfp4')).toBe(true);
+    } finally {
+      setTierSetResolver({ routingMode: 'standard', tierSet: null });
+    }
+  });
+
+  it('a loop that no longer holds its trigger\'s run lease writes no halt and says it was displaced', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: () => null, underLease: () => false });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)!.haltReason).toBeNull();
+  });
+
+  it('a loop that no longer holds the lease does not close the run it judged, and says it was displaced', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), { underLease: () => false });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+  });
+
+  it('a loop that holds the lease closes the run with the write it handed the lease', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const seen: string[] = [];
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
+      underLease: (write) => { seen.push(ledger.getStatus(id)!.phase); write(); seen.push(ledger.getStatus(id)!.phase); return true; },
+    });
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(seen).toEqual(['planned', 'previewed']);
+  });
+
+  it('an owner\'s stop another engine process wrote while this one judges ends the judging before its next model call', async () => {
+    const id = await plan(['A', 'B', 'C']);
+    expect(start(id, 5).ok).toBe(true);
+    const other = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    try {
+      const h = harness((user) => {
+        // The loop that lost the lease, in the other process, writes the owner's stop as it is told it.
+        new BulkLedger(other, null).haltPreview(id, BULK_HALT_REASONS.stoppedByOwner);
+        return { data: change({ title: title(user) }), costUsd: 0.01 };
+      });
+      const out = await runBulkJudge(id, h.deps);
+      expect(h.calls).toHaveLength(1);
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    } finally {
+      other.close();
+    }
+  });
+
+  it('a loop that holds the lease halts with the write it handed the lease', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const seen: Array<string | null> = [];
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), {
+      resolveModel: () => null,
+      underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; },
+    });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    expect(seen).toEqual([null, BULK_HALT_REASONS.judgeModel]);
+  });
+
   it('refuses a run that was not started', async () => {
     const id = await plan(['A']);
     const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }));
@@ -705,23 +1160,41 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     expect(again.calls).toHaveLength(0);
   });
 
-  it('the call is bound by the envelope: keep required, after with F required and nothing else', async () => {
+  it('the call of a rule planned today is bound by the second envelope: keep required, after with no field required and nothing outside F', async () => {
     const id = await plan(['A']);
     const rule = ledger.getJudgeRuleForOwner(id)!;
+    expect(rule.verdict).toBe('envelope2');
     // What the bound refuses first, then its exact shape.
     expect(() => validateAgainstSchema({ keep: false, after: { title: 'x', note: 'y' } }, judgeCallSchema(rule))).toThrow(ExtractShapeError);
-    expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).toThrow(ExtractShapeError);
+    expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).not.toThrow();
     expect(() => validateAgainstSchema({ keep: false, after: { title: 'x' } }, judgeCallSchema(rule))).not.toThrow();
     expect(() => validateAgainstSchema({ keep: true }, judgeCallSchema(rule))).not.toThrow();
     expect(judgeCallSchema(rule)).toEqual({
       type: 'object',
       properties: {
         keep: { type: 'boolean' },
-        after: { type: 'object', properties: { title: { type: 'string', maxLength: 40 } }, required: ['title'], additionalProperties: false },
+        after: { type: 'object', properties: { title: { type: 'string', maxLength: 40 } }, required: [], additionalProperties: false },
       },
       required: ['keep'],
       additionalProperties: false,
     });
+  });
+
+  it('a rule stored with the first envelope keeps F required in its call and the first envelope\'s words', async () => {
+    const id = await plan(['A']);
+    const [text, hash] = (ledger as unknown as { judgeColumns(j: unknown): [string, string] })
+      .judgeColumns({ rule: RULE.rule, schema: normalizeJudgeRule(RULE).schema, tier: 'fast', verdict: 'envelope' });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule = ?, judge_rule_hash = ? WHERE id = ?').run(text, hash, id);
+    const rule = ledger.getJudgeRuleForOwner(id)!;
+    expect(rule.hash).toBe(hash);
+    expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).toThrow(ExtractShapeError);
+    expect((judgeCallSchema(rule).properties['after'] as { required: string[] }).required).toEqual(['title']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'first' }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(stored(id)).toEqual([{ sku: 'A', title: 'first', note: `${MARK}-a` }]);
+    expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE_TEXT);
+    expect(h.calls[0]!.system).not.toContain(JUDGE_ENVELOPE2_TEXT);
   });
 
   it('a rule stored before the envelope is judged with the flat verdict, and keeps its hash', async () => {
@@ -742,7 +1215,79 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     expect(start(id).ok).toBe(true);
     const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }));
     await runBulkJudge(id, h.deps);
-    expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE_TEXT);
+    expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE2_TEXT);
+    expect(h.calls[0]!.system).not.toContain(JUDGE_ENVELOPE_TEXT);
+  });
+});
+
+describe('the second envelope: a field left out, a literal field (PRD shopify-preset §20.2, S20-3 as revised)', () => {
+  it('a field left out of after keeps its value and is not written: the target is unchanged', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({}), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['unchanged']);
+    expect(stored(id)).toEqual([{ sku: 'A', title: 'old a', note: `${MARK}-a` }]);
+  });
+
+  it('writes a literal field\'s value only where it stands in the context, word for word', async () => {
+    const id = await plan(['A', 'B', 'C'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    // A: the note's own words. B: words not in its note. C: a part of a word of its note.
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old b': 'oak wood', 'old c': MARK.slice(0, 8) };
+    const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['update', 'unchanged', 'unchanged']);
+    expect(stored(id)).toEqual([
+      { sku: 'A', title: `${MARK}-a`, note: `${MARK}-a` },
+      { sku: 'B', title: 'old b', note: `${MARK}-b` },
+      { sku: 'C', title: 'old c', note: `${MARK}-c` },
+    ]);
+    expect(h.calls[0]!.system).toContain('"title" take a value only as it stands in the context');
+  });
+
+  it('checks no field the rule does not name literal', async () => {
+    const id = await plan(['B'], { ...RULE, context: ['note'] });
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'oak wood' }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(stored(id)).toEqual([{ sku: 'B', title: 'oak wood', note: `${MARK}-b` }]);
+  });
+
+  it('refuses a number field as literal at planning, and a rule stored with one at the start, before any call', async () => {
+    const withWeight = { ...RULE, schema: { ...RULE.schema, weight: { type: 'number' } }, context: ['note'] };
+    await expect(plan(['A'], { ...withWeight, literal: ['weight'] })).rejects.toThrow(/judge\.literal names "weight", a number field/);
+    // A rule planned before the refusal existed: its schema and literal fields as stored then.
+    const id = await plan(['A'], { ...RULE, context: ['note'] });
+    const { hash: _planned, ...planned } = ledger.getJudgeRuleForOwner(id)!;
+    const schema = { ...planned.schema, properties: { ...planned.schema.properties, weight: { type: 'number' } } };
+    const [text, hash] = (ledger as unknown as { judgeColumns(j: unknown): [string, string] }).judgeColumns({ ...planned, schema, literal: ['weight'] });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule = ?, judge_rule_hash = ? WHERE id = ?').run(text, hash, id);
+    const refused = ledger.resumePreview(id, Date.now(), { judgeRuleHash: hash, costCapUsd: 1 });
+    expect(refused).toMatchObject({ ok: false, reason: 'rule_refused' });
+    expect((refused as { message: string }).message).toMatch(/"weight", a number field/);
+    const before = stored(id);
+    const h = harness(() => ({ data: change({ weight: 3 }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(h.calls).toHaveLength(0);
+    expect(stored(id)).toEqual(before);
+    expect((engineDb.getDb().prepare('SELECT judge_started_at FROM bulk_runs WHERE id = ?').get(id) as { judge_started_at: number | null }).judge_started_at).toBeNull();
+  });
+
+  it('keeps a literal text field\'s value when the judge writes a digit into it, even one its note holds', async () => {
+    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }], stamp: TEST_STAMP });
+    const id = await plan(['A', 'D'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old d': 'Kiste 12 Stueck' };
+    const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['update', 'unchanged']);
+    expect(stored(id)).toEqual([{ sku: 'A', title: `${MARK}-a`, note: `${MARK}-a` }, { sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }]);
+  });
+
+  it('refuses a literal field at planning that the schema does not decide, or without a context', async () => {
+    await expect(plan(['A'], { ...RULE, context: ['note'], literal: ['note'] })).rejects.toThrow(/judge\.literal names "note"/);
+    await expect(plan(['A'], { ...RULE, literal: ['title'] })).rejects.toThrow(/judge\.literal needs judge\.context/);
   });
 });
 
@@ -754,7 +1299,7 @@ describe('a column named keep', () => {
 
   it('is judged like any other field, inside after', async () => {
     writeFileSync(join(dir, 'workspace', 'f.csv'), 'target\nA');
-    const out = await bulkPlanTool.handler(
+    const out = await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'flags', source_file: 'f.csv', judge: { rule: 'x', schema: { keep: { type: 'string', maxLength: 10 } } } }, agent(),
     );
     const id = runIdOf(out);
@@ -918,7 +1463,8 @@ describe('keeping and ending judged runs', () => {
     expect(ledger.resumePreview(id, started, { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }));
     expect((await runBulkJudge(id, h.deps)).status).toBe('done');
-    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, approvedBy: 'test' }).ok).toBe(true);
+    expect(ledger.markSeen(id, ledger.sampleOf(id, []).seqs).ok).toBe(true);
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, approvedBy: 'test', marked: [] }).ok).toBe(true);
     expect(ledger.expireStaleJudgedRuns()).toBe(0);
     expect(ledger.getStatus(id)!.phase).toBe('approved');
   });
@@ -972,7 +1518,7 @@ describe('against the real managed hook (PRD §6(e)): what reaches the control p
     // Exact in micro-cents, so rounding does not carry the test: 1.234 + 0.567 cents, alternating.
     const costs = skus.map((_, i) => (i % 2 === 0 ? 0.01234 : 0.00567));
     const h = harness((user, n) => ({ data: change({ title: title(user) }), costUsd: costs[n - 1]! }), {
-      gate: (tier) => fireBeforeRunGate(host as never, tier),
+      gate: (tier, maxCostCents) => fireBeforeRunGate(host as never, tier, { maxCostCents }),
       report: (gateRunId, usd, tier) => reportMeteredCost(host as never, gateRunId, usd, tier),
     });
     expect((await runBulkJudge(id, h.deps)).status).toBe('done');
@@ -990,13 +1536,77 @@ describe('against the real managed hook (PRD §6(e)): what reaches the control p
     expect(start(id).ok).toBe(true);
     const { host, hook } = await hookHost();
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
-      gate: (tier) => fireBeforeRunGate(host as never, tier),
+      gate: (tier, maxCostCents) => fireBeforeRunGate(host as never, tier, { maxCostCents }),
       report: (gateRunId, usd, tier) => reportMeteredCost(host as never, gateRunId, usd, tier),
     });
     await runBulkJudge(id, h.deps);
     await hook.onShutdown?.();
     expect(h.calls).toHaveLength(0);
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.creditRefused);
+  });
+
+  it('within the balance, a call is held to its own worst case: a balance below the default amount still carries it', async () => {
+    // Kills: a gate that holds the default single-call amount — the balance here is below it, so
+    // that gate refuses a call whose own worst case fits.
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, json: async () => ({ allowed: true, balance_cents: 2, spend_gate: 'balance', overrun_hold: true }),
+    })));
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const { host, hook } = await hookHost();
+    const provisional: number[] = [];
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }), {
+      gate: (tier, maxCostCents) => fireBeforeRunGate(host as never, tier, { maxCostCents }),
+      report: (gateRunId, usd, tier) => reportMeteredCost(host as never, gateRunId, usd, tier),
+    });
+    const book = h.deps.bookSpend;
+    h.deps = { ...h.deps, bookSpend: (e) => { provisional.push(e.costUsd); return book(e); } };
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    await hook.onShutdown?.();
+    expect(h.calls).toHaveLength(1);
+    expect(Math.ceil(provisional[0]! * 100)).toBeLessThanOrEqual(2);
+  });
+
+  it('within the balance, a call whose own worst case does not fit is refused, though the default amount would fit', async () => {
+    // Kills: a judge that asks the gate without its worst case. The balance is above the default
+    // single-call amount, so that gate would admit a call the balance cannot carry.
+    let balance = SINGLE_CALL_WORST_CASE_CENTS + 1;
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, json: async () => ({ allowed: true, balance_cents: balance, spend_gate: 'balance', overrun_hold: true }),
+    })));
+    // A large title makes this call's worst case far above the balance.
+    const big = 'w'.repeat(300_000);
+    store.insertRecords({ collection: 'products', records: [{ sku: 'Y', title: big, note: 'n' }, { sku: 'Z', title: big, note: 'n' }], stamp: TEST_STAMP });
+    async function judgeOnce(sku: string, supersedes?: string): Promise<{ asked: (number | undefined)[]; gates: MeteredGateResult[]; h: Harness; id: string }> {
+      const id = await plan([sku]);
+      expect(start(id, 5, supersedes).ok).toBe(true);
+      const { host, hook } = await hookHost();
+      const asked: (number | undefined)[] = [];
+      const gates: MeteredGateResult[] = [];
+      const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }), {
+        gate: async (tier, maxCostCents) => {
+          asked.push(maxCostCents);
+          const g = await fireBeforeRunGate(host as never, tier, { maxCostCents });
+          gates.push(g);
+          return g;
+        },
+        report: (gateRunId, usd, tier) => reportMeteredCost(host as never, gateRunId, usd, tier),
+      });
+      await runBulkJudge(id, h.deps);
+      await hook.onShutdown?.();
+      return { asked, gates, h, id };
+    }
+    const refused = await judgeOnce('Z');
+    expect(refused.h.calls).toHaveLength(0);
+    expect(ledger.getStatus(refused.id)!.haltReason).toBe(BULK_HALT_REASONS.creditRefused);
+    // Refused for the amount, not for a stale control plane.
+    expect(refused.gates[0]!.refusedWithinBalance).toBe(true);
+    expect(refused.asked[0]).toBeGreaterThan(balance);
+    // Control: the same call on a twin target, with a balance that carries its worst case, goes through.
+    balance = refused.asked[0]! + 1;
+    const carried = await judgeOnce('Y', refused.id);
+    expect(carried.asked[0]).toBe(refused.asked[0]);
+    expect(carried.h.calls).toHaveLength(1);
   });
 });
 
@@ -1084,7 +1694,7 @@ describe('what a verdict\'s text may not add (PRD shopify-preset §20.2 item 5)'
   it('holds a data-store run (no host, no list form) to hidden characters only: no plain-text markup rule there', () => {
     const store = { listForm: null, storeHost: null, startDomains: [] as string[] };
     expect(verdictTextRefusal({ note: 'a <b> c' }, { note: 'x' }, store)).toBeNull();
-    expect(verdictTextRefusal({ note: 'a​b' }, { note: 'x' }, store)).toBe('hidden_char');
+    expect(verdictTextRefusal({ note: 'a\u200Bb' }, { note: 'x' }, store)).toBe('hidden_char');
   });
 
   // An external run whose targets come from a file or a collection has no form that says which

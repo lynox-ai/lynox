@@ -112,6 +112,8 @@ const HTML_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obj
   shopify_media: Object.freeze([]),
   // The same store's products, narrowed to a group: the same fields.
   shopify_filtered: Object.freeze(['descriptionHtml']),
+  // A metafield of the scalar types a run writes holds no markup Shopify renders as HTML.
+  shopify_metafields: Object.freeze([]),
   woocommerce: Object.freeze(['description', 'short_description']),
 });
 
@@ -521,6 +523,17 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
   const spelled = shortcodeReferenceNotHeld(after, before ?? '');
   return spelled === null ? null : `The shortcode spells a character as a reference the shop reads literally: ${spelled}`;
 }
+
+/**
+ * The version of {@link checkMarkup}'s rule. A bulk run keeps the version it was previewed under
+ * (`bulk_runs.markup_rule_version`, set by the ledger, never from input). The check before a write
+ * is minted always runs the current rule: an older rule is not kept, because every change so far
+ * tightened it, and a run approved under the older one would get past exactly what the change
+ * closed. What the version buys is the cause: a value the current rule refuses in a run previewed
+ * under an older one halts the run as `markupRuleChanged`, not as `contract`.
+ * Raise it with every change to what the rule refuses.
+ */
+export const MARKUP_RULE_VERSION = 1;
 
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {

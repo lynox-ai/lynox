@@ -148,6 +148,7 @@ import { getErrorMessage } from './core/utils.js';
 import { normalizeAllowedOrigins } from './server/cross-site-write.js';
 import { installSignalShutdown } from './server/signal-shutdown.js';
 import { pinTlsFloor } from './core/tls-floor.js';
+import { assertSignalDebuggerOff, startedFromImage } from './core/signal-debugger.js';
 
 /**
  * Resolve the default ORIGIN env var for `--http-api` boot.
@@ -224,6 +225,9 @@ Environment:
   LYNOX_WEBUI_URL               Web UI URL to open (default: http://localhost:5173)
   SEARXNG_URL                   SearXNG instance for web search (Docker: http://searxng:8080)
                                 Without it, lynox falls back to a DuckDuckGo HTML-scrape (best-effort).
+  BRAVE_SEARCH_API_KEY          Brave Search API key: Brave becomes the primary web search, with
+                                SearXNG or the fallback behind it. Optional: LYNOX_SEARCH_COUNTRY
+                                (e.g. CH) and LYNOX_SEARCH_LANG (e.g. de).
 
 Power-user modes (single-task, --watch, --manifest, --task, --output) were removed
 in favour of the Web UI and HTTP API. Drive lynox via the UI or the HTTP API.
@@ -348,7 +352,12 @@ const isMainModule = (() => {
 })();
 
 if (isMainModule) {
-  runCLI().catch((err: unknown) => {
+  // Started from the image's code, the engine refuses to run with the signal debugger on
+  // (signal-debugger.ts); `npx` and a source checkout start elsewhere and are not asked.
+  Promise.resolve().then(() => {
+    if (startedFromImage(process.argv[1])) assertSignalDebuggerOff('the engine');
+    return runCLI();
+  }).catch((err: unknown) => {
     const msg = getErrorMessage(err);
     stderr.write(`Fatal: ${msg}\n`);
     if (err instanceof Error && err.cause) {

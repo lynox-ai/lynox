@@ -26,7 +26,8 @@ import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { OAUTH_PRESETS, presetClientKeys, presetScopeRequest } from './oauth-presets.js';
 import { isShopifyAdminUrl } from './shopify-host.js';
 import type { SecretStoreLike } from '../types/index.js';
-import { MANDATE_TAG_PREFIX, isMandateTag } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, isMandateTag, principalTag } from './request-principal.js';
+import { normalizeHostName, normalizeHostTarget } from './send-target.js';
 import { credentialBearing, credentialHosts, slotConflicts, slotNames, type SlotConflict } from './profile-secret-view.js';
 import { processErrorText, reducedErrorText } from './error-egress.js';
 import { engineLessSentence, type EngineLessReader } from './engine-less-refusal.js';
@@ -53,6 +54,8 @@ export class ApiProfileUnlinkError extends Error {
 // `loadFromDirectory`) — that's what makes the `unregister` path safe to
 // hand the id into `join(apisDir, …)`.
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** The shape of an opaque profile id (`newApiTrailId`): reserved for new profile ids, see `_admit`. */
+export const OPAQUE_PROFILE_ID_SHAPE = /^apf_[0-9a-f]{16}$/;
 
 /** The auth types a briefing line may name; anything else a stored profile holds is left out. */
 const BRIEFING_AUTH_TYPES: ReadonlySet<string> = new Set(['none', 'basic', 'bearer', 'header', 'query', 'oauth2']);
@@ -256,6 +259,22 @@ export interface ApiProfile {
    * from the input; the owner's save removes it, and says so.
    */
   created_by?: string | undefined;
+  /**
+   * The host of `base_url` when the owner saved this profile in a turn that had taken in no
+   * foreign content (`api_setup`). Written by the engine only, like `created_by`: a value in the
+   * input is dropped, and an `api_setup` create or update in any other turn removes it. Saves that
+   * keep the stored profile's `base_url` (refine, a token save, the OAuth callback) keep it. Read by `readKnownHosts`: the owner
+   * chose this host, so a read from it after foreign content is not asked about.
+   */
+  owner_clean_host?: string | undefined;
+  /**
+   * Set when the owner adopted a connection on a profile a mandate wrote: its token endpoint is
+   * still the one the mandate chose, so a provider's refusal through it starts no erasure, as on
+   * the mandate's own profile. Written by the engine only. Every save keeps it while the token
+   * endpoint stays the same (`auth.oauth.token_url`, `preset_id`, `preset_params`), whatever the
+   * input says; a save that changes the token endpoint, which the owner accepts, removes it.
+   */
+  endpoint_from_mandate?: true | undefined;
   auth?: ApiAuth | undefined;
   rate_limit?: ApiRateLimit | undefined;
   description: string;
@@ -455,6 +474,15 @@ export interface OAuthGrantRecord {
    */
   store_binding?: string | undefined;
   /**
+   * When the refresh token of an expiring store connection runs out, epoch milliseconds, from the
+   * `refresh_token_expires_in` of the exchange or refresh that stored it. Absent: unknown, or a
+   * token that does not expire. Written by the engine alone (`store-token-refresh.ts`, the connect
+   * callback).
+   */
+  refresh_expires_at?: number | undefined;
+  /** The {@link refresh_expires_at} the owner was last told about (`claimStoreReconnectHints`). */
+  reconnect_hint_for?: number | undefined;
+  /**
    * The connection's current grant (PRD connection-attribution A1/A2): an opaque id for one
    * epoch of the connection, recorded in engine.db `connection_grants`. Not OAuth-specific —
    * every `api` profile carries one once the ledger is wired, an API-key profile included.
@@ -621,14 +649,15 @@ export function collectVaultKeys(profile: ApiProfile): string[] {
     }
   }
   // Every name the attach can read: the basic pair as well, or a purge would
-  // count a profile that reads a name as one that does not.
-  for (const k of [profile.auth?.username_key, profile.auth?.password_key]) {
-    if (k) keys.add(k);
+  // count a profile that reads a name as one that does not. Only a string is a
+  // name: a stored row is not re-checked, and a strip sorts what this returns.
+  for (const k of [profile.auth?.username_key, profile.auth?.password_key] as unknown[]) {
+    if (typeof k === 'string' && k !== '') keys.add(k);
   }
   const oauth = profile.auth?.oauth;
   if (oauth) {
-    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key]) {
-      if (k) keys.add(k);
+    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key] as unknown[]) {
+      if (typeof k === 'string' && k !== '') keys.add(k);
     }
   }
   // The names a token exchange uses at RUNTIME. They come into being after the
@@ -644,9 +673,75 @@ export function collectVaultKeys(profile: ApiProfile): string[] {
   return [...keys];
 }
 
+/** The fields that decide where a token exchange goes: a change to any of them is a new endpoint. */
+function tokenEndpointOf(profile: ApiProfile): string {
+  const o = profile.auth?.oauth;
+  return JSON.stringify([o?.token_url ?? null, o?.preset_id ?? null, o?.preset_params ?? null]);
+}
+
+/**
+ * The profile as a save stores it: {@link ApiProfile.endpoint_from_mandate} is set by an adopting
+ * save and kept by any later one, both only while the token endpoint is the stored one; a save
+ * with another endpoint stores the owner's choice and drops it. The value in the passed profile
+ * is never read, so no input sets or drops it.
+ */
+function withEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): ApiProfile {
+  const { endpoint_from_mandate: _input, ...rest } = profile;
+  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+  const marked = adopting || stored?.endpoint_from_mandate === true;
+  return marked && sameEndpoint ? { ...rest, endpoint_from_mandate: true } : rest;
+}
+
+/**
+ * Whether a mandate chose this profile's token endpoint: it wrote the profile, or wrote it before
+ * the owner adopted its connection and the endpoint has not changed since. A provider's refusal
+ * through such an endpoint starts no erasure.
+ */
+export function endpointFromMandate(profile: ApiProfile): boolean {
+  return isMandateAuthored(profile) || profile.endpoint_from_mandate === true;
+}
+
 /** Whether a mandate wrote this profile (see {@link ApiProfile.created_by}). */
 export function isMandateAuthored(profile: ApiProfile): boolean {
   return typeof profile.created_by === 'string' && profile.created_by.startsWith(MANDATE_TAG_PREFIX);
+}
+
+/**
+ * Whether a connection this principal makes would carry on this profile. On one a person with
+ * access set up, only that person's: the profile's view hides a token whose `connected_by` is not
+ * the profile's author from every reader, the owner included (`hiddenFromProfile`), so anyone
+ * else's connection would show as connected and carry nothing, and could take the place of the
+ * author's tokens in the profile's slots. The owner takes such a profile over by saving it as
+ * their own (`api_setup` create or update drops `created_by`); from then on it carries.
+ * The one condition the connect start, the OAuth callback, the `connect` tool and the token
+ * exchange ask, whatever the profile's grant already records.
+ */
+export function mayConnectAs(principal: RequestPrincipal, profile: ApiProfile): boolean {
+  if (!isMandateAuthored(profile)) return true;
+  return principal.kind === 'mandate' && profile.created_by === principalTag(principal);
+}
+
+/** `mayConnectAs` outside a mandate's session: whether the owner's connection would carry here. */
+export function ownerConnectionCarries(profile: ApiProfile): boolean {
+  return mayConnectAs(OWNER_PRINCIPAL, profile);
+}
+
+/**
+ * Whether a grant record stands for a connection, as opposed to the record a save mints for
+ * every new oauth2 profile (`withGrant`: a grant id and the credential fingerprints, nothing
+ * else). Read from the fields only a connection writes, each by a path of its own:
+ * - `state`: the OAuth callback (`connected`, `no-refresh`), a revocation, a refresh that died;
+ * - `connected_by`: the consent of every exchange since the tag is recorded;
+ * - `written`: what an exchange stored (a successful `fetch_token` drops `state`, so this is
+ *   what marks its connection);
+ * - `minted_for`: an exchange's refresh-token stamp, also on records from before the tag.
+ * A path that connects without setting any of the four would read as never connected; the
+ * tests name each path so that a new one shows there.
+ */
+export function isConnection(grant: OAuthGrantRecord | undefined): boolean {
+  if (grant === undefined) return false;
+  return grant.state !== undefined || grant.connected_by !== undefined
+    || (Array.isArray(grant.written) && grant.written.length > 0) || grant.minted_for !== undefined;
 }
 
 /**
@@ -780,6 +875,24 @@ class PerApiRateLimiter {
     }
     return null;
   }
+
+  /**
+   * How long until a request to this hostname may go again: the time until every spent bucket
+   * refills, 0 when none is spent, null when no limit is registered. Each bucket is a fixed
+   * window that refills whole at `lastRefill + intervalMs` (see `check`), so that time is known.
+   * Reads only: it consumes no token and refills nothing.
+   */
+  freesInMs(hostname: string): number | null {
+    const buckets = this.buckets.get(hostname);
+    if (!buckets) return null;
+    const now = Date.now();
+    let wait = 0;
+    for (const bucket of buckets) {
+      if (bucket.tokens > 0) continue;
+      wait = Math.max(wait, bucket.lastRefill + bucket.intervalMs - now);
+    }
+    return Math.max(0, wait);
+  }
 }
 
 // ── Store ──
@@ -911,6 +1024,11 @@ function notRegisteredAtBoot(c: SlotConflict, x: string, y: string): string {
   }
   const loser = c.loser === 'x' ? x : y;
   return `${c.why} So profile "${loser}" is not registered and cannot be used. ${kept} To use it again, store its credential under a name of its own, point the profile at that name, then save the corrected profile with api_setup update.`;
+}
+
+/** A profile's `base_url` host in the form a read's target carries, or `null`. */
+export function profileReadHost(profile: Pick<ApiProfile, 'base_url'>): string | null {
+  return typeof profile.base_url === 'string' ? normalizeHostTarget(profile.base_url)?.value ?? null : null;
 }
 
 /** The hostname a profile maps to, or `null` for a `base_url` that does not parse. */
@@ -1133,10 +1251,12 @@ export function watchedNames(profile: ApiProfile): string[] {
   return [...names].sort();
 }
 
-/** `profile` without its grant's credential record, for what the engine hands out. */
+/** `profile` without its grant's credential record, for what the engine hands out. A grant that is not an object is handed out as it is. */
 export function withoutFingerprints(profile: ApiProfile): ApiProfile {
-  const g = profile.oauth_grant;
-  if (g === undefined || (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined)) return profile;
+  const raw: unknown = profile.oauth_grant;
+  if (raw === null || typeof raw !== 'object') return profile;
+  const g = raw as NonNullable<ApiProfile['oauth_grant']>;
+  if (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined) return profile;
   const { fingerprints: _f, foreign: _x, fingerprint_check: _c, ...rest } = g;
   return { ...profile, oauth_grant: rest };
 }
@@ -1261,6 +1381,12 @@ export interface SaveOptions {
    * has none yet. A row that has one keeps it. Never read from the profile, which the model writes.
    */
   trailId?: string | undefined;
+  /**
+   * The owner adopts a connection on a profile a mandate wrote: the save sets
+   * {@link ApiProfile.endpoint_from_mandate}. The only way it is set; the profile's own value is
+   * never read.
+   */
+  endpointFromMandate?: boolean | undefined;
 }
 
 /**
@@ -1463,6 +1589,37 @@ function missingRequiredField(profile: unknown): boolean {
     (typeof p['name'] !== 'string' && typeof p['name'] !== 'number') || !p['description'];
 }
 
+/**
+ * The catalog's step for a provider the user names, and what a locked turn (a mandate's) reads in
+ * its place (U-185): there `ask_secret` stores nothing, and only the owner of this instance
+ * stores keys. The owner's briefing carries the first; `lockedTurnBriefing` swaps it.
+ */
+const CATALOG_OWNER_STORE_STEP = 'walk them through creating the credential in their own account, have them store it with `ask_secret`, then call';
+const CATALOG_LOCKED_STORE_STEP = 'tell them which credential the API needs and that the owner of this instance has to store it, then call';
+
+/** What `Session` appends where it cuts a briefing that is too long (`session.ts`). */
+export const BRIEFING_CUT_MARKER = '\n[...truncated]';
+/** A cut-off start of the owner's step shorter than this is too generic to tell apart from other text. */
+const MIN_CUT_STEP = 20;
+
+/**
+ * The briefing a locked turn gets: the catalog's store step swapped, the rest as it is. `Session`
+ * cuts a long briefing before this runs, so the step can also stand cut off at the very end; then
+ * the cut-off start is swapped for the whole locked step, because what is left of the owner's
+ * step can still name `ask_secret`.
+ */
+export function lockedTurnBriefing(briefing: string): string {
+  const swapped = briefing.split(CATALOG_OWNER_STORE_STEP).join(CATALOG_LOCKED_STORE_STEP);
+  const cut = swapped.endsWith(BRIEFING_CUT_MARKER);
+  const head = cut ? swapped.slice(0, -BRIEFING_CUT_MARKER.length) : swapped;
+  for (let n = CATALOG_OWNER_STORE_STEP.length - 1; n >= MIN_CUT_STEP; n--) {
+    if (head.endsWith(CATALOG_OWNER_STORE_STEP.slice(0, n))) {
+      return head.slice(0, -n) + CATALOG_LOCKED_STORE_STEP + (cut ? BRIEFING_CUT_MARKER : '');
+    }
+  }
+  return swapped;
+}
+
 export class ApiStore {
   private readonly profiles = new Map<string, ApiProfile>();
   /**
@@ -1566,6 +1723,29 @@ export class ApiStore {
    */
   trailIdOf(id: string): string | undefined {
     return this.connStore?.trailIdOf(id);
+  }
+
+  /** The `id` of the profile with the opaque id `trailId`; undefined without engine.db or once it is deleted. */
+  idOfTrailId(trailId: string): string | undefined {
+    return this.connStore?.slugOfTrailId(trailId);
+  }
+
+  /**
+   * What the owner last saw of a profile a mandate wrote, by `view`: the digest of its
+   * release-bound settings (`bindingOf`) and when. The release question compares it with the
+   * settings it asks about, so a save between the view and the question is named there. Kept in
+   * memory only: after a restart the question says nothing about a view, and names the way to one.
+   */
+  private readonly ownerViews = new Map<string, { binding: string; at: Date }>();
+
+  /** Record that the owner viewed profile `id` with release-bound settings `binding`. */
+  noteOwnerView(id: string, binding: string, at: Date): void {
+    this.ownerViews.set(id, { binding, at });
+  }
+
+  /** The owner's last view of profile `id`, or undefined when the owner has not viewed it. */
+  ownerViewOf(id: string): { binding: string; at: Date } | undefined {
+    return this.ownerViews.get(id);
   }
 
   /** A fresh opaque id for a save to pass as `SaveOptions.trailId`; undefined without engine.db. */
@@ -2469,6 +2649,12 @@ export class ApiStore {
       // hand the id directly to `join(apisDir, …)` without a second check.
       return `invalid id (must match ${PROFILE_ID_PATTERN.source})`;
     }
+    // The shape of an opaque profile id is reserved for new ids: the owner's release question names
+    // a profile by it, and an id spelled the same would be another profile under that name. Only a
+    // save is refused; a stored profile that already has such an id still loads.
+    if (mode === 'save' && OPAQUE_PROFILE_ID_SHAPE.test(profile.id) && !this.profiles.has(profile.id)) {
+      return 'invalid id: "apf_" followed by 16 hex digits is the shape of an opaque profile id and is reserved';
+    }
     // A stored entry that could not be read holds every name it carries: weighed before anything
     // else that measures names, in both modes, since none of those checks can see it.
     const unreadableRefusal = this._unreadableRefusal(profile, mode);
@@ -2729,7 +2915,7 @@ export class ApiStore {
       return ledger.transaction(() => {
         const saved = this.save(next, apisDir);
         if (!saved.ok) throw new SaveRefused(saved.reason);
-        return writeConnectionRecord(conn.recordDb(), id, 'erasure', revokedAt, { revokedGrant, stamped });
+        return writeConnectionRecord(conn.recordDb(), id, 'erasure', revokedAt, { revokedGrant, stamped, trustedEndpoint: !endpointFromMandate(prev) });
       });
     } catch (err: unknown) {
       if (!(err instanceof SaveRefused)) this._restoreAfterThrow(id, prev, heldBefore);
@@ -2758,6 +2944,10 @@ export class ApiStore {
     // a save that brings it back keeps it, or mints for the same reasons a registered one would —
     // and a new consent then ends a provider's erasure still held on it, as it does there.
     const stored = prev ?? this._heldBackGrantKept(heldBefore);
+    // The endpoint mark compares against the profile itself, registered or held back, whatever
+    // its grant: a held-back mandate's profile whose grant the ledger does not keep still carries
+    // the token endpoint the mandate chose. A mark wrongly kept only ever writes a closing record.
+    profile = withEndpointMark(prev ?? heldBefore, profile, options?.endpointFromMandate === true);
     const ledger = this.grantLedger;
     const exchange = options?.exchange;
     // The grant is the engine's, never the caller's: a save mints when it creates the
@@ -2818,7 +3008,14 @@ export class ApiStore {
           throw err;
         }
       } else {
-        saved = persist();
+        // `_persist` registers the profile before it writes: a write that throws (the row or the
+        // file) leaves the store as it was, so memory goes back to it too, as in the branches above.
+        try {
+          saved = persist();
+        } catch (err: unknown) {
+          this._restoreAfterThrow(profile.id, prev, heldBefore);
+          throw err;
+        }
       }
       // The readers of what a known renewal wrote follow it; nothing else a kept save does
       // writes a credential.
@@ -3177,6 +3374,38 @@ export class ApiStore {
    * server-side only after an out-of-band human confirmation at profile save
    * (see api_setup + endpoint-allowlist.CustomEndpointAck), never from agent input.
    */
+  /**
+   * The hosts a read may reach after foreign content without a question, because the owner chose
+   * them for a connected API: the exact host of a profile's `base_url` (no subdomain, no suffix),
+   * when the owner accepted that host at a save (`custom_endpoint_ack.hosts`) or saved the profile
+   * in their own chat, in a tool batch that began before any foreign content and in a conversation
+   * without a server tool the provider ran itself, such as its web search (`owner_clean_host`,
+   * bound to the host it was saved with). A profile a mandate wrote never counts, nor does a
+   * listed sub-processor host on its own. For
+   * reads only: a send's targets never consult this.
+   */
+  readKnownHosts(): Set<string> {
+    const hosts = new Set<string>();
+    for (const profile of this.profiles.values()) {
+      const host = profileReadHost(profile);
+      if (host === null || isMandateAuthored(profile)) continue;
+      const ack = profile.custom_endpoint_ack;
+      const accepted = ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host);
+      if (accepted || profile.owner_clean_host === host) hosts.add(host);
+    }
+    return hosts;
+  }
+
+  /** The `base_url` host of every profile, counted for reads or not: what a question may point at. */
+  profileHosts(): Set<string> {
+    const hosts = new Set<string>();
+    for (const profile of this.profiles.values()) {
+      const host = profileReadHost(profile);
+      if (host !== null) hosts.add(host);
+    }
+    return hosts;
+  }
+
   getAcceptedEgressHosts(): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {
@@ -3268,6 +3497,12 @@ export class ApiStore {
   /** Check per-API rate limit for a hostname. Returns null if OK, or reason string. */
   checkRateLimit(hostname: string): string | null {
     return this.rateLimiter.check(hostname);
+  }
+
+  /** How long until the per-API rate limit for a hostname lets a request go: 0 when it does now,
+   *  null when the hostname has no limit. */
+  rateLimitFreesInMs(hostname: string): number | null {
+    return this.rateLimiter.freesInMs(hostname);
   }
 
   /** How many profiles are loaded. */
@@ -3402,7 +3637,7 @@ prefer \`api_setup\` action=bootstrap with an OpenAPI URL; only hand-write a pro
     // would be the very thing the section forbids.
     if (cat.connect_when_user_asks.length > 0) {
       lines.push('');
-      lines.push('Connect ONLY after the user names one of these providers — this is the "without the user explicitly asking" carve-out of the rule above, not a second list to offer from. Never name one yourself: if the user says only what kind of tool it is, ask which product they use and wait. Once they name it: walk them through creating the credential in their own account, have them store it with `ask_secret`, then call `api_setup` action=bootstrap with the docs_url (an entry that names a built-in preset says to create the profile directly instead). `bootstrap` derives base_url from the DOCS host, which is wrong for every entry here — take the API base from the entry, or ask the user for their own site when it says so:');
+      lines.push('Connect ONLY after the user names one of these providers — this is the "without the user explicitly asking" carve-out of the rule above, not a second list to offer from. Never name one yourself: if the user says only what kind of tool it is, ask which product they use and wait. Once they name it: ' + CATALOG_OWNER_STORE_STEP + ' `api_setup` action=bootstrap with the docs_url (an entry that names a built-in preset says to create the profile directly instead). `bootstrap` derives base_url from the DOCS host, which is wrong for every entry here — take the API base from the entry, or ask the user for their own site when it says so:');
       for (const api of cat.connect_when_user_asks) {
         lines.push(`- ${api.name} (${api.category}, auth=${api.auth_type}) — ${api.value_prop} Docs: ${api.docs_url}`);
       }

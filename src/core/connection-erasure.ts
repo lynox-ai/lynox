@@ -14,7 +14,7 @@
 import type Database from 'better-sqlite3';
 import { isShopifyAdminHost } from './shopify-host.js';
 import { scrubFreedPages } from './sqlite-constants.js';
-import { EPOCH_START_REASONS } from './grant-ledger.js';
+import { EPOCH_OPEN_REASONS, EPOCH_START_REASONS, GrantLedger } from './grant-ledger.js';
 import type { AuditLog } from './audit-log.js';
 import { MANDATE_TAG_PREFIX, type RequestPrincipal } from './request-principal.js';
 
@@ -26,9 +26,13 @@ export type ConnectionRecordKind = 'erasure' | 'closing';
 
 /**
  * What started a record: the owner's removal of the connection, or the provider's refusal of the
- * stored grant as revoked (a token exchange answered `grant-revoked`).
+ * stored grant as revoked (a token exchange answered `grant-revoked`). A record of a kind other
+ * than `api` can also say `client_switch` (the local grant dropped for another client, without
+ * revoking it), `superseded` (a new consent ended the open epoch) or `ended_unseen` (the boot found
+ * the epoch's token gone and no record of its end). `account_replaced` is named by the schema and
+ * written by nothing yet.
  */
-export type ConnectionRecordCause = 'owner_delete' | 'provider_revoked';
+export type ConnectionRecordCause = 'owner_delete' | 'provider_revoked' | 'client_switch' | 'account_replaced' | 'superseded' | 'ended_unseen';
 
 /** A record as stored in engine.db. */
 export interface StoredConnectionRecord {
@@ -60,12 +64,13 @@ export const PROVIDER_HOLD_MS = 14 * 24 * 60 * 60 * 1000;
 if (PROVIDER_HOLD_MS >= ERASURE_DEADLINE_MS) throw new Error('PROVIDER_HOLD_MS must be shorter than ERASURE_DEADLINE_MS');
 
 /**
- * Whether a provider's refusal of a grant writes an erasure. Off until the owner is told on the
- * record's start, with the text the owner reads: until then the refusal is no
- * instruction to erase, so it writes a closing record. A switch of its own, not the delete's: the
- * delete asks the person, this one does not.
+ * Whether a provider's refusal of a grant writes an erasure. On: the owner is told on the record's
+ * start, on the API page, with its dates and what is deleted and what stays. A switch of its own,
+ * not the delete's: the delete asks the person, this one does not. The record is still a closing
+ * one where `providerRecordKind` says so (an unstamped token, an endpoint a mandate chose, an empty
+ * covered set, a Shopify grant).
  */
-let providerErasure = false;
+let providerErasure = true;
 
 export function providerErasureEnabled(): boolean {
   return providerErasure;
@@ -107,12 +112,13 @@ function connectionEpoch(engineDb: Database.Database, connectionId: string): { r
 }
 
 /**
- * Every grant an earlier removal of `connectionId` ended, closing or erasure alike. A provider's
- * record stores none (`writeProviderRecord`): the profile stays after a refusal, so a later
- * removal by the owner covers its grants again.
+ * Every grant an earlier removal of the `kind` connection `connectionId` ended, closing or erasure
+ * alike. A provider's record stores none (`writeProviderRecord`): the profile stays after a
+ * refusal, so a later removal by the owner covers its grants again. Scoped by kind: an `api`
+ * profile and the Google connection can share the id `google`.
  */
-function endedGrants(engineDb: Database.Database, connectionId: string): ReadonlySet<string> {
-  const rows = engineDb.prepare('SELECT ended_grants_json FROM connection_records WHERE connection_id = ?').all(connectionId) as Array<{ ended_grants_json: string }>;
+export function endedGrants(engineDb: Database.Database, connectionId: string, kind = 'api'): ReadonlySet<string> {
+  const rows = engineDb.prepare('SELECT ended_grants_json FROM connection_records WHERE connection_id = ? AND connection_kind = ?').all(connectionId, kind) as Array<{ ended_grants_json: string }>;
   return new Set(rows.flatMap((r) => parseIds(r.ended_grants_json)));
 }
 
@@ -229,14 +235,20 @@ function shopifyGrant(engineDb: Database.Database, grantId: string): boolean {
 export interface ProviderRefusal {
   readonly revokedGrant: string;
   readonly stamped: boolean;
+  /**
+   * Whether the endpoint that refused is one a refusal can be trusted from. A profile a mandate
+   * wrote may name a token endpoint the mandate chose, which can refuse any token at will; such a
+   * refusal is no instruction to erase, whoever connected the grant, so its record is closing.
+   */
+  readonly trustedEndpoint: boolean;
 }
 
 /**
  * The one place a provider's record becomes an erasure: the switch on, the refused token the
- * stamped one, something covered, not Shopify.
+ * stamped one, the endpoint one the owner chose, something covered, not Shopify.
  */
-function providerRecordKind(covered: readonly string[], shopify: boolean, stamped: boolean): ConnectionRecordKind {
-  return providerErasureEnabled() && stamped && covered.length > 0 && !shopify ? 'erasure' : 'closing';
+function providerRecordKind(covered: readonly string[], shopify: boolean, { stamped, trustedEndpoint }: ProviderRefusal): ConnectionRecordKind {
+  return providerErasureEnabled() && stamped && trustedEndpoint && covered.length > 0 && !shopify ? 'erasure' : 'closing';
 }
 
 /**
@@ -245,9 +257,10 @@ function providerRecordKind(covered: readonly string[], shopify: boolean, stampe
  * refusal; a closing record covers nothing. A second refusal of the same grant writes nothing while
  * a record for it stands that is not cancelled; a closing one does not stop a later erasure.
  */
-function writeProviderRecord(engineDb: Database.Database, connectionId: string, { revokedGrant, stamped }: ProviderRefusal, now: Date): ConnectionRecordKind | 'none' {
+function writeProviderRecord(engineDb: Database.Database, connectionId: string, refusal: ProviderRefusal, now: Date): ConnectionRecordKind | 'none' {
+  const { revokedGrant } = refusal;
   const covered = providerCoveredSet(engineDb, connectionId, revokedGrant);
-  const kind = providerRecordKind(covered, shopifyGrant(engineDb, revokedGrant), stamped);
+  const kind = providerRecordKind(covered, shopifyGrant(engineDb, revokedGrant), refusal);
   const open = (engineDb.prepare(`SELECT kind FROM connection_records WHERE connection_id = ? AND revoked_grant IN (?)
     AND cause = 'provider_revoked' AND history_state <> 'cancelled'`).all(connectionId, revokedGrant) as Array<{ kind: ConnectionRecordKind }>).map((r) => r.kind);
   if (open.includes('erasure') || (kind === 'closing' && open.length > 0)) return 'none';
@@ -300,6 +313,175 @@ export function cancelProviderRecord(engineDb: Database.Database, recordId: numb
     WHERE id = ? AND cause = 'provider_revoked' AND kind = 'erasure' AND history_state = 'pending' AND hold_until > ?`)
     .run(now.toISOString(), recordId, now.toISOString()).changes;
   return changed > 0 ? 'cancelled' : 'not_held';
+}
+
+// ── The Google connection: its grants, its epochs and the records that close them ──────────
+//
+// The Google connection keeps its epochs in the ledger (`connection_epochs`), not in its row:
+// every consent opens a new one, a `scope-change` joins the open one, and a removal closes it
+// only when the grant the removal names lies in it. Every record written here is `closing`: none
+// of them erases anything.
+
+/** Who ended a connection, as a record of a kind other than `api` names it. NULL on `api` records. */
+export type RecordPrincipal = 'owner' | 'mandate' | 'cp' | 'provider' | 'system';
+
+/** A kind of connection whose epochs the ledger keeps. `mail` is named by the schema and written by nothing yet. */
+export type EpochConnectionKind = 'google' | 'mail';
+
+/** The id of the Google connection: one vault slot, one row, one line of epochs. */
+export const GOOGLE_CONNECTION_ID = 'google';
+
+/** A record of a kind other than `api`. */
+interface NonApiRecord {
+  readonly connectionKind: EpochConnectionKind;
+  readonly connectionId: string;
+  readonly cause: ConnectionRecordCause;
+  readonly principal: RecordPrincipal;
+  /** The grant the event named; for a record that names no event grant, the closed epoch's last grant. */
+  readonly namedGrant: string | null;
+  /** The epoch of `namedGrant`; NULL when no epoch holds it. */
+  readonly epochId: string | null;
+  /** Whether this record closed that epoch. */
+  readonly closedIt: boolean;
+}
+
+/**
+ * Writes the record of ending a connection of a kind other than `api`, inside its caller's
+ * transaction, and returns its id. It is `closing` for every such kind, decided here before either
+ * switch is read: neither the delete's switch nor the provider's reaches a connection that is not
+ * an `api` one. It covers nothing and ends no `api` grant (`ended_grants_json` is empty), names no
+ * `revoked_grant` (the provider dedupe of `api` records keys on that column without a kind), and
+ * gets the deadline an `api` closing record gets.
+ */
+function writeNonApiRecord(engineDb: Database.Database, r: NonApiRecord, now: Date): number {
+  const kind: ConnectionRecordKind = 'closing';
+  return Number(engineDb.prepare(`INSERT INTO connection_records (kind, connection_id, label, covered_grants_json, ended_grants_json, history_state, created_at, deadline,
+    cause, revoked_grant, connection_kind, principal, epoch_id, named_grant, closed_it)
+    VALUES (?, ?, NULL, '[]', '[]', 'not reached', ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
+    kind, r.connectionId, now.toISOString(), new Date(now.getTime() + ERASURE_DEADLINE_MS).toISOString(),
+    r.cause, r.connectionKind, r.principal, r.epochId, r.namedGrant, r.closedIt ? 1 : 0,
+  ).lastInsertRowid);
+}
+
+/** Close the open Google epoch, if there is one, with a record naming its last grant. Inside the caller's transaction. */
+function closeOpenGoogleEpoch(engineDb: Database.Database, ledger: GrantLedger, cause: 'superseded' | 'ended_unseen', now: Date): string | null {
+  const open = ledger.openEpoch('google', GOOGLE_CONNECTION_ID);
+  if (open === undefined) return null;
+  const recordId = writeNonApiRecord(engineDb, {
+    connectionKind: 'google', connectionId: GOOGLE_CONNECTION_ID, cause, principal: 'system',
+    namedGrant: open.last_grant_id, epochId: open.epoch_id, closedIt: true,
+  }, now);
+  ledger.closeEpoch(open.epoch_id, recordId, now);
+  return open.epoch_id;
+}
+
+/** Why a Google grant is minted. */
+export type GoogleMintReason = 'consent' | 'backfill' | 'scope-change';
+
+/**
+ * Mint a Google grant, in one engine.db transaction with its epoch. Returns the grant, or null when
+ * nothing was minted.
+ *
+ *  - `consent` and `backfill` open a new epoch with the new grant. An epoch that is still open is
+ *    closed first, `superseded` by `system`: no consent ever joins an open epoch, because nothing
+ *    can prove it is the same account.
+ *  - `scope-change` joins the open epoch, and only when `previousGrantId` (the refreshed token's
+ *    grant) lies in it; otherwise nothing is minted and the caller stores the token without one,
+ *    for the boot to give it a `backfill` grant.
+ *
+ * `store` runs inside the transaction, after the mint: when it throws, the mint and the epoch roll
+ * back with it, so a store that keeps failing does not mint a grant and close an epoch each time.
+ */
+export function mintGoogleGrant(engineDb: Database.Database, reason: GoogleMintReason, previousGrantId: string | undefined, now: Date, store?: (grantId: string) => void): string | null {
+  const ledger = new GrantLedger(engineDb);
+  return engineDb.transaction((): string | null => {
+    if (!EPOCH_OPEN_REASONS.includes(reason)) {
+      // A reason that opens no epoch (`scope-change`) joins the open one, or mints nothing.
+      if (previousGrantId === undefined || !ledger.grantInOpenEpoch(previousGrantId, 'google')) return null;
+      const epochId = ledger.epochOf(previousGrantId, 'google')!;
+      const joined = ledger.mint(GOOGLE_CONNECTION_ID, 'google', reason);
+      ledger.joinEpoch(epochId, joined);
+      store?.(joined);
+      return joined;
+    }
+    closeOpenGoogleEpoch(engineDb, ledger, 'superseded', now);
+    const grant = ledger.mint(GOOGLE_CONNECTION_ID, 'google', reason);
+    ledger.startEpoch('google', GOOGLE_CONNECTION_ID, grant, now);
+    store?.(grant);
+    return grant;
+  })();
+}
+
+/** What a close by grant did: the record it wrote, and whether that record closed the epoch. */
+export interface GoogleCloseResult {
+  readonly recordId: number;
+  readonly closedIt: boolean;
+}
+
+/**
+ * Write the record of a removal of the Google connection that names `grantId`, and close the epoch
+ * only when that grant lies in the open one. Otherwise the record keeps `closed_it = 0` (its epoch
+ * is the grant's own, or NULL when no epoch holds it), so the removal stays visible, and nothing
+ * is closed: an event about a grant of an earlier epoch (a stale instance) cannot end a later one.
+ */
+function closeGoogleByGrant(engineDb: Database.Database, cause: ConnectionRecordCause, principal: RecordPrincipal, grantId: string | undefined, now: Date): GoogleCloseResult {
+  const ledger = new GrantLedger(engineDb);
+  return engineDb.transaction((): GoogleCloseResult => {
+    const member = grantId !== undefined && ledger.grantInOpenEpoch(grantId, 'google');
+    const epochId = grantId === undefined ? null : ledger.epochOf(grantId, 'google') ?? null;
+    const recordId = writeNonApiRecord(engineDb, {
+      connectionKind: 'google', connectionId: GOOGLE_CONNECTION_ID, cause, principal,
+      namedGrant: grantId ?? null, epochId, closedIt: member,
+    }, now);
+    if (member && epochId !== null) {
+      ledger.closeEpoch(epochId, recordId, now);
+    } else {
+      process.stderr.write(`[lynox:google] The ${cause} record ${String(recordId)} names ${grantId === undefined ? 'no grant' : 'a grant outside the open epoch'}; it closes nothing.\n`);
+    }
+    return { recordId, closedIt: member };
+  })();
+}
+
+/** The owner's removal of the Google connection, or the control plane's on the owner's behalf. */
+export type GoogleRemovalCause = 'owner_delete' | 'client_switch';
+
+/** Record a person's removal of the Google connection by the grant read before it began (`closeGoogleByGrant`). */
+export function closeGoogleRemoval(engineDb: Database.Database, cause: GoogleRemovalCause, principal: 'owner' | 'cp', grantId: string | undefined, now: Date): GoogleCloseResult {
+  return closeGoogleByGrant(engineDb, cause, principal, grantId, now);
+}
+
+/** Record Google's refusal of `grantId` as revoked, before the token is dropped (`closeGoogleByGrant`). */
+export function closeGoogleOnProviderRefusal(engineDb: Database.Database, grantId: string | undefined, now: Date): GoogleCloseResult {
+  return closeGoogleByGrant(engineDb, 'provider_revoked', 'provider', grantId, now);
+}
+
+/**
+ * Whether a refusal of `refused` is about an outdated copy of a connection that still lives: the
+ * newer token's grant `live` lies in the same open epoch. A refresh rotates the token and keeps its
+ * grant, or mints a grant that joins the epoch, so either way the epoch goes on under `live`.
+ * Should the grant be gone, the credential holding the newer token is refused on its own next
+ * refresh, without a newer token beside it, and that refusal is recorded.
+ */
+export function googleRefusalOfLiveEpoch(engineDb: Database.Database, refused: string | undefined, live: string | undefined): boolean {
+  if (refused === undefined || live === undefined) return false;
+  const ledger = new GrantLedger(engineDb);
+  const epoch = ledger.epochOf(refused, 'google');
+  return epoch !== undefined && ledger.grantInOpenEpoch(refused, 'google') && ledger.epochOf(live, 'google') === epoch;
+}
+
+/**
+ * The boot's close: the open Google epoch, if there is one, ends `ended_unseen` by `system`. The
+ * boot calls it when the vault holds no token, or one whose grant does not lie in the open epoch.
+ * Returns the epoch it closed, or null.
+ */
+export function closeGoogleEndedUnseen(engineDb: Database.Database, now: Date): string | null {
+  const ledger = new GrantLedger(engineDb);
+  return engineDb.transaction(() => closeOpenGoogleEpoch(engineDb, ledger, 'ended_unseen', now))();
+}
+
+/** Whether a Google epoch is open. */
+export function googleEpochOpen(engineDb: Database.Database): boolean {
+  return new GrantLedger(engineDb).openEpoch('google', GOOGLE_CONNECTION_ID) !== undefined;
 }
 
 /** Why a held provider erasure was cancelled, as its audit row says. */
@@ -449,9 +631,11 @@ function parseIds(json: string | null): string[] {
   }
 }
 
-/** The records written for `connectionId`, oldest first. */
+/** The records of the `api` connection `connectionId`, oldest first. */
 export function erasureRecords(engineDb: Database.Database, connectionId: string): readonly StoredConnectionRecord[] {
-  return (engineDb.prepare('SELECT * FROM connection_records WHERE connection_id = ? ORDER BY id').all(connectionId) as RecordRow[]).map(toRecord);
+  // The records of the `api` connection: the Google connection's share the id `google` with an
+  // `api` profile of that name, and are not that profile's.
+  return (engineDb.prepare("SELECT * FROM connection_records WHERE connection_id = ? AND connection_kind = 'api' ORDER BY id").all(connectionId) as RecordRow[]).map(toRecord);
 }
 
 /**
@@ -619,7 +803,12 @@ export const FALLBACK_KEPT_COLUMNS: Readonly<Record<string, readonly string[]>> 
   // v69's and v71's text columns are enumerated values and ids, never free text: kept (held
   // to their value sets by a CHECK). `is_error` and `api_cost_usd` are numbers and outside this list.
   run_tool_calls: ['id', 'run_id', 'tool_name', 'connection_id', 'connection_created_at', 'grant_id', 'tool_use_id', 'contract_state', 'contract_grant_id', 'lift_grant_id', 'lift_entry', 'filing', 'approval_id', 'api_cost_source'],
-  runs: ['id', 'session_id', 'model_tier', 'model_id', 'stop_reason', 'status', 'run_type', 'batch_parent_id', 'spawn_parent_id', 'context_id', 'created_at', 'tenant_id', 'archetype_id', 'kind', 'provider', 'composition_json', 'trigger_origin'],
+  // v77's `client_key` is an opaque id the chat client made, and `client_author` an HMAC of the
+  // turn's author tag, not the tag: no address stands in it in clear, and once the access has
+  // ended nothing compares against it any more. Whoever holds a copy of history.db has its key
+  // too and could test a candidate address against it; the fallback does not change that, as it
+  // keeps ids. Kept, the turn's status stays readable by its key.
+  runs: ['id', 'session_id', 'model_tier', 'model_id', 'stop_reason', 'status', 'run_type', 'batch_parent_id', 'spawn_parent_id', 'context_id', 'created_at', 'tenant_id', 'archetype_id', 'kind', 'provider', 'composition_json', 'trigger_origin', 'client_key', 'client_author'],
   security_events: ['event_type', 'tool_name', 'decision', 'autonomy_level', 'agent_name', 'run_id', 'source', 'created_at'],
   wire_snapshots: ['run_id', 'model', 'provider', 'system_prompt_hash', 'tool_names', 'tool_choice'],
 };
@@ -632,9 +821,18 @@ export const FALLBACK_KEPT_COLUMNS: Readonly<Record<string, readonly string[]>> 
  */
 export const FALLBACK_MARKER = '[erased on request]';
 
+/**
+ * The ids of the runs and workflows of deleted chats, whose content stays blank after the delete
+ * (`deleted-chat-guard.ts`): a chat delete adds what it reached, the guard's triggers what starts
+ * under them later.
+ */
+export const DELETED_CHAT_RUNS = 'deleted_chat_runs';
+
 /** Which runs the fallback reaches: the runs of these threads, or of this period. */
 export type FallbackScope =
-  | { readonly threadIds: readonly string[] }
+  // `deletedChat`: the threads are being deleted, so what their runs write later stays blank too
+  // (`deleted-chat-guard.ts`). An erasure that leaves the threads standing does not set it.
+  | { readonly threadIds: readonly string[]; readonly deletedChat?: boolean | undefined }
   | { readonly from: string; readonly to: string };
 
 /** How each table's rows are reached from the scoped runs (temp table `erase_runs`). */
@@ -657,6 +855,24 @@ const ROWS_OF: Readonly<Record<string, string>> = {
  * checkpoint: the blanking holds, but old values may remain in the file until the next scrub.
  */
 export function blankRunHistoryContent(historyDb: Database.Database, scope: FallbackScope): { readonly rows: number; readonly scrub: 'done' | 'failed' } {
+  const { rows } = blankRunHistoryRows(historyDb, scope);
+  try {
+    scrubFreedPages(historyDb);
+    return { rows, scrub: 'done' };
+  } catch {
+    return { rows, scrub: 'failed' };
+  }
+}
+
+/**
+ * The blanking of {@link blankRunHistoryContent} without the scrub, in one transaction that joins
+ * the caller's when there is one: deleting a chat blanks its runs and deletes the chat together.
+ * The scrub rewrites the whole file and is left out on purpose, as for every other routine delete:
+ * the connection runs with `secure_delete` on, which overwrites what it frees, but older page
+ * images can stay in the WAL until a later checkpoint. Returns the number of rows changed and the
+ * workflows reached, whose questions a caller may have to close.
+ */
+export function blankRunHistoryRows(historyDb: Database.Database, scope: FallbackScope): { readonly rows: number; readonly pipelineIds: readonly string[]; readonly workflowIds: readonly string[] } {
   const byThread = 'threadIds' in scope;
   // A bound that does not read as a time would compare as text and reach nothing, which would
   // then be reported as a clean run.
@@ -665,10 +881,11 @@ export function blankRunHistoryContent(historyDb: Database.Database, scope: Fall
   }
   const threads = byThread ? [...scope.threadIds] : [];
   const marks = (n: number): string => Array.from({ length: n }, () => '?').join(',');
-  const rows = historyDb.transaction(() => {
+  return historyDb.transaction(() => {
     historyDb.exec('CREATE TEMP TABLE IF NOT EXISTS erase_runs (id TEXT PRIMARY KEY); DELETE FROM erase_runs;'
       + ' CREATE TEMP TABLE IF NOT EXISTS erase_pipelines (id TEXT PRIMARY KEY); DELETE FROM erase_pipelines;');
-    // The scope's own runs and workflows, then everything they reach until nothing new is found:
+    // The scope's own runs and workflows (a workflow whose questions have their own thread is that
+    // thread's: its id is the thread's), then everything they reach until nothing new is found:
     // a run spawned or batched by a scoped run, a step run of a scoped workflow (the runner stores
     // the workflow's id as the step run's spawn parent), and a workflow nested in a
     // scoped run or workflow (its parent is the outer workflow's id). Period bounds go through
@@ -679,8 +896,8 @@ export function blankRunHistoryContent(historyDb: Database.Database, scope: Fall
       ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs WHERE session_id IN (${marks(threads.length)})`)
       : 'INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs WHERE created_at >= datetime(?) AND created_at < datetime(?)').run(...scopeParams);
     historyDb.prepare(byThread
-      ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE origin_thread_id IN (${marks(threads.length)})`)
-      : 'INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE started_at >= datetime(?) AND started_at < datetime(?)').run(...scopeParams);
+      ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE origin_thread_id IN (${marks(threads.length)}) OR id IN (${marks(threads.length)})`)
+      : 'INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE started_at >= datetime(?) AND started_at < datetime(?)').run(...(byThread ? [...threads, ...threads] : scopeParams));
     const reachRuns = historyDb.prepare(`INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs
       WHERE spawn_parent_id IN (SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines)
          OR batch_parent_id IN (SELECT id FROM erase_runs)`);
@@ -706,15 +923,20 @@ export function blankRunHistoryContent(historyDb: Database.Database, scope: Fall
       }
       changed += historyDb.prepare(`UPDATE "${table}" SET ${set} WHERE ${where}`).run({ marker: FALLBACK_MARKER, ...params }).changes;
     }
+    // What a run with no chat may link to (`runTargetSink`) names the addresses it read: they go
+    // with the run's content. There is no column to blank, so the rows are deleted.
+    historyDb.prepare("DELETE FROM allowed_link_targets WHERE key IN (SELECT 'run:' || id FROM erase_pipelines)").run();
+    // Which artifact versions such a run saved, so they may show its links, goes with it the same way.
+    historyDb.prepare('DELETE FROM artifact_run_refs WHERE run_id IN (SELECT id FROM erase_pipelines)').run();
+    const pipelineIds = (historyDb.prepare('SELECT id FROM erase_pipelines').all() as Array<{ id: string }>).map((r) => r.id);
+    // The workflows those runs executed: a run's id is its own, the workflow's is `workflow_id`.
+    const workflowIds = (historyDb.prepare('SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND id IN (SELECT id FROM erase_pipelines)').all() as Array<{ id: string }>).map((r) => r.id);
+    // A chat delete keeps what it reached blank: a run or workflow still going writes into these
+    // ids afterwards, and the guard's triggers blank it there (`deleted-chat-guard.ts`).
+    if (byThread && scope.deletedChat === true) historyDb.exec(`INSERT OR IGNORE INTO ${DELETED_CHAT_RUNS} (id) SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines;`);
     historyDb.exec('DELETE FROM erase_runs; DELETE FROM erase_pipelines;');
-    return changed;
+    return { rows: changed, pipelineIds, workflowIds };
   })();
-  try {
-    scrubFreedPages(historyDb);
-    return { rows, scrub: 'done' };
-  } catch {
-    return { rows, scrub: 'failed' };
-  }
 }
 
 /**

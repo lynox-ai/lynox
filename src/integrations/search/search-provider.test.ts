@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { SearXNGProvider, DuckDuckGoProvider, parseDdgHtml, createSearchProvider } from './search-provider.js';
-import type { WebSearchEvent } from './search-provider.js';
+import { SearXNGProvider, DuckDuckGoProvider, BraveSearchProvider, FallbackSearchProvider, parseDdgHtml, createSearchProvider, searxngUrlProblem, searxngPolicyRefusal, bravePolicyRefusal } from './search-provider.js';
+import type { SearchProvider, SearchResult, WebSearchEvent } from './search-provider.js';
 import { channels } from '../../core/observability.js';
 import { runInCallSlot } from '../../core/call-connection.js';
-import { createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
+import { createToolContext, applyNetworkPolicy, applyEnforceHttps } from '../../core/tool-context.js';
 
 // Mock global fetch
 const mockFetch = vi.fn();
@@ -88,6 +88,7 @@ describe('SearXNGProvider', () => {
       snippet: 'A snippet from SearXNG',
       publishedDate: '2026-01-15',
       source: 'searxng',
+      engines: ['google'],
     });
   });
 
@@ -169,8 +170,75 @@ describe('SearXNGProvider', () => {
     expect(() => new SearXNGProvider('http://localhost:8888')).not.toThrow();
   });
 
-  it('allows http:// private IP (self-hosted)', () => {
-    expect(() => new SearXNGProvider('http://192.168.1.100:8888')).not.toThrow();
+  // The egress settings refuse some URLs for every search; the boot asks the same.
+  describe('a URL the egress settings refuse for every search', () => {
+    const ctx = (setup: (c: ReturnType<typeof createToolContext>) => void) => { const c = createToolContext({}); setup(c); return c; };
+    const cases: Array<[string, string, ReturnType<typeof createToolContext>, string | null]> = [
+      ['enforce_https, http to a service name', 'http://searxng:8080', ctx((c) => applyEnforceHttps(c, true)), 'https'],
+      ['enforce_https, http to localhost', 'http://localhost:8888', ctx((c) => applyEnforceHttps(c, true)), null],
+      ['enforce_https, https', 'https://search.example', ctx((c) => applyEnforceHttps(c, true)), null],
+      ['allow-list without the host', 'http://searxng:8080', ctx((c) => applyNetworkPolicy(c, 'allow-list', ['api.example.com'])), 'allowlist'],
+      ['allow-list with the host', 'http://searxng:8080', ctx((c) => applyNetworkPolicy(c, 'allow-list', ['searxng'])), null],
+      ['deny-all', 'http://searxng:8080', ctx((c) => applyNetworkPolicy(c, 'deny-all', [])), 'deny'],
+      ['enforce_https and deny-all: https is checked first', 'http://searxng:8080', ctx((c) => { applyEnforceHttps(c, true); applyNetworkPolicy(c, 'deny-all', []); }), 'https'],
+      ['enforce_https and deny-all, http to localhost: deny-all refuses it', 'http://localhost:8888', ctx((c) => { applyEnforceHttps(c, true); applyNetworkPolicy(c, 'deny-all', []); }), 'deny'],
+      ['guarded (search is discovery)', 'http://searxng:8080', ctx((c) => applyNetworkPolicy(c, 'guarded', [])), null],
+      ['allow-all', 'http://searxng:8080', ctx(() => {}), null],
+    ];
+
+    it.each(cases)('%s: refused at boot exactly when its search is, by the rule %s', async (_name, url, c, rule) => {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ results: [] }) });
+      const refusal = searxngPolicyRefusal(url, c);
+      expect(refusal?.rule ?? null).toBe(rule);
+      const searched = await new SearXNGProvider(url).search('q', undefined, c).then(() => true, (e: unknown) => {
+        expect(refusal?.message).toBe((e as Error).message);
+        return false;
+      });
+      expect(searched).toBe(rule === null);
+    });
+  });
+
+  // A literal private IP was accepted here while every search to it was refused by the egress
+  // check, so the engine reported search as set up and the model was told nothing.
+  describe('a URL every search would be refused for', () => {
+    const hostnameWay = 'Name the host instead: http://localhost:<port> for a SearXNG on this machine, the service name for one in Docker Compose (http://searxng:8080), or a hostname for one on your network. If enforce_https is on, any host other than localhost needs https; if network_policy is allow-list, the host has to be on that list.';
+
+    it.each([
+      ['http://127.0.0.1:18080', '127.0.0.1'],
+      ['http://10.0.0.5:8080', '10.0.0.5'],
+      ['http://192.168.1.100:8888', '192.168.1.100'],
+      ['http://172.16.0.2', '172.16.0.2'],
+      ['http://[::1]:8888', '::1'],
+      ['http://0x7f.1:8888', '127.0.0.1'],
+      ['http://2130706433/', '127.0.0.1'],
+      ['http://127.0.0.1.:8888', '127.0.0.1'],
+      ['http://[::ffff:127.0.0.1]:8888', '::ffff:7f00:1'],
+    ])('refuses %s at construction and names the hostname way', (url, ip) => {
+      expect(() => new SearXNGProvider(url)).toThrow(`names the IP address ${ip}, and lynox sends no search to a private, loopback or reserved IP written as a number. ${hostnameWay}`);
+      expect(searxngUrlProblem(url)).toEqual({ code: 'private-ip', message: expect.stringContaining(hostnameWay) as string });
+    });
+
+    it.each(['http://localhost:8888', 'http://searxng:8080', 'https://search.example.com', 'http://8.8.8.8:8080'])('accepts %s', (url) => {
+      expect(searxngUrlProblem(url)).toBeUndefined();
+      expect(() => new SearXNGProvider(url)).not.toThrow();
+    });
+
+    // The verify-done test: boot accepts a URL exactly when a search to it is let out.
+    it.each([
+      'http://127.0.0.1:18080', 'http://10.0.0.5', 'http://192.168.1.100:8888', 'http://[::1]:8888', 'http://[fd00::1]',
+      'http://100.64.0.1', 'http://0.0.0.0:8080', 'http://localhost:8888', 'http://searxng:8080', 'http://8.8.8.8',
+    ])('accepts %s at boot exactly when its search goes out', async (url) => {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ results: [] }) });
+      const accepted = searxngUrlProblem(url) === undefined;
+      // A provider is built past the boot check here, to ask the search what it would do.
+      const provider = Object.create(SearXNGProvider.prototype) as SearXNGProvider;
+      Object.assign(provider, { baseUrl: url });
+      const searched = await provider.search('q').then(() => true, (e: unknown) => {
+        expect(String(e)).toContain('private IP');
+        return false;
+      });
+      expect(accepted).toBe(searched);
+    });
   });
 
   it('allows https:// URL', () => {
@@ -190,6 +258,19 @@ describe('SearXNGProvider', () => {
     expect(results).toEqual([]);
   });
 
+  it('names each engine of a merged hit once, and only engines given by name', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        results: [{ title: 'Merged', url: 'https://example.com', content: 'c', engine: 'google', engines: ['google', 'google', 7, 'bing'] }],
+      }),
+    });
+
+    const provider = new SearXNGProvider('http://localhost:8888');
+    const results = await provider.search('test');
+    expect(results[0]?.engines).toEqual(['google', 'bing']);
+  });
+
   it('handles missing optional fields in results', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
@@ -206,6 +287,7 @@ describe('SearXNGProvider', () => {
       snippet: 'Just a snippet',
       publishedDate: undefined,
       source: 'searxng',
+      engines: ['<unattributed>'],
     });
   });
 
@@ -609,8 +691,8 @@ describe('SearXNGProvider', () => {
     expect(() => new SearXNGProvider('http://localhost:0')).not.toThrow();
   });
 
-  it('handles IPv6 localhost', () => {
-    expect(() => new SearXNGProvider('http://[::1]:8888')).not.toThrow();
+  it('handles IPv6 localhost by refusing it: every search to it is refused (the hostname form works)', () => {
+    expect(() => new SearXNGProvider('http://[::1]:8888')).toThrow('names the IP address ::1');
   });
 
   it('maxResults of 0 returns empty', async () => {
@@ -847,5 +929,352 @@ describe('a stop of the run', () => {
       call.abort();
       expect(signal.aborted, 'the request\'s signal follows the call').toBe(true);
     }
+  });
+});
+
+describe('BraveSearchProvider', () => {
+  const KEY = 'BSA-test-secret-xyz';
+  const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+  const call = () => {
+    const [url, init] = mockFetch.mock.calls[0]! as [string, { headers: Record<string, string>; signal?: unknown }];
+    return { url: new URL(url), raw: url, init };
+  };
+
+  it('sends the key only in the X-Subscription-Token header, with the expected params', async () => {
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    const provider = new BraveSearchProvider(KEY, { country: 'ch', searchLang: 'DE' });
+    await provider.search('zurich weather', { maxResults: 7, timeRange: 'week', topic: 'news' });
+
+    const { url, raw, init } = call();
+    expect(`${url.origin}${url.pathname}`).toBe('https://api.search.brave.com/res/v1/web/search');
+    expect(raw).not.toContain(KEY);
+    expect(init.headers['X-Subscription-Token']).toBe(KEY);
+    expect(init.headers['Accept']).toBe('application/json');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    const p = url.searchParams;
+    expect(p.get('q')).toBe('zurich weather');
+    expect(p.get('count')).toBe('7');
+    expect(p.get('country')).toBe('CH');
+    expect(p.get('search_lang')).toBe('de');
+    expect(p.get('freshness')).toBe('pw');
+    expect(p.get('extra_snippets')).toBe('true');
+    expect(p.get('text_decorations')).toBe('false');
+    expect(p.get('safesearch')).toBe('strict');
+    // topic has no Brave web-search counterpart
+    expect([...p.keys()].sort()).toEqual(['count', 'country', 'extra_snippets', 'freshness', 'q', 'safesearch', 'search_lang', 'text_decorations']);
+  });
+
+  it.each([
+    ['day', 'pd'], ['week', 'pw'], ['month', 'pm'], ['year', 'py'],
+  ] as const)('maps timeRange %s to freshness %s', async (range, freshness) => {
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    await new BraveSearchProvider(KEY).search('q', { timeRange: range });
+    expect(call().url.searchParams.get('freshness')).toBe(freshness);
+  });
+
+  it('defaults count to 5, caps it at 20, sends no freshness, country or language when unset', async () => {
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    const provider = new BraveSearchProvider(KEY);
+    await provider.search('q');
+    let p = call().url.searchParams;
+    expect(p.get('count')).toBe('5');
+    expect(p.has('freshness')).toBe(false);
+    expect(p.has('country')).toBe(false);
+    expect(p.has('search_lang')).toBe(false);
+    mockFetch.mockClear();
+    await provider.search('q', { maxResults: 50 });
+    p = call().url.searchParams;
+    expect(p.get('count')).toBe('20');
+  });
+
+  it.each([
+    ['country of three letters', { country: 'CHE' }, 'country'],
+    ['country with a digit', { country: 'C1' }, 'country'],
+    ['country with a parameter injection', { country: 'CH&safesearch=off' }, 'country'],
+    ['language too long', { searchLang: 'deutsch' }, 'search_lang'],
+    ['language with a space', { searchLang: 'd e' }, 'search_lang'],
+  ] as const)('drops an invalid value: %s', async (_label, opts, param) => {
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    await new BraveSearchProvider(KEY, opts).search('q');
+    const p = call().url.searchParams;
+    expect(p.has(param)).toBe(false);
+    expect(p.get('safesearch')).toBe('strict');
+  });
+
+  it('keeps a regional language code and an explicit safesearch', async () => {
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    await new BraveSearchProvider(KEY, { searchLang: 'pt-BR', safesearch: 'moderate' }).search('q');
+    const p = call().url.searchParams;
+    expect(p.get('search_lang')).toBe('pt-br');
+    expect(p.get('safesearch')).toBe('moderate');
+  });
+
+  it('refuses an empty key or one with control characters, without naming it', () => {
+    expect(() => new BraveSearchProvider('  ')).toThrow('Brave Search API key is empty or contains invalid characters');
+    let message = '';
+    try { new BraveSearchProvider(`${KEY}\r\nX-Other: 1`); } catch (err) { message = (err as Error).message; }
+    expect(message).toBe('Brave Search API key is empty or contains invalid characters');
+    expect(message).not.toContain(KEY);
+  });
+
+  it('maps results: html stripped, extra snippets appended to the snippet, page_age as date, non-http urls dropped', async () => {
+    mockFetch.mockResolvedValue(ok({
+      web: {
+        results: [
+          {
+            url: 'https://example.com/a',
+            title: '<strong>Alpha</strong> &amp; beta',
+            description: 'First <b>result</b>',
+            extra_snippets: ['one <i>more</i>', 'two', 42],
+            page_age: '2026-11-01T00:00:00',
+            age: '1 month ago',
+          },
+          { url: 'javascript:alert(1)', title: 'bad', description: 'x' },
+          { url: 'ftp://example.com/file', title: 'ftp', description: 'x' },
+          { url: 'not a url', title: 'broken', description: 'x' },
+          { title: 'no url', description: 'x' },
+          { url: 'http://example.org/b', title: 'Beta', description: 'Second' },
+        ],
+      },
+    }));
+    const results = await new BraveSearchProvider(KEY).search('q');
+    expect(results).toEqual([
+      {
+        title: 'Alpha & beta',
+        url: 'https://example.com/a',
+        snippet: 'First result | one more | two',
+        publishedDate: '2026-11-01T00:00:00',
+        source: 'brave',
+      },
+      { title: 'Beta', url: 'http://example.org/b', snippet: 'Second', publishedDate: undefined, source: 'brave' },
+    ]);
+    // No `content`: the search tool fetches the full page for results without it.
+    for (const r of results) expect(r.content).toBeUndefined();
+  });
+
+  it('caps the extra snippets per result', async () => {
+    mockFetch.mockResolvedValue(ok({
+      web: { results: [{ url: 'https://example.com', title: 't', description: 'd', extra_snippets: ['x'.repeat(1000), 'y'.repeat(1000)] }] },
+    }));
+    const [r] = await new BraveSearchProvider(KEY).search('q');
+    // 'd | ' plus the capped extras
+    expect(r!.snippet.length).toBe(4 + 1500);
+    expect(r!.snippet.startsWith('d | x')).toBe(true);
+    expect(r!.content).toBeUndefined();
+  });
+
+  it('uses the extra snippets alone when there is no description', async () => {
+    mockFetch.mockResolvedValue(ok({
+      web: { results: [{ url: 'https://example.com', title: 't', extra_snippets: ['only extra'] }] },
+    }));
+    const [r] = await new BraveSearchProvider(KEY).search('q');
+    expect(r!.snippet).toBe('only extra');
+  });
+
+  it('returns no results for a response without web results', async () => {
+    mockFetch.mockResolvedValue(ok({ type: 'search' }));
+    expect(await new BraveSearchProvider(KEY).search('q')).toEqual([]);
+  });
+
+  it.each([401, 403, 429, 500, 503])('throws on HTTP %i without the key or the raw body', async (status) => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status,
+      json: async () => ({ type: 'ErrorResponse', error: { code: 'SUBSCRIPTION_TOKEN_INVALID', detail: `echo X-Subscription-Token: ${KEY}` } }),
+    });
+    const err = await new BraveSearchProvider(KEY).search('q').catch((e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe(`Brave Search API error ${status} (SUBSCRIPTION_TOKEN_INVALID)`);
+    expect(err.message).not.toContain(KEY);
+  });
+
+  it('names no error code that is not of the short form', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 429, json: async () => ({ error: { code: `rate limited for ${KEY}` } }) });
+    const err = await new BraveSearchProvider(KEY).search('q').catch((e: unknown) => e as Error);
+    expect(err.message).toBe('Brave Search API error 429');
+  });
+
+  it('keeps the key out of a network error message', async () => {
+    mockFetch.mockRejectedValue(new Error(`connect failed while sending ${KEY}`));
+    const err = await new BraveSearchProvider(KEY).search('q').catch((e: unknown) => e as Error);
+    expect(err.message).toBe('Brave Search request failed: connect failed while sending [redacted]');
+  });
+
+  it('publishes a WebSearchEvent without the key or the query', async () => {
+    const events: WebSearchEvent[] = [];
+    const sub = (msg: unknown) => events.push(msg as WebSearchEvent);
+    channels.webSearch.subscribe(sub);
+    try {
+      mockFetch.mockResolvedValue(ok({ web: { results: [
+        { url: 'https://a.example', title: 'A', description: 'a' },
+        { url: 'https://b.example', title: 'B', description: 'b' },
+      ] } }));
+      await new BraveSearchProvider(KEY).search('private query');
+      mockFetch.mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
+      await new BraveSearchProvider(KEY).search('private query').catch(() => undefined);
+    } finally {
+      channels.webSearch.unsubscribe(sub);
+    }
+    expect(events).toHaveLength(1);
+    const e = events[0]!;
+    expect(e.provider).toBe('brave');
+    expect(e.engines).toEqual({ brave: 2 });
+    expect(e.unresponsiveEngines).toEqual([]);
+    expect(e.resultCount).toBe(2);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain(KEY);
+    expect(serialized).not.toContain('private query');
+  });
+
+  it('is refused under deny-all before any fetch', async () => {
+    const c = createToolContext({});
+    applyNetworkPolicy(c, 'deny-all', []);
+    await expect(new BraveSearchProvider(KEY).search('secret', undefined, c)).rejects.toThrow('Blocked');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('is refused by an allow-list without its host, and allowed with it', async () => {
+    const without = createToolContext({});
+    applyNetworkPolicy(without, 'allow-list', ['example.com']);
+    await expect(new BraveSearchProvider(KEY).search('q', undefined, without)).rejects.toThrow('not in network allow-list');
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(bravePolicyRefusal(without)?.rule).toBe('allowlist');
+
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    const withHost = createToolContext({});
+    applyNetworkPolicy(withHost, 'allow-list', ['api.search.brave.com']);
+    await new BraveSearchProvider(KEY).search('q', undefined, withHost);
+    expect(mockFetch).toHaveBeenCalled();
+    expect(bravePolicyRefusal(withHost)).toBeUndefined();
+  });
+
+  it('follows a stop of the run', async () => {
+    mockFetch.mockResolvedValue(ok({ web: { results: [] } }));
+    const stop = new AbortController();
+    await runInCallSlot({ abort: stop }, () => new BraveSearchProvider(KEY).search('q'));
+    const signal = (mockFetch.mock.calls[0]![1] as { signal: AbortSignal }).signal;
+    expect(signal.aborted).toBe(false);
+    stop.abort();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('is built by the factory', () => {
+    expect(createSearchProvider('brave', KEY)).toBeInstanceOf(BraveSearchProvider);
+  });
+});
+
+describe('FallbackSearchProvider', () => {
+  const result = (source: string): SearchResult => ({ title: 't', url: 'https://example.com', snippet: 's', source });
+  const provider = (name: string, impl: () => Promise<SearchResult[]>): SearchProvider & { search: ReturnType<typeof vi.fn> } => ({
+    name,
+    search: vi.fn(impl),
+  });
+
+  it('uses the secondary when the primary throws, with the same query, options and context', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const primary = provider('brave', async () => { throw new Error('Brave Search API error 429'); });
+    const secondary = provider('searxng', async () => [result('searxng')]);
+    const chain = new FallbackSearchProvider(primary, secondary);
+    const c = createToolContext({});
+    const out = await chain.search('q', { maxResults: 3 }, c);
+    expect(out).toEqual([result('searxng')]);
+    expect(secondary.search).toHaveBeenCalledWith('q', { maxResults: 3 }, c);
+    expect(chain.name).toBe('brave');
+  });
+
+  it('returns an empty result list from the primary as is, without the secondary', async () => {
+    const primary = provider('brave', async () => []);
+    const secondary = provider('duckduckgo-fallback', async () => [result('ddg')]);
+    expect(await new FallbackSearchProvider(primary, secondary).search('q')).toEqual([]);
+    expect(secondary.search).not.toHaveBeenCalled();
+  });
+
+  it('returns the primary results without the secondary', async () => {
+    const primary = provider('brave', async () => [result('brave')]);
+    const secondary = provider('duckduckgo-fallback', async () => [result('ddg')]);
+    expect(await new FallbackSearchProvider(primary, secondary).search('q')).toEqual([result('brave')]);
+    expect(secondary.search).not.toHaveBeenCalled();
+  });
+
+  it('rethrows the primary error when there is no secondary', async () => {
+    const primary = provider('brave', async () => { throw new Error('Brave Search API error 503'); });
+    await expect(new FallbackSearchProvider(primary, null).search('q')).rejects.toThrow('Brave Search API error 503');
+  });
+
+  it('rethrows the secondary error when both fail', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const primary = provider('brave', async () => { throw new Error('Brave Search API error 401'); });
+    const secondary = provider('duckduckgo-fallback', async () => { throw new Error('DuckDuckGo HTML SERP error 503'); });
+    await expect(new FallbackSearchProvider(primary, secondary).search('q')).rejects.toThrow('DuckDuckGo HTML SERP error 503');
+  });
+
+  it('does not try the secondary once the run is stopped', async () => {
+    const stop = new AbortController();
+    const primary = provider('brave', async () => { stop.abort(); throw new Error('aborted'); });
+    const secondary = provider('duckduckgo-fallback', async () => [result('ddg')]);
+    await expect(runInCallSlot({ abort: stop }, () => new FallbackSearchProvider(primary, secondary).search('q'))).rejects.toThrow('aborted');
+    expect(secondary.search).not.toHaveBeenCalled();
+  });
+
+  it('marks the primary failing on a throw and clears it on the next success', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let fail = true;
+    const primary = provider('brave', async () => { if (fail) throw new Error('Brave Search API error 422'); return [result('brave')]; });
+    const chain = new FallbackSearchProvider(primary, provider('duckduckgo-fallback', async () => []));
+    expect(chain.primaryFailing).toBe(false);
+    await chain.search('q');
+    expect(chain.primaryFailing).toBe(true);
+    fail = false;
+    await chain.search('q');
+    expect(chain.primaryFailing).toBe(false);
+  });
+
+  it('marks the primary failing without a secondary too, and rethrows', async () => {
+    const chain = new FallbackSearchProvider(provider('brave', async () => { throw new Error('Brave Search API error 401'); }), null);
+    await expect(chain.search('q')).rejects.toThrow('Brave Search API error 401');
+    expect(chain.primaryFailing).toBe(true);
+  });
+
+  it('leaves the failing mark as it was when the run is stopped', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let mode: 'ok' | 'throw' | 'abort' = 'ok';
+    let stop = new AbortController();
+    const primary = provider('brave', async () => {
+      if (mode === 'abort') { stop.abort(); throw new Error('aborted'); }
+      if (mode === 'throw') throw new Error('Brave Search API error 401');
+      return [result('brave')];
+    });
+    const chain = new FallbackSearchProvider(primary, provider('duckduckgo-fallback', async () => []));
+    mode = 'abort';
+    await expect(runInCallSlot({ abort: stop }, () => chain.search('q'))).rejects.toThrow('aborted');
+    expect(chain.primaryFailing, 'a stop does not mark a healthy primary failing').toBe(false);
+    mode = 'throw';
+    await chain.search('q');
+    expect(chain.primaryFailing).toBe(true);
+    mode = 'abort';
+    stop = new AbortController();
+    await expect(runInCallSlot({ abort: stop }, () => chain.search('q'))).rejects.toThrow('aborted');
+    expect(chain.primaryFailing, 'a stop does not clear the mark either').toBe(true);
+  });
+
+  it('with a real Brave primary: a 401 falls back to the secondary, and nothing published or logged carries the key', async () => {
+    const KEY = 'BSA-test-secret-xyz';
+    const writes: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { writes.push(String(chunk)); return true; });
+    const events: WebSearchEvent[] = [];
+    const sub = (msg: unknown) => events.push(msg as WebSearchEvent);
+    channels.webSearch.subscribe(sub);
+    try {
+      mockFetch.mockImplementation(async (url: string) => (String(url).startsWith('https://api.search.brave.com/')
+        ? { ok: false, status: 401, json: async () => ({ error: { code: 'SUBSCRIPTION_TOKEN_INVALID' } }) }
+        : { ok: true, text: async () => '<html></html>' }));
+      const out = await new FallbackSearchProvider(new BraveSearchProvider(KEY), new DuckDuckGoProvider()).search('q');
+      expect(out).toEqual([]);
+    } finally {
+      channels.webSearch.unsubscribe(sub);
+    }
+    expect(events.map((e) => e.provider)).toEqual(['duckduckgo-fallback']);
+    expect(writes.join('')).toContain('[lynox] brave search failed (Brave Search API error 401 (SUBSCRIPTION_TOKEN_INVALID)), using duckduckgo-fallback');
+    expect(JSON.stringify(events) + writes.join('')).not.toContain(KEY);
   });
 });

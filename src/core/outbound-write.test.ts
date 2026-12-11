@@ -1,8 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, carriesInlineBinary, effectiveWriteMethod, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion,
-  readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -173,6 +172,24 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['multipart name pieces out of order', MULTI, '--b\r\nContent-Disposition: form-data; name*1="thod"; name*0="_me"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['form type listed before a multipart type', { 'Content-Type': 'application/x-www-form-urlencoded, multipart/form-data; boundary=b' }, '_method=DELETE', 'DELETE'],
     ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'POST'],
+    // A part header outside the one strict form is not read, whatever it names: the body counts
+    // as unreadable, and the write is gated as the strongest method.
+    ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
+    // A body declared as multipart is always read in the strict shape: a part a server names
+    // from another header than a Content-Disposition makes it unread.
+    ['multipart part named only by its Content-ID', MULTI, '--b\r\nContent-ID: _method\r\n\r\nDELETE\r\n--b--\r\n', 'DELETE'],
+    ['multipart part with only a Content-Type', MULTI, '--b\r\nContent-Type: text/plain\r\n\r\nDELETE\r\n--b--\r\n', 'DELETE'],
+    ['multipart part with two strict Content-Disposition lines', MULTI, '--b\r\nContent-Disposition: form-data; name="a"\r\nContent-Disposition: form-data; name="b"\r\n\r\nx\r\n--b--', 'DELETE'],
+    // A server cuts the body at the boundary its Content-Type names.
+    ['multipart part at the Content-Type boundary inside a part at the first line', { 'Content-Type': 'multipart/form-data; boundary=C' }, '--B\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--C\r\nContent-ID: _method\r\n\r\nDELETE\r\n--C--\r\n--B--', 'DELETE'],
+    ['multipart boundary differing only in case', { 'Content-Type': 'multipart/form-data; boundary=B' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart type without a boundary', { 'Content-Type': 'multipart/form-data' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart boundary named twice, differently', { 'Content-Type': 'multipart/form-data; boundary=b; boundary=c' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart type sent under a Content_Type header', { Content_Type: 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
+    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart/mixed part named only by its Content-ID', { 'Content-Type': 'multipart/mixed; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart type with a space before its slash', { 'Content-Type': 'Multipart /form-data; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
     ['NDJSON lines that hold a method value', { 'Content-Type': 'application/x-ndjson' }, '{"http.request.method":"DELETE"}\n{"b":1}', 'POST'],
     ['text in quotes that mentions the word', { 'Content-Type': 'text/plain' }, '"Quote" about the scientific method', 'POST'],
     ['JSON object whose string holds a form override', JSON_T, '{"note":"a&_method=DELETE&b"}', 'POST'],
@@ -264,6 +281,65 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
     ['utf8, without the hyphen', 'application/json; charset=utf8', 'POST'],
   ] as const)('charset %s', (_k, contentType, want) => {
     expect(effectiveWriteMethod('POST', { 'Content-Type': contentType }, U, '{"a":1}')).toBe(want);
+  });
+});
+
+// Every reading of the body costs time in its size, and the gate reads it about
+// ten times per call. Past the bound it is not read at all, and counts as unreadable.
+describe('a body larger than the gate reads', () => {
+  const MULTIPART = { 'content-type': 'multipart/form-data; boundary=b' };
+  /** A part in the strict form whose content costs the form readings most (many `; `), `bytes` long. */
+  const slowMultipart = (bytes: number): string => {
+    const head = '--b\r\ncontent-disposition: form-data; name="note"\r\n\r\n';
+    const tail = '\r\n--b--';
+    const filler = '; '.repeat(Math.floor((bytes - head.length - tail.length) / 2));
+    const body = head + filler;
+    return body + 'x'.repeat(bytes - body.length - tail.length) + tail;
+  };
+
+  it('gates a part header outside the strict form as a DELETE, however short', () => {
+    expect(effectiveWriteMethod('POST', MULTIPART, U, 'content-disposition: form-data; ; ; name="note"\r\n\r\nhello')).toBe('DELETE');
+  });
+  /** A JSON body `bytes` long whose `_method` is not a method: read, the request is refused (null). */
+  const notAMethod = (bytes: number, pad = 'x'): string => {
+    const open = '{"_method":"NOPE","pad":"';
+    const close = '"}';
+    const n = Math.floor((bytes - open.length - close.length) / new TextEncoder().encode(pad).byteLength);
+    const body = open + pad.repeat(n) + close;
+    return body + ' '.repeat(bytes - new TextEncoder().encode(body).byteLength);
+  };
+
+  it('reads a body of exactly the bound as before', () => {
+    const body = slowMultipart(GATE_READ_MAX_BYTES);
+    expect(new TextEncoder().encode(body).byteLength).toBe(GATE_READ_MAX_BYTES);
+    expect(effectiveWriteMethod('POST', MULTIPART, U, body)).toBe('POST');
+    expect(writeMethodsNamed('POST', MULTIPART, U, body)).toEqual(['POST']);
+  });
+
+  it('gates a body one byte over the bound as a DELETE', () => {
+    const body = slowMultipart(GATE_READ_MAX_BYTES + 1);
+    expect(effectiveWriteMethod('POST', MULTIPART, U, body)).toBe('DELETE');
+    expect(writeMethodsNamed('POST', MULTIPART, U, body)).toEqual(['DELETE', 'POST']);
+  });
+
+  it('does not read a body over the bound at all', () => {
+    // Read, the `_method` that is no method refuses the request; past the bound nothing reads it.
+    const at = notAMethod(GATE_READ_MAX_BYTES);
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json' }, U, at)).toBeNull();
+    const over = notAMethod(GATE_READ_MAX_BYTES + 1);
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json' }, U, over)).toBe('DELETE');
+  });
+
+  it('counts the bytes sent, not the characters', () => {
+    // Fewer characters than the bound, more bytes once encoded as UTF-8.
+    const body = notAMethod(GATE_READ_MAX_BYTES + 2, 'ü');
+    expect(body.length).toBeLessThan(GATE_READ_MAX_BYTES);
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json' }, U, body)).toBe('DELETE');
+  });
+
+  it('bounds each reading of a repaired body on its own', () => {
+    const small = '{"a":1}';
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json' }, U, [small, notAMethod(GATE_READ_MAX_BYTES + 1)])).toBe('DELETE');
   });
 });
 
@@ -430,7 +506,7 @@ describe('bodyFieldNames', () => {
   it('makes a name single-line and clips count and length', () => {
     const many = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`k${i}`, i]));
     expect(bodyFieldNames(JSON.stringify(many))).toMatch(/"k11" and 3 more$/);
-    expect(bodyFieldNames(JSON.stringify({ 'a\nb‮c': 1 }))).toBe('fields "a bc"');
+    expect(bodyFieldNames(JSON.stringify({ 'a\nb\u202Ec': 1 }))).toBe('fields "a bc"');
     expect(bodyFieldNames(JSON.stringify({ ['x'.repeat(60)]: 1 }))).toBe(`fields "${'x'.repeat(40)}…"`);
   });
   it('describes any other body by its size', () => {
@@ -610,10 +686,11 @@ describe('a secret is not shown in any form a server may read it in', () => {
     expect(bodyForQuestion('x=pass%80word', euro, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
   });
   // IIS and JavaScript's `unescape` read `%uXXXX` as the code unit it names: a server reading,
-  // so the question must not show a secret written that way, in any piece and either hex case.
+  // so the question must not show a secret written that way, in any piece and either hex case;
+  // an upper-case `%U` as well, as the query reading takes it, since more readings only mask more.
   it('read as %uXXXX: a secret written with it is not shown, in path, query or form body', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
-    for (const e of ['%u00e9', '%u00E9']) {
+    for (const e of ['%u00e9', '%u00E9', '%U00e9', '%U00E9']) {
       expect(pathForQuestion(`https://h.example/a/caf${e}-secret`, latin)).toBe('/a/***');
       expect(pathForQuestion(`https://h.example/a?caf${e}-secret=1&b=2`, latin)).toBe('/a?***=…&b=…');
       expect(bodyFieldNames(`caf${e}-secret=1&b=2`, latin)).toBe('fields "***", "b"');
@@ -622,14 +699,19 @@ describe('a secret is not shown in any form a server may read it in', () => {
     }
     // An ASCII secret, one letter escaped; and a surrogate pair written as two escapes.
     expect(bodyForQuestion('x=%u0068unter2secret', vault, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion('x=%U0068unter2secret', vault, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(pathForQuestion('https://h.example/a/%U0068unter2secret', vault)).toBe('/a/***');
     const emoji = (t: string) => t.replaceAll('key-😀', '[s]');
     expect(pathForQuestion('https://h.example/a/key-%uD83D%uDE00', emoji)).toBe('/a/***');
+    expect(pathForQuestion('https://h.example/a/key-%uD83D%UDE00', emoji)).toBe('/a/***');
   });
   it('positive control: %uXXXX that holds no secret is shown as before', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
     expect(pathForQuestion('https://h.example/a/caf%u00e9', latin)).toBe('/a/caf%u00e9');
     expect(bodyForQuestion('x=caf%u00e9', latin, 'text/plain')).toEqual({ text: 'x=caf%u00e9', escapedSecret: false });
     expect(bodyForQuestion('x=%u00zz-secret', latin, 'text/plain')).toEqual({ text: 'x=%u00zz-secret', escapedSecret: false });
+    expect(pathForQuestion('https://h.example/a/caf%U00e9', latin)).toBe('/a/caf%U00e9');
+    expect(bodyForQuestion('x=%U00zz-secret', latin, 'text/plain')).toEqual({ text: 'x=%U00zz-secret', escapedSecret: false });
   });
   it('a secret holding a `/`: masked whole before the split, and starred when only a reading across segments holds it', () => {
     const slash = (t: string) => t.replaceAll('hunter/2secret', '[s]');
@@ -682,6 +764,11 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v3/customers/9`, { password: 'x' }, 'password', 'credential'],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { email: 'a@example.test' }, 'email', 'credential'],
     [`${SHOP}/wp-json/wc/v3/webhooks/3`, { name: 'x' }, null, 'data_to_third_party'],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v2/products/5/variations/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v1/customers/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { update: [] }, null, 'third_party_mail'],
     ['https://api.bexio.com/4.0/banking/payments/4', { message: 'x' }, null, 'money'],
     // bexio's payment ids are uuids.
     ['https://api.bexio.com/4.0/banking/payments/0b3e5f2a-1c4d-4e8f-9a7b-2c6d8e0f1a3b', { message: 'x' }, null, 'money'],
@@ -693,10 +780,44 @@ describe('outboundEffectField', () => {
     expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
   });
 
+  // WooCommerce sets a product's stock status from each of these on save, and a change of status
+  // can mail customers who signed up for a back-in-stock notice; a variation the same way.
+  const STOCK = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'] as const;
+  it.each(STOCK.flatMap((field) => [
+    [`${SHOP}/wp-json/wc/v3/products/5`, field],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, field],
+    [`${SHOP}/index.php/wp-json/wc/v2/products/5/variations/8/`, field],
+    [`${SHOP}/wp-json/wc/v1/products/5`, field],
+  ] as const))('%s with %s sets off a customer mail', (url, field) => {
+    expect(outboundEffectField(url, { name: 'x', [field]: field === 'manage_stock' || field === 'in_stock' ? true : '5' })).toMatchObject({ field, effect: 'third_party_mail' });
+  });
+
+  it('names the effect of the field a body sets, then the effect of a meta entry the store keeps', () => {
+    // A field of the body names its own effect, whichever entry of the path comes first.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: '_customer_user', value: 9 }] })).toMatchObject({ field: 'meta_data', effect: 'data_to_third_party' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { set_paid: true, meta_data: [{ key: '_x', value: 1 }] })).toMatchObject({ field: 'set_paid', effect: 'money' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { meta_data: [{ key: 'wp_capabilities', value: 'x' }] })).toMatchObject({ field: 'meta_data', effect: 'credential' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: '_stock', value: 5 }] })).toMatchObject({ field: 'meta_data', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: 'Stock_Status', value: 'instock' }] })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x', meta_data: [] })).toBeNull();
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: 'care_note', value: 'x' }] })).toBeNull();
+  });
+
+  it('holds a stock field written in another letter case, and says what it sets off', () => {
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { Stock_Status: 'instock' })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { stock_status: 'instock' })?.says).toBe('WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it');
+  });
+
   it.each([
     [`${SHOP}/wp-json/wc/v3/products/5`, { status: 'draft' }],
+    [`${SHOP}/wp-json/wc/v3/products/5`, { name: 'x', regular_price: '9.50', description: 'x', low_stock_amount: 2 }],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, { regular_price: '9.50', low_stock_amount: 2 }],
+    // The batch route has no id at its end; a bulk run writes one target per request.
+    [`${SHOP}/wp-json/wc/v3/products/5/variations`, { stock_status: 'instock' }],
+    [`${SHOP}/wp-json/wc/v3/products/5/reviews/2`, { stock_status: 'instock' }],
+    [`${SHOP}/wp-json/wc/v3/orders/5`, { stock_quantity: 3 }],
     [`${SHOP}/wp-json/wc/v3/orders/5`, { transaction_id: 'x' }],
-    [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }],
+    [`${SHOP}/wp-json/wc/v3/products`, { stock_status: 'instock' }],
     [`${SHOP}/wp-json/wc/v3/orders/5/notes`, { status: 'completed' }],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x' }],
     ['https://api.bexio.com/2.0/contact/4', { name_1: 'x' }],
@@ -708,6 +829,332 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wcx/v3/orders/5`, { status: 'completed' }],
   ] as const)('%s with %j sets off nothing', (url, body) => {
     expect(outboundEffectField(url, body)).toBeNull();
+  });
+
+  // A batch route is held as a whole, whatever its items set: a bulk run writes one target per
+  // request, so no batch is read item by item.
+  const BATCH_SAYS = 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included';
+  it.each([
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 1, note: 'x' }, { id: 2, status: 'completed' }] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { create: [{ set_paid: true }] }],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, Stock_Quantity: 0 }] }],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/batch`, { create: [{ manage_stock: true }] }],
+    [`${SHOP}/wp-json/wc/v3/customers/batch`, { update: [{ id: 9, email: 'a@example.test' }] }],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { delete: [3] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }],
+    // Items of ordinary fields only: held all the same.
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, name: 'Mug' }], delete: [4] }],
+  ] as const)('the batch route %s with %j is held as a whole', (url, body) => {
+    expect(outboundEffectField(url, body)).toEqual({ field: null, effect: 'third_party_mail', says: BATCH_SAYS });
+  });
+
+  it('names the batch block for a batch route, not the field an item sets', () => {
+    // A top-level field the orders entry reads, on the orders batch route: the batch block answers.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/batch`, { status: 'completed' })).toEqual({ field: null, effect: 'third_party_mail', says: BATCH_SAYS });
+    // CONTROL: the same field on a single order is the orders entry's.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { status: 'completed' })).toMatchObject({ field: 'status', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { status: 'completed' })?.says).not.toBe(BATCH_SAYS);
+  });
+
+  // The route that creates one sets off the same as a change: a new order, customer or webhook.
+  it.each([
+    [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }, 'status', 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/customers`, { email: 'a@example.test' }, 'email', 'credential'],
+    [`${SHOP}/wp-json/wc/v3/webhooks`, { delivery_url: 'https://x.example' }, null, 'data_to_third_party'],
+  ] as const)('the collection route %s with %j sets off %s (%s)', (url, body, field, effect) => {
+    expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
+  });
+
+  it.each([
+    // A list's items are not writes of their own.
+    [`${SHOP}/wp-json/wc/v3/products/5`, { attributes: [{ stock_status: 'x' }] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/5`, { status: 'completed' }],
+  ] as const)('%s with %j sets off nothing', (url, body) => {
+    expect(outboundEffectField(url, body)).toBeNull();
+  });
+});
+
+describe('isOutboundEffectFieldWrite', () => {
+  const ORDER = 'https://shop.example.com/wp-json/wc/v3/orders/5';
+  it.each([
+    ['a JSON body', ORDER, '{"status":"completed"}'],
+    ['the query string', `${ORDER}?status=completed`, '{}'],
+    ['the query string split on a semicolon', `${ORDER}?x=1;status=completed`, undefined],
+    ['the query string with a key in brackets', `${ORDER}?STATUS[]=completed`, undefined],
+    ['a form body', ORDER, 'note=x&set_paid=1'],
+    ['a form body with a field in brackets', ORDER, 'x[0][id]=5&x[0][status]=completed'],
+    ['a JSON batch body, held as a whole', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
+    ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
+    // PHP names a form or query field with `.`, whitespace or an unclosed `[` in it with `_`.
+    ['a query name with a dot', `${ORDER}?set.paid=1`, undefined],
+    ['a form name with a space', ORDER, 'set+paid=1'],
+    ['a form name with an unclosed bracket', 'https://shop.example.com/wp-json/wc/v3/products/5', 'manage[stock=1'],
+    ['a multipart part', ORDER, '--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part named in pieces', ORDER, '--x\r\nContent-Disposition: form-data; name*0="sta"; name*1="tus"\r\n\r\ncompleted\r\n--x--'],
+    // Only `form-data; name="…"` is read; any other part header makes every field count.
+    ['a multipart part named in single quotes', ORDER, "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\ncompleted\r\n--x--"],
+    ['a multipart part named without quotes', ORDER, '--x\r\nContent-Disposition: form-data; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part named without form-data', ORDER, '--x\r\nContent-Disposition: name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part header folded onto a second line', ORDER, '--x\r\nContent-Disposition: form-data; name="note"\r\n ; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part header in a form no list names', ORDER, '--x\r\nContent-Disposition: form-data; name=\u00abstatus\u00bb\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart rest_route in single quotes', 'https://shop.example.com/', "--x\r\nContent-Disposition: form-data; name='rest_route'\r\n\r\n/wc/v3/orders/5\r\n--x--"],
+    // One rule for a part's header block, not a list of forms: each line is the strict
+    // Content-Disposition or a bare Content-Type, split at CRLF only. Anything else is unread.
+    ['a line without a colon after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line in no strict form, opening with a form feed', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\f; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line in no strict form, opening with a vertical tab', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\v; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a second name in the same part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header block with a fifth form no rule names', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nX-Foo: bar\r\n\r\ncompleted\r\n--x--'],
+    ['a NUL in a part name', ORDER, '--x\r\nContent-Disposition: form-data; name="status\u0000x"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header block split at a bare LF', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header in the content of another part', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\n--x\nContent-Disposition: form-data; name="status"\n\ncompleted\r\n--x--'],
+    ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart body of ordinary fields without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi'],
+    ['a delimiter followed by other characters than a line break', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--xzzContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x--'],
+    ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
+    // A reader that cuts a long line, or takes the last `name=` in it, reads the same name.
+    ['a part header line over the length bound, padded after its colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
+    ['a part header line over the length bound, its file name holding a colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
+    ['a part name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="status:x"\r\n\r\ncompleted\r\n--x--'],
+    ['a file name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a:b"\r\n\r\ncompleted\r\n--x--'],
+    ['two spaces after the colon of a part header naming an ordinary field', ORDER, '--x\r\nContent-Disposition:  form-data; name="customer_note"\r\n\r\nhi\r\n--x--'],
+    ['two spaces after the colon of a part header', ORDER, '--x\r\nContent-Disposition:  form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a second name inside the quoted part name', ORDER, '--x\r\nContent-Disposition: form-data; name="a; name=status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part name with a character outside the strict set', ORDER, '--x\r\nContent-Disposition: form-data; name="stat-us"\r\n\r\ncompleted\r\n--x--'],
+    ['a file name with a semicolon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a; name=status"\r\n\r\ncompleted\r\n--x--'],
+    // Each Content-Disposition in the body is a header line that was read, or the body is not.
+    ['a part header after the closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x--\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a boundary that is the word itself', ORDER, '--content-disposition\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--content-disposition--'],
+    ['a delimiter that opens a longer line', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--xy\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a strict part named status beside an ordinary one', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--\r\n'],
+    ['a part name with an escape, which the strict form does not take', ORDER, '--x\r\nContent-Disposition: form-data; name="st%61tus"\r\n\r\ncompleted\r\n--x--'],
+    // WordPress decodes a path once more when its rewrite does not match it as sent.
+    ['a doubly encoded route under another prefix', 'https://shop.example.com/ap%69/wc%252Fv3%252Forders%252F5', '{"status":"completed"}'],
+    // WordPress dispatches by `rest_route` over the path.
+    ['a rest_route in the query', 'https://shop.example.com/?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route over another route', 'https://shop.example.com/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route with a dot in its name', 'https://shop.example.com/?rest.route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route in a form body', 'https://shop.example.com/', 'rest_route=/wc/v3/orders/5&status=completed'],
+    ['a rest_route in a JSON body', 'https://shop.example.com/', '{"rest_route":"/wc/v3/orders/5","status":"completed"}'],
+    // A route this reading cannot name, on a request that may reach WordPress, counts whatever it sets.
+    ['a rest_route in a multipart part', 'https://shop.example.com/', '--x\r\nContent-Disposition: form-data; name="rest_route"\r\n\r\n/wc/v3/orders/5\r\n--x--'],
+    ['a path a query parser splits', `${ORDER}&x`, '{"note":"x"}'],
+    ['a path with a line break', `${ORDER}%0A`, '{"note":"x"}'],
+    ['a rest_route a query parser splits', 'https://shop.example.com/?rest_route=/wc/v3/orders/5%26x', '{"note":"x"}'],
+  ] as const)('holds a field set in %s', (_how, url, body) => {
+    expect(isOutboundEffectFieldWrite(url, 'PUT', body)).toBe(true);
+  });
+
+  it.each([
+    ['an ordinary field', ORDER, 'PUT', '{"customer_note":"x"}'],
+    ['a read', `${ORDER}?status=completed`, 'GET', undefined],
+    ['another host and path', 'https://api.example.com/v1/orders/5', 'PUT', '{"status":"completed"}'],
+    ['a body that is no JSON and names no field', ORDER, 'PUT', 'status is completed'],
+    ['a field named only as a value', ORDER, 'PUT', '{"note":"status"}'],
+    // PHP renames form and query names only; a JSON key reaches WordPress as written.
+    ['a JSON key with a dot', ORDER, 'PUT', '{"set.paid":true}'],
+    ['a rest_route to a route outside the table', 'https://shop.example.com/?rest_route=/wp/v2/posts/5', 'PUT', '{"status":"publish"}'],
+    // Off WordPress, a `+` or `;` in a path is plain data.
+    ['a path with a plus on another API', 'https://api.example.com/v1/tags/a+b', 'PUT', '{"status":"x"}'],
+    ['a path with a semicolon on another API', 'https://api.example.com/v1/items;v=2/5', 'PUT', '{"status":"x"}'],
+  ] as const)('holds nothing for %s', (_how, url, method, body) => {
+    expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+  });
+
+  // Routes next to the table's that set off the same effects: a refund, an order email, a note
+  // for the customer, a WordPress user's sign-in, and two routes that nest the fields further in.
+  describe('a route next to the table', () => {
+    const WP = 'https://shop.example.com/wp-json';
+    const JSON_CT = { 'Content-Type': 'application/json' };
+    it.each([
+      ['a refund', `${WP}/wc/v3/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['a refund under an unversioned namespace', `${WP}/wc-analytics/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
+      ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
+      ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
+      ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
+      ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
+      ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
+      ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
+      ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
+      ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
+      ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
+      ['a WordPress batch behind a rest_route', 'https://shop.example.com/?rest_route=/batch/v1', 'POST', '{"requests":[]}'],
+      // WordPress lets a site rename the prefix the batch route is served under.
+      ['a batch route on a host that does not look like WordPress', 'https://api.example.com/batch/v1', 'POST', '{"requests":[]}'],
+      ['a legacy API resource other than an order', 'https://shop.example.com/wc-api/v3/coupons/5', 'PUT', '{"coupon":{"amount":"10"}}'],
+      ['a legacy API route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json', 'PUT', '{"order":{"status":"completed"}}'],
+      // The legacy API also takes its route from query variables, on any path.
+      ['a legacy API route in the query', 'https://shop.example.com/?wc-api-version=3&wc-api-route=/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a legacy API route in the query on a path no entry names', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', 'POST', '{}'],
+      ['a legacy API route in a percent-encoded query name', 'https://shop.example.com/?wc%2Dapi-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a query name encoded twice', 'https://shop.example.com/?w%2563-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a query name encoded twice in upper case', 'https://shop.example.com/?wc%252D%41PI-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a %u-encoded query name', 'https://shop.example.com/?%u0077c-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a form body', 'https://shop.example.com/', 'POST', 'wc-api-version=3&wc-api-route=%2Forders%2F5&order%5Bstatus%5D=completed'],
+      ['a legacy API route in a multipart part', 'https://shop.example.com/', 'POST', '--x\r\nContent-Disposition: form-data; name="WC-API-ROUTE"\r\n\r\n/orders/5\r\n--x--'],
+      ['a legacy API route in a JSON key with an escape', 'https://shop.example.com/', 'POST', '{"wc\\u002dapi-route":"/orders/5"}'],
+    ] as const)('holds %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
+    });
+    it.each([
+      ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
+      ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
+      ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
+      ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
+      ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
+      ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
+    ] as const)('holds nothing for %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+    // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
+    it.each([
+      ['a tab', 'https://shop.example.com/shop/x?w\tc-api-route=/orders/5'],
+      ['a line feed', 'https://shop.example.com/shop/x?wc-\napi-route=/orders/5'],
+      ['a carriage return', 'https://shop.example.com/shop/x?wc-ap\ri-route=/orders/5'],
+    ] as const)('holds a legacy API name in the query that holds %s', (_how, url) => {
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{"order":{"status":"completed"}}', JSON_CT)).toBe(true);
+    });
+    // The URL as written counts too: a backslash in its path is sent as a slash, which parts the name.
+    it('holds a legacy API name in the URL as written that the URL as parsed does not hold', () => {
+      const url = 'https://shop.example.com/wc\\u002dapi/x';
+      expect(new URL(url).href).toBe('https://shop.example.com/wc/u002dapi/x');
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{}', JSON_CT)).toBe(true);
+    });
+    // A request held because what it does cannot be named says why, in the reason that holds it.
+    it.each([
+      ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
+      ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
+      ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+    ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
+      expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
+    });
+    describe('a multipart body', () => {
+      const MULTIPART = { 'Content-Type': 'multipart/form-data; boundary=b' };
+      it.each([
+        ['a part whose name runs over two lines', '--b\r\nContent-Disposition: form-data; name="wc\r\n-api-route"\r\n\r\n/orders/5\r\n--b--'],
+        ['a part with only a Content-Type', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n'],
+      ] as const)('holds %s, which is not read, on a path no entry names', (_how, body) => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a body not declared as multipart whose part is not read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', "--b\r\nContent-Disposition: form-data; name='title'\r\n\r\nx\r\n--b--")).toBe(false);
+      });
+      it('holds a body declared as multipart that is too large to read, on a path no entry names', () => {
+        const body = `--b\r\nContent-Disposition: form-data; name="title"\r\n\r\n${'x'.repeat(GATE_READ_MAX_BYTES)}\r\n--b--`;
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a part that is read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Disposition: form-data; name="title"\r\n\r\nx\r\n--b--', MULTIPART)).toBe(false);
+      });
+    });
+    // A write under the legacy API's path says what that API does, not only that the route is unclear.
+    it.each([
+      ['an order', 'https://shop.example.com/wc-api/v3/orders/5'],
+      ['a route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json'],
+      ['a resource other than an order', 'https://shop.example.com/wc-api/v3/coupons/5'],
+    ] as const)('names the legacy API for a write to %s', (_how, url) => {
+      expect(outboundEffectField(url, { order: { status: 'completed' } })).toMatchObject({ field: null, effect: 'money', says: expect.stringContaining('legacy WooCommerce API') as unknown });
+    });
+  });
+
+  it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x--\r\n')).toBe(false);
+    expect(isOutboundEffectFieldWrite('https://api.example.com/v1/files', 'POST', "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\nx\r\n--x--")).toBe(false);
+  });
+
+  it('holds a part a server cuts at another boundary than the first line names', () => {
+    const body = '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\n--y\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--';
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', body, { 'Content-Type': 'multipart/form-data; boundary=y' })).toBe(true);
+  });
+
+  it('holds a body declared as multipart whose part a server names without a Content-Disposition', () => {
+    const MP = { 'Content-Type': 'multipart/form-data; boundary=B' };
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Type: text/plain\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { 'Content-Type': 'application/json', 'content-type': 'multipart/mixed; boundary=B' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--C\r\nContent-ID: status\r\n\r\ncompleted\r\n--C--\r\n--B--', { 'Content-Type': 'multipart/form-data; boundary=C' })).toBe(true);
+    // The same body read under its strict shape, with a Content-Disposition, holds nothing.
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--B--\r\n', MP)).toBe(false);
+  });
+
+  // A Content-Type sent under another spelling only adds readings, never leaves one out.
+  it('reads every way under a Content-Type sent as Content_Type', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '{"x":"&_method=DELETE&y=","z":1}')).toBe('DELETE');
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { Content_Type: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { 'Content-Type': 'application/json', Content_Type: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', 'Content-Disposition', { Content_Type: 'text/plain' })).toBe(true);
+    expect(graphqlWrite({ Content_Type: 'application/json' }, '{"query":"mutation{a}"}')).toHaveProperty('refusal');
+    // JSON under the alias is still JSON: a body that does not parse but names the key is not
+    // read, and a value that is no method is refused.
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '//x\n{"_method":"DELETE"}')).toBe('DELETE');
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '{"_method":"DELETE\\u0000"}')).toBeNull();
+  });
+
+  it('reads a body as multipart only under a multipart type, or with no Content-Type', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    const form = 'description=see+the+Content-Disposition+header';
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, { 'Content-Type': 'application/x-www-form-urlencoded' })).toBe(false);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, { 'Content-Type': 'Multipart/Form-Data; boundary=x' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, {})).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form)).toBe(true);
+  });
+
+  it('holds nothing for a doubly encoded path off WordPress', () => {
+    expect(isOutboundEffectFieldWrite('https://git.example.com/api/v4/projects/group%252Fname/issues', 'PUT', '{"status":"completed"}')).toBe(false);
+  });
+
+  // PHP fills its form fields only for a form or multipart type: a body declared as JSON alone that
+  // parses as JSON is read as JSON alone, and a JSON value that looks like a form names no field.
+  describe('a body declared as JSON alone', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    const LINK = '{"description":"<a href=\\"https://x.example/?id=1&type=pdf\\">sheet</a>"}';
+    it.each([
+      ['application/json', { 'Content-Type': 'application/json' }],
+      ['application/json with a UTF-8 charset', { 'content-type': 'application/json; charset=UTF-8' }],
+      // As written, and as the http tool rewrites it on a connected account (one header): alike.
+      ['two Content-Type headers, both JSON', { 'Content-Type': 'application/json', 'content-type': 'application/json; charset=utf-8' }],
+    ] as const)('is read as JSON alone under %s', (_how, headers) => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(false);
+    });
+    it.each([
+      ['no Content-Type', {}],
+      ['two Content-Type headers', { 'Content-Type': 'application/json', 'content-type': 'application/x-www-form-urlencoded' }],
+      ['a list of types', { 'Content-Type': 'application/json, application/x-www-form-urlencoded' }],
+      ['another parameter', { 'Content-Type': 'application/json; boundary=x' }],
+      ['a form type', { 'Content-Type': 'application/x-www-form-urlencoded' }],
+    ] as const)('is read every way under %s', (_how, headers) => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(true);
+    });
+    it('is read every way when it does not parse as JSON', () => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"x":1,&type=pdf', { 'Content-Type': 'application/json' })).toBe(true);
+    });
+    it('a bulk run plans a product whose description holds a link with such a query', () => {
+      expect(outboundEffectField(PRODUCT, { description: '<a href="https://x.example/?id=1&type=pdf">sheet</a>' })).toBeNull();
+    });
+    it('is read as JSON even when it is too large for the other readings, and still names its fields', () => {
+      const large = `{"note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`;
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', large, { 'Content-Type': 'application/json' })).toBe(false);
+      expect(outboundEffectField(PRODUCT, { description: 'x'.repeat(GATE_READ_MAX_BYTES) })).toBeNull();
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', `{"stock_status":"instock","note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`, { 'Content-Type': 'application/json' })).toBe(true);
+    });
+  });
+
+  it('counts a body too large to read as setting every field, where the route is in the table or may be routed', () => {
+    const large = `{"note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`;
+    expect(isOutboundEffectFieldWrite(ORDER, 'PUT', large)).toBe(true);
+    // At the shop's root a large form body may carry a rest_route of its own.
+    expect(isOutboundEffectFieldWrite('https://shop.example.com/', 'POST', large)).toBe(true);
+    // CONTROL: on another API a large body keeps its grant.
+    expect(isOutboundEffectFieldWrite('https://api.example.com/v1/items/5', 'PUT', large)).toBe(false);
   });
 });
 
@@ -864,14 +1311,15 @@ describe('bodyMayWriteGraphql — a body a GraphQL server on any path may run as
   });
 
   it('reads in linear time: a long run of blanks after the word, and the word many times', () => {
+    // Each body just under the bound past which it is not read (`GATE_READ_MAX_BYTES`).
     const started = Date.now();
     expect(bodyMayWriteGraphql(JSON.stringify({ query: `mutation${' '.repeat(200_000)}x` }), JSON_CT)).toBe(false);
-    expect(bodyMayWriteGraphql(JSON.stringify({ query: 'mutation '.repeat(50_000) }), JSON_CT)).toBe(false);
+    expect(bodyMayWriteGraphql(JSON.stringify({ query: 'mutation '.repeat(29_000) }), JSON_CT)).toBe(false);
     expect(bodyMayWriteGraphql(JSON.stringify({ query: `mutation #${'#'.repeat(100_000)}` }), JSON_CT)).toBe(false);
     expect(bodyMayWriteGraphql(`mutation${' ,'.repeat(100_000)}`, {})).toBe(false);
     // A comment with no line break after it, at each of many words.
-    expect(bodyMayWriteGraphql(JSON.stringify({ query: 'mutation#'.repeat(50_000) }), JSON_CT)).toBe(false);
-    expect(bodyMayWriteGraphql('mutation#'.repeat(50_000), {})).toBe(false);
+    expect(bodyMayWriteGraphql(JSON.stringify({ query: 'mutation#'.repeat(29_000) }), JSON_CT)).toBe(false);
+    expect(bodyMayWriteGraphql('mutation#'.repeat(29_000), {})).toBe(false);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
@@ -964,6 +1412,175 @@ describe('a short secret through the store\'s own mask', () => {
   });
 });
 
+// The question reads a part (path, query, body) in every way a server may decode
+// it, and masks each reading. A part whose readings would cost more than the budget is not read on:
+// it counts as unreadable, the question does not show it, and a hidden secret is assumed.
+describe('a part too costly to read every way', () => {
+  const plain = (t: string): string => t;
+  /** Built to be slow: each piece has escapes of every kind a server reads, so its readings differ. */
+  const slowPiece = (i: number): string => `p%u0025${i % 90 + 10}%E9%80%2541%u0041`;
+  const slowPath = `https://h.example/${Array.from({ length: 1000 }, (_, i) => slowPiece(i)).join('/')}`;
+  const slowForm = Array.from({ length: 1000 }, (_, i) => `f${i}=v%u0025${i % 90 + 10}%E9%2541+y`).join('&');
+  /** A German product text sent as a form, 30 KB: many escapes, all of one kind. */
+  const de = 'Unser Produkt für die Küche: grösser, schöner, günstiger. Lieferung nach Zürich & Basel – inkl. Mwst. ';
+  const germanForm = Array.from({ length: 200 }, (_, i) => `f${i}=${encodeURIComponent(de).replace(/%20/g, '+')}`).join('&');
+
+  it('shows a German product form of 30 KB as before', () => {
+    const shown = bodyForQuestion(germanForm, plain, 'application/x-www-form-urlencoded');
+    expect('text' in shown && shown.text.includes('Küche')).toBe(true);
+    expect(queryForQuestion(`?${germanForm}`, plain).unreadable).toBeUndefined();
+    expect(bodyFieldNames(germanForm, plain)).toMatch(/^fields "f0"/);
+  });
+
+  it('does not show a body built to be slow, and counts it as unreadable', () => {
+    expect(bodyForQuestion(slowForm, plain, 'application/x-www-form-urlencoded')).toEqual({ unshowable: 'unreadable' });
+    // The names are read only for the first twelve fields: many slow fields cost them little.
+    expect(bodyFieldNames(slowForm, plain)).toMatch(/^fields "f0"/);
+    // Fields whose names are built to be slow are named by the body's size.
+    const slowName = [1, 2, 3].map((k) => `${Array.from({ length: 2400 }, (_, i) => slowPiece(i + k)).join('')}=1`).join('&');
+    expect(bodyFieldNames(slowName, plain)).toBe(`body of ${new TextEncoder().encode(slowName).byteLength} bytes`);
+  });
+
+  it('does not show a query built to be slow, and counts it as hiding a secret', () => {
+    expect(queryForQuestion(`?${slowForm}`, plain)).toEqual({ text: '', secret: true, escaped: true, unreadable: true });
+  });
+
+  it('does not show a path built to be slow, and counts it as holding a secret', () => {
+    expect(pathReadable(slowPath, plain)).toBe(false);
+    expect(pathForQuestion(slowPath, plain)).toBe('(not shown: too many encoded characters to check for a stored secret)');
+    expect(pathHoldsSecret(slowPath, plain)).toBe(true);
+    // A short path with the same escapes is read as before.
+    const short = `https://h.example/${slowPiece(1)}`;
+    expect(pathReadable(short, plain)).toBe(true);
+    expect(pathHoldsSecret(short, plain)).toBe(false);
+  });
+
+  it('counts a URL built to be slow as GraphQL with a query string in its URL-only checks', () => {
+    // An escape that does not decode makes the path's routing unknown, so it is read every way.
+    expect(isGraphqlEndpoint(`${slowPath}/%zz`)).toBe(true);
+    expect(isGraphqlEndpoint('https://h.example/a%zz/b')).toBe(false);
+    // Near the longest URL a request may have, one reading of the whole path is past the budget.
+    const longest = `https://h.example/${Array.from({ length: 2400 }, (_, i) => slowPiece(i)).join('/')}`;
+    expect(longest.length).toBeLessThanOrEqual(URL_MAX_BYTES);
+    expect(urlQueryStrings(longest)).toEqual(['', '(unread)']);
+    expect(graphqlUrlWrites(longest)).toBe(true);
+    expect(urlQueryStrings('https://h.example/a%2541')).toEqual(['']);
+    expect(graphqlUrlWrites(slowPath)).toBe(false);
+  });
+
+  it('refuses an override behind a path too costly to read for queries', () => {
+    const slowPrefix = `https://h.example/${Array.from({ length: 2400 }, (_, i) => slowPiece(i)).join('/')}`;
+    const hidden = `${slowPrefix}/x%3F_method=DELETE`;
+    expect(hidden.length).toBeLessThanOrEqual(URL_MAX_BYTES);
+    expect(urlQueryStrings(hidden)).toContain('(unread)');
+    // Neither a read nor a write passes as sent: the override cannot be ruled out.
+    expect(effectiveWriteMethod('GET', {}, hidden)).toBeNull();
+    expect(effectiveWriteMethod('POST', {}, hidden)).toBeNull();
+    expect(writeMethodsNamed('POST', {}, hidden)).toEqual(['POST']);
+    // The reason is named on its own, and only for a method that is one: any other value keeps
+    // the text that does not repeat it.
+    expect(overrideUnreadInPath('GET', hidden)).toBe(true);
+    // Any field may hide in such a query string, so a write to a path of the field table counts.
+    const order = `${slowPrefix}/wp-json/wc/v3/orders/5`;
+    expect(urlQueryStrings(order)).toContain('(unread)');
+    expect(isOutboundEffectFieldWrite(order, 'PUT', '{"customer_note":"x"}')).toBe(true);
+    expect(isOutboundEffectFieldWrite('https://h.example/wp-json/wc/v3/orders/5', 'PUT', '{"customer_note":"x"}')).toBe(false);
+    expect(overrideUnreadInPath('nope', hidden)).toBe(false);
+    expect(overrideUnreadInPath('GET', 'https://h.example/x%3F_method=DELETE')).toBe(false);
+    // The same override behind a short path is read and gated as the DELETE it names.
+    expect(effectiveWriteMethod('POST', {}, 'https://h.example/x%3F_method=DELETE')).toBe('DELETE');
+    // A watch or feed address with such a path is read as a write too, so it is refused.
+    expect(readAddressWrites(hidden)).toBe(true);
+    expect(readAddressWrites('https://h.example/x%3Fpage=2')).toBe(false);
+    // Nor does a contract grant a write to such a URL: its query may name a GraphQL mutation.
+    expect(urlMayWriteGraphql(hidden)).toBe(true);
+    expect(urlMayWriteGraphql('https://h.example/x%3Fpage=2')).toBe(false);
+  });
+
+  it('counts a body over the bound as one a GraphQL server may run as a write, unread', () => {
+    const sized = (bytes: number): string => `{"a":"${'x'.repeat(bytes - 8)}"}`;
+    expect(sentBytes(sized(GATE_READ_MAX_BYTES))).toBe(GATE_READ_MAX_BYTES);
+    expect(bodyMayWriteGraphql(sized(GATE_READ_MAX_BYTES), { 'Content-Type': 'application/json' })).toBe(false);
+    expect(bodyMayWriteGraphql(sized(GATE_READ_MAX_BYTES + 1), { 'Content-Type': 'application/json' })).toBe(true);
+    // Counted in bytes: a body of fewer characters than the bound, past it in UTF-8.
+    const umlauts = `{"a":"${'ü'.repeat(GATE_READ_MAX_BYTES / 2)}"}`;
+    expect(umlauts.length).toBeLessThan(GATE_READ_MAX_BYTES);
+    expect(bodyMayWriteGraphql(umlauts, { 'Content-Type': 'application/json' })).toBe(true);
+  });
+
+  it('gives each part its own budget: a slow path leaves the body readable', () => {
+    expect(pathReadable(slowPath, plain)).toBe(false);
+    expect('text' in bodyForQuestion('{"a":"b"}', plain, 'application/json')).toBe(true);
+  });
+});
+
+// A header name longer than a line is shown is refused before it is read.
+describe('a header name longer than the question shows', () => {
+  it('is refused unread and not named', () => {
+    const name = `x-${'%u0041'.repeat(40)}`;
+    expect(name.length).toBeGreaterThan(SHOWN_HEADER_MAX_CHARS);
+    expect(headersForQuestion({ [name]: 'v' }, (t) => t, () => 'show')).toEqual({ unshowable: { reason: 'name-too-long', length: name.length } });
+    const atBound = `x-${'a'.repeat(SHOWN_HEADER_MAX_CHARS - 2)}`;
+    expect(headersForQuestion({ [atBound]: 'v' }, (t) => t, () => 'show')).toEqual({ unshowable: { reason: 'too-long', name: atBound, length: atBound.length + 3 } });
+  });
+});
+
+// Each header is bounded on its own, their number is not: all of them are read under one budget
+// (READING_BUDGET_CHARS, 600 000). A plain ASCII text has one reading, which costs its length and
+// 64 more; a header is read twice, its name and its masked value. 2000 headers with a name of 10
+// and a value of 162 characters cost 2000 × (10 + 64 + 162 + 64) = 600 000: exactly the budget.
+describe('the headers of a write, read together under one budget', () => {
+  const many = (extra: number): Record<string, string> => Object.fromEntries(
+    Array.from({ length: 2000 }, (_, i) => [`x-hdr-${String(i).padStart(4, '0')}`, 'v'.repeat(162 + (i === 0 ? extra : 0))]));
+
+  it('reads them at the budget, and counts them unreadable one character past it', () => {
+    const at = headersForQuestion(many(0), (t) => t, () => 'show');
+    expect('lines' in at && at.lines.length).toBe(2000);
+    const past = headersForQuestion(many(1), (t) => t, () => 'show');
+    expect('unshowable' in past && past.unshowable).toEqual({ reason: 'unreadable' });
+  });
+
+  // A refusal of one header comes before the budget runs out, and is kept as it is.
+  it('names a header that holds a secret in an encoded form, though the budget would run out after it', () => {
+    const headers = { 'x-a': '%73ecret', ...many(1) };
+    expect(headersForQuestion(headers, (t) => t.replaceAll('secret', '***'), () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'x-a' } });
+  });
+
+  // JSON text in a header value is read on the budget of its own (2 M), and all headers of one
+  // question share it: one such header fits it alone, many together do not, while the same
+  // number of plain values of the same length stays well inside the reading budget (600 K).
+  describe('with JSON text in their values', () => {
+    const piece = '%2541%u0041%E9%2525%41+';
+    // The escapes are written as JSON escapes: only reading the JSON text in the value finds them.
+    const json = (i: number): string => `["${`t${i}${piece.repeat(2)}`.replace(/%/g, '\\u0025')}"]`;
+    const headers = (n: number, value: (i: number) => string): Record<string, string> =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`x-h-${String(i).padStart(4, '0')}`, value(i)]));
+
+    it('reads one such header, and many of them together past that budget count as holding a secret', () => {
+      const one = headersForQuestion(headers(1, json), (t) => t, () => 'show');
+      expect('lines' in one && one.lines.length).toBe(1);
+      const some = headersForQuestion(headers(400, json), (t) => t, () => 'show');
+      expect('lines' in some && some.lines.length).toBe(400);
+      const many = headersForQuestion(headers(800, json), (t) => t, () => 'show');
+      expect('unshowable' in many && many.unshowable.reason).toBe('escaped-secret');
+      // Control: as many plain values, each as long, are read: the reading budget is not what ran out.
+      const plainValues = headersForQuestion(headers(800, (i) => 'v'.repeat(json(i).length)), (t) => t, () => 'show');
+      expect('lines' in plainValues && plainValues.lines.length).toBe(800);
+    });
+  });
+});
+
+// The gate reads one call's body about ten times; the reading is kept by a digest of body and headers.
+describe('the body read once per body and headers', () => {
+  it('reads the same body under other headers anew', () => {
+    // The same body, first sent compressed (unreadable), then plain: each read on its own.
+    const body = '{"a":886}';
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json', 'content-encoding': 'gzip' }, U, body)).toBe('DELETE');
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json' }, U, body)).toBe('POST');
+    expect(effectiveWriteMethod('POST', { 'content-type': 'application/json', 'content-encoding': 'gzip' }, U, body)).toBe('DELETE');
+  });
+});
+
 describe('readAddressWrites', () => {
   it('reads a method override or a GraphQL mutation as a write, and nothing else', () => {
     expect(readAddressWrites('https://h.example/items/5?_method=DELETE')).toBe(true);
@@ -973,5 +1590,504 @@ describe('readAddressWrites', () => {
     expect(readAddressWrites('https://h.example/items?page=2;size=10')).toBe(false);
     // An address that does not parse is no write: it fails when it is fetched, under its own error.
     expect(readAddressWrites('h.example/page')).toBe(false);
+  });
+});
+
+// A value that is JSON text, as a server that parses it reads it: a string in it is the
+// value it unescapes, so a secret written there with an escape (`s…`) is one the mask
+// did not see in the text. Each form has a control with the secret written plainly.
+describe('a secret inside JSON text inside a value', () => {
+  const STORED = 'hunter2secret';
+  const mask = (t: string) => t.replaceAll(STORED, `***${STORED.slice(-4)}`);
+  const escaped = `{"token":"\\u0068${STORED.slice(1)}"}`;
+  const plainInner = JSON.stringify({ token: STORED });
+  const wrap = (inner: string) => JSON.stringify({ wrap: inner });
+  const FORM = 'application/x-www-form-urlencoded';
+
+  it('the escape is what a parse reads as the secret', () => {
+    expect((JSON.parse(escaped) as { token: string }).token).toBe(STORED);
+    expect(mask(escaped)).toBe(escaped);
+  });
+
+  it('a JSON body whose string is JSON text with the secret escaped is not shown; written plainly it is masked', () => {
+    expect(bodyForQuestion(JSON.stringify({ value: escaped }), mask)).toEqual({ unshowable: 'escaped-secret' });
+    const plain = bodyForQuestion(JSON.stringify({ value: STORED }), mask);
+    expect(plain).toEqual({ text: '{\n  "value": "***cret"\n}', escapedSecret: false });
+    const inner = bodyForQuestion(JSON.stringify({ value: plainInner }), mask);
+    expect(inner).toEqual({ text: '{\n  "value": "{\\"token\\":\\"***cret\\"}"\n}', escapedSecret: false });
+  });
+
+  it('as a key of the JSON text too', () => {
+    expect(bodyForQuestion(JSON.stringify({ value: `{"\\u0068${STORED.slice(1)}":1}` }), mask)).toEqual({ unshowable: 'escaped-secret' });
+  });
+
+  it('as a top-level JSON string, and inside an array', () => {
+    expect(bodyForQuestion(JSON.stringify({ value: `"\\u0068${STORED.slice(1)}"` }), mask)).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(JSON.stringify({ value: `[1,["\\u0068${STORED.slice(1)}"]]` }), mask)).toEqual({ unshowable: 'escaped-secret' });
+  });
+
+  it('in a non-canonical JSON body, where each literal is read on its own', () => {
+    expect(bodyForQuestion(`{"value":${JSON.stringify(escaped)},"n":1.0}`, mask)).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(`{"value":${JSON.stringify(plainInner)},"n":1.0}`, mask)).toEqual({ text: '{"value":"{\\"token\\":\\"***cret\\"}","n":1.0}', escapedSecret: false });
+  });
+
+  it('a second and a third level of JSON text are read too', () => {
+    expect(bodyForQuestion(JSON.stringify({ value: wrap(escaped) }), mask)).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(JSON.stringify({ value: wrap(wrap(escaped)) }), mask)).toEqual({ unshowable: 'escaped-secret' });
+    // Control: the same nesting with no secret is shown.
+    expect('text' in bodyForQuestion(JSON.stringify({ value: wrap(wrap('{"a":"b"}')) }), mask)).toBe(true);
+  });
+
+  it('JSON text nested deeper than it is read is not shown, with no secret in it', () => {
+    expect(bodyForQuestion(JSON.stringify({ value: wrap(wrap(wrap('{"a":"b"}'))) }), mask)).toEqual({ unshowable: 'escaped-secret' });
+  });
+
+  it('JSON text whose strings, read, add up past the budget is not shown, with no secret in it', () => {
+    // A value this large is past the reading budget of its part (600 K) before its JSON text is
+    // read: about 400 KB is shown, about 800 KB is not shown and counts as unreadable.
+    const many = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => `${'x'.repeat(1000)}${i}`));
+    expect('text' in bodyForQuestion(JSON.stringify({ value: many(400) }), mask)).toBe(true);
+    expect(bodyForQuestion(JSON.stringify({ value: many(800) }), mask)).toEqual({ unshowable: 'unreadable' });
+  });
+
+  // JSON text is read on a budget of its own (2 M), shared by every value of one part; its readings
+  // do not count against the part's reading budget. A string whose readings are many spends it
+  // well below 600 K of text.
+  describe('JSON text read past its own budget', () => {
+    const piece = '%2541%u0041%E9%2525%41+';
+    // The escapes are written as JSON escapes, so the body itself holds no `%`: only reading the
+    // JSON text inside the value finds them.
+    const inner = (k: number, tag: string): string => `[${Array.from({ length: k }, (_, i) => `"${`${tag}${i}${piece.repeat(30)}`.replace(/%/g, '\\u0025')}"`).join(',')}]`;
+
+    it('is not shown and counts as holding a secret, below the reading budget of the part', () => {
+      const body = JSON.stringify({ value: inner(160, 'a') });
+      expect(body.length).toBeLessThan(300_000);
+      expect(bodyForQuestion(body, mask)).toEqual({ unshowable: 'escaped-secret' });
+      // Control: fewer such strings are read and shown.
+      expect('text' in bodyForQuestion(JSON.stringify({ value: inner(80, 'a') }), mask)).toBe(true);
+    });
+
+    it('is one budget for the whole part: two values that each fit it alone do not fit it together', () => {
+      expect('text' in bodyForQuestion(JSON.stringify({ a: inner(80, 'a') }), mask)).toBe(true);
+      expect(bodyForQuestion(JSON.stringify({ a: inner(80, 'a'), b: inner(80, 'b') }), mask)).toEqual({ unshowable: 'escaped-secret' });
+    });
+  });
+
+  it('JSON text with many short strings and no secret is shown, not counted as unread', () => {
+    const many = JSON.stringify(Array.from({ length: 8000 }, (_, i) => `v${i}`));
+    expect('text' in bodyForQuestion(JSON.stringify({ value: many }), mask)).toBe(true);
+  });
+
+  it('a wide array in JSON text with no secret is shown, without running out of stack', () => {
+    const wide = `[${Array(200_000).fill('1').join(',')}]`;
+    expect(() => bodyForQuestion(JSON.stringify({ value: wide }), mask)).not.toThrow();
+    expect('text' in bodyForQuestion(JSON.stringify({ value: wide }), mask)).toBe(true);
+  });
+
+  it('the first of two equal keys in JSON text is read too, which a parse drops and a server may keep', () => {
+    const dup = `{"a":"\\u0068${STORED.slice(1)}","a":"x"}`;
+    expect((JSON.parse(dup) as { a: string }).a).toBe('x');
+    expect(bodyForQuestion(JSON.stringify({ value: dup }), mask)).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(`value=${encodeURIComponent(dup)}`, mask, FORM)).toEqual({ text: 'value = ***', escapedSecret: true });
+  });
+
+  it('JSON text in a form inside a decoded form value is read', () => {
+    expect(bodyForQuestion(`p=${encodeURIComponent(`b=${escaped}`)}`, mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
+    expect(bodyForQuestion(`p=b%3D${encodeURIComponent(encodeURIComponent(escaped))}`, mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
+    expect(bodyForQuestion(`p=${encodeURIComponent(`b=${plainInner}`)}`, mask, FORM)).toEqual({ text: 'p = b={"token":"***cret"}', escapedSecret: false });
+    // A name with brackets, as many frameworks write a nested field.
+    expect(bodyForQuestion(`p=${encodeURIComponent(`meta[value]=${escaped}`)}`, mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
+  });
+
+  it('one JSON document per line, and a multipart part, are read line by line', () => {
+    expect(bodyForQuestion(`{"a":1}\n${escaped}`, mask, 'application/x-ndjson')).toEqual({ unshowable: 'escaped-secret' });
+    const part = (inner: string) => `--b\r\nContent-Type: application/json\r\n\r\n${inner}\r\n--b--`;
+    expect(bodyForQuestion(part(escaped), mask, 'multipart/form-data; boundary=b')).toEqual({ unshowable: 'escaped-secret' });
+    expect('text' in bodyForQuestion(part(plainInner), mask, 'multipart/form-data; boundary=b')).toBe(true);
+  });
+
+  it('JSON text after a byte order mark is read', () => {
+    expect(bodyForQuestion(`value=%EF%BB%BF${encodeURIComponent(escaped)}`, mask, FORM)).toEqual({ text: 'value = ***', escapedSecret: true });
+    expect(bodyForQuestion(`\uFEFF${escaped}`, mask, 'application/json')).toEqual({ unshowable: 'escaped-secret' });
+  });
+
+  it('JSON text percent-encoded in a form body: the value is starred and the body counts as sending the secret', () => {
+    const shown = bodyForQuestion(`value=${encodeURIComponent(escaped)}&n=1`, mask, FORM);
+    expect(shown).toEqual({ text: 'value = ***\nn = 1', escapedSecret: true });
+    // As the name of a pair too.
+    const named = bodyForQuestion(`${encodeURIComponent(escaped)}=1`, mask, FORM);
+    expect(named).toEqual({ text: '*** = 1', escapedSecret: true });
+    // Control: written plainly, the value is masked and shown.
+    expect(bodyForQuestion(`value=${encodeURIComponent(plainInner)}`, mask, FORM)).toEqual({ text: 'value = {"token":"***cret"}', escapedSecret: false });
+  });
+
+  it('JSON text percent-encoded as a form value, with a `&` inside one of its strings, is read whole: as text it is not shown, in a form the body counts as sending the secret', () => {
+    // Decoded first, the `&` would cut the JSON text in two; read from the value side of the pair, split before it is decoded, it parses.
+    const withAmp = `{"a":"p&q","token":"\\u0068${STORED.slice(1)}"}`;
+    expect(bodyForQuestion(`value=${encodeURIComponent(withAmp)}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(`value=${encodeURIComponent(withAmp)}&n=1`, mask, FORM)).toEqual({ text: 'value = ***\nn = 1', escapedSecret: true });
+  });
+
+  it('JSON text as a form value in a body sent as text, unencoded or encoded, is not shown', () => {
+    expect(bodyForQuestion(`value=${escaped}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(`value=${encodeURIComponent(escaped)}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion(`value=${plainInner}`, mask, 'text/plain')).toEqual({ text: 'value={"token":"***cret"}', escapedSecret: false });
+  });
+
+  it('JSON text in a query value is starred and the query counts as sending the secret', () => {
+    expect(queryForQuestion(`?value=${encodeURIComponent(escaped)}`, mask)).toEqual({ text: 'value = ***', secret: true, escaped: true });
+    expect(queryForQuestion(`?value=${encodeURIComponent(plainInner)}`, mask)).toEqual({ text: 'value = {"token":"***cret"}', secret: true, escaped: false });
+  });
+
+  it('JSON text in a header value is not shown', () => {
+    expect(headersForQuestion({ 'X-Meta': escaped }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+    expect(headersForQuestion({ 'X-Meta': plainInner }, mask, () => 'show')).toMatchObject({ lines: ['X-Meta: {"token":"***cret"}'] });
+  });
+
+  it('JSON text in a path segment is starred, and the path counts as holding the secret', () => {
+    const url = `https://h.example/a/${encodeURIComponent(escaped)}`;
+    expect(pathForQuestion(url, mask)).toBe('/a/***');
+    expect(pathHoldsSecret(url, mask)).toBe(true);
+    expect(pathHoldsSecret(`https://h.example/a/${encodeURIComponent('{"a":"b"}')}`, mask)).toBe(false);
+  });
+
+  // JSON text a server's parser reads and `JSON.parse` does not: the literals are read on their
+  // own. Each form, with the secret escaped, is not shown; written plainly it is masked.
+  describe('JSON text a lenient parser reads', () => {
+    const esc = `"\\u0068${STORED.slice(1)}"`;
+    const lenient = [
+      ['NaN', `{"a":NaN,"token":${esc}}`, `{"a":NaN,"token":"${STORED}"}`],
+      ['Infinity', `[-Infinity,${esc}]`, `[-Infinity,"${STORED}"]`],
+      ['a comma at the end', `{"token":${esc},}`, `{"token":"${STORED}",}`],
+      ['text after the value', `{"token":${esc}} x`, `{"token":"${STORED}"} x`],
+    ] as const;
+
+    // A `&` in a string of the JSON text cuts it once the whole body is decoded; the escaped literal is still read.
+    const withAmp = `{"a":"p&q","token":${esc}}`;
+    const plainAmp = `{"a":"p&q","token":"${STORED}"}`;
+
+    it('a form inside a decoded form value, its JSON text carrying a `&` in a string: not shown as text, starred in a form', () => {
+      const nested = (json: string) => `p=${encodeURIComponent(`b=${encodeURIComponent(json)}`)}`;
+      expect(bodyForQuestion(nested(withAmp), mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(bodyForQuestion(nested(withAmp), mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
+      // Control: written plainly, nothing counts as an escaped secret.
+      expect(bodyForQuestion(nested(plainAmp), mask, FORM)).toMatchObject({ escapedSecret: false });
+    });
+
+    it('`;` between pairs, with a `&` in a string of the JSON text: not shown as text, starred in a form', () => {
+      const semi = (json: string) => `a=1;value=${encodeURIComponent(json)}`;
+      expect(bodyForQuestion(semi(withAmp), mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(bodyForQuestion(semi(withAmp), mask, FORM)).toEqual({ text: 'a = ***', escapedSecret: true });
+      // Control: written plainly, nothing counts as an escaped secret.
+      expect(bodyForQuestion(semi(plainAmp), mask, FORM)).toMatchObject({ escapedSecret: false });
+    });
+
+    it.each(lenient)('with %s, as a JSON body and inside a JSON value', (_f, hidden, plain) => {
+      expect(bodyForQuestion(hidden, mask, 'application/json')).toEqual({ unshowable: 'escaped-secret' });
+      expect(bodyForQuestion(JSON.stringify({ v: hidden }), mask)).toEqual({ unshowable: 'escaped-secret' });
+      const shown = bodyForQuestion(plain, mask, 'application/json');
+      expect('text' in shown && shown.text).toContain('***cret');
+      expect(JSON.stringify(shown)).not.toContain(STORED);
+    });
+
+    it.each(lenient)('with %s, in a form, a query, a header and a path', (_f, hidden, plain) => {
+      expect(bodyForQuestion(`v=${encodeURIComponent(hidden)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+      expect(queryForQuestion(`?v=${encodeURIComponent(hidden)}`, mask)).toEqual({ text: 'v = ***', secret: true, escaped: true });
+      expect(headersForQuestion({ 'X-Meta': hidden }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      expect(pathHoldsSecret(`https://h.example/a/${encodeURIComponent(hidden)}`, mask)).toBe(true);
+      expect(pathForQuestion(`https://h.example/a/${encodeURIComponent(hidden)}`, mask)).toBe('/a/***');
+      // Control: written plainly it is masked where it is shown.
+      expect(bodyForQuestion(`v=${encodeURIComponent(plain)}`, mask, FORM)).toEqual({ text: `v = ${plain.replace(STORED, '***cret')}`, escapedSecret: false });
+      expect(headersForQuestion({ 'X-Meta': plain }, mask, () => 'show')).toMatchObject({ lines: [`X-Meta: ${plain.replace(STORED, '***cret')}`] });
+    });
+
+    it('JSON text over several lines, in a multipart part and in a text body', () => {
+      const pretty = (token: string) => JSON.stringify({ token }, null, 2);
+      const part = (inner: string, eol: string) => `--b${eol}Content-Type: application/json${eol}${eol}${inner.replaceAll('\n', eol)}${eol}--b--`;
+      for (const eol of ['\r\n', '\n']) {
+        expect(bodyForQuestion(part(pretty('\\u0068' + STORED.slice(1)).replaceAll('\\\\', '\\'), eol), mask, 'multipart/form-data; boundary=b')).toEqual({ unshowable: 'escaped-secret' });
+        const shown = bodyForQuestion(part(pretty(STORED), eol), mask, 'multipart/form-data; boundary=b');
+        expect('text' in shown && shown.text).toContain('***cret');
+      }
+      expect(bodyForQuestion(`note\n{\n  "token": ${esc}\n}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // A stray quote on a line before does not pair the quotes wrongly: each line is read on its own.
+      expect(bodyForQuestion(`say "hi\n{"token":${esc}}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(bodyForQuestion(`a=say "hi&b={"token":${esc}}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    });
+
+    it('wherever its literals sit: after a stray quote, two literals deep, across an encoded &, or percent-encoded inside a literal', () => {
+      const comma = `{"token":${esc},}`;
+      // A stray quote earlier in the text: the piece after `&` and `=` is read on its own.
+      expect(bodyForQuestion(`a=x "y&b=z ${comma}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // Lenient JSON text inside a string of JSON text: the literal inside the literal is read.
+      expect(headersForQuestion({ 'X-Meta': JSON.stringify({ v: comma }) }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      // An encoded `&` inside the JSON text, and a quote in another pair: each side is read before it is decoded.
+      expect(bodyForQuestion(`q=%22&v=${encodeURIComponent(`{"a":"x&y","token":${esc},}`)}`, mask, FORM)).toMatchObject({ escapedSecret: true });
+      // A literal whose escapes spell a percent-encoding of the secret: its server reading is read.
+      expect(headersForQuestion({ 'X-Meta': `{"t":"\\u0025\\u0036\\u0038${STORED.slice(1)}",}` }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      // Controls: the same shapes with no secret are shown.
+      expect('text' in bodyForQuestion(`a=x "y&b=z {"token":"\\u0061",}`, mask, 'text/plain')).toBe(true);
+      expect('lines' in headersForQuestion({ 'X-Meta': JSON.stringify({ v: '{"token":"\\u0061",}' }) }, mask, () => 'show')).toBe(true);
+      expect(bodyForQuestion(`q=%22&v=${encodeURIComponent('{"a":"x&y","token":"\\u0061",}')}`, mask, FORM)).toMatchObject({ escapedSecret: false });
+    });
+
+    it('a literal with an escape JSON does not know is still read, the way a lenient parser unescapes it', () => {
+      const rest = STORED.slice(1);
+      const forms = [
+        ['an escaped quote', `{"t":"\\u0068${rest}\\'"}`],
+        ['a \\x escape', `{"t":"\\x68${rest}"}`],
+        ['an octal escape', `{"t":"\\150${rest}"}`],
+        ['a \\U escape', `{"t":"\\U00000068${rest}"}`],
+        ['a line continuation', `{"t":"hunter\\\n2secret"}`],
+      ] as const;
+      for (const [, body] of forms) {
+        expect(bodyForQuestion(body, mask, 'application/json')).toEqual({ unshowable: 'escaped-secret' });
+        expect(bodyForQuestion(`v=${encodeURIComponent(body)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+      }
+      // In a header too, which carries no line break.
+      for (const [, body] of forms.slice(0, 4)) {
+        expect(headersForQuestion({ 'X-Meta': body }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
+      // Control: the same escapes around no secret are shown.
+      expect('text' in bodyForQuestion(`{"t":"\\x61b\\150\\'"}`, mask, 'application/json')).toBe(true);
+      // A line continuation before CRLF, and an escaped quote ahead of the secret in a literal.
+      expect(bodyForQuestion(`{"t":"hunter\\\r\n2secret",}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // A stray quote on one line, then a literal a backslash continues over the next line break.
+      expect(bodyForQuestion(`say "hi\n{"t":"hunter\\\n2secret",}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect('text' in bodyForQuestion(`say "hi\n{"t":"hunter\\\n2",}`, mask, 'text/plain')).toBe(true);
+      // A raw CR, U+2028 or U+2029 inside a literal behind a stray quote, and a backslash before one.
+      for (const brk of ['\r', '\u2028', '\u2029']) {
+        expect(bodyForQuestion(`k" v=w "\\u0068${rest}${brk}"`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': `k" v=w "\\u0068${rest}${brk}"` }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+        expect(bodyForQuestion(`{"t":"hunter\\${brk}2secret",}`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect('text' in bodyForQuestion(`k" v=w "\\u0061${brk}"`, mask, 'text/plain')).toBe(true);
+        expect('text' in bodyForQuestion(`{"t":"hunter\\${brk}2",}`, mask, 'text/plain')).toBe(true);
+      }
+      // A backslash before CR or U+2028 joins the lines into one literal, yet each line is still read.
+      for (const brk of ['\r', '\u2028', '\u2029']) {
+        expect(bodyForQuestion(`"x\\${brk}y "\\u0068${rest}"`, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      }
+      expect(bodyForQuestion(`{"t":"say \\"\\u0068${rest}",}`, mask, 'application/json')).toEqual({ unshowable: 'escaped-secret' });
+      expect('text' in bodyForQuestion(`{"t":"hunter\\\r\n2",}`, mask, 'text/plain')).toBe(true);
+    });
+
+    it('reads a line of escaped quotes that never closes in time linear in its length', () => {
+      // A quote, then escaped quotes to the end: each quote opens a literal no quote closes.
+      const run = (n: number) => `"${'\\"'.repeat(n)}`;
+      const tail = '%252580+%E9%u0041';
+      const time = (text: string) => { const t0 = performance.now(); bodyForQuestion(text, mask, 'text/plain'); return performance.now() - t0; };
+      time(`a=${run(1000)}${tail}`);
+      const small = time(`a=${run(4_000)}${tail}`);
+      const large = time(`a=${run(32_000)}${tail}`);
+      // Eight times the text: linear stays well under 64 times the time, quadratic does not.
+      expect(large).toBeLessThan(Math.max(small, 20) * 24);
+      expect(large).toBeLessThan(3_000);
+    });
+
+    // Each form is refused as text, in a header and in a form; the same shape around no secret is shown.
+    const refusedEverywhere = (text: string) => {
+      expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+    };
+    const shownEverywhere = (text: string) => {
+      expect('text' in bodyForQuestion(text, mask, 'text/plain')).toBe(true);
+      expect('lines' in headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toBe(true);
+      expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toMatchObject({ escapedSecret: false });
+    };
+
+    it('a single-quoted literal, the way JSON5-style parsers take strings', () => {
+      refusedEverywhere(`{'token':'\\u0068${STORED.slice(1)}'}`);
+      refusedEverywhere(`{a:1,token:'\\x68${STORED.slice(1)}'}`);
+      shownEverywhere(`{'token':'\\u0061'}`);
+      shownEverywhere(`{a:1,token:'\\x61'}`);
+    });
+
+    it('a stray quote in a comment, or a double quote inside a single-quoted literal, on the same line', () => {
+      refusedEverywhere(`/* say " */ {"token":${esc}}`);
+      refusedEverywhere(`{"a":1 /* it"s */, "token":${esc}}`);
+      refusedEverywhere(`{'a':'say "hi','token':${esc}}`);
+      // Stray quotes on both sides, so the passes from the left and from the right both pair them wrongly.
+      refusedEverywhere(`/* a"b */ {"token":${esc}} /* c"d */`);
+      refusedEverywhere(`{'a':'say "hi','token':${esc},'b':'it"s'}`);
+      shownEverywhere(`/* say " */ {"token":"\\u0061"}`);
+      shownEverywhere(`{'a':'say "hi','token':"\\u0061"}`);
+      shownEverywhere(`/* a"b */ {"token":"\\u0061"} /* c"d */`);
+    });
+
+    it('stray double quotes on both sides, two, three or four of them, with no other quote or comment', () => {
+      refusedEverywhere(`say "hi {"token":${esc}} bye"`);
+      refusedEverywhere(`a "b "c {"token":${esc}} d"`);
+      refusedEverywhere(`"x" "y {"token":${esc}} z" "w`);
+      shownEverywhere(`say "hi {"token":"\\u0061"} bye"`);
+      shownEverywhere(`"x" "y {"token":"\\u0061"} z" "w`);
+    });
+
+    it('quotes of another kind inside a literal, a template literal and a YAML scalar over several lines', () => {
+      // A single quote inside the double-quoted literal that holds the secret, and one stray before it.
+      refusedEverywhere(`x' {"t":"it's \\u0068${STORED.slice(1)}"}`);
+      // A double quote inside a single-quoted literal that holds the secret.
+      refusedEverywhere(`{'t':'say "\\u0068${STORED.slice(1)}'}`);
+      // A template literal and a double-quoted YAML scalar run over a line break with no backslash.
+      for (const text of [`v: \`a\n\\u0068${STORED.slice(1)}\``, `t: "a\n  \\u0068${STORED.slice(1)}"`]) {
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+      }
+      shownEverywhere(`x' {"t":"it's \\u0061"}`);
+      expect('text' in bodyForQuestion(`t: "a\n  \\u0061"`, mask, 'text/plain')).toBe(true);
+    });
+
+    it('a quote a backslash escapes ends no literal, and one behind an escaped backslash does', () => {
+      // The stored value holds a quote: written escaped inside the literal, it does not end it.
+      const quoted = 'hun"ter2secret';
+      const masked = (t: string) => t.replaceAll(quoted, '***cret').replaceAll(STORED, '***cret');
+      expect(bodyForQuestion(`x "y {"t":"\\u0068un\\"ter2secret"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // An escaped backslash right before the closing quote: the quote still ends the literal.
+      expect(bodyForQuestion(`x "y {"t":"\\u0068${STORED.slice(1)}\\\\"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // The same with no quote of its kind after it, so only that quote can close the literal.
+      expect(bodyForQuestion(`{'t':"\\u0068${STORED.slice(1)}\\\\"}`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // Controls: the same shapes around no secret are shown.
+      expect('text' in bodyForQuestion(`x "y {"t":"\\u0061un\\"ter"} z"`, masked, 'text/plain')).toBe(true);
+      expect('text' in bodyForQuestion(`x "y {"t":"\\u0061\\\\"} z"`, masked, 'text/plain')).toBe(true);
+      expect('text' in bodyForQuestion(`{'t':"\\u0061\\\\"}`, masked, 'text/plain')).toBe(true);
+    });
+
+    it('a literal read for one question is read again for the next, whose secret differs', () => {
+      const text = `x "y {"t":"\\u0068${STORED.slice(1)}"} z"`;
+      const other = (t: string) => t.replaceAll('zz-other-secret', '***');
+      for (let round = 0; round < 2; round++) {
+        expect('text' in bodyForQuestion(text, other, 'text/plain')).toBe(true);
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
+    });
+
+    it('a literal read deep inside another is read again where it stands less deep, written alike or differently', () => {
+      const held = (inner: string) => {
+        const literal = JSON.stringify(`"${inner}"`);
+        // The same value written with another escape: a different literal, the same value.
+        const otherWay = literal.replace('\\"', '\\u0022');
+        const deep = `x ${JSON.stringify(JSON.stringify(literal))}`;
+        return [`${deep}\nkey: ${literal}`, `${deep}\nkey: ${otherWay}`, `${deep} y ${literal}`];
+      };
+      for (const text of held(`\\u0068${STORED.slice(1)}`)) {
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
+      // Control: the same shapes around no secret are shown.
+      for (const text of held('\\u0061bc')) {
+        expect('text' in bodyForQuestion(text, mask, 'text/plain')).toBe(true);
+        expect('lines' in headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toBe(true);
+      }
+    });
+
+    it('a stored value that holds `&` or `=`, behind a stray quote', () => {
+      for (const stored of ['hunt&er2secret', 'hunt=er2secret']) {
+        const masked = (t: string) => t.replaceAll(stored, '***cret');
+        const text = `x "y {"t":"\\u0068${stored.slice(1)}"}`;
+        expect(bodyForQuestion(text, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, masked, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+        expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, masked, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+        // Control: the same shape around no secret is shown, as text, in a header and in a form.
+        const plain = `x "y {"t":"\\u0061&b"}`;
+        expect('text' in bodyForQuestion(plain, masked, 'text/plain')).toBe(true);
+        expect('lines' in headersForQuestion({ 'X-Meta': plain }, masked, () => 'show')).toBe(true);
+        expect(bodyForQuestion(`v=${encodeURIComponent(plain)}`, masked, FORM)).toMatchObject({ escapedSecret: false });
+      }
+    });
+
+    it('a literal after a later `=` of a value, behind a stray quote', () => {
+      refusedEverywhere(`a=b=c "d=e ${esc}`);
+      shownEverywhere(`a=b=c "d=e "\\u0061"`);
+    });
+
+    it('reads stray and escaped quotes of every kind in time linear in their length', () => {
+      // Each size stays under the reading budget, and every run must be read, not given up as
+      // unreadable: a run that stops at the budget is fast whatever the reading costs.
+      const time = (text: string) => {
+        expect(text.length).toBeLessThan(READING_BUDGET_CHARS);
+        const t0 = performance.now();
+        const shown = bodyForQuestion(text, mask, 'text/plain');
+        const ms = performance.now() - t0;
+        expect(shown).not.toEqual({ unshowable: 'unreadable' });
+        return ms;
+      };
+      /** `unit(i)` repeated with its index until the text is `chars` long. */
+      const build = (unit: (i: number) => string, chars: number) => {
+        const parts: string[] = [];
+        let length = 0;
+        for (let i = 0; length < chars; i++) { const part = unit(i); parts.push(part); length += part.length; }
+        return parts.join('');
+      };
+      const nest = (inner: string, quote: string) => quote + inner.replace(/\\/g, '\\\\').replaceAll(quote, `\\${quote}`) + quote;
+      const units: Array<(i: number) => string> = [
+        // Escaped quotes; quotes of every kind with an escape between each two; backslash runs before quotes.
+        () => '\\"',
+        (i) => `"\\a${i}'\\b${i}\`\\c${i} `,
+        () => '\\\\\\\\"',
+        // Literals whose value has many readings, literals whose value splits at `&`, and literals
+        // inside literals of each other kind, each with its own value so that none is read only once.
+        (i) => `"%25x${i}\\a%2525\\b" `,
+        (i) => `"%2526${i}\\a" '%2526${i}\\b' `,
+        (i) => `${nest(nest(nest(`%25x${i}\\u0061`, '"'), "'"), '`')} `,
+      ];
+      for (const unit of units) {
+        time(build(unit, 3_000));
+        const small = time(build(unit, 3_000));
+        const large = time(build(unit, 48_000));
+        // Sixteen times the text: linear stays well under 256 times the time, quadratic does not.
+        expect(large).toBeLessThan(Math.max(small, 5) * 64);
+        expect(large).toBeLessThan(4_000);
+      }
+    });
+
+    it('a form in a decoded value whose name has a space or starts with a bracket', () => {
+      for (const name of ['my name', '[0]', 'a b[c]']) {
+        expect(bodyForQuestion(`p=${encodeURIComponent(`${name}=${escaped}`)}`, mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
+        expect(queryForQuestion(`?p=${encodeURIComponent(`${name}=${escaped}`)}`, mask)).toEqual({ text: 'p = ***', secret: true, escaped: true });
+        // Control: written plainly it is masked.
+        expect(bodyForQuestion(`p=${encodeURIComponent(`${name}=${plainInner}`)}`, mask, FORM)).toEqual({ text: `p = ${name}={"token":"***cret"}`, escapedSecret: false });
+      }
+      expect(bodyForQuestion(`p=my%2520name%3D${encodeURIComponent(encodeURIComponent(escaped))}`, mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
+    });
+  });
+
+  // What the reading of the literals must not do: make text unshowable that holds no secret.
+  describe('JSON text with no secret stays shown', () => {
+    const urls = Array.from({ length: 40 }, (_, i) => `https://cdn.example.com/a%20b/${i}?q=a+b&r=%2F`);
+    const record = (i: number) => ({ id: i, name: `item ${i}`, links: urls, note: 'x'.repeat(200) });
+
+    it('canonical JSON three levels deep, about 53 KB, with + and % in its URLs', () => {
+      const three = JSON.stringify({ v: JSON.stringify({ v: JSON.stringify(Array.from({ length: 22 }, (_, i) => record(i))) }) });
+      expect(three.length).toBeGreaterThan(45_000);
+      expect(three.length).toBeLessThan(64_000);
+      expect('text' in bodyForQuestion(three, mask, 'application/json')).toBe(true);
+    });
+
+    it('two such lines of NDJSON, about 43 KB', () => {
+      const line = JSON.stringify({ v: JSON.stringify(Array.from({ length: 8 }, (_, i) => record(i))) });
+      const nd = `${line}\n${line}`;
+      expect(nd.length).toBeGreaterThan(35_000);
+      expect(nd.length).toBeLessThan(64_000);
+      expect('text' in bodyForQuestion(nd, mask, 'application/x-ndjson')).toBe(true);
+    });
+
+    it('JSON at full depth whose innermost string holds a written backslash, in a header, NDJSON and a body', () => {
+      for (const inner of ['C:\\temp\\x', 'caf\\u00e9', 'line\\nbreak']) {
+        const deep = JSON.stringify({ v: JSON.stringify({ v: JSON.stringify({ path: inner }) }) });
+        expect('lines' in headersForQuestion({ 'X-Meta': deep }, mask, () => 'show')).toBe(true);
+        expect('text' in bodyForQuestion(`${deep}\n${deep}`, mask, 'application/x-ndjson')).toBe(true);
+        expect('text' in bodyForQuestion(deep, mask, 'application/json')).toBe(true);
+      }
+    });
+  });
+
+  it('JSON text in a path segment nested past what is read counts as holding a secret, as it is starred', () => {
+    const deep = (inner: string) => `https://h.example/a/${encodeURIComponent(wrap(wrap(wrap(inner))))}`;
+    expect(pathForQuestion(deep(escaped), mask)).toBe('/a/***');
+    expect(pathHoldsSecret(deep(escaped), mask)).toBe(true);
+    expect(pathHoldsSecret(deep('{"a":"b"}'), mask)).toBe(true);
+    // Control: one level less is read, and holds nothing.
+    expect(pathHoldsSecret(`https://h.example/a/${encodeURIComponent(wrap(wrap('{"a":"b"}')))}`, mask)).toBe(false);
   });
 });

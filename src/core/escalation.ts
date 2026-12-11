@@ -1,8 +1,10 @@
 import type { ThreadStore } from './thread-store.js';
 import { isMandateTag } from './request-principal.js';
 import { stripHidden } from './hidden-text.js';
-import { summarizeDelivery, type DeliverySummary, type NotificationMessage, type NotificationRouter } from './notification-router.js';
+import { deliveryCase, summarizeDelivery, type DeliveryDetail, type DeliverySummary, type NotificationMessage, type NotificationRouter } from './notification-router.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
+import { UNKNOWN_GRANT, type ConversationGrantSink } from './conversation-grants.js';
+import { errorText, errorTextReduced } from './error-egress.js';
 
 export interface EscalateOpts {
   /** Stable source key — one escalation thread per key, bumped on repeat
@@ -21,21 +23,43 @@ export interface EscalateOpts {
   /** What the push says instead of `body`, when the push speaks the owner's language and the seed
    *  stays model context (ux Rest-P E15). Cut like `body`. */
   pushBody?: string | undefined;
+  /**
+   * The body carries text that came from outside: a model's summary of a page someone else
+   * controls. The thread then keeps the record of outside reads (`ConversationLatch`), written
+   * with the seed, so the owner's reply there counts as having read outside content and a durable
+   * write it talks the model into is not stored as the owner's. Its grant set gets `unknown` before
+   * the seed, so rows written from the reply carry a source mark: the page belongs to no
+   * connection. Leave it out only where the body is lynox's own words.
+   */
+  readOutside?: boolean | undefined;
   /** Channel passthrough merged into the push (`threadId` is always added). */
   data?: Record<string, string> | undefined;
+  /**
+   * `owner`: the push goes to the owner's devices only. Without it, to every device, as an
+   * escalation always went. For a report whose subject a person with access may not read: they
+   * cannot act on it either.
+   */
+  audience?: 'owner' | undefined;
   /**
    * Called once the wakeup's channels have answered, with whether anyone was told. The
    * consumer records it on the case, so "escalated" can be told apart from "escalated and
    * reached nobody". It runs after this function has returned; a throw inside it is logged
-   * and dropped, because the escalation itself has already happened.
+   * and dropped, because the escalation itself has already happened. `detail` says why a
+   * `not_delivered` one reached nobody, and names the alert's chat when there is one.
    */
-  onReported?: ((delivery: DeliverySummary) => void) | undefined;
+  onReported?: ((delivery: DeliverySummary, detail?: DeliveryDetail) => void) | undefined;
 }
 
+/** The longest push body an escalation sends: a longer one is cut to this, its end replaced by `…`. */
+export const PUSH_BODY_MAX = 200;
+
 /** Sends the wakeup and hands its delivery to `onReported`. Never rejects. */
-function sendWakeup(router: NotificationRouter, msg: NotificationMessage, onReported: EscalateOpts['onReported']): void {
+function sendWakeup(router: NotificationRouter, msg: NotificationMessage, onReported: EscalateOpts['onReported'], threadId?: string): void {
   void router.notify(msg).then((report) => {
-    onReported?.(summarizeDelivery(report));
+    onReported?.(summarizeDelivery(report), {
+      case: deliveryCase(report),
+      ...(threadId !== undefined ? { chat: { threadId, kind: 'alert' } } : {}),
+    });
   }).catch((err: unknown) => {
     const detail = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[escalation] recording the delivery failed: ${detail}\n`);
@@ -74,9 +98,10 @@ export function escalateToUser(
   threadStore: ThreadStore | null,
   router: NotificationRouter,
   opts: EscalateOpts,
+  grants?: ConversationGrantSink | null,
 ): { threadId: string } | null {
   if (!threadStore) {
-    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}) }, opts.onReported);
+    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), ...(opts.audience ? { audience: opts.audience } : {}) }, opts.onReported);
     return null;
   }
   const threadId = escalationThreadId(threadStore, opts.key);
@@ -88,7 +113,7 @@ export function escalateToUser(
   // as without a thread store. `POST /api/sessions` refuses a mandate this id up front; this is
   // the second layer, for a row that got there any other way.
   if (isMandateTag(threadStore.getThread(threadId)?.created_by)) {
-    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}) }, opts.onReported);
+    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), ...(opts.audience ? { audience: opts.audience } : {}) }, opts.onReported);
     return null;
   }
   // Seed the agent's detail as an `assistant` turn, fronted by a user-role
@@ -115,6 +140,21 @@ export function escalateToUser(
     seeds.push({ role: 'user', content: [{ type: 'text', text: opts.opener }] });
   }
   seeds.push({ role: 'assistant', content: [{ type: 'text', text: stripHidden(opts.body) }] });
+  if (opts.readOutside === true) {
+    // The reply's grant set is rebuilt from the thread's recorded members, and the seed is an
+    // assistant turn the resume does not read for marks: `unknown` goes in before the seed, or
+    // the seed is not stored and only the bare push goes out.
+    try {
+      if (!grants) throw new Error('no grant record');
+      grants.insertConversationGrant(threadId, UNKNOWN_GRANT);
+    } catch (err: unknown) {
+      process.stderr.write(`[escalation] the report's source mark could not be recorded, sent as a push only: ${errorText(err, errorTextReduced(null, {}))}\n`);
+      sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), ...(opts.audience ? { audience: opts.audience } : {}) }, opts.onReported);
+      return null;
+    }
+    // Armed before the write: the record goes in the seed's transaction, or the seed is not stored.
+    threadStore.armReadOutside(threadId);
+  }
   threadStore.appendMessages(threadId, seeds, startSeq, { message_count: currentCount + seeds.length });
   // Re-mark unread + bump updated_at → floats to the top of the thread list.
   threadStore.updateThread(threadId, { is_unread: true });
@@ -122,9 +162,10 @@ export function escalateToUser(
   const pushed = opts.pushBody ?? opts.body;
   sendWakeup(router, {
     title: opts.title,
-    body: pushed.length > 200 ? pushed.slice(0, 197) + '…' : pushed,
+    body: pushed.length > PUSH_BODY_MAX ? pushed.slice(0, PUSH_BODY_MAX - 3) + '…' : pushed,
     priority: 'high',
     data: { ...(opts.data ?? {}), threadId },
-  }, opts.onReported);
+    ...(opts.audience ? { audience: opts.audience } : {}),
+  }, opts.onReported, threadId);
   return { threadId };
 }

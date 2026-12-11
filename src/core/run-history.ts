@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { basename, join, dirname } from 'node:path';
 import { renameSync } from 'node:fs';
-import { hkdfSync, randomBytes, randomUUID, createCipheriv } from 'node:crypto';
+import { hkdfSync, randomBytes, randomUUID, createCipheriv, createHmac, createHash } from 'node:crypto';
 import { sha256Short } from './utils.js';
 import { getLynoxDir } from './config.js';
 import { CRYPTO_ALGORITHM, CRYPTO_KEY_LENGTH, CRYPTO_IV_LENGTH, CRYPTO_TAG_LENGTH } from './crypto-constants.js';
@@ -11,22 +11,25 @@ import { SQLITE_BUSY_TIMEOUT_MS, corruptFileLeftInPlace, isCorruptionError, scru
 import type { CallApiCost, CallContract, CallFiled, GrantLift } from './call-connection.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, InlinePipelineStep, CapabilityContract, ReviewedGrantStamp, ModelTier, PlannedPipeline } from '../types/index.js';
 import { workflowStampState, type WorkflowStampState } from './workflow-stamp.js';
-import type { DeliverySummary } from './notification-router.js';
+import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { WireSnapshot } from './wire-capture.js';
 import { WIRE_CAPTURE_RETENTION_MS, isWireCaptureClosed } from './wire-capture.js';
 import { normalizeTier } from '../types/index.js';
-import type { RequestPrincipal } from './request-principal.js';
+import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
 import { validateContractAgainstSteps } from '../orchestrator/contract-validation.js';
 import * as analytics from './run-history-analytics.js';
 import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
-import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow } from './workflow-store.js';
+import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
 import { TriggerStore } from './trigger-store.js';
+import type { ContentChatKind } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
+import { deletedChatGuardDdl, dropDeletedChatGuardDdl } from './deleted-chat-guard.js';
 import { findHiddenChar, findHiddenInName, hiddenCharRefusal } from './hidden-text.js';
 import { stepIdIssue } from '../orchestrator/step-id.js';
+import { templateRefIssue } from '../orchestrator/template-refs.js';
 
 const HISTORY_HKDF_INFO = 'lynox-history-encryption';
 
@@ -316,6 +319,11 @@ function generateId(): string {
 
 export function hashTask(text: string): string {
   return sha256Short(text);
+}
+
+/** The full SHA-256 of an artifact's text, as `artifact_run_refs.content_sha256` holds it. */
+function artifactContentHash(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
 const MIGRATIONS: string[] = [
@@ -1643,6 +1651,108 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (72);
    ALTER TABLE pipeline_runs ADD COLUMN started_by_run_id TEXT;
    CREATE INDEX IF NOT EXISTS idx_pipeline_runs_started_by ON pipeline_runs(started_by_run_id);`,
+  // v73: who wrote a thread message (`ThreadMessageRecord.author`): a `principalTag` for a turn
+  // the person typed, or a run's own tag (`trigger:<id>`) for a turn a trigger started, which is
+  // never `owner`, not even for the owner's own trigger (`runAuthorTag`). NULL on every older
+  // row and on every row the engine writes itself (assistant turns, tool results, notes), and
+  // NULL means unknown: it is never read as the owner's. No backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (73);
+   ALTER TABLE thread_messages ADD COLUMN author TEXT;`,
+  // v74: two facts about a thread that a check before a send reads.
+  // `thread_typed_text`: the words a person typed into a turn, apart from what the route put
+  // around them in the same message (a loaded mail or run as context, an uploaded file). Keyed
+  // by the message's seq, written in the transaction that writes the message; only a route that
+  // knows where the typed words end writes one. A turn without a row has no typed words anyone
+  // can rely on, and reads as none. `principal` is the author tag of the run that wrote them;
+  // only rows whose principal is the owner are read as the owner's words.
+  // `thread_read_outside`: the thread's conversation has taken in content from outside (the
+  // agent's sticky latch). Only ever inserted, never deleted except with its thread, and
+  // written in the transaction of the message that carries what was read, so a resume after a
+  // compaction that summarized the read away still knows it. Tables, not columns: the
+  // statements can run again on a database that has them.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (74);
+   CREATE TABLE IF NOT EXISTS thread_typed_text (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     seq INTEGER NOT NULL,
+     text TEXT NOT NULL,
+     principal TEXT,
+     PRIMARY KEY (thread_id, seq)
+   );
+   CREATE TABLE IF NOT EXISTS thread_read_outside (
+     thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+     at TEXT NOT NULL DEFAULT (datetime('now'))
+   );`,
+  // v75: every escalation thread written before an escalation kept its record of outside reads.
+  // A watch's thread holds a model's summary of a page someone else controls, and a failed run's,
+  // from before its body was lynox's own words, a step's error; neither left the record, so the
+  // owner's reply there would count as clean. Each `escalation-<key>` thread is marked once
+  // (`escalationThreadId` is the one place such an id is made). It errs on the careful side: a
+  // later failure thread that holds only lynox's words is marked too. Runs again without effect.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (75);
+   INSERT OR IGNORE INTO thread_read_outside (thread_id) SELECT id FROM threads WHERE id LIKE 'escalation-%';`,
+  // v76: the grant-set half of v75. A report thread seeded with outside content now records
+  // `unknown` with its seed; one seeded before that holds the content and no member, so rows the
+  // owner's reply writes there would carry no source mark. Every `escalation-<key>` thread that
+  // holds a message gets `unknown` once (v75 marked every such thread, empty ones too), next to
+  // any member it already has. It errs on the careful side as v75 does: failure threads (one
+  // written before its body was lynox's own words quoted a step's error), a helper's watch
+  // report in lynox's own sentence and any other thread under that prefix get `unknown` too, and
+  // rows written there later carry it, since members are only added. Runs again without effect.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (76);
+   INSERT OR IGNORE INTO conversation_grants (thread_id, grant_id)
+     SELECT id, 'unknown' FROM threads WHERE id LIKE 'escalation-%' AND EXISTS (SELECT 1 FROM thread_messages m WHERE m.thread_id = threads.id);`,
+  // v77: the key a chat client gives one message (`ChatRunIdempotency`), so a send repeated after
+  // its answer was lost is recognised instead of run and paid a second time. On `runs` it gives
+  // the turn's status; it counts only with the thread (`session_id`, the chat's thread id) and the
+  // author (`client_author`, the run's `runAuthorTag`), which is why the lookup reads all three and
+  // the index starts with the thread. On `thread_messages` it only lets the client recognise its
+  // message among the thread's rows. Nullable: every older row, every run without a key and every
+  // row the engine writes itself read NULL, and NULL matches no key. No backfill.
+  // `client_author` holds an HMAC of the author tag, not the tag (`chatTurnAuthorDigest`), keyed by
+  // the secret in `chat_turn_author_secret`: one random value per database, written once on first
+  // use, so it changes only together with the rows it keys.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (77);
+   ALTER TABLE runs ADD COLUMN client_key TEXT;
+   ALTER TABLE runs ADD COLUMN client_author TEXT;
+   ALTER TABLE thread_messages ADD COLUMN client_key TEXT;
+   CREATE INDEX IF NOT EXISTS idx_runs_client_key ON runs(session_id, client_key);
+   CREATE TABLE IF NOT EXISTS chat_turn_author_secret (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     secret BLOB NOT NULL
+   );`,
+  // v78: the link targets an answer may show as links (`AllowedTargets`): result addresses of a
+  // search (`listed`) and final addresses of reads a server answered with 2xx (`read`), in the form
+  // they are fetched in. Keyed `thread:<id>` for a conversation and `run:<id>` for a run without
+  // one. Only ever inserted; a thread's rows go with the thread (`ThreadStore.deleteThread`). No
+  // backfill: a thread from before has no rows, and its answers show every address as text.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (78);
+   CREATE TABLE IF NOT EXISTS allowed_link_targets (
+     key TEXT NOT NULL,
+     address TEXT NOT NULL,
+     source TEXT NOT NULL CHECK (source IN ('listed', 'read')),
+     at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (key, address)
+   );`,
+  // v79: which run with no chat saved a version of an artifact (`recordArtifactRun`), so the
+  // artifact route serves that run's link targets. Recorded on the server side at save time.
+  // `content_sha256` is the hash of the text the run saved: the reference holds only for that
+  // text. Deleted with the run's content (`blankRunHistoryRows`, `deleteRun`) and with the
+  // artifact (`forgetArtifactRuns`). No backfill: an artifact saved before has no row, and shows
+  // every address as text.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (79);
+   CREATE TABLE IF NOT EXISTS artifact_run_refs (
+     artifact_id TEXT NOT NULL,
+     version INTEGER NOT NULL,
+     run_id TEXT NOT NULL,
+     content_sha256 TEXT NOT NULL,
+     at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (artifact_id, version)
+   );
+   CREATE INDEX IF NOT EXISTS idx_artifact_run_refs_run ON artifact_run_refs(run_id);`,
+  // v80: the workflow a pipeline run ran, for the reads that judge a run by its workflow
+  // (`getPipelineRunWorkflows`, `getWorkflowOriginChats`, `getWorkflowsRunFromChats`). Index only.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (80);
+   CREATE INDEX IF NOT EXISTS idx_pipeline_runs_workflow ON pipeline_runs(workflow_id);`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -1650,6 +1760,13 @@ export type WorkflowGrantLookup =
   | { state: 'found'; grant: WorkflowGrantRow }
   | { state: 'missing'; grantId: string }
   | { state: 'unavailable'; grantId: string };
+
+/**
+ * How many parent runs {@link RunHistory.getPipelineRunWorkflows} follows above a run before it
+ * gives up and reads the run as one only the owner may read. Far above any nesting a workflow can
+ * start; it only bounds the walk over rows that name each other as parents.
+ */
+export const PIPELINE_RUN_CHAIN_LIMIT = 32;
 
 export class RunHistory {
   private db: Database.Database;
@@ -1810,7 +1927,17 @@ export class RunHistory {
       zeroDeletedContent(db);
       db.pragma('foreign_keys = ON');
       this.db = db;
-      this._migrate();
+      // The guard's triggers name content tables and columns (`deleted-chat-guard.ts`); a migration
+      // may drop or rename those, which SQLite refuses while a trigger names them. So they go, the
+      // migrations run (each one a savepoint) and they come back, in one transaction: another
+      // connection to a live file sees the old triggers or the new ones, never none, and a
+      // migration that fails leaves them as they were.
+      db.transaction(() => {
+        db.exec(dropDeletedChatGuardDdl());
+        this._migrate();
+        const tables = new Set((db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map((r) => r.name));
+        db.exec(deletedChatGuardDdl(tables));
+      })();
     } catch (err) {
       try { db.close(); } catch { /* best-effort */ }
       throw err;
@@ -1896,11 +2023,18 @@ export class RunHistory {
      *  legacy row. A SEPARATE dimension from `run_type` (the closed structural
      *  union) so automation is auditable without polluting the billing filters. */
     triggerOrigin?: string | undefined;
+    /** The key the chat client gave this turn's message (v77, `ChatRunIdempotency`). Only on the
+     *  turn's own run, never on a child or a spawned run: a repeat of the message asks for the
+     *  status of the turn, and a child's status is not it. */
+    clientKey?: string | undefined;
+    /** Who sent the keyed message (v77): the run's `runAuthorTag`. A key is read only together
+     *  with its author, so another principal in the same thread never sees this turn by its key. */
+    clientAuthor?: string | undefined;
   }): string {
     const id = generateId();
     this.db.prepare(`
-      INSERT INTO runs (id, session_id, task_hash, task_text, model_tier, model_id, prompt_hash, run_type, batch_parent_id, spawn_parent_id, spawn_depth, context_id, status, tenant_id, archetype_id, kind, units, provider, trigger_origin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
+      INSERT INTO runs (id, session_id, task_hash, task_text, model_tier, model_id, prompt_hash, run_type, batch_parent_id, spawn_parent_id, spawn_depth, context_id, status, tenant_id, archetype_id, kind, units, provider, trigger_origin, client_key, client_author)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       params.sessionId ?? '',
@@ -1920,8 +2054,49 @@ export class RunHistory {
       params.units ?? 0,
       params.provider ?? '',
       params.triggerOrigin ?? null,
+      params.clientKey ?? null,
+      params.clientKey !== undefined && params.clientAuthor !== undefined ? this.chatTurnAuthorDigest(params.clientAuthor) : null,
     );
     return id;
+  }
+
+  /** The key `chatTurnAuthorDigest` signs with, derived once per open database. */
+  private _chatTurnAuthorKey: Buffer | null = null;
+
+  /**
+   * What `runs.client_author` stores for an author tag (a `runAuthorTag`, which names a mandate by
+   * its e-mail): an HMAC-SHA256 under a key derived (HKDF, own label) from this database's own
+   * random secret (`chat_turn_author_secret`). The one function both the write and the lookup use,
+   * so they always agree.
+   *
+   * What it protects and what not: the tag does not appear in clear in the row, in a run read
+   * from this class, or in an export, and a digest from another database does not match. The
+   * secret lies in the same file as the digests, so whoever holds a copy of the database can
+   * still test candidate tags (an e-mail address, say) against it. The secret is neither the vault
+   * key nor derived from it: it exists on an instance without one, and it changes only together
+   * with the rows it keys, so a finished turn is always found again by its key.
+   */
+  chatTurnAuthorDigest(author: string): string {
+    if (this._chatTurnAuthorKey === null) {
+      this.db.prepare('INSERT OR IGNORE INTO chat_turn_author_secret (id, secret) VALUES (1, ?)').run(randomBytes(32));
+      const row = this.db.prepare('SELECT secret FROM chat_turn_author_secret WHERE id = 1').get() as { secret: Buffer };
+      this._chatTurnAuthorKey = Buffer.from(hkdfSync('sha256', row.secret, Buffer.alloc(0), 'chat-turn-author/v1', 32));
+    }
+    return createHmac('sha256', this._chatTurnAuthorKey).update(author, 'utf8').digest('hex');
+  }
+
+  /**
+   * The newest run of a thread recorded under a chat message's key (v77), as only its sender may
+   * read it: the same thread (`session_id`), the same key and the same author, compared as
+   * `chatTurnAuthorDigest` stores it. `IS` compares the author null-safely, so a run whose author
+   * is unknown matches only a lookup for an unknown author. Newest by insertion (`rowid`): a failed turn sent again leaves two rows with the key,
+   * and the second one is the turn's status. Null when the thread has no run with this key.
+   */
+  getLatestRunByClientKey(sessionId: string, clientKey: string, clientAuthor: string | null): { id: string; status: string } | null {
+    const row = this.db.prepare(
+      'SELECT id, status FROM runs WHERE session_id = ? AND client_key = ? AND client_author IS ? ORDER BY rowid DESC LIMIT 1',
+    ).get(sessionId, clientKey, clientAuthor === null ? null : this.chatTurnAuthorDigest(clientAuthor)) as { id: string; status: string } | undefined;
+    return row ?? null;
   }
 
   updateRun(id: string, params: {
@@ -2029,7 +2204,15 @@ export class RunHistory {
 
   // === Read Path (Sprint 4) ===
 
+  /** A run row as this class hands it out: without `client_author`, which only the key lookup
+   *  reads (`getLatestRunByClientKey`) and no reader of a run needs. */
+  private _runOut(r: RunRecord): RunRecord {
+    delete (r as RunRecord & { client_author?: unknown }).client_author;
+    return r;
+  }
+
   private _decRun(r: RunRecord): RunRecord {
+    this._runOut(r);
     r.task_text = this._dec(r.task_text);
     r.response_text = this._dec(r.response_text);
     // error_text is encrypted at rest (may echo request fragments); composition_json
@@ -2089,9 +2272,47 @@ export class RunHistory {
     return results;
   }
 
-  getRun(id: string): RunRecord | undefined {
-    const row = this.db.prepare('SELECT * FROM runs WHERE id = ? OR id LIKE ?').get(id, `${id}%`) as RunRecord | undefined;
+  /**
+   * A run by its id or the start of it. `reader`: who asks. Only the owner finds one by the start
+   * of its id, and the run with exactly that id answers first; anyone else names it whole. A `%`
+   * or `_` in the id is a character, not a wildcard. Without a reader (lynox's own lookups of ids
+   * it holds) the start finds one as for the owner.
+   */
+  getRun(id: string, reader?: RequestPrincipal): RunRecord | undefined {
+    const row = (reader !== undefined && !isOwnerPrincipal(reader)
+      ? this.db.prepare('SELECT * FROM runs WHERE id = ?').get(id)
+      : this.db.prepare("SELECT * FROM runs WHERE id = ? OR id LIKE ? ESCAPE '\\' ORDER BY id = ? DESC LIMIT 1")
+        .get(id, `${id.replace(/[\\%_]/g, '\\$&')}%`, id)) as RunRecord | undefined;
     return row ? this._decRun(row) : undefined;
+  }
+
+  /**
+   * Where the run `id` was spawned from, by its exact id (never a prefix): its kind, session and
+   * parent run. `undefined` for no such run. Holds no text, so nothing is decrypted.
+   */
+  getSpawnLink(id: string): { run_type: string; session_id: string | null; spawn_parent_id: string | null } | undefined {
+    return this.db.prepare('SELECT run_type, session_id, spawn_parent_id FROM runs WHERE id = ?').get(id) as
+      { run_type: string; session_id: string | null; spawn_parent_id: string | null } | undefined;
+  }
+
+  /**
+   * The run a nested workflow run was started in (`pipeline_runs.parent_run_id`), by its exact id:
+   * `null` for a run with none, `undefined` for no such run.
+   */
+  getPipelineRunParent(id: string): string | null | undefined {
+    const row = this.db.prepare('SELECT parent_run_id FROM pipeline_runs WHERE id = ?').get(id) as { parent_run_id: string | null } | undefined;
+    return row === undefined ? undefined : row.parent_run_id;
+  }
+
+  /**
+   * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
+   * ends its row when it completes, fails or is aborted. A row stays `running` past its run when
+   * a crash cut the run off, or when recording its end failed; {@link sweepStuckRuns} ends such a
+   * row at the next boot. A run whose row could not be written at all is not seen here.
+   */
+  hasActiveRunInSession(sessionId: string): boolean {
+    if (sessionId === '') return false;
+    return this.db.prepare("SELECT 1 FROM runs WHERE session_id = ? AND status = 'running' LIMIT 1").get(sessionId) !== undefined;
   }
 
   /**
@@ -2920,9 +3141,9 @@ export class RunHistory {
   // === Batch queries (Sprint 11) ===
 
   getBatchRuns(parentId: string): RunRecord[] {
-    return this.db.prepare(
+    return (this.db.prepare(
       'SELECT * FROM runs WHERE batch_parent_id = ? ORDER BY created_at'
-    ).all(parentId) as RunRecord[];
+    ).all(parentId) as RunRecord[]).map((r) => this._runOut(r));
   }
 
   getBatchSummary(parentId: string): { total: number; succeeded: number; failed: number; totalCost: number } {
@@ -2953,9 +3174,9 @@ export class RunHistory {
     const tree = this.getSpawnTree(runId);
     const ids = [runId, ...tree.map(t => t.child_run_id)];
     const placeholders = ids.map(() => '?').join(',');
-    return this.db.prepare(
+    return (this.db.prepare(
       `SELECT * FROM runs WHERE id IN (${placeholders}) ORDER BY created_at`
-    ).all(...ids) as RunRecord[];
+    ).all(...ids) as RunRecord[]).map((r) => this._runOut(r));
   }
 
   /**
@@ -3077,12 +3298,12 @@ export class RunHistory {
     ).all() as Array<{ id: string }>).map((r) => r.id);
   }
 
-  getPipelineStepStats(days: number, hiddenChats: readonly string[] = []) {
-    return analytics.getPipelineStepStats(this.db, days, hiddenChats);
+  getPipelineStepStats(days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []) {
+    return analytics.getPipelineStepStats(this.db, days, hiddenChats, hiddenWorkflows);
   }
 
-  getPipelineCostStats(days: number, hiddenChats: readonly string[] = []) {
-    return analytics.getPipelineCostStats(this.db, days, hiddenChats);
+  getPipelineCostStats(days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []) {
+    return analytics.getPipelineCostStats(this.db, days, hiddenChats, hiddenWorkflows);
   }
 
   getAvgStepCostByModelTier(days: number) {
@@ -3338,12 +3559,157 @@ export class RunHistory {
   }
 
   /**
+   * The workflows each of `ids` that names a workflow run ran under, by exact id: its own and those
+   * of the runs above it, up to the run that started them all. A run a workflow step started (a
+   * nested run) names its parent run, not a workflow, and carries the words of every workflow
+   * above it, so a reader of it is judged by all of them. A run's step rows name the run as their
+   * chat, so a reader of them is judged by these workflows too.
+   *
+   * A chat id, or a run under no workflow, has no entry. `null` when the run that started it all
+   * cannot be found: a parent run that is not recorded, or a chain of parents deeper than
+   * {@link PIPELINE_RUN_CHAIN_LIMIT} (a cycle among the rows ends there too). A caller reads `null`
+   * as a run no one but the owner may read. `null` too for an id the JSON list may not carry byte
+   * for byte (a lone surrogate, which the list reads back as other bytes than the row holds): it
+   * would match no row, and no entry would read as a run under no workflow. A NUL comes through
+   * unchanged. Throws what the read throws.
+   */
+  getPipelineRunWorkflows(ids: readonly string[]): Map<string, readonly string[] | null> {
+    const out = new Map<string, readonly string[] | null>();
+    const asked = [...new Set(ids)].filter((id) => {
+      if (!/\p{Cs}/u.test(id)) return true;
+      out.set(id, null);
+      return false;
+    });
+    if (asked.length === 0) return out;
+    const rows = this.db.prepare(`
+      WITH RECURSIVE chain(start_id, parent_id, workflow_id, depth) AS (
+        SELECT id, parent_run_id, workflow_id, 0 FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?))
+        UNION ALL
+        SELECT chain.start_id, p.parent_run_id, p.workflow_id, chain.depth + 1
+          FROM chain JOIN pipeline_runs p ON p.id = chain.parent_id
+          WHERE chain.parent_id IS NOT NULL AND chain.parent_id != '' AND chain.depth < ?
+      )
+      SELECT start_id, parent_id, workflow_id, depth FROM chain ORDER BY start_id, depth
+    `).all(JSON.stringify(asked), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
+    const chains = new Map<string, Array<{ parent_id: string | null; workflow_id: string | null }>>();
+    for (const row of rows) {
+      const chain = chains.get(row.start_id) ?? [];
+      chain.push(row);
+      chains.set(row.start_id, chain);
+    }
+    for (const [id, chain] of chains) {
+      // The last row read is the top of the chain only when it names no parent: otherwise its
+      // parent is not recorded, or the limit stopped the walk.
+      const top = chain[chain.length - 1]!;
+      if (top.parent_id !== null && top.parent_id !== '') { out.set(id, null); continue; }
+      const workflows = [...new Set(chain.flatMap((r) => (r.workflow_id !== null && r.workflow_id !== '' ? [r.workflow_id] : [])))];
+      if (workflows.length > 0) out.set(id, workflows);
+    }
+    return out;
+  }
+
+  /** The workflows some chat wrote into (`content-chats.ts`): such a workflow carries that chat's
+   *  words, whether or not it ran from there. Throws what the read throws. */
+  getWorkflowsWrittenFromChats(): string[] {
+    return this._workflowStore?.writtenFromChats() ?? [];
+  }
+
+  /** The workflows that ran from a chat at least once: such a workflow carries that chat's words.
+   *  Throws what the read throws. */
+  getWorkflowsRunFromChats(): string[] {
+    return (this.db.prepare("SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND workflow_id != '' AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all() as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /** Whether a run of the workflow `workflowId` is recorded, from a chat or not. Throws what the read throws. */
+  hasWorkflowRuns(workflowId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM pipeline_runs WHERE workflow_id = ? LIMIT 1').get(workflowId) !== undefined;
+  }
+
+  /**
+   * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
+   * reader decides whether a plan on that workflow shows its words (`planChatUnreadable`; the trigger
+   * list reads them for all its plans at once, {@link getWorkflowsOriginChats}). A run started on a
+   * schedule names none. Throws what the read throws.
+   */
+  getWorkflowOriginChats(workflowId: string): string[] {
+    return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
+   * {@link getWorkflowOriginChats} for several workflows in one read, for a list of plans: an entry
+   * for every one of `workflowIds` this read can match (see below), empty where no chat started a
+   * run of it. Throws what the read
+   * throws, and throws on a row for a workflow it was not asked for, so that no entry stays empty
+   * for a workflow whose runs it could not place. An id the JSON list may not carry byte for byte
+   * (a lone surrogate, a NUL) gets no entry, so the caller reads it on its own
+   * ({@link getWorkflowOriginChats}) rather than trusting an entry this read could not match.
+   */
+  getWorkflowsOriginChats(workflowIds: readonly string[]): Map<string, string[]> {
+    const ids = [...new Set(workflowIds)].filter((id) => !/[\p{Cs}\0]/u.test(id));
+    const out = new Map<string, string[]>(ids.map((id) => [id, []]));
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare("SELECT DISTINCT workflow_id AS wf, origin_thread_id AS id FROM pipeline_runs WHERE workflow_id IN (SELECT value FROM json_each(?)) AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(JSON.stringify(ids)) as Array<{ wf: string; id: string }>;
+    for (const r of rows) {
+      const chats = out.get(r.wf);
+      if (chats === undefined) throw new Error('origin chats read for a workflow not asked for');
+      chats.push(r.id);
+    }
+    return out;
+  }
+
+  /**
+   * The chats that wrote into the plan or workflow with exactly this id (`content-chats.ts`):
+   * with the chats a workflow's runs started from, the chats whose reader decides whether the
+   * plan shows its words (`planChatUnreadable`). Throws what the read throws, so a caller that
+   * cannot tell hides the words. Without engine.db none: no plan or workflow is stored then, so
+   * there are no words to keep, as {@link getWorkflowExact} reads none.
+   */
+  getContentChats(kind: ContentChatKind, rowId: string): string[] {
+    return (kind === 'workflow' ? this._workflowStore?.contentChats(rowId) : this._triggerStore?.contentChats(rowId)) ?? [];
+  }
+
+  /**
    * The chat a pipeline run was started from, by its exact id: `null` for a run no chat
    * started (or an older row), `undefined` for no such run. Not part of {@link getPipelineRun},
    * whose row the run API sends as it is.
    */
   getPipelineRunOrigin(id: string): string | null | undefined {
     return persistence.getPipelineRunOrigin(this.db, id);
+  }
+
+  /**
+   * Note which run with no chat saved `version` of artifact `artifactId`, with the text it saved.
+   * A save with no such run (`runId` undefined) removes any note for that version, so a version
+   * number used again after the artifact was deleted reads no earlier run. Throws what the write throws.
+   */
+  recordArtifactRun(artifactId: string, version: number, runId: string | undefined, content: string): void {
+    if (runId === undefined || runId === '') {
+      this.db.prepare('DELETE FROM artifact_run_refs WHERE artifact_id = ? AND version = ?').run(artifactId, version);
+      return;
+    }
+    this.db.prepare(`INSERT INTO artifact_run_refs (artifact_id, version, run_id, content_sha256) VALUES (?, ?, ?, ?)
+      ON CONFLICT (artifact_id, version) DO UPDATE SET run_id = excluded.run_id, content_sha256 = excluded.content_sha256, at = datetime('now')`)
+      .run(artifactId, version, runId, artifactContentHash(content));
+  }
+
+  /** Remove every note for artifact `artifactId`, when the artifact itself is deleted. Throws what the write throws. */
+  forgetArtifactRuns(artifactId: string): void {
+    this.db.prepare('DELETE FROM artifact_run_refs WHERE artifact_id = ?').run(artifactId);
+  }
+
+  /**
+   * The run with no chat that saved this version of the artifact with exactly this text, as
+   * {@link recordArtifactRun} noted it; `undefined` when none did, or the text is not the one it
+   * saved. Throws what the read throws.
+   */
+  getArtifactRun(artifactId: string, version: number, content: string): string | undefined {
+    const row = this.db.prepare('SELECT run_id, content_sha256 FROM artifact_run_refs WHERE artifact_id = ? AND version = ?')
+      .get(artifactId, version) as { run_id: string; content_sha256: string } | undefined;
+    if (row === undefined || row.content_sha256 !== artifactContentHash(content)) return undefined;
+    return row.run_id;
   }
 
   updatePipelineRun(id: string, params: {
@@ -3384,13 +3750,18 @@ export class RunHistory {
     return persistence.getRecentPipelineRuns(this.db, limit);
   }
 
-  getPipelineRun(id: string): {
+  /**
+   * A workflow run by its id or the start of it. `reader`: who asks. Only the owner finds one by
+   * the start of its id; anyone else names it whole, since the start of an id names any chat's run.
+   * Without a reader (lynox's own lookups of ids it holds) the start finds one as before.
+   */
+  getPipelineRun(id: string, reader?: RequestPrincipal): {
     id: string; manifest_name: string; status: string; manifest_json: string;
     total_duration_ms: number; total_cost_usd: number; total_tokens_in: number;
     total_tokens_out: number; step_count: number; parent_run_id: string | null;
     error: string | null; workflow_id: string | null; started_at: string; completed_at: string | null;
   } | undefined {
-    return persistence.getPipelineRun(this.db, id);
+    return persistence.getPipelineRun(this.db, id, reader !== undefined && !isOwnerPrincipal(reader));
   }
 
   getPipelineStepResults(pipelineRunId: string): Array<{
@@ -3428,8 +3799,10 @@ export class RunHistory {
    *  makes. Required, so no caller can leave it out (`WorkflowStore.upsert`). `copiedFrom` names
    *  the workflow whose steps this one copies; the copy then carries that workflow's mandate mark
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
-   *  workflow imported from text or saved from what a session did carries its saver's mark alone. */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string): void {
+   *  workflow imported from text or saved from what a session did carries its saver's mark alone.
+   *  `contentChat` is the chat the save comes from (`chatThreadOf`), recorded with the row
+   *  (`content-chats.ts`); a save from no chat leaves it out. */
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3451,12 +3824,15 @@ export class RunHistory {
       parameters: (planned as { parameters?: unknown }).parameters,
     }) ?? planned.steps.reduce<ReturnType<typeof findHiddenInName>>(
       (hit, s, i) => hit ?? (typeof s.id === 'string' ? findHiddenInName(s.id, `steps[${i}].id`) : null), null);
-    if (hidden) throw new Error(hiddenCharRefusal('workflow', hidden));
+    if (hidden) throw new Error(hiddenCharRefusal('workflow', hidden, { steps: true }));
     // A step's id has a limited shape (`step-id.ts`): it reaches the model next to lynox's own words.
     // Every producer saves here, so no new plan carries a free-form id; one stored before the limit
     // is shown by its position, and `update_workflow_steps` names the rename it needs first.
     const shapeIssue = stepIdIssue(planned.steps);
     if (shapeIssue) throw new Error(shapeIssue);
+    // A `{{<id>.result}}` no run could resolve is refused at the save, not met as raw text in a run.
+    const refIssue = templateRefIssue(planned.steps);
+    if (refIssue) throw new Error(refIssue);
     const contractError = validateContractAgainstSteps(planned);
     if (contractError) throw new Error(contractError);
     // S3f write-cutover: write the workflow definition DIRECTLY to engine.db. The
@@ -3477,8 +3853,8 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author);
-    else store.upsertCopy(row, author, copiedFrom);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat);
+    else store.upsertCopy(row, author, copiedFrom, contentChat);
   }
 
   /** Move 1 (PRD §4.1): forward-migrate every stored workflow-definition blob to
@@ -3597,10 +3973,26 @@ export class RunHistory {
     return this._requireTriggerStore().markEditedBy(id, editor, clearStamp);
   }
 
+  /** See `TriggerStore.confirmOwnerCreator`. */
+  confirmTriggerRecipients(id: string, expect: string): import('./recipient-confirm.js').RecipientConfirmOutcome {
+    return this._requireTriggerStore().confirmOwnerCreator(id, expect);
+  }
 
-  /** Delete a planned pipeline. Returns false if no row matched. */
+  /** See `TriggerStore.markEditedByRun`. */
+  markTriggerEditedByRun(id: string, runTag: string): boolean {
+    return this._requireTriggerStore().markEditedByRun(id, runTag);
+  }
+
+
+  /** What a workflow's delete reads from this history (`WorkflowStore._delete`). */
+  private _workflowRunReads(): WorkflowRunReads {
+    return { originChats: (workflowId) => this.getWorkflowOriginChats(workflowId), hasRuns: (workflowId) => this.hasWorkflowRuns(workflowId) };
+  }
+
+  /** Delete a planned pipeline. Returns false if no row matched. Its plans keep the chats that
+   *  wrote it and the chats it ran from, and its runs the chats that wrote it (`WorkflowStore._delete`). */
   deletePlannedPipeline(id: string): boolean {
-    return this._requireWorkflowStore().remove(id);
+    return this._requireWorkflowStore().remove(id, this._workflowRunReads());
   }
 
   /** Whether the definition was removed: its run row says so (660b). */
@@ -3608,7 +4000,7 @@ export class RunHistory {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
     // markPipelineExecuted). Drop its engine.db def row so the library no longer
     // lists it. The Run itself is a separate pipeline_runs SPINE row (D6).
-    return this._requireWorkflowStore().dropExecuted(id);
+    return this._requireWorkflowStore().dropExecuted(id, this._workflowRunReads());
   }
 
   insertTask(params: {
@@ -3661,6 +4053,12 @@ export class RunHistory {
     createdMandateId?: string | undefined;
     /** Principal tag of whoever supplied `confirmedAt`. */
     confirmedBy?: string | undefined;
+    /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
+    contentChat?: string | undefined;
+    /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
+    textBy?: string | undefined;
+    /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
+    textMandateId?: string | undefined;
   }): void {
     this._requireTriggerStore().insert(params);
   }
@@ -3670,9 +4068,9 @@ export class RunHistory {
     this._requireTriggerStore().insertWebhook(params);
   }
 
-  /** Retrieve the manifest JSON for a pipeline run (by pipeline_runs.id). */
+  /** Retrieve the manifest JSON for a pipeline run, by its whole id (pipeline_runs.id). */
   getPipelineRunManifest(pipelineRunId: string): string | undefined {
-    const row = persistence.getPipelineRun(this.db, pipelineRunId);
+    const row = persistence.getPipelineRun(this.db, pipelineRunId, true);
     return row?.manifest_json;
   }
 
@@ -3707,8 +4105,19 @@ export class RunHistory {
     modelTier?: ModelTier | null | undefined;
     /** See `TriggerStore.updateFields`: the mark of the turn that edits the instruction. */
     editedUntrusted?: string | null | undefined;
-  }, opts?: { scopeFilter?: Array<{ type: string; id: string }> | undefined }): boolean {
+    /** See `TriggerStore.updateFields`: the chat the edit of the instruction comes from. */
+    contentChat?: string | undefined;
+    /** See `TriggerStore.updateFields`: who wrote the new title or description. */
+    textBy?: string | undefined;
+    /** See `TriggerStore.updateFields`: the grant id of the mandate in `textBy`. */
+    textMandateId?: string | undefined;
+  }, opts?: { scopeFilter?: Array<{ type: string; id: string }> | undefined; leaseHolder?: string | undefined }): boolean {
     return this._requireTriggerStore().updateFields(id, params, opts);
+  }
+
+  /** See {@link TriggerStore.underLease}. */
+  underTriggerLease<T>(id: string, holder: string, fn: () => T): { held: true; value: T } | { held: false } {
+    return this._requireTriggerStore().underLease(id, holder, fn);
   }
 
   /** Durable wait state (§0 A10): every parked trigger, deadline or not. */
@@ -3761,14 +4170,14 @@ export class RunHistory {
 
   /** Mark that an escalation of a trigger started — see {@link TriggerStore.startEscalation}.
    *  False without a trigger store. */
-  startEscalation(id: string, at: string, onlyIfLater = false): boolean {
-    return this._triggerStore?.startEscalation(id, at, onlyIfLater) ?? false;
+  startEscalation(id: string, at: string, onlyIfLater = false, chat?: DeliveryDetail['chat']): boolean {
+    return this._triggerStore?.startEscalation(id, at, onlyIfLater, chat) ?? false;
   }
 
   /** Record whether the escalation that started at `startedAt` reached anyone — see
    *  {@link TriggerStore.recordEscalationOutcome}. False without a trigger store. */
-  recordEscalationOutcome(id: string, outcome: DeliverySummary, startedAt: string): boolean {
-    return this._triggerStore?.recordEscalationOutcome(id, outcome, startedAt) ?? false;
+  recordEscalationOutcome(id: string, outcome: DeliverySummary, startedAt: string, detail?: DeliveryDetail): boolean {
+    return this._triggerStore?.recordEscalationOutcome(id, outcome, startedAt, detail) ?? false;
   }
 
   /** Durable wait state (§0 E5/A12): parked triggers whose wait has run out. The
@@ -3853,6 +4262,11 @@ export class RunHistory {
     return this._triggerStore?.getDue() ?? [];
   }
 
+  /** Every plan of a workflow that may still run, switched off ones included (`getPlansOfWorkflow`). */
+  getPlansOfWorkflow(workflowId: string): TriggerRecord[] {
+    return this._triggerStore?.getPlansOfWorkflow(workflowId) ?? [];
+  }
+
   /** Triggers that actively reference a saved workflow (Slice C destructive-edit
    *  guard): enabled + not-completed rows whose `pipeline_id` matches. */
   getTriggersByPipelineId(pipelineId: string): TriggerRecord[] {
@@ -3863,6 +4277,9 @@ export class RunHistory {
     lastRunAt: string;
     lastRunResult: string;
     lastRunStatus: string;
+    /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
+    lastRunCause: string | null;
+    lastRunMemberNotes?: readonly string[] | undefined;
     // `undefined` leaves next_run_at unchanged; `null` clears it.
     // Clearing is required after a one-shot trigger reaches a terminal
     // state, otherwise getDueTriggers would re-select it forever.
@@ -3891,6 +4308,8 @@ export class RunHistory {
       ).all(id) as Array<{ id: number }>;
       for (const pr of pipelineRunIds) {
         this.db.prepare('DELETE FROM pipeline_step_results WHERE pipeline_run_id = ?').run(pr.id);
+        // Which artifact versions that run saved goes with the run.
+        this.db.prepare('DELETE FROM artifact_run_refs WHERE run_id = ?').run(pr.id);
       }
       this.db.prepare('DELETE FROM pipeline_runs WHERE parent_run_id = ?').run(id);
       // Extended debug capture: wire snapshots are keyed by run_id, so retention
@@ -4112,6 +4531,10 @@ export class RunHistory {
       }
       this.db.prepare("INSERT OR IGNORE INTO scopes (id, type, name) VALUES ('global', 'global', 'Global')").run();
     })();
+    // The wipe took the secret of the author digests with the runs. A key kept from before it
+    // would sign the next turns under a secret no table holds any more, and the secret made at
+    // the next start would not find them again by their key: a finished turn would run twice.
+    this._chatTurnAuthorKey = null;
   }
 
   close(): void {

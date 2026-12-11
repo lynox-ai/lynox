@@ -169,6 +169,22 @@ describe('requestRestore', () => {
 		expect(await requestRestore('/api', 'b1', false)).toEqual({ kind: 'failed', error: 'any text' });
 	});
 
+	it('turns a restore refused because a migration import runs into its own outcome, whatever its text', async () => {
+		vi.stubGlobal('fetch', reply({ success: false, code: 'import_in_progress', error: 'any text' }, 409));
+		expect(await requestRestore('/api', 'b1', false)).toEqual({ kind: 'import_running' });
+		// Control: a running restore keeps its own outcome.
+		vi.stubGlobal('fetch', reply({ success: false, code: 'restore_in_progress', error: 'any text' }, 409));
+		expect(await requestRestore('/api', 'b1', false)).toEqual({ kind: 'running' });
+	});
+
+	it('turns a restore refused by a lock holder the engine cannot check into its own outcome, whatever its text', async () => {
+		vi.stubGlobal('fetch', reply({ success: false, code: 'restore_lock_unchecked', error: 'any text' }, 409));
+		expect(await requestRestore('/api', 'b1', false)).toEqual({ kind: 'lock_unchecked' });
+		// Control: a running restore keeps its own outcome.
+		vi.stubGlobal('fetch', reply({ success: false, code: 'restore_in_progress', error: 'any text' }, 409));
+		expect(await requestRestore('/api', 'b1', false)).toEqual({ kind: 'running' });
+	});
+
 	it('reports a restore and any other refusal as they are', async () => {
 		vi.stubGlobal('fetch', reply({ success: true }, 200));
 		expect(await requestRestore('/api', 'b1', false)).toEqual({ kind: 'restored', skipped: [], backupPath: null });

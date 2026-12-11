@@ -54,13 +54,14 @@ function serve(route: (url: string, n: number) => Response | Promise<Response> |
 const runPosts = (): number => calls.filter((u) => u.endsWith('/run')).length;
 const lastUser = () => [...store.getMessages()].reverse().find((m) => m.role === 'user');
 
-/** The four things every start failure must leave behind. */
-function expectFailedAndFree(text: string): void {
+/** The four things every start failure must leave behind. `unconfirmed`: no answer came, so the
+ *  server may hold the message; a refused session is an answer, and no run started. */
+function expectFailedAndFree(text: string, unconfirmed = true): void {
 	const msgs = store.getMessages();
 	const user = msgs.find((m) => m.role === 'user' && m.content === text);
 	expect(user, 'user message kept').toBeDefined();
 	expect(user!.failed, 'marked failed').toBe(true);
-	expect(user!.sendUnconfirmed, 'marked unconfirmed').toBe(true);
+	expect(user!.sendUnconfirmed === true, unconfirmed ? 'marked unconfirmed' : 'not marked unconfirmed').toBe(unconfirmed);
 	expect(msgs.some((m) => m.role === 'assistant' && !m.content), 'empty bubble removed').toBe(false);
 	expect(store.getIsStreaming(), 'chat free again').toBe(false);
 	expect(store.getChatError(), 'error shown').toBeTruthy();
@@ -90,7 +91,7 @@ describe('a turn that cannot start', () => {
 		// The proxy's rate limit answers in plain text, not JSON.
 		serve((url) => (url.endsWith('/sessions') ? new Response('Too many requests', { status: 429 }) : undefined));
 		await expect(store.sendMessage('go')).resolves.toBeUndefined();
-		expectFailedAndFree('go');
+		expectFailedAndFree('go', false);
 		expect(calls.filter((u) => u.includes('/sessions/'))).toEqual([]);
 		expect(store.getSessionId()).toBeNull();
 		// The server answered: the reason is the rate limit, not a lost connection.
@@ -100,7 +101,7 @@ describe('a turn that cannot start', () => {
 	it('when the session answer names no session: nothing is sent to it', async () => {
 		serve((url) => (url.endsWith('/sessions') ? json({}) : undefined));
 		await expect(store.sendMessage('go')).resolves.toBeUndefined();
-		expectFailedAndFree('go');
+		expectFailedAndFree('go', false);
 		expect(calls.filter((u) => u.includes('/sessions/'))).toEqual([]);
 	});
 
@@ -491,7 +492,8 @@ describe('sending a failed turn again', () => {
 		await retry;
 		await settle();
 		expect(calls.some((u) => u.includes('/runs/r1/stream'))).toBe(false);
-		expect(toasts).toEqual([]);
+		// The tap did nothing because of that turn, and says so once.
+		expect(toasts).toEqual([{ message: t('chat.still_running'), type: 'info' }]);
 		fresh.close();
 		await settle();
 	});

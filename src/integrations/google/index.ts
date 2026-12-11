@@ -53,9 +53,10 @@ export function createGoogleAuth(options: GoogleToolsOptions): GoogleAuth {
  * `GOOGLE_NOT_CONNECTED` when there is nothing to resolve.
  *
  * The resolver is deliberately re-read on every call, not memoised: the auth
- * instance is replaced by `reloadGoogle()` after a credential change, and a
- * captured one would keep a disconnected tenant working — and a reconnected one
- * broken — until the process restarts, which managed tenants cannot trigger.
+ * instance may not exist yet at registration and is created later (a first
+ * connect, a claim), and a captured `null` would keep a connected tenant broken
+ * until the process restarts, which managed tenants cannot trigger. A credential
+ * change does not replace the instance; `reloadGoogle()` reconfigures it.
  *
  * Nothing outside a handler reads the auth, which is what makes this safe:
  * every tool DEFINITION (name, description, schema) is credential-independent,

@@ -38,6 +38,7 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
+import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockFile, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -283,6 +284,8 @@ function regateFlatProfiles(apisDir: string, mode: 'check' | 'strip', replaced: 
 
 /** State of an in-progress migration session. */
 interface MigrationSession {
+  /** Random, handed to the source in the handshake; an abort must name it. */
+  id: string;
   keypair: EphemeralKeypair;
   challengeNonce: Buffer;
   transferKey: Buffer | null;
@@ -290,6 +293,8 @@ interface MigrationSession {
   receivedChunks: Map<number, Buffer>;  // seq → decrypted plaintext
   tokenConsumed: boolean;
   createdAt: number;
+  /** A restore runs on this session (`holdForRestore`): its expiry no longer releases it. */
+  heldForRestore: boolean;
 }
 
 // ── Constants ──
@@ -342,6 +347,16 @@ const SAFE_CONFIG_FIELDS = new Set([
 
 // ── Importer ──
 
+/** An import refused at once because a restore or another import holds the restore lock. */
+export class RestoreLockedError extends Error {
+  readonly heldBy: RestoreLockHolder;
+  constructor(heldBy: RestoreLockHolder, unchecked = false) {
+    super(restoreLockRefusal(heldBy, 'import', unchecked));
+    this.name = 'RestoreLockedError';
+    this.heldBy = heldBy;
+  }
+}
+
 export class MigrationImporter {
   private readonly lynoxDir: string;
   private readonly vaultKey: string;
@@ -383,7 +398,8 @@ export class MigrationImporter {
   /** Whether a migration session is currently active. */
   get isActive(): boolean {
     if (!this.session) return false;
-    if (Date.now() - this.session.createdAt > SESSION_TIMEOUT_MS) {
+    // A session a restore runs on stays until the restore's own cleanup or the process's end.
+    if (!this.session.heldForRestore && Date.now() - this.session.createdAt > SESSION_TIMEOUT_MS) {
       this.cleanup();
       return false;
     }
@@ -417,7 +433,9 @@ export class MigrationImporter {
     const signature = signHandshake(serverPubKey, signingKey);
     zeroize(signingKey); // Key material no longer needed
 
+    const id = randomBytes(16).toString('hex');
     this.session = {
+      id,
       keypair,
       challengeNonce,
       transferKey: null,
@@ -425,14 +443,39 @@ export class MigrationImporter {
       receivedChunks: new Map(),
       tokenConsumed: false,
       createdAt: Date.now(),
+      heldForRestore: false,
     };
+    // The session ends once it has expired, whether or not a request comes in after it: the data
+    // it received is released on time, not when the next attempt arrives. One past the timeout, as
+    // `isActive` counts it. It names the session by its id only, so an ended session's keys are not
+    // kept alive by it, and a later session is left as it is.
+    // run-group-starter: fired once, unref'd; it only releases this session's data and reports no spend.
+    setTimeout(() => {
+      if (this.session?.id === id && !this.session.heldForRestore) this.cleanup();
+    }, SESSION_TIMEOUT_MS + 1).unref();
 
     return {
       serverPubKey,
       signature,
       challengeNonce: challengeNonce.toString('hex'),
       acceptsPlainStores: this.acceptPlainStores,
+      sessionId: id,
     };
+  }
+
+  /**
+   * End the session the source names, if it has not received a manifest yet: the source stopped
+   * before sending its data, and a new attempt should not wait for the session to expire.
+   * Synchronous, so nothing can set a manifest between the check and the cleanup.
+   * - `aborted`: the session was this one and had no manifest; it is gone.
+   * - `none`: there is no session, or another one (a newer attempt's) — left as it is.
+   * - `in-transfer`: the session has its manifest; a running transfer is not cut off.
+   */
+  abortBeforeManifest(sessionId: string): 'aborted' | 'none' | 'in-transfer' {
+    if (!this.isActive || !this.session || this.session.id !== sessionId) return 'none';
+    if (this.session.manifest !== null) return 'in-transfer';
+    this.cleanup();
+    return 'aborted';
   }
 
   /**
@@ -714,20 +757,56 @@ export class MigrationImporter {
     return this.session.receivedChunks.size === this.session.manifest.totalChunks;
   }
 
+  /**
+   * Keep the session past its expiry for the restore that is about to run on it: the caller has
+   * taken the restore lock and ends with `cleanup` or with the process. Without this, the expiry
+   * could release the data while the engine shuts down for the restore.
+   */
+  holdForRestore(): void {
+    if (this.session) this.session.heldForRestore = true;
+  }
+
   // ── Phase 3 continued: Restore ──
 
   /**
    * Restore all received data to the local data directory.
    * Must be called after all chunks are received.
    *
+   * Under the restore lock (`restore-lock.ts`: in this process, and through a lock file in the data
+   * dir for other processes), shared with the backup restore. Without `lockHeld`, it takes the
+   * lock here: while a restore or another import holds it, this one is refused at once
+   * (`RestoreLockedError`). With `lockHeld`, the caller has already taken it for an import and
+   * hands it over; the import checks that it is held for an import and does not take it
+   * again. Either way, an import that throws releases it, and one that succeeds leaves it held: its
+   * caller ends the process right after, so the engine opens the imported files.
+   *
    * @param onProgress - Optional progress callback
+   * @param options.lockHeld - The caller already holds the restore lock for an import
    * @returns Verification summary
-   * @throws If not all chunks received, or restoration fails
+   * @throws If not all chunks received, the restore lock is held, or restoration fails
    */
-  restore(onProgress?: ImportProgressCallback | undefined): ImportVerification {
+  restore(onProgress?: ImportProgressCallback | undefined, options: { lockHeld?: boolean } = {}): ImportVerification {
     if (!this.session?.manifest || !this.isComplete()) {
       throw new Error('Cannot restore — not all chunks received.');
     }
+    if (options.lockHeld === true) {
+      if (restoreLockHolder() !== 'import' || restoreLockFile() !== join(this.lynoxDir, RESTORE_LOCK_FILE)) {
+        throw new Error('Cannot restore: the caller does not hold the restore lock for an import on this data directory.');
+      }
+    } else {
+      const heldBy = takeRestoreLock('import', this.lynoxDir);
+      if (heldBy !== null) throw new RestoreLockedError(heldBy.holder, heldBy.unchecked);
+    }
+    try {
+      return this.restoreLocked(onProgress);
+    } catch (err) {
+      releaseRestoreLock('import');
+      throw err;
+    }
+  }
+
+  private restoreLocked(onProgress: ImportProgressCallback | undefined): ImportVerification {
+    if (!this.session?.manifest) throw new Error('Cannot restore: the migration session has no manifest.');
 
     const { manifest, receivedChunks } = this.session;
     const verification: ImportVerification = {

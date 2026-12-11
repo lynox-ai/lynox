@@ -230,6 +230,48 @@ describe('ApiStore', () => {
       expect(store.checkRateLimit('api.test.com')).toBeNull();
       expect(store.checkRateLimit('api.test.com')).toBeNull();
     });
+
+    describe('the time until a spent limit refills', () => {
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('says how long until a spent limit refills, without spending or refilling anything', () => {
+        let now = 1_000_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        store.register({ ...SAMPLE_PROFILE, rate_limit: { requests_per_minute: 2 } });
+        expect(store.rateLimitFreesInMs('api.test.com')).toBe(0);
+        expect(store.checkRateLimit('api.test.com')).toBeNull();
+        expect(store.checkRateLimit('api.test.com')).toBeNull();
+        now += 15_000;
+        expect(store.checkRateLimit('api.test.com')).not.toBeNull();
+        // The minute's window opened at registration and refills whole at its end.
+        expect(store.rateLimitFreesInMs('api.test.com')).toBe(45_000);
+        expect(store.rateLimitFreesInMs('api.test.com')).toBe(45_000);
+        now += 45_000;
+        expect(store.rateLimitFreesInMs('api.test.com')).toBe(0);
+        // Asked at the window's end, it refilled nothing: the next window opens at the next
+        // request, 10 s later, and refills a full minute after that.
+        now += 10_000;
+        expect(store.checkRateLimit('api.test.com')).toBeNull();
+        expect(store.checkRateLimit('api.test.com')).toBeNull();
+        expect(store.checkRateLimit('api.test.com')).not.toBeNull();
+        expect(store.rateLimitFreesInMs('api.test.com')).toBe(60_000);
+      });
+
+      it('waits on the latest of several spent windows', () => {
+        let now = 1_000_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        store.register({ ...SAMPLE_PROFILE, rate_limit: { requests_per_second: 1, requests_per_hour: 1 } });
+        expect(store.checkRateLimit('api.test.com')).toBeNull();
+        now += 200;
+        expect(store.rateLimitFreesInMs('api.test.com')).toBe(3_600_000 - 200);
+      });
+
+      it('has no wait for a host without a limit', () => {
+        store.register({ ...SAMPLE_PROFILE, rate_limit: undefined });
+        expect(store.rateLimitFreesInMs('api.test.com')).toBeNull();
+        expect(store.rateLimitFreesInMs('unknown.com')).toBeNull();
+      });
+    });
   });
 
   describe('formatForSystemPrompt', () => {
@@ -277,7 +319,7 @@ describe('ApiStore', () => {
       it.each([
         ['name', { name: `Shop\n${FORGED}` }],
         ['description', { description: `Orders API\r\n${FORGED}` }],
-        ['description, paragraph separator', { description: `Orders API ${FORGED}` }],
+        ['description, paragraph separator', { description: `Orders API\u2028${FORGED}` }],
         ['base_url path', { base_url: `https://api.test.com/v1#\n${FORGED}` }],
         ['name, vertical tab', { name: `Shop\v${FORGED}` }],
         ['name, form feed', { name: `Shop\f${FORGED}` }],
