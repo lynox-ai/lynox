@@ -3407,11 +3407,20 @@ export class BulkLedger {
     } catch {
       return { ok: false, reason: 'not_a_probe' };
     }
-    this.engineDb.getDb().prepare(
-      `INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (host, method, kind) DO UPDATE SET run_id = excluded.run_id, confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at,
-         target_measured = NULL`,
-    ).run(host, method, kind, runId, params.confirmedBy ?? null, new Date(params.now ?? Date.now()).toISOString());
+    const db = this.engineDb.getDb();
+    // IMMEDIATE, and checked again under its lock: another process may have emptied the run since
+    // the check above, after its key was read. Filed then, the probe would hold a kind taken from
+    // that key's path under a run the sweep no longer visits.
+    const filed = db.transaction((): boolean => {
+      if (this.isPurged(runId)) return false;
+      db.prepare(
+        `INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (host, method, kind) DO UPDATE SET run_id = excluded.run_id, confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at,
+           target_measured = NULL`,
+      ).run(host, method, kind, runId, params.confirmedBy ?? null, new Date(params.now ?? Date.now()).toISOString());
+      return true;
+    }).immediate();
+    if (!filed) return { ok: false, reason: 'purged' };
     return { ok: true };
   }
 
@@ -4652,7 +4661,10 @@ export class BulkLedger {
     const db = this.engineDb.getDb();
     let triggerId = '';
     let supersedable: { id: string; costUsd: number } | null = null;
-    const moved = db.transaction((): 'moved' | 'busy' | 'gone' | 'supersede' | 'frozen' => {
+    const moved = db.transaction((): 'moved' | 'busy' | 'gone' | 'supersede' | 'frozen' | 'purged' => {
+      // Emptied by another process since the check above: refused as emptied, before anything here
+      // is written, so the emptied run does not start reading again or get its start list back.
+      if (this.isPurged(runId)) return 'purged';
       // Frozen from the judge's first start or the first target read: decided before anything
       // here is written, so a refused list ends no other run.
       let frozen = false;
@@ -4710,6 +4722,7 @@ export class BulkLedger {
     if (moved === 'busy') return { ok: false, reason: 'external_in_progress' };
     if (moved === 'supersede') return { ok: false, reason: 'supersede_required', supersedable: supersedable! };
     if (moved === 'frozen') return { ok: false, reason: 'start_domains_frozen' };
+    if (moved === 'purged') return { ok: false, reason: 'purged' };
     if (moved !== 'moved') return { ok: false, reason: 'wrong_phase' };
     return { ok: true, status: this.getStatus(runId)!, triggerId };
   }
