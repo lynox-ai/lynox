@@ -901,6 +901,10 @@ export interface PreviewTarget {
    *  whose value is one text (`field` `''`), the places count in its changed lines as the diff shows
    *  them (`diff.added` joined by a line break), not in the whole text. */
   unsourcedCount?: number | undefined;
+  /** Beside {@link unsourced}: whether every claim it counts has a place among the places it sends,
+   *  so a mark on the page. False where places were cut short of a claim: the page then never counts
+   *  the row as on screen, and the approval waits until the target is taken out (U-638). */
+  unsourcedDrawn?: boolean | undefined;
   /** A target refused for `new_link_domain` (1010): the domain the refused link points to, as the
    *  check read it (ASCII, lower case, Punycode). Absent on a row recorded before it was kept. */
   linkDomain?: string | undefined;
@@ -1422,6 +1426,28 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
       .filter((k) => named.has(k)).sort();
     return claims.length === 0 ? [] : [{ ...rest, spans, ...words, claims }];
   });
+}
+
+/** Whether every claim the preview counts (`shown`, from {@link inChangedLines}) stands at one of the
+ *  places it sends: read at those places of the value, as the engine read it. Two stems at one place
+ *  are both there. A claim whose places were all cut (past the most a field names) is not. */
+export function claimsPlaced(found: readonly FieldUnsourced[], shown: readonly FieldUnsourced[], after: unknown, diff: TargetDiff, htmlFields: readonly string[] = []): boolean {
+  for (const g of shown) {
+    const f = found.find((x) => x.field === g.field);
+    const value = g.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[g.field] : undefined;
+    if (f === undefined || typeof value !== 'string') return false;
+    let spans = f.spans;
+    if (g.field === '' && diff.kind === 'text') {
+      const lines = value.split('\n');
+      const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
+      const end = base + diff.added.join('\n').length;
+      spans = spans.filter(([a, b]) => a < end && b > base);
+    }
+    const at = new Set(spans.map(([a, b]) => `${String(a)}:${String(b)}`));
+    const placed = new Set(placesOf(value, isHtml(g.field, value, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey));
+    if (!g.claims.every((k) => placed.has(k))) return false;
+  }
+  return true;
 }
 
 /** A text target's hunk widened to the whole lines its places reach, where one reaches past the
@@ -2265,7 +2291,7 @@ export class BulkLedger {
         ...(shopMarkedAt !== undefined ? { shopMarkedAt } : {}),
         ...(hiddenAdds.length > 0 ? { hiddenAdds } : {}),
         ...(hiddenUnchecked.length > 0 ? { hiddenUnchecked } : {}),
-        ...(unsourced.length > 0 ? { unsourced, unsourcedCount: unsourcedCount(unsourced) } : {}),
+        ...(unsourced.length > 0 ? { unsourced, unsourcedCount: unsourcedCount(unsourced), unsourcedDrawn: claimsPlaced(found, unsourced, after, shownDiff, htmlFields) } : {}),
         ...(undoOpen.has(r.seq) ? { undoOpen: true as const } : {}),
       };
     });

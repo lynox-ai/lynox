@@ -220,14 +220,17 @@
 		}
 		seenLater();
 	}
-	// A row marked for claims without a source counts as on screen only with as many marks drawn as
-	// its chip counts claims (U-638): where the two part, it stays unseen, the approval waits, and
-	// taking the target out is the way on.
+	// A row marked for claims without a source counts as on screen only with its claims drawn (U-638):
+	// the engine says every claim it counts stands at a place it sends, and the row draws a mark for each
+	// place. Otherwise it stays unseen and the approval waits: taking the target out is the way on (a
+	// judged run's confirmation still counts the row; such a run is approved within the first run's most).
 	function claimsDrawn(seq: number, el: HTMLElement): boolean {
-		const need = approving ? (targets.find((x) => x.seq === seq)?.unsourcedCount ?? 0) : 0;
-		if (need === 0) return true;
+		const t = approving ? targets.find((x) => x.seq === seq) : undefined;
+		if (t === undefined || (t.unsourcedCount ?? 0) === 0) return true;
+		if (t.unsourcedDrawn !== true) return false;
+		const places = (t.unsourced ?? []).reduce((n, f) => n + f.spans.length, 0);
 		const row = el.closest('[data-testid="bulk-target-row"]');
-		return row !== null && row.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length >= need;
+		return row !== null && row.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length >= places;
 	}
 	$effect(() => {
 		if (!isViewerKnown() || seenEarly.size === 0) return;

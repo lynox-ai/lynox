@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_MAX_PREVIEWED_RUNS, diffTarget, inChangedLines, isWooProductKey } from './bulk-ledger.js';
+import { BulkLedger, BULK_MAX_PREVIEWED_RUNS, claimsPlaced, diffTarget, inChangedLines, isWooProductKey } from './bulk-ledger.js';
 import { targetUnsourced, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
@@ -383,6 +383,46 @@ describe('approving a run with marked targets', () => {
     expect(ledger.markSeen(runId, [marked!.seq])).toEqual({ ok: true, marked: 1 });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
     expect(approve(runId).ok).toBe(true);
+  });
+
+  it('says every claim drawn for a word of two stems at one place, and approves once its row was on screen', async () => {
+    const runId = await previewed({ description: '<p>Shirt aus Bio-Baumwolle, 200 g.</p>' });
+    const [t] = ledger.getPreview(runId);
+    // Three claims at two places: the word names two stems, both stand at its one place.
+    expect(t!.unsourcedCount).toBe(3);
+    expect(t!.unsourced![0]!.spans).toHaveLength(2);
+    expect(t!.unsourcedDrawn).toBe(true);
+    expect(ledger.markSeen(runId, [t!.seq])).toEqual({ ok: true, marked: 1 });
+    expect(approve(runId).ok).toBe(true);
+  });
+
+  it('says a plain number and unit drawn, and approves once its row was on screen', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 9 l.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourcedCount).toBe(1);
+    expect(t!.unsourcedDrawn).toBe(true);
+    expect(ledger.markSeen(runId, [t!.seq])).toEqual({ ok: true, marked: 1 });
+    expect(approve(runId).ok).toBe(true);
+  });
+
+  it('counter: says a claim past the most places a field names not drawn', async () => {
+    const text = `<p>${'Becher 5 g, '.repeat(UNSOURCED_SPANS_MAX)}Kanne 7 kg.</p>`;
+    const runId = await previewed({ description: text });
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourcedCount).toBe(2);
+    expect(t!.unsourced![0]!.spans).toHaveLength(UNSOURCED_SPANS_MAX);
+    expect(t!.unsourcedDrawn).toBe(false);
+    // The gate counts it all the same: approval waits on its row, and taking it out is the way on.
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1 });
+  });
+
+  it('counter: claimsPlaced reads the claims at the places sent, two stems at one place both there', () => {
+    const after = { d: 'Shirt aus Bio-Baumwolle, 200 g.' };
+    const found = targetUnsourced({ d: 'Shirt' }, after, []);
+    const diff = diffTarget({ absent: false, value: { d: 'Shirt' } }, after);
+    expect(claimsPlaced(found, found, after, diff)).toBe(true);
+    // A place cut away leaves its claim without one.
+    expect(claimsPlaced([{ ...found[0]!, spans: found[0]!.spans.slice(1) }], found, after, diff)).toBe(false);
   });
 
   it('approves without a look once the marked targets are taken out', async () => {

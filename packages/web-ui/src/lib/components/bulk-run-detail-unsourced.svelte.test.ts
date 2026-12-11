@@ -541,19 +541,26 @@ describe('a row counts as on screen only with its claims drawn', () => {
 		});
 	});
 
+	const BIO = 'Shirt aus Bio-Baumwolle, 200 g.';
 	it.each([
-		// The engine's chip counts 1 claim, drawn at 2 places: reported.
-		['drawn', { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l'] }], unsourcedCount: 1 }, [{ seqs: [1] }]],
-		// The chip counts 2, no place is drawn: never reported, so the approval keeps waiting.
-		['not drawn', { unsourced: [{ field: 'seo_description', spans: [], claims: ['1.5|l', '2|kg'] }], unsourcedCount: 2 }, []],
-	] as const)('a marked row whose claims are %s', async (_, marked, sent) => {
+		// One claim at two places, every claim placed: reported.
+		['drawn', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedDrawn: true }, [{ seqs: [1] }]],
+		// Three claims at two places (a word of two stems): every claim placed, reported.
+		['drawn, two stems at one place', BIO, { unsourced: [{ field: 'seo_description', spans: [[10, 23], [25, 30]], words: [[10, 23]], claims: ['200|g', 'cotton|#w', 'organic|#w'] }], unsourcedCount: 3, unsourcedDrawn: true }, [{ seqs: [1] }]],
+		// The engine says a claim has no place sent, though places are drawn: never reported.
+		['not all placed', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l', '2|kg'] }], unsourcedCount: 2, unsourcedDrawn: false }, []],
+		// No word from the engine whether they are placed: read as not.
+		['of unknown placing', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l'] }], unsourcedCount: 1 }, []],
+		// Placed, but fewer marks drawn than places sent (a place past the text): never reported.
+		['placed but not drawn', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32], [90, 95]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedDrawn: true }, []],
+	] as const)('a marked row whose claims are %s', async (_, text, marked, sent) => {
 		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true, seen: 0 } });
 		const posts: unknown[] = [];
 		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 			const u = String(url);
 			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
-			if (/\/targets\?/.test(u)) return reply({ targets: [{ ...TARGETS()[0]!, ...marked }] });
+			if (/\/targets\?/.test(u)) return reply({ targets: [{ ...TARGETS()[0]!, diff: { kind: 'fields', fields: [{ field: 'seo_description', before: 'Kanne.', after: text }] }, ...marked }] });
 			if (u.endsWith('/seen')) { posts.push(JSON.parse(String(init?.body ?? 'null'))); return reply({ marked: 1, unsourced: { seen: 1 } }); }
 			return reply(run);
 		}));

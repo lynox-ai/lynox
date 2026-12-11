@@ -1076,6 +1076,8 @@ export interface BulkTarget {
 	unsourced?: { field: string; spans: [number, number][]; words?: [number, number][] | undefined; claims: string[] }[] | undefined;
 	/** How many distinct ones {@link unsourced} names: the chip's number, never cut. */
 	unsourcedCount?: number | undefined;
+	/** Whether every claim counted has a place sent; absent reads as not. */
+	unsourcedDrawn?: boolean | undefined;
 	/** HTML fields not checked for hidden characters: too large or too complex to read. */
 	hiddenUnchecked?: string[] | undefined;
 	/** An undo's target that takes back a write never confirmed: of it, it is open whether the
