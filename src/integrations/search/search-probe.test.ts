@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { channel } from 'node:diagnostics_channel';
+import { readFileSync } from 'node:fs';
 import {
-	hasEmptyHost, judgeSearchProbe, observeProbeEngines, SearchProbeRunner,
+	hasEmptyHost, judgeSearchProbe, observeProbeEngines, probeTarget, SearchProbeRunner,
 	SEARCH_PROBE_FIRST_DELAY_MS, SEARCH_PROBE_INTERVAL_MS, SEARCH_PROBE_JITTER_MS, SEARCH_PROBE_MIN_WEB_ENGINES, SEARCH_PROBE_QUERY,
 } from './search-probe.js';
 import type { ProbeObservation } from './search-probe.js';
 import type { SearchProvider, SearchResult } from './search-provider.js';
-import { SearXNGProvider, hashQuery } from './search-provider.js';
+import { FallbackSearchProvider, SearXNGProvider, hashQuery } from './search-provider.js';
 import { channels } from '../../core/observability.js';
 
 const hit = (url: string): SearchResult => ({ title: 't', url, snippet: 's' });
@@ -117,6 +118,28 @@ describe('the timed search probe', () => {
 		const runner = new SearchProbeRunner({ provider: provider('brave', async () => junk), log: (l) => lines.push(l) });
 		expect(await runner.runOnce()).toBe('degraded');
 		expect(lines).toEqual(['[lynox] search probe: degraded provider=brave results=2 matching=0 empty_host=1 reasons=empty-host,no-matching-hit']);
+	});
+
+	it('probes the primary of a fallback pair, so a failing primary is degraded although the secondary answers', async () => {
+		const primary = provider('brave', async () => { throw new Error('Brave Search API error 401'); });
+		const secondary = provider('searxng', async () => answer);
+		const pair = new FallbackSearchProvider(primary, secondary);
+		expect(probeTarget(pair)).toBe(primary);
+		const runner = new SearchProbeRunner({ provider: probeTarget(pair), log: () => {} });
+		expect(await runner.runOnce()).toBe('degraded');
+		expect(secondary.search).not.toHaveBeenCalled();
+	});
+
+	it('probes any other provider as it is', () => {
+		const p = provider('searxng', async () => answer);
+		expect(probeTarget(p)).toBe(p);
+	});
+
+	it('the engine hands the probe the probe target, not the registered provider', () => {
+		const src = readFileSync(new URL('../../core/engine.ts', import.meta.url), 'utf8');
+		const wiring = src.slice(src.indexOf('this._searchProbe = new SearchProbeRunner('), src.indexOf('this._searchProbe.start();'));
+		expect(src).toContain('const provider = probeTarget(this._searchProvider);');
+		expect(wiring).toMatch(/^\s*provider,$/m);
 	});
 
 	it('turns degraded when the provider throws, and logs only the error kind', async () => {

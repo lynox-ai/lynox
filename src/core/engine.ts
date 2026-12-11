@@ -2511,9 +2511,9 @@ export class Engine {
     // under tests: each run is a real query.
     if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
       try {
-        const { SearchProbeRunner, observeProbeEngines } = await import('../integrations/search/search-probe.js');
+        const { SearchProbeRunner, observeProbeEngines, probeTarget } = await import('../integrations/search/search-probe.js');
         const { channels: probeChannels } = await import('./observability.js');
-        const provider = this._searchProvider;
+        const provider = probeTarget(this._searchProvider);
         this._searchProbe?.stop();
         this._searchProbe = new SearchProbeRunner({
           provider,
