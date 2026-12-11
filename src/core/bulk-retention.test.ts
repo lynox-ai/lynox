@@ -194,6 +194,20 @@ describe('purgeIdleRuns: what stays', () => {
     expect(rawTargets(src).every((t) => t.target_key !== BULK_PURGED_TARGET_KEY && t['before'] !== null)).toBe(true);
   });
 
+  it('drops the outliers held for a judged run when it empties it', async () => {
+    const rule = normalizeJudgeRule({ rule: 'Write a better title for Anna.', schema: { title: { type: 'string', maxLength: 40 } } });
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(rule) }],
+      judge: rule,
+    }).id;
+    const held = (ledger as unknown as { outlierCache: Map<string, unknown> }).outlierCache;
+    await ledger.judgeOutliersOf(id);
+    expect(held.has(id)).toBe(true);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(held.has(id)).toBe(false);
+  });
+
   it('leaves a started, unapproved judged run to its own 30-day sweep', () => {
     const rule = normalizeJudgeRule({ rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } });
     const id = ledger.recordDryRun({
@@ -361,6 +375,9 @@ describe('the markup mark of an emptied run', () => {
     const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>Anders</p>' }, { description: MARKED }]);
     expect(byKey(next, `${LIST}/2`).change).toBe('update');
     expect(byKey(next, `${LIST}/1`).change).toBe('update');
+    // The mark is still kept: the product that held the marked value is refused with it.
+    const again = approvedRun({ description: '<p>Neuer</p>' }, [{ description: MARKED }, { description: '<p>Alt 2</p>' }]);
+    expect(byKey(again, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
   });
 
   it('refuses the marked value laid out otherwise too, as before the emptying', async () => {

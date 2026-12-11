@@ -6,7 +6,7 @@ import { currentWorkerRunStart, type WorkerRunStart } from './worker-run-start.j
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
-import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
+import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -65,7 +65,7 @@ import { encodeStamp } from './plan-stamp.js';
 import { isHandRunOf, type HandRunMarker } from './hand-run-door.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
-import type { DeliverySummary, NotificationMessage } from './notification-router.js';
+import type { DeliverySummary, NotificationMessage, NotifyReport } from './notification-router.js';
 import type { TriggerRecord, TriggerEffect, PlannedPipeline, PromptMeta } from '../types/index.js';
 import type { TaskManager } from './task-manager.js';
 import type { Session } from './session.js';
@@ -78,7 +78,7 @@ import type { CostGuardConfig } from '../types/index.js';
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
 /** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
-const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>() };
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [] };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -226,6 +226,9 @@ function makeEngine(opts?: {
     // A failed task's push asks whether its thread is contained.
     getToolContext: vi.fn(() => ({ containment: opts?.containment ?? null })),
     getEngineDb: () => null,
+    // A run history that names no chat a plan or its workflow came from: the people with access
+    // read every plan by its title (`planChatUnreadable`), as with a real history of such plans.
+    getRunHistory: vi.fn(() => NO_ORIGIN_CHATS),
   } as unknown as Engine;
 }
 
@@ -831,9 +834,9 @@ describe('WorkerLoop', () => {
     expect(opts.opener).toBe('What happened with my automation?');
     // The analysis is a summary of a page someone else controls: the thread keeps that record.
     expect(opts.readOutside).toBe(true);
-    // The body stays English model context (the watch's seed) and names no title. The analysis
-    // stands as a quote below a sentence that marks it as the page's, unchecked (U-499).
-    expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+    // The body opens with where it comes from (the opener above it does not render) and names no
+    // title. The analysis stands as a quote below a sentence that marks it as the page's, unchecked.
+    expect(opts.body).toBe('A page you set a watch on has changed: https://x.test. Summary of the page, not checked by lynox:\n\n> Price changed.');
     expect(opts.body).not.toContain('Ignore the owner');
     expect(opts.title).toBe(`\uD83D\uDD0D ${title}`);
   });
@@ -937,11 +940,11 @@ describe('WorkerLoop', () => {
       return { engine, stderr };
     }
 
-    it('pushes a German owner\'s watch change in German and keeps the thread\'s seed English (ux Rest-P E15)', async () => {
+    it('tells a German owner of a watch change in German, in the push and in the thread\'s seed', async () => {
       const taskManager = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
       const { engine } = await watchEscalation(taskManager, undefined, 'de');
       const opts = vi.mocked(engine.escalateToUser).mock.calls[0]![0] as { body: string; pushBody?: string };
-      expect(opts.body).toBe('https://x.test changed. Summary of the page, not checked by lynox:\n\n> Price changed.');
+      expect(opts.body).toBe('Eine Seite, die du beobachten lässt, hat sich geändert: https://x.test. Zusammenfassung der Seite, nicht von lynox geprüft:\n\n> Price changed.');
       expect(opts.pushBody).toBe('https://x.test hat sich geändert. Zusammenfassung der Seite, nicht von lynox geprüft:\n\nPrice changed.');
     });
 
@@ -1850,7 +1853,7 @@ describe('WorkerLoop', () => {
       expect(engine.createSession, 'nothing dispatched').not.toHaveBeenCalled();
       // Told as a run that did not start (too little left for one), with the schedule intact.
       expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[2], c[3]]), 'and the schedule left intact to retry')
-        .toEqual([['not_run', { keepSchedule: true }]]);
+        .toEqual([['not_run', { keepSchedule: true, cause: expect.objectContaining({ kind: 'not_run', cause: expect.objectContaining({ kind: 'too_small', cap: 'daily' }) }) }]]);
       const said = lines.join('');
       expect(said, 'the task is named').toContain('task-1');
       expect(said, 'the figure it was refused against').toContain('0.05');
@@ -1967,6 +1970,29 @@ describe('WorkerLoop', () => {
       expect(opts!.sessionId, 'in a new thread, not the deleted one').toBeUndefined();
       const prompt = (session.run as unknown as { mock: { calls: string[][] } }).mock.calls[0]?.[0] ?? '';
       expect(prompt, 'and the answer reached the run').toContain('Yes, send it.');
+    });
+
+    it.each([[['thread-parked'], true], [[], undefined]] as const)('an answered question whose thread was deleted (%j) starts the new thread with the taint and unknown in its grant set: %s', async (deletedThreads, expected) => {
+      // The question was written by an earlier run, after whatever that run read, and the deleted
+      // thread's record is gone with it. The task itself was created clean.
+      configurePersistentBudget({ costProvider: spend(0.22), dailyCapUSD: 15 });
+      const answeredStore = {
+        getAnsweredForTrigger: vi.fn(() => ({
+          id: 'prompt-1', session_id: 'thread-parked', question: 'Send the report?', answer: 'Yes, send it.',
+        })),
+        releaseTrigger: vi.fn(),
+      } as unknown as PromptStore;
+      const session = makeSession('Report sent.');
+      const engine = makeEngine({ taskManager: makeTaskManager([makeTask({ created_untrusted: 'none' })]), session, promptStore: answeredStore, deletedThreads: [...deletedThreads] });
+
+      await new WorkerLoop(engine, makeNotificationRouter(), 60_000).tick();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
+      const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
+      expect(opts['sessionId'], 'positive control: a new thread only when deleted').toBe(deletedThreads.length > 0 ? undefined : 'thread-parked');
+      expect(opts['seedTaint']).toBe(expected);
+      expect(opts['seedUnknownGrant']).toBe(expected);
     });
 
     describe('an answered question from a deleted CONTAINED conversation', () => {
@@ -2191,7 +2217,7 @@ describe('WorkerLoop', () => {
       }
       const said = lines.join('');
       expect(said, 'the remaining headroom').toContain('$0.00');
-      expect(said, 'AND which cap it ran into').toContain('Daily spending cap');
+      expect(said, 'AND which cap it ran into').toContain('Daily budget of $15.00 reached');
     });
 
     it('prints the headroom it measured, not a constant', async () => {
@@ -2398,9 +2424,9 @@ describe('WorkerLoop', () => {
     describe('a stop on the room left in the daily or monthly budget says to wait, not to split', () => {
       const spent = (usd: number) => ({ getCostByDay: () => [{ day: FIXED_DAY, cost_usd: usd, run_count: 1 }] });
       /** The recorded result and the push of one budget-capped run under the given caps. */
-      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number): Promise<{ recorded: string; push: string }> {
+      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'>; ownCaps?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number, task: TriggerRecord = makeTask()): Promise<{ recorded: string; push: string }> {
         configurePersistentBudget({ costProvider: spent(spentUSD), ...caps });
-        const tm = makeTaskManager([makeTask()]);
+        const tm = makeTaskManager([task]);
         const router = makeNotificationRouter();
         const engine = makeEngine({ taskManager: tm, session: sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 }, undefined, hookCeilingUSD) });
         await new WorkerLoop(engine, router, 60_000).tick();
@@ -2435,6 +2461,32 @@ describe('WorkerLoop', () => {
         // A managed instance speaks German by default: this is also the German witness.
         expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan an own cap below the plan\'s is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+        expect(recorded).toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan the plan\'s own cap still names no step', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
+        expect(recorded).not.toMatch(/Dein eigenes|Einstellungen → Limits/);
+      });
+
+      it('on a managed plan a run that acts for a mandate gets neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
       });
 
       it('the session ceiling, not the budget, set the grant: the way out stays "split it"', async () => {
@@ -2489,6 +2541,24 @@ describe('WorkerLoop', () => {
         const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
         expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Settings → Limits');
+      });
+
+      it('an own cap under the plan\'s ceiling is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        // A hosted instance speaks German unless set otherwise.
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+      });
+
+      it('a run that acts for a mandate is told neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
       });
 
       it('both budgets short and only one set by env: the settings are not offered', async () => {
@@ -2704,7 +2774,7 @@ describe('WorkerLoop', () => {
     expect(opts['sendOrigin']).toEqual({ kind: 'triggerRun', name: task.title, setUpBy: { kind: 'owner' } });
   });
 
-  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
+  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set and the taint', async (stored, expected) => {
     const task = makeTask({ created_untrusted: stored });
     const session = makeSession('ok');
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
@@ -2713,6 +2783,7 @@ describe('WorkerLoop', () => {
     expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
     const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
     expect(opts['seedUnknownGrant']).toBe(expected);
+    expect(opts['seedTaint']).toBe(expected);
   });
 
   it('a send the run refused is said in the recorded result, with the target, its origin and the way through the chat', async () => {
@@ -5260,6 +5331,17 @@ describe('WorkerLoop', () => {
 
   // ---- effect: 'notify' branch (Phase-4 standalone reminders) ----
 
+  /** A router whose one push channel answers a reminder with `report`. */
+  const answering = (report: NotifyReport): NotificationRouter => {
+    const router = makeNotificationRouter();
+    vi.mocked(router.notify).mockResolvedValue(report as never);
+    return router;
+  };
+  const DELIVERED: NotifyReport = [{ channel: 'push', outcome: 'delivered' }];
+  /** A task manager that also records an escalation's start and outcome, as the real one does. */
+  const recording = (task: TriggerRecord): TaskManager & { startEscalation: ReturnType<typeof vi.fn>; recordEscalationOutcome: ReturnType<typeof vi.fn> } =>
+    Object.assign(makeTaskManager([task]), { startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) });
+
   // 966: the reminder's title follows the instance's notice language — the configured one, else
   // German on an instance the control plane provisioned and English on a self-hosted one.
   it('titles a reminder in the instance\'s notice language, read per notice', async () => {
@@ -5274,7 +5356,7 @@ describe('WorkerLoop', () => {
       vi.stubEnv('LYNOX_MANAGED_MODE', '');
       const task = makeTask({ effect: 'notify', title: 'Roland anrufen' });
       const engine = Object.assign(makeEngine({ taskManager: makeTaskManager([task]), session: makeSession() }), { config: { language } });
-      const router = makeNotificationRouter();
+      const router = answering(DELIVERED);
       await (new WorkerLoop(engine, router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
       const msg = (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls[0]?.[0];
       expect([language, marker, msg?.title]).toEqual([language, marker, title]);
@@ -5287,7 +5369,7 @@ describe('WorkerLoop', () => {
     const tm = makeTaskManager([task]);
     const session = makeSession();
     const engine = makeEngine({ taskManager: tm, session });
-    const router = makeNotificationRouter();
+    const router = answering(DELIVERED);
     const loop = new WorkerLoop(engine, router, 60_000);
     await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
     // Reminder fired → notify called once, recordTaskRun stamped success.
@@ -5308,7 +5390,7 @@ describe('WorkerLoop', () => {
     const fire = async (marks: Partial<TriggerRecord>): Promise<NotificationMessage | undefined> => {
       const task = makeTask({ effect: 'notify', title: 'Anna wegen der Offerte antworten', ...marks });
       const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession() });
-      const router = makeNotificationRouter();
+      const router = answering(DELIVERED);
       await (new WorkerLoop(engine, router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
       expect(router.notify).toHaveBeenCalledTimes(1);
       return (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls[0]?.[0];
@@ -5320,6 +5402,44 @@ describe('WorkerLoop', () => {
       mandate_editor: 'mandate:otto@kanzlei.example', mandate_editor_id: 'TEST-GRANT-OTTO',
     });
     expect([changed?.body, changed?.audience, changed?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
+  });
+
+  // Whether a reminder reached a device of the owner's is recorded on the trigger as an
+  // escalation's is, for the owner to read; the run itself is done either way, since its status
+  // and result are read by everyone the owner let in.
+  it('records whether a reminder reached the owner apart from its run, which is done either way', async () => {
+    const fire = async (report: NotifyReport) => {
+      const task = makeTask({ id: 'rem-1', effect: 'notify', title: 'Roland anrufen' });
+      const tm = recording(task);
+      await (new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession() }), answering(report), 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      const startedAt = vi.mocked(tm.startEscalation).mock.calls[0]?.[1];
+      return {
+        run: vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[1], c[2]]),
+        outcome: vi.mocked(tm.recordEscalationOutcome).mock.calls.map((c) => [c[0], c[1], c[2] === startedAt, c[3]]),
+      };
+    };
+    const done = [['reminder fired', 'success']];
+    expect(await fire(DELIVERED)).toEqual({ run: done, outcome: [['rem-1', 'delivered', true, { case: undefined }]] });
+    // No device of the owner's set up for push: the reminder reached nobody.
+    expect(await fire([{ channel: 'push', outcome: 'no_recipient' }])).toEqual({ run: done, outcome: [['rem-1', 'not_delivered', true, { case: 'no_subscription' }]] });
+    expect(await fire([{ channel: 'push', outcome: 'failed' }])).toEqual({ run: done, outcome: [['rem-1', 'not_delivered', true, { case: 'send_failed' }]] });
+    // No channel at all: nothing was sent.
+    expect(await fire([])).toEqual({ run: done, outcome: [['rem-1', 'no_channel', true, { case: undefined }]] });
+  });
+
+  // A record that cannot be written must not turn a reminder that was sent into a failed run.
+  it('records a sent reminder as done when writing whether it arrived fails', async () => {
+    const task = makeTask({ id: 'rem-2', effect: 'notify', title: 'Roland anrufen' });
+    const tm = recording(task);
+    tm.recordEscalationOutcome.mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const router = answering(DELIVERED);
+    await (new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession() }), router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+    stderr.mockRestore();
+    expect(tm.recordEscalationOutcome, 'positive control: the write was tried').toHaveBeenCalled();
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[1], c[2]])).toEqual([['reminder fired', 'success']]);
+    // Only the reminder went out, no failure push.
+    expect(router.notify).toHaveBeenCalledTimes(1);
   });
 
   // ---- fail-closed dispatch (RU2): an unknown effect must NOT reach a money run ----
@@ -6370,6 +6490,50 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     // session's slot or stay answerable with no waiter.
     const drained = store.getPending(SESSION_ID);
     expect(drained, 'a failing run still drains its question').toBeUndefined();
+  });
+
+  // A wait refused because a read of its row failed (the store's expiry check on the timer)
+  // closes the question: left alone it stayed answerable with nobody reading the answer and
+  // held the session's slot for its TTL.
+  it('closes a question whose wait failed on a read, fails the call and the run, and frees the slot', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let failed: unknown;
+    let questionId: string | undefined;
+    const store = makeRealStore();
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const session = {
+      sessionId: SESSION_ID,
+      _recreateAgent: vi.fn(),
+      promptUser: undefined as ((q: string, o?: string[]) => Promise<string>) | undefined,
+      run: vi.fn(async () => {
+        const asked = session.promptUser!('Allow?', ['Yes', 'No']);
+        asked.catch(() => { /* read below */ });
+        await new Promise((r) => setTimeout(r, 60)); // let the row land
+        questionId = store.getPending(SESSION_ID)?.id;
+        const read = vi.spyOn(store, 'getById').mockImplementation(() => { throw new Error('database is locked'); });
+        await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+        read.mockRestore();
+        try { await asked; } catch (err: unknown) { failed = err; }
+        return 'Done.';
+      }),
+    };
+    const tm = makeTaskManager([makeTask()]);
+    const engine = makeEngine({
+      taskManager: tm,
+      session: session as unknown as Session,
+      promptStore: store,
+    });
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    closers.unshift(() => { loop.stop(); write.mockRestore(); vi.useRealTimers(); });
+    await loop.tick();
+    await settle(() => failed !== undefined && vi.mocked(tm.recordTaskRun).mock.calls.length > 0);
+    // The model carried on after the failed call ('Done.'); the run still ends failed.
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.at(-1)?.[2], 'the run ends failed, not succeeded').toBe('failed');
+    expect(questionId, 'positive control: the question was stored').toBeDefined();
+    expect((failed as Error).message, 'the failure goes through').toBe('database is locked');
+    expect(store.getById(questionId!)!.status, 'the question is closed').toBe('expired');
+    expect(store.getById(questionId!)!.closed_reason).toBe('run_stopped');
+    expect(() => store.insertAskUser(SESSION_ID, 'Next?'), 'the slot is free again').not.toThrow();
   });
 
   // 12 — a TEARDOWN leaves the row alone, and the cancellation happens anyway.
@@ -7872,7 +8036,7 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession('Ran.'), threadOwners: { 'c-origin': originOwner } });
     Object.assign(engine as unknown as Record<string, unknown>, {
       getRunHistory: () => ({
-        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(),
+        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [],
         getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
         getWorkflowAuthorship: () => authorship.value,
       }),
@@ -7923,6 +8087,40 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(m!.followUps).toBeUndefined();
     expect(JSON.stringify(m)).not.toContain('Quarterly');
     expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
+  // A timeout's text is lynox's own sentence, not the run's words: it stays. A stop with lynox's own
+  // sentence or with none says only that it stopped: "on your instruction" would be untrue for a
+  // reader who did not stop it.
+  it.each([
+    ['lynox\'s own stop sentence', undefined, '\u23F9', 'The run was stopped.'],
+    ['a stop with no text', '', '\u23F9', 'The run was stopped.'],
+    ['a timeout', null, '\u2717', 'Task failed: Task timed out after 300s'],
+    // A contained run pushes the error's class, not its sentence: still lynox's own stop.
+    ['lynox\'s own stop sentence, on a contained run', 'reduced', '\u23F9', 'The run was stopped.'],
+  ] as const)('%s tells them lynox\'s sentence under the name, and no word of the run', async (_label, how, mark, body) => {
+    const { RunAbortedError } = await import('./agent.js');
+    const stopText = how === 'reduced' ? undefined : how;
+    if (how === 'reduced') reduceErrorTextForProcess();
+    onTestFinished(() => _resetErrorEgress());
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async () => {
+      // A timeout (`null`) carries the run's words in its message: lynox's sentence replaces them.
+      if (stopText === null) throw Object.assign(new Error('the run wrote Quarterly invoices'), { name: 'TimeoutError' });
+      (loop as unknown as { activeTasks: Map<string, { stopRequested?: boolean }> }).activeTasks.get('hr-wf')!.stopRequested = true;
+      throw new RunAbortedError(stopText);
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `${mark} ${NAME}`]);
+    expect(m!.body).toBe(body);
+    expect(m!.followUps).toBeUndefined();
+    expect(JSON.stringify(m)).not.toContain('Quarterly');
+    expect(JSON.stringify(m)).not.toContain(task.title);
+    // The contained case ran reduced: its push held the class, not the sentence.
+    if (how === 'reduced') expect(isErrorTextReducedForProcess()).toBe(true);
   });
 
   // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.

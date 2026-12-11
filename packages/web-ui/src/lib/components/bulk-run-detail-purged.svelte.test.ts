@@ -169,6 +169,7 @@ describe('the note when emptying has no effect', () => {
 		expect(note.textContent).toBe('Diese Instanz hat keinen Vault-Schlüssel, darum leert lynox alte Läufe nicht nach 90 Tagen. Sobald ein Schlüssel gesetzt ist, leert lynox auf einmal jeden Lauf, der dann seit 90 Tagen ruht; zurücknehmen lässt er sich danach nicht mehr.');
 		expect(note.className).not.toContain('border');
 		// Right after the owner-only notice, where the owner would see the undo offer.
+		expect(t('bulk.owner_only_notice')).not.toBe('bulk.owner_only_notice');
 		expect(note.previousElementSibling!.textContent).toBe(t('bulk.owner_only_notice'));
 		expect(target.querySelectorAll('[data-testid="bulk-retention-blocked"]')).toHaveLength(1);
 		expect(target.querySelector('[data-testid="bulk-undo-explain"]')).toBeNull();

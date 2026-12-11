@@ -361,6 +361,7 @@ describe('PromptStore', () => {
       vi.useFakeTimers();
       const id = store.insertAskUser('sess-a', 'q');
       const ac = new AbortController();
+      const listen = vi.spyOn(ac.signal, 'addEventListener');
       const unlisten = vi.spyOn(ac.signal, 'removeEventListener');
       const read = vi.spyOn(store, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
       await expect(store.waitForSettled(id, ac.signal), 'the wait is refused').rejects.toThrow('database is locked');
@@ -369,7 +370,103 @@ describe('PromptStore', () => {
       expect(read, 'no read on the timer').toHaveBeenCalledTimes(1);
       store.answerUser(id, 'a', OWNER_PRINCIPAL); // the answer's notice reaches no listener
       expect(read, 'no read on the answer').toHaveBeenCalledTimes(1);
-      expect(unlisten, 'the abort listener is removed').toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(listen, 'positive control: an abort listener was added').toHaveBeenCalledTimes(1);
+      expect(unlisten, 'the abort listener is removed').toHaveBeenCalledTimes(1);
+      expect(unlisten.mock.calls[0]?.[0]).toBe('abort');
+      expect(unlisten.mock.calls[0]?.[1], 'the same function that was added').toBe(listen.mock.calls[0]?.[1]);
+    });
+  });
+
+  /** How many waits still listen for this question's notice. */
+  const listeners = (promptId: string): number =>
+    (store as unknown as { emitter: { listenerCount(name: string): number } }).emitter.listenerCount(`settled:${promptId}`);
+
+  describe('a wait whose read on the timer fails', () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('is refused with what was thrown, as thrown, and afterwards reads nothing more', async () => {
+      vi.useFakeTimers();
+      const id = store.insertAskUser('sess-a', 'q');
+      const thrown = { code: 'SQLITE_BUSY' }; // not an Error: handed on as it is
+      const original = store.getById.bind(store);
+      let reads = 0;
+      const read = vi.spyOn(store, 'getById').mockImplementation((promptId: string) => {
+        reads += 1;
+        if (reads === 2) throw thrown;
+        return original(promptId);
+      });
+      const wait = store.waitForSettled(id);
+      let refused: unknown;
+      wait.catch((err: unknown) => { refused = err; });
+      // A failed read that escapes the timer would throw the bare value out of the advance; catch it
+      // here so the test fails on an assert that names it, not on a value without a stack.
+      let escaped: unknown = 'nothing';
+      try {
+        await vi.advanceTimersByTimeAsync(30_000); // the first expiry check
+      } catch (err: unknown) {
+        escaped = err;
+      }
+      expect(escaped, 'the failed read does not escape the timer').toBe('nothing');
+      expect(read, 'positive control: the timer read was made').toHaveBeenCalledTimes(2);
+      expect(refused, 'refused with the thrown value itself').toBe(thrown);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(2);
+      expect(store.answerUser(id, 'a', OWNER_PRINCIPAL), 'positive control: the answer landed and notified').toBe(true);
+      expect(read, 'no read on a notice afterwards').toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('a wait whose read fails on another wait\'s notice', () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('is refused itself and reads nothing more, while the wait that saw the expiry ends as expired', async () => {
+      vi.useFakeTimers();
+      const id = store.insertAskUser('sess-a', 'q');
+      const original = store.getById.bind(store);
+      let reads = 0;
+      const read = vi.spyOn(store, 'getById').mockImplementation((promptId: string) => {
+        reads += 1;
+        if (reads === 3) throw new Error('database is locked');
+        return original(promptId);
+      });
+      // Read 1: the waiting wait finds the question open.
+      const waiting = store.waitForSettled(id);
+      expect(listeners(id), 'positive control: the waiting wait listens').toBe(1);
+      let waitingError: unknown;
+      waiting.catch((err: unknown) => { waitingError = err; });
+      db.prepare(`UPDATE pending_prompts SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);
+      // Read 2: the second wait sees the expiry, closes the row, ends and then notifies; read 3
+      // is the waiting wait's read on that notice, and it fails.
+      const seeing = store.waitForSettled(id);
+      expect(await seeing, 'the wait that saw the expiry').toEqual({ status: 'expired' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waitingError, 'the wait whose read failed is refused').toBeInstanceOf(Error);
+      expect((waitingError as Error).message).toBe('database is locked');
+      expect(read, 'positive control: three reads, the third failed').toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(120_000); // past several expiry checks
+      expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(3);
+      expect(listeners(id), 'no read on a notice afterwards: nobody listens').toBe(0);
+    });
+  });
+
+  describe('a wait that sees the expiry itself', () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('ends as expired before it notifies, so a read of its own notice cannot refuse it', async () => {
+      vi.useFakeTimers();
+      const id = store.insertAskUser('sess-a', 'q');
+      db.prepare(`UPDATE pending_prompts SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);
+      const original = store.getById.bind(store);
+      let reads = 0;
+      const read = vi.spyOn(store, 'getById').mockImplementation((promptId: string) => {
+        reads += 1;
+        if (reads === 2) throw new Error('database is locked'); // a read on its own notice
+        return original(promptId);
+      });
+      await expect(store.waitForSettled(id), 'the wait ends as expired').resolves.toEqual({ status: 'expired' });
+      expect(read, 'one read: its own notice reaches no listener of its own').toHaveBeenCalledTimes(1);
+      read.mockRestore();
+      expect(store.getById(id)!.status, 'positive control: the row is closed').toBe('expired');
     });
   });
 

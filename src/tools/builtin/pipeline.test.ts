@@ -448,6 +448,24 @@ describe('run_workflow — inline steps', () => {
     expect(agents[1]!['input_from']).toEqual(['analyze']);
   });
 
+  it('offers stop and continue as on_failure, not notify', () => {
+    const props = runWorkflowTool.definition.input_schema.properties as Record<string, { enum?: string[] }>;
+    expect(props['on_failure']!.enum).toEqual(['stop', 'continue']);
+  });
+
+  it('still accepts on_failure=notify from an older caller and hands it to the run', async () => {
+    const agent = makePipelineAgent();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+
+    await runWorkflowTool.handler(
+      { name: 'test', steps: [makeStep('s1', 'do thing')], on_failure: 'notify' },
+      agent,
+    );
+
+    const manifestArg = mockRunManifest.mock.calls[0]![0] as Record<string, unknown>;
+    expect(manifestArg['on_failure']).toBe('notify');
+  });
+
   it('handles on_failure=continue', async () => {
     const agent = makePipelineAgent();
     mockRunManifest.mockResolvedValueOnce(makeRunState());
@@ -763,6 +781,54 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     digest.value = 'digest-2';
     expect(await runWorkflowTool.handler({ workflow_id: pipelineId, retry: true }, agent)).toMatch(/waits for its owner to review its steps/);
     expect(mockRunManifest).toHaveBeenCalledTimes(1);
+  });
+
+  // What the run does after a failed step is stamped with the steps: an unattended caller cannot
+  // change it for a run, and a run without a value takes the stored one, as the headless run does.
+  it('refuses an autonomous run that changes the stamped failure handling, and runs with the stored one', async () => {
+    const agent = makePipelineAgent();
+    (agent as Record<string, unknown>)['autonomy'] = 'autonomous';
+    const pipelineId = 'stored-stamped-on-failure';
+    storePipeline(pipelineId, {
+      id: pipelineId, name: 'p', goal: 'g', steps: [{ id: 's1', task: 'x' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'tracked', template: true,
+      mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', on_failure: 'stop',
+    } as never);
+    agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent);
+    expect(changed).toMatch(/only as its owner stamped it, so what it does after a failed step cannot be changed/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'notify' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    // The stored value, named or left out, runs.
+    mockRunManifest.mockResolvedValue(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(2);
+    for (const call of mockRunManifest.mock.calls) expect((call[0] as Record<string, unknown>)['on_failure']).toBe('stop');
+    // A workflow stamped with `continue`: that is the value it is held to, unattended too.
+    const stored = getPipeline(pipelineId);
+    if (stored) stored.on_failure = 'continue';
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(3);
+    expect((mockRunManifest.mock.calls[2]![0] as Record<string, unknown>)['on_failure']).toBe('continue');
+    // An older workflow stored with `notify`: a run that names no value takes it, unattended too.
+    if (stored) stored.on_failure = 'notify';
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(4);
+    expect((mockRunManifest.mock.calls[3]![0] as Record<string, unknown>)['on_failure']).toBe('notify');
+  });
+
+  it('runs a stored workflow with its own failure handling in a chat, and with a changed one only when the chat asks', async () => {
+    const { agent } = makeBillableAgent();
+    const pipelineId = seedStoredPipeline([{ id: 's1', task: 'x' }]);
+    const stored = getPipeline(pipelineId);
+    if (stored) { stored.template = true; stored.on_failure = 'continue'; }
+    mockRunManifest.mockResolvedValue(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).not.toMatch(/^Error/);
+    const ran = mockRunManifest.mock.calls.map(c => (c[0] as Record<string, unknown>)['on_failure']);
+    expect(ran).toEqual(['continue', 'stop']);
   });
 
   it('ALLOWS an unconfirmed workflow from an INTERACTIVE session (each step still prompts)', async () => {

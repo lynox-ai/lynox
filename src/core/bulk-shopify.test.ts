@@ -53,6 +53,7 @@ import ts from 'typescript';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
+import { EXPORT_TABLES } from './export-tables.js';
 
 /** A connection that asked for and was granted `write_products`, confirmed under the current
  *  customer text: every field of a Shopify run is covered. */
@@ -2663,6 +2664,13 @@ describe('approving a Shopify run', () => {
     ledger.halt(id, BULK_HALT_REASONS.maxTargets);
     expect(ledger.probeKey(id)).not.toBeNull();
     expect(ledger.probeWidens(id)).toBe(false);
+    // The first judged run on a store counts by the same keys as this probe: the form is the kind.
+    // A Shopify probe is the run's own, filed under its run and the form.
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    const keys = ledger.writeKeysOfRun(id)!;
+    expect(keys).toEqual({ host: HOST, form: 'shopify_product', method: 'POST', kinds: ['shopify_product'] });
+    expect(engineDb.getDb().prepare('SELECT host, method, kind FROM bulk_host_probes WHERE run_id = ?').all(id))
+      .toEqual([{ host: keys.host, method: keys.method, kind: `unmeasured:${id}:${keys.kinds[0]!}` }]);
   });
 
   it('writes an unmeasured form, a target that clears the title, only when confirmed by name', async () => {
@@ -3448,6 +3456,7 @@ describe('shopifyProductWriteAccess', () => {
 // People know a product by its title. The preview keeps the title the store answered its read
 // with, encrypted like the before-image, and the targets route shows it; nothing else writes it.
 describe('a product target\'s title', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
   async function previewed(src: BulkListSource = source()): Promise<string> {
     const id = startedList(src);
     await runBulkPreview(id, deps());
@@ -3474,6 +3483,26 @@ describe('a product target\'s title', () => {
     const id = await previewed(source({ title: 'Neuer Name' }));
     expect(ledger.getPreview(id).map((t) => t.title)).toEqual(['T1', 'T2']);
     expect(ledger.getPreview(id).map((t) => (t.after as Record<string, unknown>)['title'])).toEqual(['Neuer Name', 'Neuer Name']);
+  });
+
+  it('is in a column the export map lists as encrypted, as is every column the run encrypts', async () => {
+    fill(2);
+    await previewed();
+    const listed = EXPORT_TABLES['engine.db'].include;
+    const db = engineDb.getDb();
+    // Every column of the ledger's tables that holds a value as the store encrypts it, as written by
+    // the run above: the map is what migration and the keyless check read, so none may be missing.
+    const holding: string[] = [];
+    for (const table of ['bulk_runs', 'bulk_targets']) {
+      const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+      for (const col of cols) {
+        const n = (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE typeof("${col}") = 'text' AND "${col}" GLOB 'enc:*'`).get() as { n: number }).n;
+        if (n > 0) holding.push(`${table}.${col}`);
+      }
+    }
+    expect(holding).toContain('bulk_targets.target_title');
+    const unlisted = holding.filter((tc) => { const [t, c] = tc.split('.') as [string, string]; return !(listed[t]?.encrypted ?? []).includes(c); });
+    expect(unlisted).toEqual([]);
   });
 
   it('stays NULL where the store answered none, and an empty title is not stored either', async () => {

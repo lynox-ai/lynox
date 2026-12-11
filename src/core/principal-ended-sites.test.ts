@@ -187,6 +187,10 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
     ended: ['src/core/member-connection.test.ts', 'write: not once that grant has ended, not without ends, not another author'],
     live: ['src/core/member-connection.test.ts', 'write: the profile\'s author under a grant live now, also a later grant of the same address'],
   },
+  'src/core/person-erasure.ts · collect · grantHasEnded · g': {
+    ended: ['src/core/person-erasure.test.ts', 'gives the plans that name the person, as someone with access, a pseudonym'],
+    live: ['src/core/person-erasure.test.ts', 'refuses, preview and erase, while the person\'s access is live'],
+  },
   'src/core/prompt-store.ts · expireEndedMandates · grantHasEnded · row.mandate_id': {
     ended: ['src/core/prompt-store.test.ts', 'closes the pending questions of an ended grant and of a mandate that names none, and nothing else'],
     live: ['src/core/prompt-store.test.ts', 'closes the pending questions of an ended grant and of a mandate that names none, and nothing else'],
@@ -273,6 +277,9 @@ const NOT_A_GRANT: Readonly<Record<string, string>> = {
   'src/core/engine.ts · endOf · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
   'src/core/worker-loop.ts · #gatePause · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
   'src/core/worker-loop.ts · #pauseForStop · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
+  // Not whether the grant still lets anyone in (the erasure asks that through the gate above), only
+  // whether a revoke is already recorded, so the preview counts only the grants the erasure ends.
+  'src/core/person-erasure.ts · collect · deps.grants?.endRow': 'whether a revoke is already recorded, for the count of grants an erasure ends: no decision on access',
 };
 
 /**

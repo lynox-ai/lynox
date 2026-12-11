@@ -78,12 +78,13 @@ export const ACCEPTED = [
     id: 'GHSA-3r8g-jcqq-3p5j',
     package: '@sveltejs/kit',
     versions: ['2.61.1'],
-    expires: '2026-12-15',
+    expires: '2027-01-15',
     reason:
       'DoS while parsing remote-function form data; the advisory affects only apps that enable the ' +
       'experimental remote functions flag and use form, query or command. core enables neither ' +
       '(no flag in svelte.config.js, no .remote files, no $app/server import). The fix is kit 3.1.1, ' +
-      'a major upgrade, planned before the expiry.',
+      'a major upgrade, planned before the expiry. Extended from 2026-12-15 to 2027-01-15: kit 3 removes ' +
+      'modules and options the web UI uses, so the upgrade is a rebuild that lands after 2026-12-28.',
   },
 ];
 
