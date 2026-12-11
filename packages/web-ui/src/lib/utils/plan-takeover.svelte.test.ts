@@ -528,6 +528,16 @@ describe('a value that holds the typed text of a printed code point', () => {
 		}
 	});
 
+	it('shows a value with whitespace that is printed apart from one with a plain space, in every form a value is shown', () => {
+		for (const point of [0x000b, 0x000c, 0x2028, 0x2029, 0xfeff]) {
+			const hidden = `Ended${c(point)}one`;
+			for (const show of [shownValue, wholeValue, shownWhole]) {
+				expect(show(hidden), `${show.name} ${point}`).not.toBe(show('Ended one'));
+				expect(plainText(show(hidden)), `${show.name} ${point}`).toBe(`Ended<U+${point.toString(16).toUpperCase().padStart(4, '0')}>one`);
+			}
+		}
+	});
+
 	it('shows the typed text of a printed mark apart from the mark itself', () => {
 		const typed = 'a<U+E000>b';
 		const real = `a${c(0xe000)}b`;

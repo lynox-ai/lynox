@@ -280,6 +280,19 @@ export function visible(text: string): string {
   return text.replace(SHOWN_AS_CODE_POINT, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
 }
 
+const PRINTED_ALONE = new RegExp(`^${HIDDEN.source}$`, 'u');
+/**
+ * Each run of whitespace as one space, and none at either end, for a value shown on one line.
+ * Whitespace that `visible` prints (a vertical tab, a form feed, the line and paragraph separators,
+ * U+FEFF) stays as written, so the value still shows it: folded into a space first, a value with
+ * it and one without would read alike.
+ */
+export function foldSpace(text: string): string {
+  return text
+    .replace(/\s+/gu, (run) => Array.from(run, (c) => (PRINTED_ALONE.test(c) ? c : ' ')).join('').replace(/ {2,}/g, ' '))
+    .replace(/^ | $/g, '');
+}
+
 // The name of each mode and failure strategy the engine knows. A mode is named as the setting is
 // and says nothing about asking: an interactive workflow can be saved without a step that asks, so
 // a name that described asking would be false for some workflow. A failure strategy is named by

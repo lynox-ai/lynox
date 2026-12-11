@@ -1134,6 +1134,23 @@ describe('the dialog', () => {
 		expect(takeoverLineChanges(typed, named('Ended<U+202E>one', 'jan<U+202E>@kanzlei.example')).nameBefore).toBeNull();
 	});
 
+	it('a switch between a plain space and whitespace that is printed is a change, in the name and in a mark', () => {
+		const named = (name: string, marked: string) => {
+			const p = FULL();
+			p['workflow'] = { id: 'wf-e', name };
+			p['marks'] = [{ name: marked, role: 'workflow-created', ended: false }];
+			return parseWorkflowTakeoverPreview(p)!;
+		};
+		const bom = String.fromCodePoint(0xfeff);
+		const plain = named('Ended one', 'jan @kanzlei.example');
+		const hidden = named(`Ended${bom}one`, `jan${bom}@kanzlei.example`);
+		for (const [before, after] of [[plain, hidden], [hidden, plain]] as const) {
+			const changes = takeoverLineChanges(before, after);
+			expect(changes.nameBefore).toBe(before.workflow.name);
+			expect([...changes.marks]).toEqual([0]);
+		}
+	});
+
 	it('after a change, a plan line that is gone and has no line that follows it up stands word for word in a marked box where it stood, and takes the focus', async () => {
 		await open([ENDED]);
 		let d = await openDialog();
