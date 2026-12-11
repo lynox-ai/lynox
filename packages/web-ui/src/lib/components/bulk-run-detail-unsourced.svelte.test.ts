@@ -629,6 +629,26 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		expect(posts).toEqual([]);
 	});
 
+	it('counter: keeps "they are marked" when the target past the most claims is taken out and another is marked', async () => {
+		run = makeRun({ total: 2, unsourced: { targets: 1, of: 2, read: true, seen: 0 } });
+		const marked = (seq: number, o: Partial<BulkTarget>): BulkTarget => ({
+			...TARGETS()[0]!, seq, key: `gid://shopify/Product/${String(seq)}`,
+			unsourced: [{ field: 'seo_description', spans: Array.of([16, 21] as [number, number]), claims: ['1.5|l'] }], ...o,
+		});
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: [
+				marked(1, { unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }], unsourcedHash: 'a'.repeat(32) }),
+				marked(2, { unsourcedCount: 101, unsourcedOver: true, deselected: true }),
+			] });
+			return reply(run);
+		}));
+		await render();
+		expect(byId('bulk-unsourced-count')!.textContent).toContain(tf('bulk.unsourced.count_one', { y: '2' }));
+	});
+
 	it('says nothing is marked and shows no legend when the only marked target is past the most claims', async () => {
 		await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: Array.of([16, 21] as [number, number]), claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
 		expect(byId('bulk-unsourced-count')!.textContent).toContain(t('bulk.unsourced.count_single_unmarked'));
