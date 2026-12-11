@@ -29,7 +29,7 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.halt.productWriteNotAsked', 'bulk.halt.productWriteNotAsked_more',
 	'bulk.halt.consentOutdated_undo', 'bulk.halt.consentOutdated_more_undo', 'bulk.halt.discarded_undo',
 	// Only the owner starts an undo again: a mandate reads that the owner does it, and where.
-	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo',
+	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo', 'bulk.halt.metafieldDefinitionRefused_undo',
 	// Only the owner plans an undo: a mandate reads that the owner starts a rolled-back one again.
 	'bulk.halt.atomicRolledBack_undo', 'bulk.halt.atomicTimeRolledBack_undo',
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
@@ -59,7 +59,7 @@ const BULK_UNDO_HALT_WORDS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more', 'bulk.halt.contract', 'bulk.halt.markupAddedByShop',
 	'bulk.halt.markupAddedByShop_before', 'bulk.halt.atomicRolledBack', 'bulk.halt.atomicTimeRolledBack', 'bulk.halt.discarded', 'bulk.halt.runUnrecorded',
 	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept', 'bulk.halt.bulkRunsOff',
-	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step',
+	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused',
 ]);
 
 /** A halt sentence's key in the words of the run's kind: an undo's `_undo` form where it has one. */
@@ -99,6 +99,9 @@ export interface BulkRun {
 	shopAddedMarkup?: number | undefined;
 	/** Written targets whose store kept a description otherwise than sent, without outside markup: counted, not halted. */
 	hostRewrote?: number | undefined;
+	/** Its contents were emptied after 90 days without activity: counts stand, no undo, no resume.
+	 *  Absent on an older engine, which reads as not emptied. */
+	purged?: boolean | undefined;
 	undone: number;
 	/** Every target in exactly one class; the classes sum to `total`. Absent on an older engine. */
 	heads?: BulkHeads | undefined;
@@ -201,6 +204,11 @@ export interface BulkRunDetailData extends BulkRun {
 	listStartChecksum: string | null;
 	/** An undone run: the undo that took it back and when its last target was taken back. Absent on an older engine. */
 	undoneBy?: { runId: string; at: string } | null | undefined;
+	/** Until when what the run wrote can be taken back (its last activity plus 90 days). Null or
+	 *  absent where nothing empties it, nothing is to undo, or it was emptied. */
+	undoUntil?: string | null | undefined;
+	/** Emptying idle runs is on and has no effect on this instance (no vault key). Absent on an older engine. */
+	retentionBlocked?: 'no_vault_key' | null | undefined;
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */
@@ -300,7 +308,7 @@ const BULK_RESTART_AS_IS = new Set([
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
 ]);
 /** Halts a restart would meet again on the same targets: the run has to be planned again. */
-const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
+const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -353,6 +361,27 @@ const BULK_STORE_CAUSES_GOING_ON: ReadonlySet<string> = new Set([
 /** A store's own causes no going on gets past: the page says the cause in every phase and offers
  *  nothing to go on with. */
 const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion']);
+/** Halts a run meets in planning and again while writing, with one sentence for both that offers
+ *  nothing to go on with: in every phase the page says it, never the engine's reason. A metafield's
+ *  definition is checked when the run is planned and again before each pass writes. */
+const BULK_CAUSES_EVERY_PHASE: ReadonlySet<string> = new Set(['metafieldDefinitionRefused']);
+
+/** The namespace of the metafields a Shopify run writes; a halt's sentence boxes it as a name. */
+export const BULK_METAFIELD_NAMESPACE = 'custom';
+
+/** The sentence of a halt in {@link BULK_CAUSES_EVERY_PHASE}, in an undo's own words where it has
+ *  them (it is started again from the run it undoes, not planned again): as text, and as parts with
+ *  the namespace and the link to that run as slots, for the page to box and link. Null for any
+ *  other halt. */
+export function bulkEveryPhaseCause(
+	run: { haltKey: string | null; kind?: 'apply' | 'undo' | undefined },
+	i18n: BulkI18n,
+): { text: string; parts: BulkTemplatePart[] } | null {
+	if (run.haltKey === null || !BULK_CAUSES_EVERY_PHASE.has(run.haltKey)) return null;
+	const key = bulkHaltKeyOf(run, `bulk.halt.${run.haltKey}`);
+	const vars = { namespace: BULK_METAFIELD_NAMESPACE, link: i18n.t('bulk.resume.none_undo_link') };
+	return { text: i18n.tf(key, vars), parts: bulkTemplateParts(i18n.t(key), ['namespace', 'link'], {}) };
+}
 
 /** The page's own sentences for a planned run's halt: why it halted, and what the owner can do
  *  first. `managed`: whether this instance is a managed one; unknown reads as managed, the
@@ -376,6 +405,7 @@ export function bulkHaltText(
 		host: name,
 		cap: bulkUsd(run.costCapUsd ?? 0),
 		spent: bulkUsd(run.costUsd),
+		namespace: BULK_METAFIELD_NAMESPACE,
 	};
 	const tier = managed === false ? 'selfhost' : 'managed';
 	// A judged run's `unavailable` may also be its model; a run without a judge has none to blame.
@@ -1262,10 +1292,24 @@ export function bulkFieldLabelKey(host: string | null, field: string): string | 
 	return bulkIsShopifyHost(host) && Object.hasOwn(SHOPIFY_FIELD_KEYS, field) ? SHOPIFY_FIELD_KEYS[field]! : null;
 }
 
-/** Field names as the owner reads them, joined: a readable name where the host has one, else the
- *  field's own name, shown through {@link bulkVisibleText} — a field name is the planner's text. */
+/** A metafield of the store's own a Shopify run writes, by the name the Shopify admin shows for
+ *  it (`custom.material` for `metafield:custom.material`); null for any other field or host. The key
+ *  is the engine's: two to 64 of a-z, 0-9 and `_`. */
+export function bulkMetafieldName(host: string | null, field: string): string | null {
+	const m = /^metafield:(custom\.[a-z0-9_]{2,64})$/.exec(field);
+	return bulkIsShopifyHost(host) && m !== null ? m[1]! : null;
+}
+
+/** Field names as the owner reads them, joined: a readable name where the host has one, a metafield
+ *  as the word for it and its name, else the field's own name, shown through {@link bulkVisibleText}
+ *  — a field name is the planner's text. */
 export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
-	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
+	return fields.map((f) => {
+		const key = bulkFieldLabelKey(host, f);
+		if (key !== null) return label(key);
+		const meta = bulkMetafieldName(host, f);
+		return meta === null ? bulkVisibleText(f) : `${label('bulk.field.shopify.metafield')} ${meta}`;
+	}).join(', ');
 }
 
 /** One piece of a sentence split at a field-name slot: plain text, or the place where the field
@@ -1902,7 +1946,8 @@ export function bulkHaltCause(
 	}
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n, mandate)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
-		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined);
+		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined)
+		?? (run.haltKey !== null && BULK_CAUSES_EVERY_PHASE.has(run.haltKey) ? bulkEveryPhaseCause(run, i18n)!.text : undefined);
 	if (own !== undefined) {
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;
@@ -2146,6 +2191,16 @@ export function bulkWhen(value: string, locale: string, withYear: boolean): stri
 	});
 }
 
+/** The line under an undo offer: until which day the run can still be taken back, in the
+ *  viewer's date format. Null where the engine names no such day, or a value that is no time. */
+export function bulkUndoUntilText(run: Pick<BulkRunDetailData, 'undoUntil'>, locale: string, i18n: BulkI18n): string | null {
+	if (!run.undoUntil) return null;
+	const d = bulkTime(run.undoUntil);
+	if (d === null) return null;
+	const date = d.toLocaleDateString(locale === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' });
+	return i18n.tf('bulk.undo.until', { date });
+}
+
 /** The sentence over an undone run: when it was taken back and how many targets have their value
  *  back. Null for a run that is not undone, or an engine that does not name its undo. */
 export function bulkUndoneText(
@@ -2233,12 +2288,20 @@ const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
 };
 /** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
- *  bexio's entries are bound to its host, and every entry bound to no host is a WooCommerce path.
- *  The page knows the host, not the path: a WooCommerce path on bexio's host, which bexio does not
- *  serve, would read as bexio. */
-export function bulkEffectApp(host: string | null): 'bexio' | 'woocommerce' | null {
+ *  bexio on its host under one of its API versions; WooCommerce where the target's path is one of
+ *  its own (`/wc/`, `/wc-api`) and no WordPress route follows it, since a site may serve its REST
+ *  routes under any prefix; every other target as "the app", which is general but never wrong. */
+export function bulkEffectApp(host: string | null, target?: string): 'bexio' | 'woocommerce' | null {
 	if (host === null || host === '') return null;
-	return host.toLowerCase() === 'api.bexio.com' ? 'bexio' : 'woocommerce';
+	let path: string;
+	try {
+		path = new URL(target ?? '').pathname;
+	} catch {
+		return null;
+	}
+	if (host.toLowerCase() === 'api.bexio.com') return /^\/\d+\.\d+\//.test(path) ? 'bexio' : null;
+	if (/\/(?:wp\/v\d+|batch\/v\d+)(?:\/|$)/i.test(path)) return null;
+	return /\/wc(?:-api)?(?:\/|$)/i.test(path) ? 'woocommerce' : null;
 }
 /** The refusals of taking a target out or putting it back that the owner's page words by
  *  their code (`bulk.deselect.refused.<code>`), not by the engine's English. */
@@ -2259,11 +2322,12 @@ export function bulkInvalidText(
 	 *  `listForm`: the stored list form; `judgesHtml`: the run's rule decides an HTML field;
 	 *  `startDomains`: the run takes allowed link domains at the start of judging ({@link bulkTakesStartDomains});
 	 *  `linkDomain`: with `new_link_domain`, the domain the refused link points to;
-	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText}). */
+	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText});
+	 *  `target`: with `effect_field`, the target's address, which names the program ({@link bulkEffectApp}). */
 	context?: {
 		field: string | undefined; host: string | null; dataStore: boolean; markedDate?: string | null | undefined;
 		listForm?: string | null | undefined; judgesHtml?: boolean | undefined; startDomains?: boolean; linkDomain?: string | undefined;
-		refusal?: BulkRefusalDetail | undefined;
+		refusal?: BulkRefusalDetail | undefined; target?: string | undefined;
 	},
 ): string {
 	// An answer the rule refused names the field and the rule it broke, on every run.
@@ -2299,7 +2363,7 @@ export function bulkInvalidText(
 		return i18n.tf('bulk.invalid.cut_off_html', { where: i18n.t(`bulk.invalid.${where}`) });
 	}
 	if (reason === 'effect_field') {
-		const app = bulkEffectApp(context?.host ?? null);
+		const app = bulkEffectApp(context?.host ?? null, context?.target);
 		return i18n.tf('bulk.invalid.effect_field', { in_app: i18n.t(app === null ? 'bulk.invalid.in_app_unknown' : `bulk.invalid.in_app_${app}`) });
 	}
 	const local = BULK_INVALID_LOCAL[reason];

@@ -721,6 +721,15 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
+      // Brave Search API key — the search boot reads it from process.env; a key stored in the
+      // vault is synced there when the env does not set one. Env wins if both are set.
+      if (!process.env['BRAVE_SEARCH_API_KEY']) {
+        const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
+        if (braveKey) {
+          process.env['BRAVE_SEARCH_API_KEY'] = braveKey;
+        }
+      }
+
       // Inform config module about vault api_key presence. On a pool tier the vault key is
       // never used; otherwise only a value that may be sent to Anthropic counts as a key.
       setVaultApiKeyExists(

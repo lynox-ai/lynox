@@ -1073,9 +1073,10 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
       read(product('gid://shopify/Product/5'), null),
       read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`),
       read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/4`),
     ]);
     expect(new Map([...keys].map(([run, set]) => [run, [...set].sort()]))).toEqual(new Map([
-      ['run-1', ['gid://shopify/Product/7', 'gid://shopify/Product/9']],
+      ['run-1', ['gid://shopify/Product/4', 'gid://shopify/Product/7', 'gid://shopify/Product/9']],
       ['run-2', ['gid://shopify/Product/1']],
     ]));
   });
@@ -1083,6 +1084,12 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
   it('names a product read by its stored title, asked with the run and the product key', () => {
     asked.length = 0;
     expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
+    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+  });
+
+  it('names a read of a product\'s metafields by the same stored title, asked with the run and the product key', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
     expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
   });
 
@@ -1110,5 +1117,38 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
     const shown = nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), odd)!;
     expect(shown.startsWith('Tee kanne ')).toBe(true);
     expect([...shown]).toHaveLength(TRAIL_NAME_MAX);
+  });
+});
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+  it('stores the mark on the attempt and shows only that step as not named', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trail-unnamed-'));
+    const db = new EngineDb(join(dir, 'engine.db'));
+    try {
+      const log = new AuditLog(db.getDb());
+      const principal: RequestPrincipal = { kind: 'mandate', ...EVA };
+      const write = (id: string, targetNamed: boolean | undefined): void => {
+        const c = newCorrelationId();
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'attempt', ...(targetNamed !== undefined ? { targetNamed } : {}) });
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'returned' });
+      };
+      write('doc-not-named-01', false);
+      write('doc-named-000001', true);
+      write('doc-before-mark1', undefined);
+      const stored = db.getDb().prepare("SELECT target, target_named FROM audit_log WHERE phase = 'attempt' ORDER BY id").all();
+      expect(stored).toEqual([
+        { target: 'google_docs replace document=doc-not-named-01', target_named: 0 },
+        { target: 'google_docs replace document=doc-named-000001', target_named: 1 },
+        { target: 'google_docs replace document=doc-before-mark1', target_named: null },
+      ]);
+      const { rows, complete } = readTrailPage(db.getDb(), { limit: 50 });
+      const steps = buildTrail(rows, quiet, { complete }).filter((e): e is TrailStep => e.kind === 'step');
+      const marked = steps.filter((s) => s.unnamed === true).map((s) => s.target);
+      expect(marked).toEqual(['google_docs replace document=doc-not-named-01']);
+      expect(steps).toHaveLength(3);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

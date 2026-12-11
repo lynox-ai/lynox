@@ -10615,6 +10615,135 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(outward({ url: 'https://h.example/a', method: 'POST', headers: { 'X-HTTP-Method-Override': 'GET' }, body: '{}' } as never)).toBe('POST');
     });
   });
+
+  // A WooCommerce shop reached without a connected account (an API profile of its own, or none):
+  // a field whose value sets off an effect there (`OUTBOUND_EFFECT_FIELDS`) is asked every time,
+  // as a path of the outbound-effect table is. No grant sends it and no Allow is remembered for it.
+  describe('a field with an effect on a shop without a connected account', () => {
+    const SHOP = 'https://shop.example/wp-json/wc/v3';
+    const JSON_CT = { 'Content-Type': 'application/json' };
+    const grantFor = (method: string, path: string) => ({
+      version: 1, grantedTools: ['http_request'], httpMethods: [method], hostPatterns: ['shop.example'], pathPatterns: [path], paramConstraints: {},
+    });
+    const unattended = (contract: object) =>
+      ({ governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
+    const REFUSED = 'requires user consent but no interactive prompt is available';
+
+    it('a grant sends no order status change; CONTROL: it sends an ordinary field of the same order', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*'));
+      expect(await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"customer_note":"call first"}' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant sends no status change named in the query string, nor one in a form body', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*'));
+      expect(await visible({ url: `${SHOP}/orders/7?status=completed`, method: 'PUT', headers: JSON_CT, body: '{}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'set_paid=true' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('a grant sends nothing on the batch route, ordinary fields included; CONTROL: it sends an ordinary field to one product', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('POST', '/wp-json/wc/v3/products/batch'));
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"stock_quantity":0}]}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'update[0][id]=1&update[0][stock_status]=outofstock' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"name":"Mug"}]}' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      const single = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      expect(await visible({ url: `${SHOP}/products/1`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, single)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant sends no meta entry as a form, query or multipart, and none in JSON the store keeps for itself; CONTROL: a JSON meta entry of the shop\'s own and a form without one go out', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' };
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"meta_data":[{"key":"_stock_status","value":"instock"}]}' }, agent)).toContain(REFUSED);
+      // A form or query meta entry is not read entry by entry, whatever its key: PHP's bracket names
+      // have more shapes than a reading can follow.
+      for (const body of [
+        'meta_data[0][key]=_stock&meta_data[0][value]=5',
+        'meta_data[][key]=_stock&meta_data[][key]=care_note',
+        'meta_data[0][key]=_stock&meta_data[0][KEY]=care_note',
+        'meta_data%5B0%5D%5Bkey%5D=_stock',
+        'meta.data[0][key]=_stock',
+        'meta+data[0][key]=_stock',
+        'META_DATA[0][key]=_stock',
+        'meta_data[0][key]=care_note&meta_data[0][value]=x',
+      ]) {
+        expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body }, agent), body).toContain(REFUSED);
+      }
+      expect(await visible({ url: `${SHOP}/products/5?meta_data[0][key]=_stock`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=x' }, body: '--x\r\nContent-Disposition: form-data; name="meta_data[0][key]"\r\n\r\ncare_note\r\n--x--' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"meta_data":[{"key":"care_note","value":"x"}]}' }, agent)).not.toContain('Blocked');
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: FORM, body: 'name=Mug&description=x' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('a grant sends no status change routed by rest_route, named with a dot, or sent as multipart', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      expect(await visible({ url: `${SHOP}/products/5?rest_route=/wc/v3/orders/5`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'stock.status=outofstock' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=x' }, body: '--x\r\nContent-Disposition: form-data; name="stock_status"\r\n\r\noutofstock\r\n--x--' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant sends a JSON description whose link names a field in its query; CONTROL: it sends no such body as a form', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      const body = '{"description":"<a href=\\"https://x.example/?id=1&type=pdf\\">sheet</a>"}';
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant follows no redirect onto a status change; CONTROL: it follows one onto an ordinary write', async () => {
+      const redirectTo = (location: string) => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        return fetchMock;
+      };
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*'));
+      const write = { url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"customer_note":"x"}' };
+      const held = redirectTo(`${SHOP}/orders/7?status=completed`);
+      await visible(write, agent).catch(() => undefined);
+      expect(held).toHaveBeenCalledTimes(1);
+      const followed = redirectTo(`${SHOP}/orders/8`);
+      await visible(write, agent).catch(() => undefined);
+      expect(followed).toHaveBeenCalledTimes(2);
+    });
+
+    it('an Allow for a stock change is not remembered and says why; CONTROL: an Allow for an ordinary field is', async () => {
+      const { agent, prompt } = agent270();
+      const stock = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock"}' };
+      await visible(stock, agent);
+      await visible(stock, agent);
+      expect(prompt).toHaveBeenCalledTimes(2);
+      expect(question(prompt, 0)).toContain('This sends or issues something and is asked every time.');
+      const { agent: other, prompt: asked } = agent270();
+      const name = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' };
+      await visible(name, other);
+      await visible(name, other);
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 // A Shopify store gets no request from this engine for now (`core/shopify-host.ts`). The refusal

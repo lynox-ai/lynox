@@ -156,20 +156,34 @@ export const JUDGE_REASONING_ROOM: Readonly<Record<string, number>> = {
 };
 
 /**
+ * The least a verdict call on a model that reasons by default may take, whatever the schema: its
+ * reasoning on a small rule does not stay small. Nemotron 3 Ultra, measured 2026-12-11 on rules
+ * for two SEO fields with a product's whole description as context, five times each on texts of
+ * 865 to 11,052 characters: 23 of 30 answers took at most 3,371 tokens, 7 took between 4,966
+ * and 16,000, and the long ones did not come with the long texts. Under the schema's bound plus
+ * the room above (4,578) those 7 were cut off; at this floor 29 of 30 were valid. A rule whose
+ * bound is already higher (a description) keeps its bound plus the room.
+ */
+export const JUDGE_REASONING_FLOOR: Readonly<Record<string, number>> = {
+  'accounts/fireworks/models/nemotron-3-ultra-nvfp4': 16_000,
+};
+
+/**
  * Output tokens a verdict call on `modelId` may take: the schema's bound, and for a model that
  * only answers after thinking, room to think on top of it. Such a model comes back empty at or
  * below its measured bound and the adapter refuses that request, so a small schema's bound alone
  * would halt the run at its first target; and its thinking counts against the same budget, so the
  * room is added, not a floor. Four times the bound was 1024 for the earlier Fireworks judge, a budget it was
  * never empty at. A model that reasons by default but can be told not to gets its measured room
- * ({@link JUDGE_REASONING_ROOM}) instead. A reply cut off anyway is refused per target
- * (`cut_off`), never recorded.
+ * ({@link JUDGE_REASONING_ROOM}) instead, and never less than its floor
+ * ({@link JUDGE_REASONING_FLOOR}). A reply cut off anyway is refused per target (`cut_off`),
+ * never recorded.
  */
 export function judgeOutputBudget(modelId: string, schema: ExtractSchema): number {
   const base = judgeMaxOutputTokens(schema);
   const silent = modelCapability(modelId)?.thinkingOnly?.emptyAtOrBelow;
   if (silent !== undefined) return base + silent * THINKING_JUDGE_HEADROOM;
-  return base + (JUDGE_REASONING_ROOM[modelId] ?? 0);
+  return Math.max(base + (JUDGE_REASONING_ROOM[modelId] ?? 0), JUDGE_REASONING_FLOOR[modelId] ?? 0);
 }
 
 type JudgeUserConfig = Pick<LynoxUserConfig, 'account_tier' | 'max_tier' | 'blocked_model_ids' | 'api_base_url'>;

@@ -1649,7 +1649,7 @@ describe('GoogleAuth', () => {
       const store = new Map<string, string>([['GOOGLE_OAUTH_TOKENS', JSON.stringify({
         access_token: 'a', refresh_token: 'r', expires_at: Date.now() + 3600_000, scopes: [SCOPES.GMAIL_READONLY],
       })]]);
-      const user = new GoogleAuth({ vault: { get: (k: string) => store.get(k) ?? null, set: () => undefined, delete: () => true } as never });
+      const user = new GoogleAuth({ clientId: 'id', clientSecret: 'secret', vault: { get: (k: string) => store.get(k) ?? null, set: () => undefined, delete: () => true } as never });
       expect(user.hasUserScope(SCOPES.GMAIL_READONLY)).toBe(true);
     });
 
@@ -1658,6 +1658,7 @@ describe('GoogleAuth', () => {
         access_token: 'a', refresh_token: 'r', expires_at: Date.now() + 3600_000, scopes: [SCOPES.CALENDAR_EVENTS],
       })]]);
       const both = new GoogleAuth({
+        clientId: 'id', clientSecret: 'secret',
         serviceAccountKeyPath: '/tmp/key.json', scopes: [SCOPES.DRIVE_READONLY],
         vault: { get: (k: string) => store.get(k) ?? null, set: () => undefined, delete: () => true } as never,
       });

@@ -81,7 +81,7 @@ import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
-import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
+import { BraveSearchProvider, FallbackSearchProvider, searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, poolSuppliesLLMKeys, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
@@ -160,7 +160,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
@@ -1088,8 +1088,11 @@ const USER_OWNED_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^CALENDAR_FEED_/];
  * inside the product, and the blocked-name check is what stops it existing.
  * Opening the write path is a product decision; opening the prompt path is not
  * the same decision and was never made.
+ *
+ * `BRAVE_SEARCH_API_KEY` is the owner's own search key, set in Settings; the same
+ * split holds for it.
  */
-export const CUSTOMER_WRITABLE_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^GOOGLE_CLIENT_/];
+export const CUSTOMER_WRITABLE_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^GOOGLE_CLIENT_/, /^BRAVE_SEARCH_API_KEY$/];
 
 /**
  * Blocked on the CUSTOMER's own write path (`PUT`/`DELETE /api/secrets/:name`),
@@ -2616,7 +2619,9 @@ export class LynoxHTTPApi {
         error: 'A Google sign-in is in progress. Wait until it finishes or expires (at most 5 minutes), then erase.' + restart,
       };
     }
-    if (google.some(g => g.holdsGrant)) {
+    // A token the credential did not take (no pair, no handle) is still a live grant at Google:
+    // the vault holds it until a revoke removes it.
+    if (google.some(g => g.holdsGrant || g.tokenStored) || engine.googleTokenStored()) {
       return {
         code: 'google_connected',
         error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.'
@@ -2997,6 +3002,7 @@ export class LynoxHTTPApi {
         total_threads: threadCount,
         ...(engine !== null ? { durable_memory: durableMemoryState(engine.getLegacyMemoryReason()) } : {}),
         ...(auditRetention !== undefined ? { audit_retention: auditRetention } : {}),
+        ...(engine !== null ? { search: engine.getSearchProbeState() } : {}),
       },
       // What a migration into this instance may hold in memory; a source reads it before it
       // exports (src/core/migration-ceiling.ts).
@@ -4794,6 +4800,8 @@ export class LynoxHTTPApi {
           // (`assertNoLockedSlot`): its own sentence names the tier and the way out in Settings.
           // Matched by name: some suites stand in for the config module.
           if (err instanceof Error && err.name === 'LockedSlotError') errorResponse(res, 409, err.message);
+          // A Google credential that waited too long for a running revoke: its own sentence says to retry.
+          else if (err instanceof Error && err.name === 'GoogleConnectionBusyError') errorResponse(res, 503, err.message);
           else errorResponse(res, 500, 'Internal server error');
         }
         // No thread is known here: on an instance that holds an exact connection every route's
@@ -8929,6 +8937,9 @@ export class LynoxHTTPApi {
         llmConfigured = !!anthropicKey;
       }
       const searxngUrl = userConfig.searxng_url ?? process.env['SEARXNG_URL'];
+      // Brave is set up when the engine registered it, not when a key merely exists.
+      const liveSearch = typeof engine.getSearchProvider === 'function' ? engine.getSearchProvider() : null;
+      const braveRunning = liveSearch instanceof FallbackSearchProvider && liveSearch.primary instanceof BraveSearchProvider;
       // The boot's two rules: the URL itself (read live, so a stored URL's own problem shows at
       // once), then the egress settings, as the boot found them: until a
       // restart the engine keeps that decision, and the page says what the engine does.
@@ -8965,12 +8976,14 @@ export class LynoxHTTPApi {
         configured: {
           api_key: llmConfigured,
           // Tavily backend retired 2026-05-24 — search is "configured" only
-          // when SearXNG is wired (full quality). The DDG HTML-scrape
+          // when SearXNG or a Brave key is set (full quality). The DDG HTML-scrape
           // fallback always provides a `web_research` tool but counts as
           // best-effort, not configured.
           // A URL the boot refuses (`searxngUrlProblem`) is not search set up: the engine runs on
           // the fallback. It is still the stored URL (`searxng`), shown with its problem.
-          search: !!searxngUrl && searxngProblem === undefined,
+          // Brave counts only when the engine runs it: a key stored since the boot, or one the
+          // boot rejected, is not search set up (`search_restart_pending` below says so).
+          search: (!!searxngUrl && searxngProblem === undefined) || braveRunning,
           searxng: !!searxngUrl,
           // A PAIR or nothing. The `||` this replaces reported configured on a
           // half-filled vault, while the resolver builds nothing from half a pair —
@@ -8983,6 +8996,8 @@ export class LynoxHTTPApi {
         searxng_problem: searxngProblem?.code ?? null,
         // The environment's URL wins at boot (config.ts), so the page cannot replace it.
         searxng_from_env: !!process.env['SEARXNG_URL'],
+        // A Brave key is stored or set, but the engine does not run Brave: a restart is pending.
+        search_restart_pending: !braveRunning && (!!process.env['BRAVE_SEARCH_API_KEY'] || names.has('BRAVE_SEARCH_API_KEY')),
       });
     }, READS);
 
@@ -11879,6 +11894,7 @@ export class LynoxHTTPApi {
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
       not_writing: [409, 'lynox does not change this target in this run, so there is nothing to take out. Reload the run to see its current state.'],
       not_taken_out: [409, 'This target is not taken out of the run. Reload the run to see its current state.'],
+      purged: [409, BULK_PURGED_REFUSAL],
       not_all_seen: [409, 'Not every row of this run has come on screen on its page yet. The confirmation is offered once they all have.'],
     };
     // Every response a run is approved from, or whose checksum it carries, says whether
@@ -11916,7 +11932,7 @@ export class LynoxHTTPApi {
       // Offered only where confirm-probe can succeed: a target found already holding its
       // value and never sent to by this run is no probe, and a run still writing has not
       // stopped at its probe.
-      if (status.probeConfirmed) return null;
+      if (status.probeConfirmed || status.purged) return null;
       const key = ledger.probeKey(status.id);
       const written = key === null ? undefined : ledger.listAppliedDesc(status.id).find((t) => t.key === key);
       if (!written) return null;
@@ -12013,11 +12029,19 @@ export class LynoxHTTPApi {
       }
       refuse(res, out.reason);
     };
+    /** A run whose contents were emptied after 90 days without activity: refused before any check
+     *  reads its targets, which hold nothing any more. True where it answered. */
+    const refusePurged = (res: import('node:http').ServerResponse, ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): boolean => {
+      if (!ledger.isPurged(runId)) return false;
+      refuse(res, 'purged');
+      return true;
+    };
 
     this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding) });
+      // Why emptying idle runs does not take effect although it is on (no vault key), or null.
+      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
@@ -12041,12 +12065,13 @@ export class LynoxHTTPApi {
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
-      const actionable = status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing';
+      // An emptied run is none of these: nothing of it can be approved or resumed any more.
+      const actionable = !status.purged && (status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing');
       // A list still to be read is started against what the owner sees here: the address its
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
       // Each spread line's hosts cut to what the view shows before its button: the rest comes a page at a time.
-      const outliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      const outliers = status.phase === 'previewed' && !status.purged ? await ledger.judgeOutliersOf(params['id']!) : null;
       const judgeOutliers = outliers === null ? null : outlierView(outliers);
       // The marks the sample is shown with: at the approval those of the list; at the probe only once
       // they are in (asked for here, never waited on), and a refused resume has the page load again.
@@ -12133,7 +12158,7 @@ export class LynoxHTTPApi {
         probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' || bulkHaltKey(status.haltReason) === 'maxTargets' ? ledger.probeBlockFor(status.id) : null,
         // The fields a connection confirmed under no or another text does not cover, for the halt's
         // sentence: the same check the apply ran, read under no grant.
-        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' ? bulkConsentFieldsOf(ledger, status.id) : null,
+        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' && !status.purged ? bulkConsentFieldsOf(ledger, status.id) : null,
         // What an undo would take back now; for an external run that includes a failed write,
         // which may have landed although its answer never came back.
         undoable: ledger.countUndoable(status.id),
@@ -12152,6 +12177,11 @@ export class LynoxHTTPApi {
           : null,
         // An undone run names the undo that took it back and when, so its page says it is no longer live.
         undoneBy: ledger.undoneBy(status.id),
+        // Until when what the run wrote can be taken back: its family's last activity plus 90 days,
+        // while emptying idle runs is on. Null where it is off, nothing is to undo, or it was emptied.
+        undoUntil: ledger.undoDeadline(status.id),
+        // Emptying idle runs is on and has no effect: no vault key. The page says so.
+        retentionBlocked: ledger.retentionBlocked(),
       });
     }, READS));
 
@@ -12159,6 +12189,7 @@ export class LynoxHTTPApi {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const num = (name: string): number | undefined => {
         const v = Number(url.searchParams.get(name));
@@ -12177,6 +12208,7 @@ export class LynoxHTTPApi {
       if (!ledger) return;
       const status = ledger.getStatus(params['id']!);
       if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const whole = (raw: string | null, fallback: number): number | null => {
         if (raw === null) return fallback;
@@ -12394,6 +12426,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Link domains are given when you start the judging, not when you approve.', 'not_at_this_start');
         return;
       }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       if (!checksum) { errorResponse(res, 400, 'Missing "checksum" — approve what you were shown.'); return; }
       const rawMax = (body as Record<string, unknown>)['maxTargets'];
@@ -12426,6 +12459,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      // An emptied run shows no verdict rows, so none can come on screen and none can be confirmed.
+      if (refusePurged(res, ledger, params['id']!)) return;
       const confirmed = (body as Record<string, unknown> | null)?.['confirmed'];
       if (confirmed !== undefined) {
         if (confirmed !== true || (body as Record<string, unknown>)['seqs'] !== undefined) {
@@ -12478,6 +12513,7 @@ export class LynoxHTTPApi {
       this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', `/api/bulk/runs/:id/targets/:seq/${verb}`, async (_req, res, params, body) => {
         const ledger = bulkLedger(res);
         if (!ledger) return;
+        if (refusePurged(res, ledger, params['id']!)) return;
         const checksum = checksumOf(body);
         if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
         const seq = Number(params['seq']);
@@ -12504,6 +12540,7 @@ export class LynoxHTTPApi {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       // A halted external preview has nothing approved to confirm: resuming it reads on.
       if (ledger.getStatus(params['id']!)?.phase === 'planned') {
@@ -12607,6 +12644,7 @@ export class LynoxHTTPApi {
       // Confirming the probe releases the remaining writes: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.confirmProbe(params['id']!, { confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }) });
       if (!out.ok) { refuse(res, out.reason); return; }
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
@@ -12616,6 +12654,7 @@ export class LynoxHTTPApi {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
       const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
@@ -13852,6 +13891,9 @@ export class LynoxHTTPApi {
           ? computeScopeMode(info.scopes, engine.getUserConfig().google_oauth_scopes ?? STANDARD_SCOPES)
           : null,
         ...info,
+        // The token belongs to another Google client than the one configured: the connection is
+        // intact, and the remedy is to connect again under the current client.
+        foreign_grant: google.foreignGrant,
       });
     }, READS);
 
@@ -14023,69 +14065,76 @@ export class LynoxHTTPApi {
     }, free('a GET is answered before the dispatcher, where no stance applies; a HEAD reaches the dispatcher and this stance. Either way it completes only the connect its signed state cookie names. This server sets that cookie only from POST /api/google/auth, which is owner-only; the cookie is HMAC-signed with the instance secret'));
 
     this.addStatic('user', 'POST /api/google/revoke', async (req, res, _params, body) => {
-      const google = engine.getGoogleAuth();
-      if (!requireService(res, google, 'Google auth')) return;
-      // The record of this removal, by the grant held now, before anything is awaited: a consent
-      // that lands during an await below opens an epoch of its own, which this record must not
-      // close. The control plane's alias runs this same handler and is named as such.
-      engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
-      // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
-      // needs the token the revoke gives up. Here and not in `disconnect()`,
-      // which is also the D12 switch-back — a tenant changing brokers must not
-      // lose its backups. A failure never stops the disconnect the user asked
-      // for; it is reported, naming what may remain, so the page does not say
-      // "deleted" for a copy that is still there.
-      //
-      // Only when the caller asks for it, in a JSON body. The route existed
-      // before it deleted anything, and a caller written against that contract
-      // must not start destroying files without knowing.
-      //
-      // And only with an explicit `Content-Type: application/json`. A request
-      // with NO content type is a "simple" request a foreign page can send
-      // without a CORS preflight (a typeless Blob body). The dispatcher now
-      // refuses such a body with 415 before any route runs; this check is kept
-      // as a second one at the route that deletes, so the deletion does not
-      // rest on the dispatcher alone.
-      const contentType = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
-      const wantsDeletion = contentType === 'application/json'
-        && typeof body === 'object' && body !== null
-        && (body as { delete_drive_backups?: unknown }).delete_drive_backups === true;
-      let driveBackups: import('../core/backup-upload-gdrive.js').DriveBackupDeletion | null = null;
-      const backups = engine.getBackupManager();
-      // Held until the token is gone: an upload in between would leave a copy
-      // the deletion never listed.
-      const releaseUploads = wantsDeletion ? backups?.pauseUploads() : undefined;
-      try {
-        if (wantsDeletion) {
-          try {
-            const { deleteUploadedBackups, driveAuthFrom } = await import('../core/backup-upload-gdrive.js');
-            driveBackups = await deleteUploadedBackups(driveAuthFrom(google), () => backups?.uploading ?? false);
-          } catch (err: unknown) {
-            driveBackups = {
-              status: 'degraded', deleted: 0, foldersKept: 0,
-              problems: [`Drive backups were not checked: ${err instanceof Error ? err.message : String(err)}`],
-            };
+      // The credential the revoke acts on, held for the whole revoke: one built for a token no
+      // credential took is the revoke's alone, and nothing else is built until it ends.
+      const handled = await engine.withGoogleAuthToRevoke(async (google) => {
+        // The record of this removal, by the grant held now, before anything is awaited: a consent
+        // that lands during an await below opens an epoch of its own, which this record must not
+        // close. The control plane's alias runs this same handler and is named as such.
+        engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
+        // The consent this removal is about, read in the same synchronous step: the revoke below
+        // runs after awaits, and a consent that lands meanwhile is not the one the owner removed.
+        const consentSeq = google.consentSeq;
+        // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
+        // needs the token the revoke gives up. Here and not in `disconnect()`,
+        // which is also the D12 switch-back — a tenant changing brokers must not
+        // lose its backups. A failure never stops the disconnect the user asked
+        // for; it is reported, naming what may remain, so the page does not say
+        // "deleted" for a copy that is still there.
+        //
+        // Only when the caller asks for it, in a JSON body. The route existed
+        // before it deleted anything, and a caller written against that contract
+        // must not start destroying files without knowing.
+        //
+        // And only with an explicit `Content-Type: application/json`. A request
+        // with NO content type is a "simple" request a foreign page can send
+        // without a CORS preflight (a typeless Blob body). The dispatcher now
+        // refuses such a body with 415 before any route runs; this check is kept
+        // as a second one at the route that deletes, so the deletion does not
+        // rest on the dispatcher alone.
+        const contentType = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+        const wantsDeletion = contentType === 'application/json'
+          && typeof body === 'object' && body !== null
+          && (body as { delete_drive_backups?: unknown }).delete_drive_backups === true;
+        let driveBackups: import('../core/backup-upload-gdrive.js').DriveBackupDeletion | null = null;
+        const backups = engine.getBackupManager();
+        // Held until the token is gone: an upload in between would leave a copy
+        // the deletion never listed.
+        const releaseUploads = wantsDeletion ? backups?.pauseUploads() : undefined;
+        try {
+          if (wantsDeletion) {
+            try {
+              const { deleteUploadedBackups, driveAuthFrom } = await import('../core/backup-upload-gdrive.js');
+              driveBackups = await deleteUploadedBackups(driveAuthFrom(google), () => backups?.uploading ?? false);
+            } catch (err: unknown) {
+              driveBackups = {
+                status: 'degraded', deleted: 0, foldersKept: 0,
+                problems: [`Drive backups were not checked: ${err instanceof Error ? err.message : String(err)}`],
+              };
+            }
           }
+          // `ok` is the local disconnect, which always happens; `revoked_at_google`
+          // says whether Google confirmed the revocation, so the page does not
+          // report one that did not take place.
+          const { revokedAtGoogle } = await google.revoke(consentSeq);
+          jsonResponse(res, 200, {
+            ok: true,
+            revoked_at_google: revokedAtGoogle,
+            drive_backups: driveBackups === null
+              ? { status: 'skipped', deleted: 0, folders_kept: 0, problems: [] }
+              : {
+                status: driveBackups.status,
+                deleted: driveBackups.deleted,
+                folders_kept: driveBackups.foldersKept,
+                problems: driveBackups.problems.map(p => maskForClient(p)),
+              },
+          });
+        } finally {
+          releaseUploads?.();
         }
-        // `ok` is the local disconnect, which always happens; `revoked_at_google`
-        // says whether Google confirmed the revocation, so the page does not
-        // report one that did not take place.
-        const { revokedAtGoogle } = await google.revoke();
-        jsonResponse(res, 200, {
-          ok: true,
-          revoked_at_google: revokedAtGoogle,
-          drive_backups: driveBackups === null
-            ? { status: 'skipped', deleted: 0, folders_kept: 0, problems: [] }
-            : {
-              status: driveBackups.status,
-              deleted: driveBackups.deleted,
-              folders_kept: driveBackups.foldersKept,
-              problems: driveBackups.problems.map(p => maskForClient(p)),
-            },
-        });
-      } finally {
-        releaseUploads?.();
-      }
+        return true;
+      });
+      if (handled === null) requireService(res, null, 'Google auth');
     }, ownerOnly('revoke the Google connection'));
 
     // The control plane asks these two with its admin bearer, which reaches only the admin routes

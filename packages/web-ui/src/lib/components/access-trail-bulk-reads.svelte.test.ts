@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
 import { BULK_READ_FIELDS } from '../access-trail-words.js';
+import { SHOPIFY_READ_DOCUMENTS, SHOPIFY_METAFIELD_READ_DOCUMENTS } from '../../../../../src/core/shopify-graphql.js';
 
 // A bulk run's reads, planned by a person with delegated access, are said in words with the
 // product by its name and the store's host; the row's path, form and key stand only under
@@ -83,15 +84,18 @@ const WORDS: ReadonlyArray<[string, string, string]> = [
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
 	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
 	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
+	[`POST ${GQL} shopify_metafield_read gid://shopify/Product/7`, 'Metafelder eines Produkts: Titel, Schlüssel, Wert und seine Prüfsumme', 'Metafields of a product: title, key, value and its checksum'],
+	[`POST ${GQL} shopify_metafield_definition custom.material`, 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', 'Definition of a metafield: namespace, key, type and what it applies to'],
 ];
 
 describe('the reads of a bulk run, in words with their host', () => {
-	it('says each form with the word decided for it, in German', async () => {
+	it('says each form with the word decided for it, in German, and not its form or key', async () => {
 		for (const [targetText, de] of WORDS) {
 			await render([bulk(targetText)]);
 			const [li] = items();
 			expect(text(li?.querySelector('[data-word]')), targetText).toBe(de);
 			expect(mainText(li), targetText).toContain('Lesezugriff (Massenlauf)');
+			expect(mainText(li), targetText).not.toMatch(/shopify_|gid:\/\/|custom\./);
 			if (component) unmount(component);
 			component = undefined;
 			target.replaceChildren();
@@ -105,6 +109,7 @@ describe('the reads of a bulk run, in words with their host', () => {
 			const [li] = items();
 			expect(text(li?.querySelector('[data-word]')), targetText).toBe(en);
 			expect(mainText(li), targetText).toContain('Read access (bulk run)');
+			expect(mainText(li), targetText).not.toMatch(/shopify_|gid:\/\/|custom\./);
 			if (component) unmount(component);
 			component = undefined;
 			target.replaceChildren();
@@ -215,7 +220,7 @@ describe('the date in English is written as the other English views write it', (
  * inline fragments are transparent, arguments and `pageInfo` (paging, not data) are left out.
  */
 function selectedFields(doc: string): string[] {
-	const body = doc.replace(/\([^)]*\)/g, '').replace(/\.\.\.\s*on\s+\w+/g, '');
+	const body = doc.replace(/\([^)]*\)/g, '').replace(/\.\.\.\s*on\s+\w+/g, '').replace(/\b\w+\s*:\s*(?=\w)/g, '');
 	const tokens: string[] = body.match(/[{}]|\w+/g) ?? [];
 	const out: string[] = [];
 	// The open selections: each the field it belongs to, '' for a fragment's own braces.
@@ -235,7 +240,7 @@ function selectedFields(doc: string): string[] {
 
 /** How each selected field is said in the word, in both languages. */
 const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
-	id: { de: /Kennungen|eines Produkts|eines Produktbilds/, en: /ids|Product details|of a product image/ },
+	id: { de: /Kennungen|eines Produkts|eines Produktbilds/, en: /ids|Product details|of a product\b/ },
 	title: { de: /Titel/, en: /title/ },
 	descriptionHtml: { de: /Beschreibung/, en: /description/ },
 	productType: { de: /Produkttyp/, en: /product type/ },
@@ -249,25 +254,41 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	media: { de: /Produktmedien/, en: /product media/ },
 	'media.id': { de: /Kennungen/, en: /ids/ },
 	'media.mediaContentType': { de: /Medientyp/, en: /media type/ },
+	namespace: { de: /Namespace/, en: /namespace/ },
+	key: { de: /Schlüssel/, en: /key/ },
+	ownerType: { de: /wofür es gilt/, en: /what it applies to/ },
+	metafield: { de: /Metafelder/, en: /Metafields/ },
+	'metafield.key': { de: /Schlüssel/, en: /key/ },
+	'metafield.value': { de: /\bWert\b/, en: /\bvalue\b/ },
+	'metafield.compareDigest': { de: /Prüfsumme/, en: /checksum/ },
+	type: { de: /\bTyp\b/, en: /\btype\b/ },
+	'type.name': { de: /\bTyp\b/, en: /\btype\b/ },
 };
 
 describe('each bulk read word says every field its query selects', () => {
 	const SRC = readFileSync(join(__dirname, '../../../../../src/core/shopify-graphql.ts'), 'utf8');
+	// A form's document as the engine sends it: a fixed one, or the first of those built per call
+	// (one field per key, each aliased; the test below holds every later one to the same fields).
+	const BUILT: Readonly<Record<string, string | undefined>> = { shopify_metafield_read: SHOPIFY_METAFIELD_READ_DOCUMENTS[0] };
+	// The read type of the engine, every form it can read (the write forms are another type).
+	const READ_TYPE = /export type ShopifyRead =[\s\S]+?;\n\n/.exec(SRC)?.[0] ?? '';
 	const doc = (form: string): string => {
-		const m = new RegExp(`${form}: '([^']+)'`).exec(SRC);
-		if (m === null) throw new Error(`no query document for ${form}`);
-		return m[1]!;
+		const d = (SHOPIFY_READ_DOCUMENTS as Readonly<Record<string, string | undefined>>)[form] ?? BUILT[form];
+		if (d === undefined) throw new Error(`no query document for ${form}`);
+		return d;
 	};
 
 	it('names the fields of each document as the view declares them', () => {
 		for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) expect(selectedFields(doc(form)), form).toEqual(fields);
-		// Every read form of the engine has a word.
-		const forms = [...SRC.matchAll(/^\s+(shopify_\w+): 'query/gm)].map((m) => m[1]);
-		expect(forms.sort()).toEqual(Object.keys(BULK_READ_FIELDS).sort());
+		// A document built per call reads the same fields for every number of keys.
+		SHOPIFY_METAFIELD_READ_DOCUMENTS.forEach((d, i) => expect(selectedFields(d), `metafield read ${String(i + 1)}`).toEqual(BULK_READ_FIELDS['shopify_metafield_read']));
+		// Every read form of the engine has a word: each form of its read type, and each fixed document.
+		const forms = new Set([...SRC.matchAll(/^\s+(shopify_\w+): 'query/gm), ...READ_TYPE.matchAll(/readonly form: '(shopify_\w+)'/g)].map((m) => m[1]));
+		expect([...forms].sort()).toEqual(Object.keys(BULK_READ_FIELDS).sort());
 	});
 
 	it('and each word says each of them, in German and English', () => {
-		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list' } as Record<string, string>)[form]!}`;
+		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields' } as Record<string, string>)[form]!}`;
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
 			for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) {
@@ -282,5 +303,6 @@ describe('each bulk read word says every field its query selects', () => {
 		expect(selectedFields('query($id: ID!) { node(id: $id) { ... on MediaImage { id alt } } }')).toEqual(['id', 'alt']);
 		expect(selectedFields('query { products(first: 1) { nodes { id media(first: 2) { nodes { id } pageInfo { hasNextPage } } } } }')).toEqual(['id', 'media', 'media.id']);
 		expect(selectedFields('query($id: ID!) { product(id: $id) { id title handle } }')).not.toEqual(['id', 'title']);
+		expect(selectedFields('query($id: ID!, $k0: String!) { product(id: $id) { id m0: metafield(namespace: "custom", key: $k0) { key value } } }')).toEqual(['id', 'metafield', 'metafield.key', 'metafield.value']);
 	});
 });
