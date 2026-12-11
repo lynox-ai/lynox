@@ -225,6 +225,19 @@ describe('visible — what changes how text reads is printed, not applied', () =
     expect(templateText({ url: 'https://a\u202Eb/' })).toContain('<U+202E>');
   });
 
+  it('prints the typed text of a printed code point apart from the character it names', () => {
+    expect(visible('a\u202Eb')).toBe('a<U+202E>b');
+    expect(visible('a<U+202E>b')).toBe('a<U+003C>U+202E>b');
+    expect(visible('a<U+202E>b')).not.toBe(visible('a\u202Eb'));
+    // Lower-case digits and an astral code point read the same, so they are printed apart too.
+    expect(visible('<U+202e>')).toBe('<U+003C>U+202e>');
+    expect(visible('<U+E0049>')).not.toBe(visible('\u{E0049}'));
+    // A `<` that starts nothing of the kind stays as written.
+    expect(visible('a < b, <b>, <U+20, <U+20G0>')).toBe('a < b, <b>, <U+20, <U+20G0>');
+    // A typed piece next to a real character prints as two pieces, never as a third.
+    expect(visible('<U+00\u200B41>')).toBe('<U+00<U+200B>41>');
+  });
+
   it('prints every format character and the blanks that render as empty space, one real character of each kind', () => {
     // Built from code points, so the source holds no raw invisible character.
     const c = (cp: number): string => String.fromCodePoint(cp);

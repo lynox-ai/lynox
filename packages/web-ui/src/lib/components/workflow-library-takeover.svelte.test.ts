@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
-import { parseWorkflowTakeoverPreview } from '../utils/workflow-takeover.js';
+import { parseWorkflowTakeoverPreview, takeoverLineChanges } from '../utils/workflow-takeover.js';
 
 // A margin or a padding class of any side or axis, also behind variants (`sm:`, `hover:`) and `!`:
 // `m`/`p` with one of `lrxytbse`, `bs` or `be`, or none. Not `max-w-`, `min-w-`, `place-`, `pointer-`.
@@ -1113,6 +1113,25 @@ describe('the dialog', () => {
 		const d = await confirmChanged(moved);
 		expect(d.querySelector('[data-testid="takeover-removed-name"]')).toBeNull();
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).not.toBeNull();
+	});
+
+	it('a switch between the typed text of a printed code point and the character it names is a change, in the name and in a mark', () => {
+		const named = (name: string, marked: string) => {
+			const p = FULL();
+			p['workflow'] = { id: 'wf-e', name };
+			p['marks'] = [{ name: marked, role: 'workflow-created', ended: false }];
+			return parseWorkflowTakeoverPreview(p)!;
+		};
+		const rlo = String.fromCodePoint(0x202e);
+		const typed = named('Ended<U+202E>one', 'jan<U+202E>@kanzlei.example');
+		const real = named(`Ended${rlo}one`, `jan${rlo}@kanzlei.example`);
+		for (const [before, after] of [[typed, real], [real, typed]] as const) {
+			const changes = takeoverLineChanges(before, after);
+			expect(changes.nameBefore).toBe(before.workflow.name);
+			expect([...changes.marks]).toEqual([0]);
+		}
+		// The same value twice is no change.
+		expect(takeoverLineChanges(typed, named('Ended<U+202E>one', 'jan<U+202E>@kanzlei.example')).nameBefore).toBeNull();
 	});
 
 	it('after a change, a plan line that is gone and has no line that follows it up stands word for word in a marked box where it stood, and takes the focus', async () => {
