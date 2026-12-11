@@ -1888,8 +1888,12 @@ const MIGRATIONS: string[] = [
   // bulk-unsourced.ts), encrypted, as a JSON list of `value|unit` keys and never as text: the
   // preview marks a number the new text states that neither the before-image nor this read carries.
   // NULL on every existing target (read before it was kept) and on one whose read did not plan.
+  // And the owner's acknowledgement that a target's list of such claims came on screen: encrypted,
+  // the hash of exactly the claims it listed, bound to the run and the target (U-638). Apart from
+  // `seen_at`, which counts a judged run's verdicts.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (90);
-   ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;`,
+   ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN unsourced_ack TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

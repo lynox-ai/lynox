@@ -99,30 +99,39 @@
 	let seenTimer: ReturnType<typeof setTimeout> | null = null;
 	let seenObserver: IntersectionObserver | null = null;
 	let seenGone = false;
+	// The lists of claims without a source that came on screen (U-638), each with the hash shown beside
+	// it: reported apart from the rows, as the engine counts them apart.
+	const ackQueued = new Map<number, string>();
+	const ackSent = new Set<number>();
+	const ackEarly = new Map<number, string>();
 	// Each report's number: only the newest answer may set the count and the cap.
 	let seenAsked = 0;
 	function seenLater(): void {
-		if (!seenGone && seenTimer === null && seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
+		if (!seenGone && seenTimer === null && (seenQueued.size > 0 || ackQueued.size > 0)) seenTimer = setTimeout(() => void sendSeen(), 400);
 	}
 	async function sendSeen(): Promise<void> {
 		seenTimer = null;
 		const id = seenRun;
 		const seqs = [...seenQueued].slice(0, 500);
-		if (id === null || seqs.length === 0) return;
+		const acks = [...ackQueued].slice(0, 500).map(([seq, hash]) => ({ seq, hash }));
+		if (id === null || (seqs.length === 0 && acks.length === 0)) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
+		for (const { seq } of acks) { ackQueued.delete(seq); ackSent.add(seq); }
 		const asked = ++seenAsked;
 		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; confirmable?: boolean; sample?: unknown; unsourced?: { seen?: unknown } | null } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
-				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(seqs.length > 0 ? { seqs } : {}), ...(acks.length > 0 ? { acks } : {}) }),
 			});
 		} catch { r = null; }
 		if (r === null || !r.ok) {
 			// Lost, or the engine failed: the rows go with the page's next report, never on a timer of
 			// their own. Refused (a run no longer in a reporting phase): nothing of it is sent again.
 			// Only while the page still shows that run: another run's queue must not take its numbers.
-			if (seenRun === id && (r === null || r.status >= 500)) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); }
-			else if (seenRun === id) seenQueued.clear();
+			if (seenRun === id && (r === null || r.status >= 500)) {
+				for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); }
+				for (const { seq, hash } of acks) { ackSent.delete(seq); ackQueued.set(seq, hash); }
+			} else if (seenRun === id) { seenQueued.clear(); ackQueued.clear(); }
 			return;
 		}
 		// The engine says whether the run is still held, and whether its confirmation can count: the cap
@@ -198,6 +207,8 @@
 	// run is the owner's confirmation, offered once every row came on screen (`confirmSeen`).
 	// The marks of a row that came on screen so far.
 	const SEEN_MARKS = ['start', 'name-end', 'values-end'] as const;
+	// The mark after a marked target's list of claims without a source: its own report, never a verdict's.
+	const UNSOURCED_LIST_MARK = 'unsourced-list';
 	const seenMarks = new Map<number, Set<string>>();
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
 		// A judged run's verdicts, and the targets marked for claims without a source (U-638): the
@@ -205,37 +216,36 @@
 		if (run === null || (!run.judgeSeen && (run.unsourced?.targets ?? 0) === 0)) return;
 		const early = !isViewerKnown();
 		if (!early && !seenReports) return;
-		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); }
+		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); ackQueued.clear(); ackSent.clear(); ackEarly.clear(); }
 		for (const e of entries) {
 			// A mark of a row the page no longer shows (another run's, answered late) says nothing.
 			if (!e.isIntersecting || !e.target.isConnected) continue;
 			const el = e.target as HTMLElement;
 			const seq = Number(el.dataset['seq']);
 			const mark = el.dataset['seenMark'];
-			if (!Number.isSafeInteger(seq) || mark === undefined || seenSent.has(seq)) continue;
+			if (!Number.isSafeInteger(seq) || mark === undefined) continue;
+			if (mark === UNSOURCED_LIST_MARK) {
+				// The list of a marked target came on screen: acknowledged with the hash shown beside it.
+				const hash = el.dataset['unsourcedHash'];
+				if (hash !== undefined && !ackSent.has(seq)) (early ? ackEarly : ackQueued).set(seq, hash);
+				continue;
+			}
+			if (seenSent.has(seq)) continue;
 			const marks = seenMarks.get(seq) ?? new Set<string>();
 			marks.add(mark);
 			seenMarks.set(seq, marks);
-			if (SEEN_MARKS.every((m) => marks.has(m)) && claimsDrawn(seq, el)) (early ? seenEarly : seenQueued).add(seq);
+			if (SEEN_MARKS.every((m) => marks.has(m))) (early ? seenEarly : seenQueued).add(seq);
 		}
 		seenLater();
 	}
-	// A row marked for claims without a source counts as on screen only with its claims drawn (U-638):
-	// the engine says every claim it counts stands at a place it sends, and the row draws a mark for each
-	// place. Otherwise it stays unseen and the approval waits: taking the target out is the way on (a
-	// judged run's confirmation still counts the row; such a run is approved within the first run's most).
-	function claimsDrawn(seq: number, el: HTMLElement): boolean {
-		const t = approving ? targets.find((x) => x.seq === seq) : undefined;
-		if (t === undefined || (t.unsourcedCount ?? 0) === 0) return true;
-		if (t.unsourcedDrawn !== true) return false;
-		const places = (t.unsourced ?? []).reduce((n, f) => n + f.spans.length, 0);
-		const row = el.closest('[data-testid="bulk-target-row"]');
-		return row !== null && row.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length >= places;
-	}
 	$effect(() => {
-		if (!isViewerKnown() || seenEarly.size === 0) return;
-		if (seenReports && run?.id === seenRun) for (const seq of seenEarly) if (!seenSent.has(seq)) seenQueued.add(seq);
+		if (!isViewerKnown() || (seenEarly.size === 0 && ackEarly.size === 0)) return;
+		if (seenReports && run?.id === seenRun) {
+			for (const seq of seenEarly) if (!seenSent.has(seq)) seenQueued.add(seq);
+			for (const [seq, hash] of ackEarly) if (!ackSent.has(seq)) ackQueued.set(seq, hash);
+		}
 		seenEarly.clear();
+		ackEarly.clear();
 		seenLater();
 	});
 	// Nothing is reported once the page is gone: the pending send and the watch end with it.
@@ -1476,6 +1486,15 @@
 														{#if target.refusedValues.length > 1}<div class="mt-1 text-xs text-text-subtle" data-testid="bulk-refused-field">{@render fieldName(field, ':')}</div>{/if}
 														<BulkRefusedValue {value} codePoints={codePoints ?? []} />
 													{/each}
+												{/if}
+											{/if}
+											{#if approving && (target.unsourcedList !== undefined || target.unsourcedOver === true)}
+												<!-- Every claim without a source the target states, in words (U-638): what the approval counts. The marks in the text are a help. -->
+												{#if target.unsourcedOver === true}
+													<p class="mt-1 text-sm" data-testid="bulk-unsourced-over">{t('bulk.unsourced.over')}</p>
+												{:else if target.unsourcedList !== undefined}
+													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ' · ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.excerpt}</span>{/each}</p>
+													{#if target.unsourcedHash !== undefined}<span aria-hidden="true" class="block h-px" data-testid="bulk-unsourced-list-mark" data-seq={target.seq} data-seen-mark="unsourced-list" data-unsourced-hash={target.unsourcedHash} use:seenMark></span>{/if}
 												{/if}
 											{/if}
 											{#if target.deselected || (takesOut && writes(target))}

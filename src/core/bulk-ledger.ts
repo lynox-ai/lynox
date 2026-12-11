@@ -16,7 +16,7 @@
  * approval arms.
  */
 import { isMailProviderTarget } from './bulk-mail-targets.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { EngineDb } from './engine-db.js';
 import type { UndoKind } from '../types/index.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
@@ -25,7 +25,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { isHtml, placesOf, targetUnsourced, tokenKey, unsourcedCount, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
+import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -901,10 +901,13 @@ export interface PreviewTarget {
    *  whose value is one text (`field` `''`), the places count in its changed lines as the diff shows
    *  them (`diff.added` joined by a line break), not in the whole text. */
   unsourcedCount?: number | undefined;
-  /** Beside {@link unsourced}: whether every claim it counts has a place among the places it sends,
-   *  so a mark on the page. False where places were cut short of a claim: the page then never counts
-   *  the row as on screen, and the approval waits until the target is taken out (U-638). */
-  unsourcedDrawn?: boolean | undefined;
+  /** Every claim without a source the target states (U-638), each with the words the text shows for
+   *  it: what the approval counts, listed in full. Absent past {@link UNSOURCED_CLAIMS_MAX}. */
+  unsourcedList?: { ids: string[]; excerpt: string }[] | undefined;
+  /** The hash an acknowledgement of {@link unsourcedList} holds ({@link BulkLedger.ackUnsourced}). */
+  unsourcedHash?: string | undefined;
+  /** More than {@link UNSOURCED_CLAIMS_MAX} claims: no list, and no acknowledgement takes. */
+  unsourcedOver?: true | undefined;
   /** A target refused for `new_link_domain` (1010): the domain the refused link points to, as the
    *  check read it (ASCII, lower case, Punycode). Absent on a row recorded before it was kept. */
   linkDomain?: string | undefined;
@@ -1428,26 +1431,41 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
   });
 }
 
-/** Whether every claim the preview counts (`shown`, from {@link inChangedLines}) stands at one of the
- *  places it sends: read at those places of the value, as the engine read it. Two stems at one place
- *  are both there. A claim whose places were all cut (past the most a field names) is not. */
-export function claimsPlaced(found: readonly FieldUnsourced[], shown: readonly FieldUnsourced[], after: unknown, diff: TargetDiff, htmlFields: readonly string[] = []): boolean {
-  for (const g of shown) {
-    const f = found.find((x) => x.field === g.field);
-    const value = g.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[g.field] : undefined;
-    if (f === undefined || typeof value !== 'string') return false;
-    let spans = f.spans;
-    if (g.field === '' && diff.kind === 'text') {
-      const lines = value.split('\n');
-      const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
-      const end = base + diff.added.join('\n').length;
-      spans = spans.filter(([a, b]) => a < end && b > base);
-    }
-    const at = new Set(spans.map(([a, b]) => `${String(a)}:${String(b)}`));
-    const placed = new Set(placesOf(value, isHtml(g.field, value, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey));
-    if (!g.claims.every((k) => placed.has(k))) return false;
+/** The most distinct claims without a source a target's list shows. Past it the target is not shown
+ *  as a list, and its approval waits until it is taken out (U-638). */
+export const UNSOURCED_CLAIMS_MAX = 100;
+
+/** The distinct claims a target states that nothing it read carries, sorted: what the approval
+ *  counts and the page lists, whatever places were kept to draw marks at. */
+export function claimIdsOf(found: readonly FieldUnsourced[]): string[] {
+  return [...new Set(found.flatMap((f) => f.claims))].sort();
+}
+
+/** The hash an acknowledgement of a target's list holds: of exactly these claims, bound to the run
+ *  and the target, so it acknowledges no other list. */
+export function unsourcedHash(runId: string, seq: number, ids: readonly string[]): string {
+  return createHash('sha256').update(`${runId}\u0000${String(seq)}\u0000${ids.join('\n')}`).digest('hex').slice(0, 32);
+}
+
+/** A target's list of claims without a source as the page shows it: each with the words the text
+ *  shows for it, claims a text shows as the same words (a word of two stems) in one entry. Every
+ *  claim of {@link claimIdsOf} is in it: one the text shows no words for stands as its key. */
+export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown, htmlFields: readonly string[] = []): { ids: string[]; excerpt: string }[] {
+  const out: { ids: string[]; excerpt: string }[] = [];
+  const at = new Map<string, number>();
+  const listed = new Set<string>();
+  const add = (id: string, excerpt: string): void => {
+    if (listed.has(id)) return;
+    listed.add(id);
+    const k = at.get(excerpt);
+    if (k === undefined) { at.set(excerpt, out.length); out.push({ ids: [id], excerpt }); } else out[k]!.ids.push(id);
+  };
+  for (const f of found) {
+    const value = f.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[f.field] : undefined;
+    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims)) add(e.id, e.excerpt);
   }
-  return true;
+  for (const id of claimIdsOf(found)) add(id, id);
+  return out;
 }
 
 /** A text target's hunk widened to the whole lines its places reach, where one reaches past the
@@ -2270,7 +2288,10 @@ export class BulkLedger {
       // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
       // the page: the row is stamped seen only with the claim underlined.
       const shownDiff = widenToPlaces(diff, after, found);
+      // The marks drawn in the text are a help only: what the approval counts is the list.
       const unsourced = found.length > 0 ? inChangedLines(found, after, shownDiff, htmlFields) : [];
+      const claimIds = claimIdsOf(found);
+      const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(found, after, htmlFields) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
         changedFields: undecided ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
@@ -2291,7 +2312,11 @@ export class BulkLedger {
         ...(shopMarkedAt !== undefined ? { shopMarkedAt } : {}),
         ...(hiddenAdds.length > 0 ? { hiddenAdds } : {}),
         ...(hiddenUnchecked.length > 0 ? { hiddenUnchecked } : {}),
-        ...(unsourced.length > 0 ? { unsourced, unsourcedCount: unsourcedCount(unsourced), unsourcedDrawn: claimsPlaced(found, unsourced, after, shownDiff, htmlFields) } : {}),
+        ...(claimIds.length > 0 ? {
+          ...(unsourced.length > 0 ? { unsourced } : {}),
+          unsourcedCount: claimIds.length > UNSOURCED_CLAIMS_MAX ? claimIds.length : unsourcedList.length,
+          ...(claimIds.length > UNSOURCED_CLAIMS_MAX ? { unsourcedOver: true as const } : { unsourcedList, unsourcedHash: unsourcedHash(runId, r.seq, claimIds) }),
+        } : {}),
         ...(undoOpen.has(r.seq) ? { undoOpen: true as const } : {}),
       };
     });
@@ -2352,6 +2377,45 @@ export class BulkLedger {
     return { targets: seqs.length, of, read, products, seen };
   }
 
+  /** Whether a marked target's list was on screen as it now stands: the owner's acknowledgement holds
+   *  the hash of exactly these claims, for this run and target. Never past {@link UNSOURCED_CLAIMS_MAX}. */
+  private unsourcedAcked(runId: string, seq: number, ids: readonly string[], ack: string | null): boolean {
+    return ack !== null && ids.length <= UNSOURCED_CLAIMS_MAX && this.engineDb.dec(ack) === unsourcedHash(runId, seq, ids);
+  }
+
+  /**
+   * Record that the list of claims without a source of each named target came on screen (U-638): for
+   * each, the hash the page showed beside the list. Kept only where it is the hash of the claims the
+   * target states now, for this run and target, and the list was shown in full (at most
+   * {@link UNSOURCED_CLAIMS_MAX}); any other is passed over. Only while the run waits for its approval.
+   */
+  ackUnsourced(runId: string, acks: readonly { seq: number; hash: string }[]): { ok: true; acked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } {
+    const db = this.engineDb.getDb();
+    return db.transaction((): { ok: true; acked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } => {
+      const run = this.runRow(runId);
+      if (!run) return { ok: false, reason: 'not_found' };
+      if (run.phase !== 'previewed' || run.kind !== 'apply') return { ok: false, reason: 'wrong_phase' };
+      const htmlFields = this.htmlFieldsOf(runId);
+      const judged = (run.judge_rule ?? null) !== null;
+      const read = db.prepare(`SELECT before, after_planned, judged_at, source_numbers FROM bulk_targets WHERE run_id = ? AND seq = ? AND change IN ('update', 'create')`);
+      const stamp = db.prepare(`UPDATE bulk_targets SET unsourced_ack = ? WHERE run_id = ? AND seq = ?`);
+      let acked = 0;
+      const done = new Set<number>();
+      for (const { seq, hash } of acks) {
+        if (done.has(seq)) continue;
+        done.add(seq);
+        const r = read.get(runId, seq) as { before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null } | undefined;
+        if (r === undefined || r.after_planned === null || (judged && r.judged_at === null)) continue;
+        const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+        const prior = before !== null && !before.absent ? before.value : null;
+        const ids = claimIdsOf(targetUnsourced(prior, JSON.parse(this.engineDb.dec(r.after_planned)), this.sourceNumbersOf(r.source_numbers), htmlFields));
+        if (ids.length === 0 || ids.length > UNSOURCED_CLAIMS_MAX || hash !== unsourcedHash(runId, seq, ids)) continue;
+        acked += stamp.run(this.engineDb.enc(hash), runId, seq).changes;
+      }
+      return { ok: true, acked };
+    }).immediate();
+  }
+
   /** {@link unsourcedCounts} with the targets it counts, by `seq`: the marked ones the approval's
    *  sentence names, and the ones {@link deselectUnsourced} takes out. */
   private unsourcedTargets(runId: string): { seqs: number[]; of: number; read: boolean; products: boolean; seen: number } {
@@ -2361,11 +2425,10 @@ export class BulkLedger {
     const judged = (runRow.judge_rule ?? null) !== null;
     let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
     const htmlFields = this.htmlFieldsOf(runId);
-    const compared = this.comparedAsHtml(runId);
     const rows = this.engineDb.getDb().prepare(
-      `SELECT seq, target_key, before, after_planned, judged_at, source_numbers, seen_at FROM bulk_targets
+      `SELECT seq, target_key, before, after_planned, judged_at, source_numbers, unsourced_ack FROM bulk_targets
        WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create') ORDER BY seq`,
-    ).iterate(runId) as IterableIterator<{ seq: number; target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null; seen_at: number | null }>;
+    ).iterate(runId) as IterableIterator<{ seq: number; target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null; unsourced_ack: string | null }>;
     const seqs: number[] = [];
     let seen = 0;
     let of = 0;
@@ -2378,12 +2441,12 @@ export class BulkLedger {
       const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
       const prior = before !== null && !before.absent ? before.value : null;
       const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
-      const found = targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields);
-      // Counted as the preview shows it: a target that is one text by its changed lines.
-      const shown = found.length > 0 && typeof after === 'string' && before !== null ? inChangedLines(found, after, diffTarget(before, after, compared), htmlFields) : found;
-      if (shown.length > 0) {
+      // Every claim the text states that nothing it read carries, the list the page shows in full:
+      // never the places a mark is drawn at.
+      const ids = claimIdsOf(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields));
+      if (ids.length > 0) {
         seqs.push(r.seq);
-        if (r.seen_at !== null) seen++;
+        if (this.unsourcedAcked(runId, r.seq, ids, r.unsourced_ack)) seen++;
       }
     }
     return { seqs, of, read, products, seen };

@@ -66,6 +66,7 @@ function approve(runId: string, extra: { maxTargets?: number; now?: number } = {
   // The owner's page showed every target: a new text's numbers no read carries hold the approval until then.
   const total = ledger.getStatus(runId)?.total ?? 0;
   ledger.markSeen(runId, Array.from({ length: total }, (_, i) => i));
+  ledger.ackUnsourced(runId, ledger.getPreview(runId).flatMap((t) => (t.unsourcedHash !== undefined ? [{ seq: t.seq, hash: t.unsourcedHash }] : [])));
   const out = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, ...extra });
   if (!out.ok) throw new Error(`approve refused: ${out.reason}`);
 }

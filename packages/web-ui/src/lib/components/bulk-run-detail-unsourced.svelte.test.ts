@@ -522,38 +522,26 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 	});
 });
 
-describe('a row counts as on screen only with its claims drawn', () => {
+describe("a marked target's list of claims counts once it came on screen", () => {
 	/** A stand-in for the browser's observer: naming a row stands for all of its marks on screen. */
 	type Seen = { target: Element; isIntersecting: boolean };
-	let observed: Element[];
 	let report: ((entries: Seen[]) => void) | null;
-	const marksOf = (row: Element): Element[] => [...row.querySelectorAll('[data-testid="bulk-seen-mark"]')];
+	const marksOf = (row: Element): Element[] => [...row.querySelectorAll('[data-testid="bulk-seen-mark"], [data-testid="bulk-unsourced-list-mark"]')];
 	beforeEach(() => {
-		observed = [];
 		report = null;
 		vi.stubGlobal('IntersectionObserver', class {
 			constructor(cb: (entries: Seen[]) => void) {
 				report = (entries) => cb(entries.flatMap((e) => marksOf(e.target).map((m) => ({ ...e, target: m }))));
 			}
-			observe(el: Element): void { observed.push(el); }
-			unobserve(el: Element): void { observed = observed.filter((x) => x !== el); }
-			disconnect(): void { observed = []; }
+			observe(): void {}
+			unobserve(): void {}
+			disconnect(): void {}
 		});
 	});
 
-	const BIO = 'Shirt aus Bio-Baumwolle, 200 g.';
-	it.each([
-		// One claim at two places, every claim placed: reported.
-		['drawn', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedDrawn: true }, [{ seqs: [1] }]],
-		// Three claims at two places (a word of two stems): every claim placed, reported.
-		['drawn, two stems at one place', BIO, { unsourced: [{ field: 'seo_description', spans: [[10, 23], [25, 30]], words: [[10, 23]], claims: ['200|g', 'cotton|#w', 'organic|#w'] }], unsourcedCount: 3, unsourcedDrawn: true }, [{ seqs: [1] }]],
-		// The engine says a claim has no place sent, though places are drawn: never reported.
-		['not all placed', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l', '2|kg'] }], unsourcedCount: 2, unsourcedDrawn: false }, []],
-		// No word from the engine whether they are placed: read as not.
-		['of unknown placing', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l'] }], unsourcedCount: 1 }, []],
-		// Placed, but fewer marks drawn than places sent (a place past the text): never reported.
-		['placed but not drawn', DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32], [90, 95]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedDrawn: true }, []],
-	] as const)('a marked row whose claims are %s', async (_, text, marked, sent) => {
+	const HASH = 'a'.repeat(32);
+	const OEKO = 'Bezug aus Oeko-Tex-Standard-100 zertifiziert.';
+	async function shown(text: string, marked: Partial<BulkTarget>): Promise<{ row: Element; posts: unknown[] }> {
 		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true, seen: 0 } });
 		const posts: unknown[] = [];
 		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -569,6 +557,43 @@ describe('a row counts as on screen only with its claims drawn', () => {
 		report!([{ target: row, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
-		expect(posts).toEqual(sent);
+		return { row, posts };
+	}
+
+	it('shows every claim in words in the row, and reports the list with the hash shown beside it', async () => {
+		// A word holding a number: the marks overlap, the list has both claims.
+		const list = [{ ids: ['oekotex|#w'], excerpt: 'Oeko-Tex-Standard-100' }, { ids: ['100|'], excerpt: '100' }];
+		const { row, posts } = await shown(OEKO, {
+			unsourced: [{ field: 'seo_description', spans: [[10, 31], [28, 31]], words: [[10, 31]], claims: ['100|', 'oekotex|#w'] }],
+			unsourcedCount: 2, unsourcedList: list, unsourcedHash: HASH,
+		});
+		const text = row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent;
+		expect(text).toBe(`${t('bulk.unsourced.list')} Oeko-Tex-Standard-100 · 100`);
+		expect([...row.querySelectorAll('[data-testid="bulk-unsourced-entry"]')].map((e) => e.getAttribute('data-ids'))).toEqual(['oekotex|#w', '100|']);
+		expect(row.querySelector('[data-testid="bulk-unsourced-chip"]')!.textContent).toContain('2');
+		expect(posts).toEqual([{ seqs: [1], acks: [{ seq: 1, hash: HASH }] }]);
+	});
+
+	it('lists a claim the marks leave out, past the most places', async () => {
+		const list = [{ ids: ['5|g'], excerpt: '5 g' }, { ids: ['7|kg'], excerpt: '7 kg' }];
+		const { row, posts } = await shown('Becher 5 g, Kanne 7 kg.', {
+			unsourced: [{ field: 'seo_description', spans: [[7, 10]], claims: ['5|g', '7|kg'] }],
+			unsourcedCount: 2, unsourcedList: list, unsourcedHash: HASH,
+		});
+		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toContain('7 kg');
+		expect(posts).toEqual([{ seqs: [1], acks: [{ seq: 1, hash: HASH }] }]);
+	});
+
+	it('counter: past the most claims says why in place of the list, and reports no list', async () => {
+		const { row, posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
+		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')).toBeNull();
+		expect(row.querySelector('[data-testid="bulk-unsourced-over"]')!.textContent).toBe(t('bulk.unsourced.over'));
+		expect(row.querySelector('[data-testid="bulk-unsourced-list-mark"]')).toBeNull();
+		expect(posts).toEqual([{ seqs: [1] }]);
+	});
+
+	it('counter: a list without a hash is shown, and not reported', async () => {
+		const { posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }] });
+		expect(posts).toEqual([{ seqs: [1] }]);
 	});
 });

@@ -1074,10 +1074,15 @@ export interface BulkTarget {
 	 *  before-image nor the target's read carries, with every place each stands in the value as
 	 *  {@link bulkRawText} gives it (UTF-16 offsets, end excluded). */
 	unsourced?: { field: string; spans: [number, number][]; words?: [number, number][] | undefined; claims: string[] }[] | undefined;
-	/** How many distinct ones {@link unsourced} names: the chip's number, never cut. */
+	/** How many entries {@link unsourcedList} has, or past its most how many claims: the chip's number. */
 	unsourcedCount?: number | undefined;
-	/** Whether every claim counted has a place sent; absent reads as not. */
-	unsourcedDrawn?: boolean | undefined;
+	/** Every claim without a source the target states, in the words the text shows (U-638): what the
+	 *  approval counts. Absent past the most a list shows ({@link unsourcedOver}). */
+	unsourcedList?: { ids: string[]; excerpt: string }[] | undefined;
+	/** What the page sends once the list came on screen; the engine takes it only for this list. */
+	unsourcedHash?: string | undefined;
+	/** Too many claims to list: the target is not approved while it is written. */
+	unsourcedOver?: true | undefined;
 	/** HTML fields not checked for hidden characters: too large or too complex to read. */
 	hiddenUnchecked?: string[] | undefined;
 	/** An undo's target that takes back a write never confirmed: of it, it is open whether the

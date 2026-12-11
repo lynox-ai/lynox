@@ -74,7 +74,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       const path = join(dir, 'old.db');
       new EngineDb(path, '').close();
       const raw = new Database(path);
-      raw.exec('ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
+      raw.exec('ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
       raw.close();
       const e = new EngineDb(path, '');
       try {

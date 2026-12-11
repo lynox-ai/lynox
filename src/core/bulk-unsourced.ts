@@ -85,6 +85,13 @@ const REF_RE = /&(#0*\d{1,7}|#[xX]0*[\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y
  */
 export function placesOf(text: string, html: boolean): TokenAt[] {
   if (!html) return claimsIn(text);
+  const { shown, from, to } = shownOf(text);
+  return claimsIn(shown).map((t) => ({ ...t, start: from[t.start]!, end: to[t.end - 1]! }));
+}
+
+/** Markup as a reader of the page meets it: a tag as one blank, a reference as its character, with
+ *  each shown unit's raw place. */
+function shownOf(text: string): { shown: string; from: number[]; to: number[] } {
   let shown = '';
   const from: number[] = [];
   const to: number[] = [];
@@ -109,7 +116,32 @@ export function placesOf(text: string, html: boolean): TokenAt[] {
     put(text[i]!, i, i + 1);
     i++;
   }
-  return claimsIn(shown).map((t) => ({ ...t, start: from[t.start]!, end: to[t.end - 1]! }));
+  return { shown, from, to };
+}
+
+/** The most characters of a claim's excerpt ({@link claimExcerpts}). */
+export const CLAIM_EXCERPT_MAX = 60;
+
+/**
+ * Each of `ids` (claim keys, {@link tokenKey}) with the words the text shows for it, at its first
+ * place: markup read as the page shows it, blanks folded to one, cut at {@link CLAIM_EXCERPT_MAX}.
+ * Digits a reader may take for others (`５００`, `٥٠٠`) carry the number the claim was read as.
+ * An id the text does not hold is left out.
+ */
+export function claimExcerpts(text: string, html: boolean, ids: readonly string[]): { id: string; excerpt: string }[] {
+  const shown = html ? shownOf(text).shown : text;
+  const want = new Set(ids);
+  const out: { id: string; excerpt: string }[] = [];
+  for (const t of claimsIn(shown)) {
+    const id = tokenKey(t);
+    if (!want.has(id)) continue;
+    want.delete(id);
+    let excerpt = shown.slice(t.start, t.end).replace(/\s+/gu, ' ').trim();
+    if ([...excerpt].length > CLAIM_EXCERPT_MAX) excerpt = `${[...excerpt].slice(0, CLAIM_EXCERPT_MAX - 1).join('')}…`;
+    if (t.unit !== CLAIM_UNIT && /[^\P{Nd}0-9]/u.test(excerpt)) excerpt = `${excerpt} (${id.replace('|', ' ').trim()})`;
+    out.push({ id, excerpt });
+  }
+  return out;
 }
 
 /** The keys of a text as a reader of the page meets them ({@link placesOf}). */

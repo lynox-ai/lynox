@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_MAX_PREVIEWED_RUNS, claimsPlaced, diffTarget, inChangedLines, isWooProductKey } from './bulk-ledger.js';
+import { BulkLedger, BULK_MAX_PREVIEWED_RUNS, claimIdsOf, diffTarget, inChangedLines, isWooProductKey, unsourcedHash, unsourcedListOf, UNSOURCED_CLAIMS_MAX } from './bulk-ledger.js';
 import { targetUnsourced, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
@@ -334,8 +334,8 @@ describe('taking out every marked target at once', () => {
     expect(out!.deselected).toBe(true);
     expect(out!.unsourcedCount).toBe(1);
     expect(out!.unsourced![0]!.spans.length).toBeGreaterThan(0);
-    // Its row came on screen while out, marks and all; put back, the approval counts it as seen.
-    expect(ledger.markSeen(runId, [out!.seq])).toEqual({ ok: true, marked: 1 });
+    // Its list came on screen while out; put back, the approval counts it as seen.
+    expect(ledger.ackUnsourced(runId, [{ seq: out!.seq, hash: out!.unsourcedHash! }])).toEqual({ ok: true, acked: 1 });
     expect(ledger.reselectTarget(runId, out!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
     expect(ledger.getPreview(runId)[0]!.unsourcedCount).toBe(1);
@@ -380,49 +380,108 @@ describe('approving a run with marked targets', () => {
     expect(ledger.markSeen(runId, [plain!.seq]).ok).toBe(true);
     expect(approve(runId)).toEqual({ ok: false, reason: 'unsourced_unseen', unsourced: { seen: 0, targets: 1 } });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
+    // Nor is the marked row on screen without its list.
     expect(ledger.markSeen(runId, [marked!.seq])).toEqual({ ok: true, marked: 1 });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
+    expect(ledger.ackUnsourced(runId, [{ seq: marked!.seq, hash: marked!.unsourcedHash! }])).toEqual({ ok: true, acked: 1 });
     expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
     expect(approve(runId).ok).toBe(true);
   });
 
-  it('says every claim drawn for a word of two stems at one place, and approves once its row was on screen', async () => {
+  const ack = (runId: string, seq: number, hash: string) => ledger.ackUnsourced(runId, [{ seq, hash }]);
+
+  it('lists a word of two stems as one entry with both claims, and approves once the list was on screen', async () => {
     const runId = await previewed({ description: '<p>Shirt aus Bio-Baumwolle, 200 g.</p>' });
     const [t] = ledger.getPreview(runId);
-    // Three claims at two places: the word names two stems, both stand at its one place.
-    expect(t!.unsourcedCount).toBe(3);
-    expect(t!.unsourced![0]!.spans).toHaveLength(2);
-    expect(t!.unsourcedDrawn).toBe(true);
-    expect(ledger.markSeen(runId, [t!.seq])).toEqual({ ok: true, marked: 1 });
+    expect(t!.unsourcedList).toEqual([
+      { ids: expect.arrayContaining([expect.stringMatching(/#w$/), expect.stringMatching(/#w$/)]) as unknown as string[], excerpt: 'Bio-Baumwolle' },
+      { ids: ['200|g'], excerpt: '200 g' },
+    ]);
+    expect(t!.unsourcedList![0]!.ids).toHaveLength(2);
+    expect(t!.unsourcedCount).toBe(2);
+    expect(ack(runId, t!.seq, t!.unsourcedHash!)).toEqual({ ok: true, acked: 1 });
     expect(approve(runId).ok).toBe(true);
   });
 
-  it('says a plain number and unit drawn, and approves once its row was on screen', async () => {
-    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 9 l.</p>' });
+  it('lists a claim word holding a number and the number, and approves once the list was on screen', async () => {
+    const runId = await previewed({ description: '<p>Bezug aus Oeko-Tex-Standard-100 zertifiziert.</p>' });
     const [t] = ledger.getPreview(runId);
-    expect(t!.unsourcedCount).toBe(1);
-    expect(t!.unsourcedDrawn).toBe(true);
-    expect(ledger.markSeen(runId, [t!.seq])).toEqual({ ok: true, marked: 1 });
+    const words = t!.unsourcedList!.map((e) => e.excerpt);
+    expect(words).toContain('100');
+    expect(words.some((w) => w.startsWith('Oeko-Tex'))).toBe(true);
+    // Every claim the gate counts is in the list, whatever the places overlap.
+    expect(t!.unsourcedList!.flatMap((e) => e.ids).sort()).toEqual(t!.unsourced!.flatMap((f) => f.claims).sort());
+    expect(ack(runId, t!.seq, t!.unsourcedHash!)).toEqual({ ok: true, acked: 1 });
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 1 });
     expect(approve(runId).ok).toBe(true);
   });
 
-  it('counter: says a claim past the most places a field names not drawn', async () => {
-    const text = `<p>${'Becher 5 g, '.repeat(UNSOURCED_SPANS_MAX)}Kanne 7 kg.</p>`;
+  it('lists a claim past the most places a field marks', async () => {
+    const runId = await previewed({ description: `<p>${'Becher 5 g, '.repeat(UNSOURCED_SPANS_MAX)}Kanne 7 kg.</p>` });
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourced![0]!.spans).toHaveLength(UNSOURCED_SPANS_MAX);
+    expect(t!.unsourcedList).toEqual([{ ids: ['5|g'], excerpt: '5 g' }, { ids: ['7|kg'], excerpt: '7 kg' }]);
+    expect(ack(runId, t!.seq, t!.unsourcedHash!)).toEqual({ ok: true, acked: 1 });
+    expect(approve(runId).ok).toBe(true);
+  });
+
+  it('counter: past the most claims it lists none, takes no acknowledgement, and the approval waits until the target is out', async () => {
+    const text = `<p>${Array.from({ length: UNSOURCED_CLAIMS_MAX + 1 }, (_, i) => `${String(i + 1000)} cm`).join(', ')}</p>`;
     const runId = await previewed({ description: text });
     const [t] = ledger.getPreview(runId);
-    expect(t!.unsourcedCount).toBe(2);
-    expect(t!.unsourced![0]!.spans).toHaveLength(UNSOURCED_SPANS_MAX);
-    expect(t!.unsourcedDrawn).toBe(false);
-    // The gate counts it all the same: approval waits on its row, and taking it out is the way on.
-    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1 });
+    expect(t!.unsourcedOver).toBe(true);
+    expect(t!.unsourcedList).toBeUndefined();
+    expect(t!.unsourcedHash).toBeUndefined();
+    expect(t!.unsourcedCount).toBe(UNSOURCED_CLAIMS_MAX + 1);
+    const ids = Array.from({ length: UNSOURCED_CLAIMS_MAX + 1 }, (_, i) => `${String(i + 1000)}|cm`).sort();
+    expect(ack(runId, t!.seq, unsourcedHash(runId, t!.seq, ids))).toEqual({ ok: true, acked: 0 });
+    expect(approve(runId)).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
+    expect(ledger.deselectUnsourced(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true, taken: 1 });
   });
 
-  it('counter: claimsPlaced reads the claims at the places sent, two stems at one place both there', () => {
-    const after = { d: 'Shirt aus Bio-Baumwolle, 200 g.' };
-    const found = targetUnsourced({ d: 'Shirt' }, after, []);
-    const diff = diffTarget({ absent: false, value: { d: 'Shirt' } }, after);
-    expect(claimsPlaced(found, found, after, diff)).toBe(true);
-    // A place cut away leaves its claim without one.
-    expect(claimsPlaced([{ ...found[0]!, spans: found[0]!.spans.slice(1) }], found, after, diff)).toBe(false);
+  it('counter: takes no acknowledgement with a missing, stale or borrowed hash', async () => {
+    const runId = await twoTargets();
+    const [marked, plain] = ledger.getPreview(runId);
+    const hash = marked!.unsourcedHash!;
+    // Another list's hash, another target's, another run's: none counts.
+    expect(ack(runId, marked!.seq, unsourcedHash(runId, marked!.seq, ['1|l']))).toEqual({ ok: true, acked: 0 });
+    expect(ack(runId, plain!.seq, hash)).toEqual({ ok: true, acked: 0 });
+    expect(ack(runId, marked!.seq, unsourcedHash('other-run', marked!.seq, claimIdsOf(marked!.unsourced!)))).toEqual({ ok: true, acked: 0 });
+    expect(approve(runId)).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
+    // Acknowledged, then the plan's text changes under it: the list it acknowledged is not the list now.
+    expect(ack(runId, marked!.seq, hash)).toEqual({ ok: true, acked: 1 });
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ? AND seq = ?')
+      .run(engineDb.enc(JSON.stringify({ description: '<p>Eine Kanne aus Glas, 9 l, 4 kg.</p>' })), runId, marked!.seq);
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: 1, seen: 0 });
+    expect(approve(runId)).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
+  });
+
+  it('counter: takes no acknowledgement once the run no longer waits for its approval', async () => {
+    const runId = await twoTargets();
+    const [marked] = ledger.getPreview(runId);
+    expect(ledger.discardRun(runId)).toBe(true);
+    expect(ack(runId, marked!.seq, marked!.unsourcedHash!)).toEqual({ ok: false, reason: 'wrong_phase' });
+    expect(ledger.ackUnsourced('no-such-run', [{ seq: 0, hash: 'x' }])).toEqual({ ok: false, reason: 'not_found' });
+  });
+
+  it('lists exactly the claims the gate counts, over generated texts', () => {
+    // Pieces that make places overlap, cross a line, hide in markup or references, or run past the most.
+    const PIECES = ['Oeko-Tex-Standard-100', 'Merino-200', 'Bio-Baumwolle', '500\nml', '500 ml-Flasche', '<b>5</b> kg', '&#53;0 g',
+      '1,5 l', '９ kg', 'Edelstahl-18/10', '\n', ' ', 'Kanne', 'aus', '<br>', '&nbsp;', '7 cm', 'Titan-Grade-5', 'zertifiziert'];
+    let seed = 7;
+    const next = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    for (let round = 0; round < 300; round++) {
+      const parts = Array.from({ length: 1 + next(40) }, () => PIECES[next(PIECES.length)]!);
+      if (round % 25 === 0) for (let k = 0; k < 120; k++) parts.push(`${String(k + 1)} mm`);
+      const text = parts.join(next(2) === 0 ? ' ' : '');
+      const before = parts.slice(0, next(parts.length)).join(' ');
+      for (const [prior, after, html] of [[before, text, []], [{ d: before }, { d: text }, ['d']], [{ d: before }, { d: `<p>${text}</p>` }, ['d']]] as const) {
+        const found = targetUnsourced(prior, after, null, [...html]);
+        const listed = unsourcedListOf(found, after, [...html]).flatMap((e) => e.ids).sort();
+        expect(listed).toEqual(claimIdsOf(found));
+        expect(new Set(listed).size).toBe(listed.length);
+      }
+    }
   });
 
   it('approves without a look once the marked targets are taken out', async () => {

@@ -12442,12 +12442,29 @@ export class LynoxHTTPApi {
         return;
       }
       const raw = (body as Record<string, unknown> | null)?.['seqs'];
-      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
+      // And, beside the rows, the lists of claims without a source that came on screen, each with the
+      // hash the page showed beside it (U-638).
+      const rawAcks = (body as Record<string, unknown> | null)?.['acks'];
+      const isAck = (a: unknown): a is { seq: number; hash: string } => a !== null && typeof a === 'object'
+        && Number.isSafeInteger((a as Record<string, unknown>)['seq']) && ((a as Record<string, unknown>)['seq'] as number) >= 0
+        && typeof (a as Record<string, unknown>)['hash'] === 'string' && /^[0-9a-f]{32}$/.test((a as Record<string, unknown>)['hash'] as string);
+      if (rawAcks !== undefined && (!Array.isArray(rawAcks) || rawAcks.length === 0 || rawAcks.length > 500 || !rawAcks.every(isAck))) {
+        errorResponse(res, 400, '"acks" must be a list of 1 to 500 target numbers, each with the hash its list showed.');
+        return;
+      }
+      if (raw === undefined && rawAcks !== undefined) {
+        // Lists alone: no row to count as a verdict seen.
+      } else if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
         errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');
         return;
       }
-      const out = ledger.markSeen(params['id']!, raw as number[]);
+      const out = Array.isArray(raw) ? ledger.markSeen(params['id']!, raw as number[]) : { ok: true as const, marked: 0 };
       if (!out.ok) { refuse(res, out.reason); return; }
+      const acked = Array.isArray(rawAcks) ? ledger.ackUnsourced(params['id']!, rawAcks as { seq: number; hash: string }[]) : { ok: true as const, acked: 0 };
+      // A list acknowledged once the run no longer waits for its approval counts for nothing: the rows
+      // of the same report still do.
+      if (!acked.ok && acked.reason !== 'wrong_phase') { refuse(res, acked.reason); return; }
+      const ackedCount = acked.ok ? acked.acked : 0;
       // With whether the run is still held: the page lifts its cap once the run is confirmed. And,
       // where the approval needs it, how much of its sample the page showed (null while the marks are
       // not in; the page keeps what it had).
@@ -12455,9 +12472,9 @@ export class LynoxHTTPApi {
       const seenPhase = ledger.getStatus(params['id']!)?.phase;
       const sampleMarks = (seenPhase === 'previewed' || seenPhase === 'approved' || seenPhase === 'writing') && ledger.sampleRequired(params['id']!)
         ? ledger.markedVerdictsHeld(params['id']!) : undefined;
-      // And, while the run waits for its approval, how many of its marked targets came on screen: read
-      // only when this report stamped one, since the count reads every target the run writes.
-      const unsourced = seenPhase === 'previewed' && out.marked > 0 ? { seen: ledger.unsourcedCounts(params['id']!).seen } : null;
+      // And, while the run waits for its approval, how many of its marked targets' lists came on screen:
+      // read only when this report acknowledged one, since the count reads every target the run writes.
+      const unsourced = seenPhase === 'previewed' && ackedCount > 0 ? { seen: ledger.unsourcedCounts(params['id']!).seen } : null;
       jsonResponse(res, 200, {
         marked: out.marked, unsourced, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
         sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
