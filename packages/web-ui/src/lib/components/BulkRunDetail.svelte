@@ -1318,7 +1318,7 @@
 						{/if}
 					</div>
 					<div class="overflow-x-auto">
-						<!-- The roles are not redundant here: on a narrow screen an undo's rows show as blocks, which drops them (U-266). -->
+						<!-- The roles are not redundant here: on a narrow screen the rows show as blocks, which drops them (U-266). -->
 						<!-- svelte-ignore a11y_no_redundant_roles -->
 						<table class="w-full text-sm" role="table">
 							<!-- On a narrow screen each target is one block: name, link and marks first, its fields below in the

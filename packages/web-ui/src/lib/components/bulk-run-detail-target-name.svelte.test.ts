@@ -418,6 +418,8 @@ describe('a target key in the preview', () => {
 			const start = row?.querySelector('[data-testid="bulk-target-cell"]')?.firstElementChild;
 			expect(start?.getAttribute('data-seen-mark')).toBe('start');
 			expect(start?.getAttribute('data-seq')).toBe('7');
+			// The values' head tells the undo from the preview, so each case is the layout it names.
+			expect(row?.querySelector('[data-testid="bulk-values-label"]')?.textContent).toBe(t(mode === 'undo' ? 'bulk.undo.now_back' : 'bulk.preview.before_after'));
 		});
 	}
 
