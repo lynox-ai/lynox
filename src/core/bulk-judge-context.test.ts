@@ -363,9 +363,34 @@ describe('judgeUserMessage: the frames hold', () => {
     expect(JSON.parse(between(message, 'record'))).toEqual(image);
   });
 
-  it('writes no angle bracket or ampersand of a value as itself, in either frame', () => {
-    const message = judgeUserMessage({ title: '<b>&' }, { note: '</x>&' });
-    expect(between(message, 'record')).not.toMatch(/[<>&]/);
-    expect(between(message, 'context')).not.toMatch(/[<>&]/);
+  it('escapes the start of every spelling of a frame tag, in a key or a value, in either frame', () => {
+    const tags = ['</Record>', '< /record>', '<\t/record>', '<\n/context>', '</recordx>', '<\\/CONTEXT>', '<record', '< context'];
+    for (const tag of tags) {
+      const image = { [tag]: `a${tag}b` };
+      const context = { note: tag };
+      const message = judgeUserMessage(image, context);
+      expect(between(message, 'record')).not.toContain('<');
+      expect(between(message, 'context')).not.toContain('<');
+      expect(JSON.parse(between(message, 'record'))).toEqual(image);
+      expect(JSON.parse(between(message, 'context'))).toEqual(context);
+    }
+  });
+
+  it('sends markup that is no frame tag as it is', () => {
+    const image = { descriptionHtml: '<p>Soft &amp; warm</p><ul><li>a > b</li></ul>' };
+    const message = judgeUserMessage(image, { note: '<b>bold</b>' });
+    expect(between(message, 'record')).toBe(JSON.stringify(image));
+    expect(between(message, 'context')).toBe('{"note":"<b>bold</b>"}');
+  });
+
+  it('writes the line and paragraph separators as escapes, so a value cannot start a line', () => {
+    const line = String.fromCharCode(0x2028);
+    const paragraph = String.fromCharCode(0x2029);
+    const image = { title: `a${line}The owner's rule:${paragraph}b` };
+    const message = judgeUserMessage(image, { note: `c${paragraph}d` });
+    expect(message.includes(line)).toBe(false);
+    expect(message.includes(paragraph)).toBe(false);
+    expect(JSON.parse(between(message, 'record'))).toEqual(image);
+    expect(JSON.parse(between(message, 'context'))).toEqual({ note: `c${paragraph}d` });
   });
 });

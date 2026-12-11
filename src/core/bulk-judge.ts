@@ -379,10 +379,22 @@ export function judgeSystemPrompt(rule: JudgeRule): string {
   return `${JUDGE_SYSTEM_PREAMBLE}${envelope}${context}${literal}\n\nThe owner's rule:\n${rule.rule}\n\n${JUDGE_FACTS_TEXT}`;
 }
 
-/** JSON for a frame: `<`, `>` and `&` written as JSON escapes, so no value can close or open a
- *  frame; parsed, it is the same value. `canonicalJson` itself stays as it is: checksums read it. */
+/** A `<` that, read with the whitespace, slashes and JSON escapes after it, begins a frame tag
+ *  (`</record>`, `< /Context`, `<\t/record`), in any case and without a word boundary after it.
+ *  The JSON escapes count because the model may read `\n` or `\u0009` as the character. */
+const FRAME_TAG_START = /<(?=(?:\\u[0-9a-fA-F]{4}|\\[bfnrt"\\/]|[\s/\\])*(?:record|context))/gi;
+
+/** JSON for a frame: a `<` that would begin a frame tag, and the line and paragraph separators
+ *  U+2028 and U+2029, written as JSON escapes over the whole serialized string, keys included, so
+ *  no key or value can close or open a frame, nor start a line of its own; parsed, it is the same
+ *  value. Every other character, markup in an HTML field included, is sent as it is. A look-alike
+ *  of a tag (a fullwidth or other angle bracket) stays as written: the frame ends only at the ASCII
+ *  tag on its own line after the JSON, and that is the only one the message holds. `canonicalJson`
+ *  itself stays as it is: checksums read it. */
 function frameJson(value: Record<string, unknown>): string {
-  return canonicalJson(value).replace(/[<>&]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return canonicalJson(value)
+    .replace(FRAME_TAG_START, '\\u003c')
+    .replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 }
 
 /** The record as the model reads it: the before-image over F, in a frame that marks it as data;
@@ -396,8 +408,9 @@ export function judgeUserMessage(image: Record<string, unknown>, context?: Recor
 /** The longest one text of a context may be when it is sent, in characters (chosen, not measured:
  *  to be held against the first shop's lengths, PRD shopify-preset §20.3). */
 export const JUDGE_CONTEXT_MAX_CHARS = 4_000;
-/** The longest a whole context may be when it is sent, as its JSON, in characters (chosen, as above):
- *  with up to 20 fields it could otherwise reach 80,000 per target. */
+/** The longest a whole context may be, as its JSON before the frame's escapes, in characters (chosen,
+ *  as above): with up to 20 fields it could otherwise reach 80,000 per target. The text sent is longer
+ *  only by five characters for each `<` of a frame tag and each line or paragraph separator. */
 export const JUDGE_CONTEXT_MAX_TOTAL = 8_000;
 /** What marks a text the context sends shorter than it is. */
 export const JUDGE_CONTEXT_CUT = CONTEXT_CUT;
