@@ -2089,7 +2089,7 @@ export class Engine {
         try {
           this._apiStore.backfillBoundShops();
         } catch (err: unknown) {
-          process.stderr.write(`[lynox:api-store] Bound shop backfill failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
+          process.stderr.write(`[lynox:api-store] Bound shop backfill failed, retried next boot: ${processErrorText(err)}\n`);
         }
         // Its own try: like the backfill, a failure here costs attribution, not the connections.
         try {

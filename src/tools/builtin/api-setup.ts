@@ -2279,7 +2279,7 @@ async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProf
   }
   const answer = await inSessionPromptChain(agent.sessionCounters, () => runSignal?.aborted
     ? Promise.resolve(null)
-    : promptUser(question, consentOptions('guard'), consentMeta('guard')));
+    : promptUser(pv`${question}`, consentOptions('guard'), consentMeta('guard')));
   if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
   const outcome = decideConsent('guard', answer);
   if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);

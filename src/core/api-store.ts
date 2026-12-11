@@ -2246,7 +2246,7 @@ export class ApiStore {
       if (p.oauth_grant?.bound_shop_host !== undefined) continue;
       const binding = this.shopBinding(p.id, p, 'boot', undefined, readHost);
       if (!binding.ok) {
-        process.stderr.write(`[lynox:api-store] Bound shop of ${JSON.stringify(p.id)} not recorded, retried next boot: ${binding.reason}\n`);
+        process.stderr.write(`[lynox:api-store] Bound shop of ${JSON.stringify(p.id)} not recorded, retried next boot: its store host could not be read\n`);
         continue;
       }
       if (binding.bound === null) continue;
@@ -2257,7 +2257,7 @@ export class ApiStore {
         else this.heldBack.set(p.id, next);
         bound++;
       } catch (err: unknown) {
-        process.stderr.write(`[lynox:api-store] Bound shop of ${JSON.stringify(p.id)} not recorded, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
+        process.stderr.write(`[lynox:api-store] Bound shop of ${JSON.stringify(p.id)} not recorded, retried next boot: ${processErrorText(err)}\n`);
       }
     }
     return bound;
