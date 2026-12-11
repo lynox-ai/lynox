@@ -193,16 +193,19 @@ describe('Google epochs', () => {
     expect((raw.prepare("SELECT COUNT(*) AS c FROM connection_grants WHERE kind = 'google'").get() as { c: number }).c).toBe(1);
   });
 
-  it('a scope-change whose refreshed grant lies in no open epoch mints nothing, and the token is stored without a grant', async () => {
+  it('a stale credential\'s scope-change refresh stores nothing over the newer consent, and a grant in no open epoch mints nothing', async () => {
     const a = auth();
     await consent(a, { expired: true });
     const stale = auth();
     const first = stale.grantId!;
     await consent(a); // the stale instance's grant is now in a closed epoch
+    const live = storedGrant();
     mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-stale-xxxxx', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
-    await stale.getAccessToken();
-    expect(stale.grantId).toBeUndefined();
-    expect(storedGrant()).toBeUndefined();
+    // The vault holds another token than the one the stale credential refreshed: the answer is
+    // dropped, and the caller is told to retry rather than handed a token nobody stored.
+    await expect(stale.getAccessToken()).rejects.toThrow('changed while it was refreshed');
+    expect(stale.grantId).toBe(first);
+    expect(storedGrant()).toBe(live);
     expect((raw.prepare("SELECT COUNT(*) AS c FROM connection_grants WHERE reason = 'scope-change'").get() as { c: number }).c).toBe(0);
     // The membership test decides it, not a join the closed epoch refuses: no mint was tried and failed.
     expect(vi.mocked(console.warn).mock.calls.map((c) => String(c[0])).some((l) => l.includes('Google grant mint failed'))).toBe(false);
@@ -327,30 +330,23 @@ describe('Google epochs', () => {
     expect(v.store.has(KEY)).toBe(true);
   });
 
-  it('reload, re-consent on the new instance, the stale one writes the first token back, reboot: one open epoch holds the loaded token\'s grant', async () => {
+  it('re-consent on a second instance, the stale one cannot write the first token back, reboot: the open epoch holds the newer grant', async () => {
     const a = auth();
     await consent(a, { expired: true });
-    const g1 = a.grantId!;
-    const e1 = ledger.epochOf(g1, 'google')!;
     const reloaded = auth();
     await consent(reloaded);
-    // The stale instance refreshes T1 and writes it back over T2, with its grant.
+    const g2 = reloaded.grantId!;
+    const e2 = ledger.epochOf(g2, 'google')!;
+    // The stale instance refreshes T1; the vault holds T2, so the answer is not stored.
     mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-written-back', expires_in: 3600, scope: READ }));
-    await a.getAccessToken();
-    expect(storedGrant()).toBe(g1);
+    await expect(a.getAccessToken()).rejects.toThrow('changed while it was refreshed');
+    expect(storedGrant()).toBe(g2);
 
     const booted = auth();
-    expect(runGoogleEpochBoot(raw, v.vault, booted, new Date())).toBe('backfilled');
+    expect(runGoogleEpochBoot(raw, v.vault, booted, new Date())).toBe('kept');
     const open = raw.prepare("SELECT epoch_id FROM connection_epochs WHERE kind = 'google' AND closed_at IS NULL").all() as Array<{ epoch_id: string }>;
-    expect(open).toHaveLength(1);
-    expect(ledger.epochGrants(open[0]!.epoch_id)).toEqual([booted.grantId]);
-    expect(storedGrant()).toBe(booted.grantId);
-    expect(ledger.get(booted.grantId!)).toMatchObject({ reason: 'backfill' });
-    // The old grant's closed epoch is named in the log, with the cause that closed it.
-    const logged = vi.mocked(process.stderr.write).mock.calls.map((c) => String(c[0])).join('');
-    expect(logged).toContain(`closed epoch ${e1} (superseded)`);
-    // A second boot keeps it.
-    expect(runGoogleEpochBoot(raw, v.vault, auth(), new Date())).toBe('kept');
+    expect(open.map((o) => o.epoch_id)).toEqual([e2]);
+    expect(booted.grantId).toBe(g2);
   });
 
   it('a refresh in flight while the same instance re-consents touches neither the new token nor its epoch', async () => {
@@ -470,7 +466,7 @@ describe('Google epochs', () => {
     expect(v.store.has(KEY)).toBe(false);
   });
 
-  it('a claim during the revoke\'s await: the owner record closes the first epoch, the second stays open, and revoke() drops its token', async () => {
+  it('a claim during the revoke\'s await: the owner record closes the first epoch, the second stays open, and revoke() leaves the new token', async () => {
     const a = auth();
     await consent(a);
     const g1 = a.grantId!;
@@ -489,9 +485,10 @@ describe('Google epochs', () => {
     expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([['owner_delete', 'owner', g1, e1, 1]]);
     expect(openEpoch()?.epoch_id).toBe(e2);
     expect(ledger.epochGrants(e2)).toEqual([g2]);
-    // Today's revoke() re-reads the token after its await, and drops the one the claim stored.
-    expect(a.holdsGrant).toBe(false);
-    expect(v.store.has(KEY)).toBe(false);
+    // The revoke drops only the token it revoked: the consent that landed during its await stays.
+    expect(a.holdsGrant).toBe(true);
+    expect(a.grantId).toBe(g2);
+    expect(storedGrant()).toBe(g2);
   });
 
   it('a re-consent without a drop opens a new epoch and closes the old one superseded, as a closing record of the Google connection', async () => {
