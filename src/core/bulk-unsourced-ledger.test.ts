@@ -213,7 +213,24 @@ describe('a target that is one text', () => {
       targets: [{ key: 'k000', before: { absent: false, value: 'Kanne\n% Baumwolle' }, after: 'Kanne 90\n% Baumwolle' }],
     });
     expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, of: 1, seen: 0 });
-    expect(ledger.getPreview(s.id)[0]!.unsourced).toEqual([{ field: '', spans: [[6, 8]], claims: ['90|%'] }]);
+    // Shown with the line of its unit, so the whole claim is underlined.
+    const [t] = ledger.getPreview(s.id);
+    expect(t!.diff).toEqual({ kind: 'text', from: 0, removed: ['Kanne', '% Baumwolle'], added: ['Kanne 90', '% Baumwolle'] });
+    expect(t!.unsourced).toEqual([{ field: '', spans: [[6, 10]], claims: ['90|%'] }]);
+    expect(ledger.approve(s.id, { checksum: ledger.computeChecksum(s.id)! })).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
+  });
+
+  it('shows the lines a deletion joined into a new claim, with no changed line left, and holds the approval', () => {
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k000', before: { absent: false, value: 'Fasst 500\nXYZ\nml aus Glas' }, after: 'Fasst 500\nml aus Glas' }],
+    });
+    expect(diffTarget({ absent: false, value: 'Fasst 500\nXYZ\nml aus Glas' }, 'Fasst 500\nml aus Glas')).toEqual({ kind: 'text', from: 1, removed: ['XYZ'], added: [] });
+    const [t] = ledger.getPreview(s.id);
+    // Both lines the claim reaches stand in the preview, and "500\nml" is marked whole.
+    expect(t!.diff).toEqual({ kind: 'text', from: 0, removed: ['Fasst 500', 'XYZ', 'ml aus Glas'], added: ['Fasst 500', 'ml aus Glas'] });
+    expect(t!.unsourced).toEqual([{ field: '', spans: [[6, 12]], claims: ['500|ml'] }]);
+    expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, seen: 0 });
     expect(ledger.approve(s.id, { checksum: ledger.computeChecksum(s.id)! })).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
   });
 

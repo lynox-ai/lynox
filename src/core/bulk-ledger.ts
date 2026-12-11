@@ -1424,6 +1424,44 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
   });
 }
 
+/** A text target's hunk widened to the whole lines its places reach, where one reaches past the
+ *  changed lines: a new number whose unit stands on the next line left as it was, or a number and a
+ *  unit lines a deletion joined (no changed line at all). The lines added in front and behind are the
+ *  same in the before-image and the after-state (the common prefix and suffix), so the hunk still
+ *  turns the one into the other; it only shows more. */
+export function widenToPlaces(diff: TargetDiff, after: unknown, fields: readonly FieldUnsourced[]): TargetDiff {
+  if (typeof after !== 'string' || diff.kind !== 'text') return diff;
+  const lines = after.split('\n');
+  const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
+  const end = base + diff.added.join('\n').length;
+  let lo = base;
+  let hi = end;
+  for (const f of fields) {
+    if (f.field !== '') continue;
+    for (const [a, b] of [...f.spans, ...(f.words ?? [])]) {
+      // With no changed line (base === end) this is a place across the point the deletion left.
+      if (a < end && b > base) { lo = Math.min(lo, a); hi = Math.max(hi, b); }
+    }
+  }
+  if (lo >= base && hi <= end) return diff;
+  // The lines `lo` and `hi - 1` stand in.
+  let from = 0;
+  let at = 0;
+  while (from < lines.length - 1 && at + lines[from]!.length < lo) { at += lines[from]!.length + 1; from++; }
+  let to = from;
+  let toAt = at;
+  while (to < lines.length - 1 && toAt + lines[to]!.length < hi) { toAt += lines[to]!.length + 1; to++; }
+  const first = Math.min(from, diff.from);
+  const last = Math.max(to + 1, diff.from + diff.added.length);
+  const tail = diff.from + diff.added.length;
+  return {
+    kind: 'text',
+    from: first,
+    removed: [...lines.slice(first, diff.from), ...diff.removed, ...lines.slice(tail, last)],
+    added: lines.slice(first, last),
+  };
+}
+
 /** The diff between a before-image and the planned after-state. Text is diffed by
  *  line; a row (plain object) by field, over the fields the after-state names. A field in
  *  `htmlFields` compares as {@link sameValue} does: a description the store only re-serialised
@@ -2201,10 +2239,14 @@ export class BulkLedger {
       // Marked also on a target the owner took out (the page greys it), so a row on screen showed its
       // marks whether or not it is written; the approval's sentence counts only those still written.
       // Only for a run that writes the plan: an undo writes back the before-image it read.
-      const unsourced = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
-        ? inChangedLines(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields), after, diff, htmlFields) : [];
+      const found = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
+        ? targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+      // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
+      // the page: the row is stamped seen only with the claim underlined.
+      const shownDiff = widenToPlaces(diff, after, found);
+      const unsourced = found.length > 0 ? inChangedLines(found, after, shownDiff, htmlFields) : [];
       return {
-        seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff,
+        seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
         changedFields: undecided ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
         error: r.error, deselected: r.deselected_at !== null, written: r.written === 1, undone: r.undone === 1,
         // Only beside an error a target still to write can carry: what the page says about it.

@@ -277,6 +277,25 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(byId('bulk-unsourced-count')!.textContent).toBe(t('bulk.unsourced.count_single'));
 	});
 
+	it('marks a claim across a line break on both lines it reaches', async () => {
+		run = makeRun({ targetSystem: 'workspace', total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true, products: false } });
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			// A deletion joined "500" and "ml": the engine shows both lines, the claim 6 to 12 in them.
+			if (/\/targets\?/.test(u)) return reply({ targets: [{
+				seq: 1, key: 'notes/kanne.txt', change: 'update', error: null, deselected: false,
+				diff: { kind: 'text', from: 0, removed: ['Fasst 500', 'XYZ', 'ml aus Glas'], added: ['Fasst 500', 'ml aus Glas'] },
+				unsourced: [{ field: '', spans: [[6, 12]], claims: ['500|ml'] }], unsourcedCount: 1,
+			}] });
+			return reply(run);
+		}));
+		await render();
+		const marks = [...rows()[0]!.querySelectorAll<HTMLElement>('[data-testid="bulk-unsourced-mark"]')];
+		expect(marks.map((m) => m.textContent!.replace(t('bulk.unsourced.mark'), ''))).toEqual(['500', 'ml']);
+	});
+
 	it('marks a claim word with its own mark, apart from a number', async () => {
 		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true } });
 		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
