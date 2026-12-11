@@ -253,12 +253,13 @@ export function isOfferedListPath(source: BulkListSource): boolean {
  * message; nothing of the input is echoed, since a refusal text is read by the model.
  * `scan` is the egress secret scan, run on the address and the after-state.
  */
-export function parseListSource(host: string, input: unknown, method: BulkWriteMethod, scan: (text: string) => string | null): BulkListSource {
+export function parseListSource(host: string, input: unknown, method: BulkWriteMethod, scan: (text: string) => string | null, opts: { judged?: boolean } = {}): BulkListSource {
   if (!isPlainObject(input)) throw new BulkSourceError('source_list must be an object.');
   const form = input['form'] ?? 'woocommerce';
   if (form === SHOPIFY_LIST_FORM) return parseShopifyListSource(host, input, scan);
   if (form === SHOPIFY_MEDIA_LIST_FORM) return parseShopifyMediaListSource(host, input, scan);
-  if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopifyMetafieldListSource(host, input, scan);
+  // A judged run's after is its rule's template (`judgeTemplate`), which only the judge's plan sets.
+  if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopifyMetafieldListSource(host, input, scan, opts.judged === true);
   if (!isListForm(form)) throw new BulkSourceError(`source_list.form must be one of: ${[...Object.keys(BULK_LIST_FORMS), SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM].join(', ')}.`);
   const spec: BulkListFormSpec = BULK_LIST_FORMS[form];
 
@@ -402,12 +403,16 @@ function parseShopifyMediaListSource(host: string, input: Record<string, unknown
 /**
  * Whether `after` is a metafield run's after-state: 1 to {@link SHOPIFY_METAFIELD_PAIRS_MAX}
  * metafields of `custom` the engine writes, each set to text that is not empty — Shopify refuses
- * an empty value (measured), and clearing a field is not a plan's to do.
+ * an empty value (measured), and clearing a field is not a plan's to do. A judged run's is its
+ * rule's template instead (`judgeTemplate`): every field null until its verdict. `judged`
+ * undefined takes either, as a stored source is read without its run's rule.
  */
-function isShopifyMetafieldAfter(after: Readonly<Record<string, unknown>>): boolean {
+function isShopifyMetafieldAfter(after: Readonly<Record<string, unknown>>, judged?: boolean): boolean {
   const fields = Object.keys(after);
-  return fields.length > 0 && fields.length <= SHOPIFY_METAFIELD_PAIRS_MAX
-    && fields.every((f) => shopifyMetafieldKeyOf(f) !== null && typeof after[f] === 'string' && after[f] !== '');
+  if (fields.length === 0 || fields.length > SHOPIFY_METAFIELD_PAIRS_MAX || fields.some((f) => shopifyMetafieldKeyOf(f) === null)) return false;
+  const set = fields.every((f) => typeof after[f] === 'string' && after[f] !== '');
+  const template = fields.every((f) => after[f] === null);
+  return judged === undefined ? set || template : judged ? template : set;
 }
 
 /**
@@ -415,13 +420,13 @@ function isShopifyMetafieldAfter(after: Readonly<Record<string, unknown>>): bool
  * values. Which type each is written as is not the planner's to say: the preview reads it from
  * the store's definition and binds it to the run.
  */
-function parseShopifyMetafieldListSource(host: string, input: Record<string, unknown>, scan: (text: string) => string | null): BulkListSource {
+function parseShopifyMetafieldListSource(host: string, input: Record<string, unknown>, scan: (text: string) => string | null, judged: boolean): BulkListSource {
   if (!isShopifyStoreHostName(host)) throw new BulkSourceError('source_list.form shopify_metafields reads a store: target_host must be <store>.myshopify.com.');
   for (const key of ['path', 'filters', 'id_field']) {
     if (input[key] !== undefined) throw new BulkSourceError(`source_list.${key} is not given for form shopify_metafields: it reads the store's products.`);
   }
   const checked = checkAfter(input['after'], 'id', scan);
-  if (!isShopifyMetafieldAfter(checked)) {
+  if (!isShopifyMetafieldAfter(checked, judged)) {
     throw new BulkSourceError(`source_list.after may only set 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, named metafield:custom.<key> (lower-case letters, digits and _), each to text that is not empty.`);
   }
   return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { ...checked } };

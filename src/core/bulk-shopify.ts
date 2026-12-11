@@ -471,7 +471,10 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       const at = byKey.get(key);
       if (at === undefined) return { kind: 'not_granted' };
       const planned = { ...(at.removal?.after ?? {}), ...(at.set?.after ?? {}) };
-      const sent = Object.keys(value);
+      // A field a judge did not find, on a product that has none, stays empty: its null is in the
+      // target's after-state but in no write of it (`shopifyMetafieldApplyOf`), so it is not sent.
+      // Every other field must be one the grant holds, with the very value it holds.
+      const sent = Object.keys(value).filter((f) => !(value[f] === null && !Object.hasOwn(planned, f)));
       if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
       // A retry of this write (after a 429) does not send a removal that went through again.
       if (at.removal !== undefined && !removedBy.has(key)) {

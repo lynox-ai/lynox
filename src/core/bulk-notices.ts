@@ -296,6 +296,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   storeClientMisnamed: 'The Shopify connection keeps the app credentials under other names. Have lynox fix that in the chat, then the run can be continued.',
   formCost: 'The store refused a read as too costly.',
   metafieldDefinitionRefused: 'lynox cannot write a metafield of this run: the store has no fitting definition for it, or the definition has changed. The run has ended.',
+  metafieldJudgeType: 'A metafield of this run is not a text field, and a run whose values lynox decides writes only text metafields. The run has ended.',
   shopifyReadOff: 'Reading Shopify stores in a bulk run is switched off on this instance.',
   shopifyWriteOff: 'Writing to Shopify stores in a bulk run is switched off on this instance. Once it is on again, the run can be continued.',
   // Why a request to a store got no pass, one sentence per cause and what to do (U-232), as the German one says it.
@@ -382,6 +383,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.storeClientMisnamed]: 'In der Shopify-Verbindung liegen die App-Zugangsdaten unter anderen Namen. Lass das im Chat von lynox anpassen, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.formCost]: 'Der Shop hat eine Abfrage als zu aufwendig abgelehnt.',
     [BULK_HALT_REASONS.metafieldDefinitionRefused]: 'Ein Metafeld dieses Laufs kann lynox nicht schreiben: Im Shop fehlt eine passende Definition, oder sie hat sich geändert. Der Lauf ist beendet.',
+    [BULK_HALT_REASONS.metafieldJudgeType]: 'Ein Metafeld dieses Laufs ist kein Textfeld, und ein Lauf, dessen Werte lynox festlegt, schreibt nur Text-Metafelder. Der Lauf ist beendet.',
     [BULK_HALT_REASONS.shopifyReadOff]: 'Lesen von Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet.',
     [BULK_HALT_REASONS.shopifyWriteOff]: 'Schreiben in Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet. Ist es wieder an, lässt sich der Lauf fortsetzen.',
     // Why a request to a store got no pass, one sentence per cause (U-232).

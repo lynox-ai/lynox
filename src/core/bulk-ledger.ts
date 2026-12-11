@@ -30,13 +30,13 @@ import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput,
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
-import { SHOPIFY_METAFIELD_NAMESPACE, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_NAMESPACE, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
-import { contextFieldsOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
+import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
 import { containRunFromRun, containRunFromThread } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
@@ -554,6 +554,9 @@ export const BULK_HALT_REASONS = {
   // A metafield run writes each field as the type of the store's own definition of it: one that has
   // none lynox writes by has nothing to bind, and planning it again is the way on.
   metafieldDefinitionRefused: 'a metafield the run writes has no definition in the store that lynox can write by: one of the store\'s own (custom), for products, of a plain type',
+  // A judged run writes text metafields only (`SHOPIFY_METAFIELD_JUDGE_TYPES`): a field of another
+  // type is the plan's, so planning it again, without that field or without a judge, is the way on.
+  metafieldJudgeType: 'a metafield the judged run would write is not text: a judged run writes only text metafields (single or multi line)',
   shopifyReadOff: 'reading a Shopify store in a bulk run is switched off on this instance',
   shopifyWriteOff: 'writing to a Shopify store in a bulk run is switched off on this instance',
   // Why a request to a store got no pass, one reason per cause (`StoreAttachRefusal`), never
@@ -1267,6 +1270,26 @@ function onlySentFields(before: BeforeImage, sent: BeforeImage): BeforeImage {
   if (before.absent || sent.absent || !isPlainRecord(before.value) || !isPlainRecord(sent.value)) return before;
   const keep = new Set(Object.keys(sent.value));
   return { absent: false, value: Object.fromEntries(Object.entries(before.value).filter(([k]) => keep.has(k))) };
+}
+
+/**
+ * A metafield run's after-state without the fields its write never sent: a judged field the judge
+ * did not find, on a product that had none, is null on both sides and in no write of the target
+ * (`shopifyMetafieldApplyOf`), so its undo has nothing of it to take back. A fixed value is text
+ * that is not empty, so a fixed run loses nothing here.
+ */
+function withoutUnsentMetafields(before: BeforeImage, sent: BeforeImage): BeforeImage {
+  if (before.absent || sent.absent || !isPlainRecord(before.value) || !isPlainRecord(sent.value)) return sent;
+  const was = before.value;
+  return { ...sent, value: Object.fromEntries(Object.entries(sent.value).filter(([k, v]) => !(v === null && was[k] === null))) };
+}
+
+/** `image` over the fields of `over` only, its digests with it. */
+function onlyFieldsOf(image: BeforeImage, over: BeforeImage): BeforeImage {
+  if (image.absent || over.absent || !isPlainRecord(image.value) || !isPlainRecord(over.value)) return image;
+  const keep = new Set(Object.keys(over.value));
+  const value = Object.fromEntries(Object.entries(image.value).filter(([k]) => keep.has(k)));
+  return image.digests === undefined ? { absent: false, value } : { absent: false, value, digests: Object.fromEntries(Object.entries(image.digests).filter(([k]) => keep.has(k))) };
 }
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
@@ -2602,7 +2625,10 @@ export class BulkLedger {
   private judgeRuleRefusal(row: Pick<RunRow, 'judge_rule' | 'list_source'>): string | null {
     try {
       const source = row.list_source === null ? null : JSON.parse(this.engineDb.dec(row.list_source)) as BulkListSource;
-      normalizeJudgeRule(this.judgeRuleOf(row), source === null ? {} : { idField: source.idField, contextFields: contextFieldsOfListForm(source.form), htmlFields: htmlFieldsOfFormName(source.form) });
+      normalizeJudgeRule(this.judgeRuleOf(row), source === null ? {} : {
+        idField: source.idField, contextFields: contextFieldsOfListForm(source.form), htmlFields: htmlFieldsOfFormName(source.form),
+        metafields: judgesMetafieldsOfListForm(source.form),
+      });
       return null;
     } catch (err: unknown) {
       if (err instanceof BulkSourceError) return err.message;
@@ -3148,6 +3174,8 @@ export class BulkLedger {
     const run = this.runRow(runId);
     const canonical = canonicalMetafieldBindings(bindings);
     if (run === undefined || canonical === null || run.kind !== 'apply' || this.shopifyFormOfRun(run) !== 'shopify_product_metafields') return false;
+    // A judged run writes text metafields only (`SHOPIFY_METAFIELD_JUDGE_TYPES`): no other binding is stored for it.
+    if (run.judge_rule !== null && !bindings.every((b) => isShopifyMetafieldJudgeType(b.type))) return false;
     return this.engineDb.getDb().prepare(
       `UPDATE bulk_runs SET metafield_types = ? WHERE id = ? AND phase IN ('planned','previewed') AND approval_checksum IS NULL AND purged_at IS NULL`,
     ).run(canonical, runId).changes === 1;
@@ -3174,9 +3202,12 @@ export class BulkLedger {
     return Object.freeze(Object.fromEntries(bindings.map((b) => [b.key, b.type])));
   }
 
-  /** A metafield run whose binding is missing: it is not approved, resumed or applied (fail-closed). */
+  /** A metafield run whose binding is missing, or a judged one bound to a type other than text
+   *  (`SHOPIFY_METAFIELD_JUDGE_TYPES`): it is not approved, resumed or applied (fail-closed). */
   private unboundMetafieldRun(run: RunRow): boolean {
-    return this.shopifyFormOfRun(run) === 'shopify_product_metafields' && this.metafieldTypesOfRow(run) === null;
+    if (this.shopifyFormOfRun(run) !== 'shopify_product_metafields') return false;
+    const types = this.metafieldTypesOfRow(run);
+    return types === null || (run.judge_rule !== null && !Object.values(types).every(isShopifyMetafieldJudgeType));
   }
 
   /**
@@ -3214,10 +3245,15 @@ export class BulkLedger {
       const removed: Record<string, null> = {};
       let fits = true;
       let noDigest = false;
+      const was: Record<string, unknown> = typeof before.value === 'object' && before.value !== null && !Array.isArray(before.value) ? before.value as Record<string, unknown> : {};
       for (const [field, value] of Object.entries(after)) {
         const mk = shopifyMetafieldKeyOf(field);
         if (mk === null || !Object.hasOwn(types, mk)) fits = false;
         else if (value === null && run.kind === 'undo') removed[field] = null;
+        // A judged field the judge did not find, on a product that has none: it stays empty, and
+        // is not sent (`foundOverBefore`). Only a judge's verdict plans a null on a run that is not
+        // an undo; a fixed value is text that is not empty (`isShopifyMetafieldAfter`).
+        else if (value === null && was[field] === null) continue;
         else if (typeof value === 'string' && value !== '' && Object.hasOwn(digests, field)) set[field] = value;
         else if (typeof value === 'string' && value !== '' && run.kind === 'undo') noDigest = true;
         else fits = false;
@@ -3955,6 +3991,7 @@ export class BulkLedger {
     if (rows.length === 0) return { ok: false, reason: 'nothing_to_undo' };
 
     const htmlFields = this.htmlFieldsOf(sourceRunId);
+    const metafields = external && this.shopifyFormOfRun(src) === 'shopify_product_metafields';
     const planned = rows.map((r) => {
       const t = this.toApplyTarget({ ...r, source_seq: null });
       // An external target is expected to hold what the host kept of the write, read back
@@ -3966,7 +4003,10 @@ export class BulkLedger {
       // An external undo sends, per target, only fields its source sent there: the probe its
       // source wrote under (or, for an undo, none at all — `probeHolds`) tells what the verb does
       // to fields a write leaves out, and that carries over only to the same set of fields.
-      const after = external ? onlySentFields(t.expected, t.after) : t.expected;
+      const after = external ? onlySentFields(t.expected, metafields ? withoutUnsentMetafields(t.expected, t.after) : t.after) : t.expected;
+      // A metafield undo reads back, and expects, only the fields it writes: its source's write
+      // was read back over every bound field, one the judge left empty among them.
+      const held = metafields ? onlyFieldsOf(expected, after) : expected;
       const change: ApplyTarget['change'] = after.absent ? 'delete' : expected.absent ? 'create' : 'update';
       // Both images an undo target holds come from its source: what the source read before it
       // wrote (the undo's after-state) and what the write left (its before-image). So its read
@@ -3991,7 +4031,7 @@ export class BulkLedger {
       const beforeGrants = t.writeGrants !== undefined ? t.writeGrants : grantsOfCell(src.planner_grants);
       // The title the source's read stored goes along as it is (the same key encrypts both rows), so
       // the owner taking a run back sees each product by its name; NULL stays NULL.
-      return { key: t.key, sourceSeq: r.seq, expected, after, change, read, tainted, title: r.target_title, writeGrants, beforeGrants };
+      return { key: t.key, sourceSeq: r.seq, expected: held, after, change, read, tainted, title: r.target_title, writeGrants, beforeGrants };
     });
     const id = randomUUID();
     const undoKinds = new Set(planned.map((t) => undoFor(t.expected)));
@@ -4600,8 +4640,9 @@ export class BulkLedger {
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.purged_at !== null) return { ok: false, reason: 'purged' };
     if (run.phase !== 'planned' || run.halt_reason === null) return { ok: false, reason: 'wrong_phase' };
-    // Final: a field without a definition lynox writes by is the plan's, not a passing state.
-    if (run.halt_reason === BULK_HALT_REASONS.metafieldDefinitionRefused) return { ok: false, reason: 'wrong_phase' };
+    // Final: a field without a definition lynox writes by is the plan's, not a passing state, and
+    // so is a judged run's field that is not text.
+    if (run.halt_reason === BULK_HALT_REASONS.metafieldDefinitionRefused || run.halt_reason === BULK_HALT_REASONS.metafieldJudgeType) return { ok: false, reason: 'wrong_phase' };
     const listPending = run.list_state === 'pending';
     // Starting a list read sends requests with the host's credential to an address the planner
     // chose: the owner presents the checksum of the list they were shown (PRD bulk-loop §3.2).
@@ -4765,6 +4806,12 @@ export class BulkLedger {
       key: this.engineDb.dec(r.target_key), before: JSON.parse(this.engineDb.dec(r.before)) as BeforeImage,
       context: r.context === null ? null : JSON.parse(this.engineDb.dec(r.context)) as Record<string, unknown>,
     };
+  }
+
+  /** Whether a run is judged: its targets' after-states come from its rule's verdicts. */
+  isJudgedRun(runId: string): boolean {
+    const r = this.runRow(runId);
+    return r !== undefined && r.judge_rule !== null;
   }
 
   /** The fields of context C a judged run reads (its rule's `context`), or none. */

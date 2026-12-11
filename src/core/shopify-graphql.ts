@@ -401,6 +401,19 @@ export function isShopifyMetafieldType(type: string): boolean {
   return SHOPIFY_METAFIELD_TYPES.includes(type);
 }
 
+/**
+ * The metafield types a judged run may write: text only. An allow list, not the types a judge may
+ * not write: a value is checked against its source word for word only as text (`bulk-literal.ts`),
+ * nothing checks a judged value against its type before Shopify does, and a type Shopify adds
+ * later stays out until it is named here.
+ */
+export const SHOPIFY_METAFIELD_JUDGE_TYPES: readonly string[] = Object.freeze(['single_line_text_field', 'multi_line_text_field']);
+
+/** Whether a judged run may write a metafield of `type` ({@link SHOPIFY_METAFIELD_JUDGE_TYPES}). */
+export function isShopifyMetafieldJudgeType(type: string): boolean {
+  return SHOPIFY_METAFIELD_JUDGE_TYPES.includes(type);
+}
+
 /** The field of the metafield `key` in a flat image. */
 export function shopifyMetafieldField(key: string): string {
   return `${SHOPIFY_METAFIELD_FIELD_PREFIX}${key}`;
@@ -422,10 +435,12 @@ function metafieldDocuments(build: (n: number) => string): readonly string[] {
 
 /**
  * The reads of a product's metafields, one aliased field per key, the namespace a literal. A
- * metafield the product does not have answers `null`.
+ * metafield the product does not have answers `null`. With them the product's own texts, type,
+ * vendor and tags, as `shopify_product_read` reads them: the context a judged run may read
+ * (`shopifyContextOf`), never part of the before-image, so never compared or written.
  */
 export const SHOPIFY_METAFIELD_READ_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
-  `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id title ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
+  `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id title descriptionHtml productType vendor tags seo { title description } ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
 
 /**
  * The writes of a product's metafields: one `metafieldsSet` with every field, the namespace a

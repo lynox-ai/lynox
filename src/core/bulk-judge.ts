@@ -35,7 +35,7 @@ import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bulk-plan.js';
-import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgedTargets, type JudgeRule } from './bulk-judge-rule.js';
+import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
 import { CONTEXT_CUT, standsInContext } from './bulk-literal.js';
 import {
   BULK_HALT_REASONS, canonicalJson, externalHostOf,
@@ -616,7 +616,18 @@ function schemaRefusalOf(err: unknown): SchemaRefusal | undefined {
  * its bound. Only a field the rule names is kept; a refusal elsewhere (the envelope's `keep`, the
  * verdict's own shape) keeps none, and the page says the sentence without a field.
  */
-export function judgeRefusalDetail(err: unknown, rule: Pick<JudgeRule, 'schema' | 'verdict'>): BulkRefusalDetail | undefined {
+/** A verdict as the model gave it, its fields read back under F's names (`judgeModelView`): an
+ *  envelope's `after`, or a flat verdict itself. Anything else is left as it came. */
+export function fromModelVerdict(data: Record<string, unknown>, rule: Pick<JudgeRule, 'verdict'>, view: Pick<JudgeModelView, 'fromModel'>): Record<string, unknown> {
+  if (!isEnvelopeRule(rule)) return view.fromModel(data);
+  const after = data['after'];
+  if (typeof after !== 'object' || after === null || Array.isArray(after)) return data;
+  return { ...data, after: view.fromModel(after as Record<string, unknown>) };
+}
+
+export function judgeRefusalDetail(
+  err: unknown, rule: Pick<JudgeRule, 'schema' | 'verdict'>, fieldOf: (name: string) => string | null = (n) => n,
+): BulkRefusalDetail | undefined {
   const refusal = schemaRefusalOf(err);
   if (refusal === undefined) return undefined;
   const path = isEnvelopeRule(rule)
@@ -625,8 +636,11 @@ export function judgeRefusalDetail(err: unknown, rule: Pick<JudgeRule, 'schema' 
   if (path === null) return undefined;
   const field = /^[^.[]+/.exec(path)?.[0];
   if (field === undefined || !Object.hasOwn(rule.schema.properties, field)) return undefined;
+  // Named by the field of F the model's name stands for (`judgeModelView`).
+  const own = fieldOf(field);
+  if (own === null) return undefined;
   const limit = refusal.limit;
-  return { field, kind: refusal.kind, ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}) };
+  return { field: own, kind: refusal.kind, ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}) };
 }
 
 /** An error as the tracker may see it: class, status, and for a schema refusal its path and
@@ -815,8 +829,10 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   if (model === NO_JUDGE_FOR_PROVIDER) return halt(BULK_HALT_REASONS.judgeProvider);
   const fields = judgeFields(run.rule);
   const contextFields = run.rule.context ?? [];
-  const system = judgeSystemPrompt(run.rule);
-  const callSchema = judgeCallSchema(run.rule);
+  // The call under the names the model sees (`judgeModelView`); the verdict is read back into F's.
+  const view = judgeModelView(run.rule);
+  const system = judgeSystemPrompt(view.rule);
+  const callSchema = judgeCallSchema(view.rule);
   const maxOutputTokens = judgeOutputBudget(model.modelId, callSchema);
   const external = externalHostOf(run.targetSystem) !== null;
   const textRun: VerdictTextRun = { listForm: run.listForm, storeHost: externalHostOf(run.targetSystem), startDomains: run.startDomains };
@@ -873,7 +889,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
       }
       context = shaped.context;
     }
-    const user = judgeUserMessage(image, context);
+    const user = judgeUserMessage(view.toModel(image), context);
     const worst = judgeWorstCaseUsd(model.modelId, system, user, callSchema, maxOutputTokens);
     if (current.costCapUsd === null || current.costUsd + worst > current.costCapUsd) {
       ledger.releaseJudgeClaim(runId, seq, token);
@@ -961,7 +977,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         maxRetries: 0, refuseCutOff: true, pricing: 'run',
       });
       book(res.costUsd, res.inputTokens, res.outputTokens);
-      verdict = res.data;
+      verdict = fromModelVerdict(res.data, run.rule, view);
     } catch (err: unknown) {
       const spent = extractionSpendOf(err);
       const failure = classifyCallFailure(err, deps.signal?.aborted === true);
@@ -981,7 +997,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
       if (failure.kind === 'invalid') {
         // An answer the rule refused keeps which field broke which rule, and the tracker sees the
         // same (path and rule, never the value), so a refusal can be told from a provider fault.
-        const refusal = failure.reason === 'verdict_invalid' ? judgeRefusalDetail(err, run.rule) : undefined;
+        const refusal = failure.reason === 'verdict_invalid' ? judgeRefusalDetail(err, view.rule, view.fieldOf) : undefined;
         if (!afterPaid(() => { record({ invalid: failure.reason, ...(refusal !== undefined ? { refusal } : {}) }); })) return halt(BULK_HALT_REASONS.unavailable);
         if (failure.reason === 'verdict_invalid') {
           const shown = judgeErrorForTracker(err, 'bulk_judge verdict');
