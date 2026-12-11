@@ -214,8 +214,8 @@ describe('the engine report of the probe call', () => {
 	it('is taken from the report of the probe query, not from a search of a run at the same moment', async () => {
 		const ch = channel(`test:probe:${String(Math.random())}`);
 		const got = await observeProbeEngines(ch)(async () => {
-			ch.publish({ queryHash: hashQuery('someone else'), engines: { x: 9 }, unresponsiveEngines: ['y'] });
 			ch.publish({ queryHash: hashQuery(SEARCH_PROBE_QUERY), engines: { bing: 4 }, unresponsiveEngines: ['brave'] });
+			ch.publish({ queryHash: hashQuery('someone else'), engines: { x: 9 }, unresponsiveEngines: ['y'] });
 			return answer;
 		});
 		expect(got).toEqual({ results: answer, engineHits: { bing: 4 }, unresponsive: ['brave'] });
