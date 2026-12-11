@@ -3103,6 +3103,12 @@ describe('gate-record — `delta:` names the range its round covered', () => {
     }
   });
 
+  it('a range error on the filed form quotes the line as written and asks for the same word', () => {
+    expect(deltaRangeErrors({ from: A, to: A, head: H, tip: T, git: graph(), word: 'filed privately' })[0])
+      .toContain(`\`delta: filed privately on ${A}..${A}\` is an empty range`);
+    expect(errs(A, A)[0]).toContain(`\`delta: clean on ${A}..${A}\` is an empty range`);
+  });
+
   it('a last round whose findings were all filed reads `filed privately on <from>..<to>`, with no count', () => {
     expect(DELTA_RANGE.exec('filed privately on e91555e4..35644af2')?.slice(1)).toEqual(['e91555e4', '35644af2']);
     for (const v of ['filed on e91555e4..35644af2', 'filed privately', 'filed privately on e91555e4..35644af2 (filed: 2)',

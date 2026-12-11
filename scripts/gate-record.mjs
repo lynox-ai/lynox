@@ -1221,8 +1221,8 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
         `Add a \`\`\`${MARK} block naming the head SHA it was taken at, the gates that ran,`,
         'the delta-round verdict, and the mutation count — and `ux:` on any code change.',
         'See .github/pull_request_template.md.',
-        'A round is CLEAN when nothing it found is left unhandled — fixed here, or filed as a',
-        'register row. Findings do not make a round unclean; carrying them silently does.',
+        'A round is CLEAN when it found nothing. If what it found was all filed as register rows,',
+        'write `delta: filed privately on <from>..<to>`. Findings do not block a merge; carrying them silently does.',
         'In this public repo `closes:` is `none`; a row is closed in the private repo.',
       ],
     };
@@ -1574,18 +1574,15 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
   }
 
   if (required.has('delta')) {
-    // A delta round that did not come back clean is a reason not to merge, so
-    // there is exactly one accepted value.
-    //
-    // WHAT `clean` MEANS, because the one-line version got read as "no round ever
-    // found anything" — and that reading makes the gate UNSATISFIABLE for exactly
-    // the PRs reviewed hardest: a PR whose review found something could never
-    // attest, and the `head:` check above would be pointless. Two parts:
-    //   1. nothing the round found is left unhandled — fixed in this diff, or filed
-    //      as a register row. NOT via `closes:`, which names rows this PR SETTLES;
-    //      a freshly filed row is open, and putting it there corrupts the very
-    //      datum that field exists to make queryable.
-    //   2. it ran at the head `head:` names. No exception, and that is deliberate.
+    // A delta round that left something unhandled is a reason not to merge, so there
+    // are exactly two accepted values, and they differ only in what the last round found:
+    //   · `clean on <from>..<to>`: it found nothing (2026-12-11; before, `clean` also
+    //     covered findings filed as rows, and the word then claimed more than happened);
+    //   · `filed privately on <from>..<to>`: everything it found was filed as a register
+    //     row. No count and no row here: a public body carries neither. NOT via `closes:`,
+    //     which names rows this PR SETTLES; a freshly filed row is open, and putting it
+    //     there corrupts the very datum that field exists to make queryable.
+    // Both say the round ran at the head `head:` names. No exception, and that is deliberate.
     //
     // Deliberate because every fix produces a new head, so this is strict: fix,
     // re-run, attest. It terminates the ordinary way — when a round finds nothing.
@@ -1594,7 +1591,7 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
     // drafted and CUT: review found a defect in every draft of it. Do not re-draft
     // it here.
     //
-    // NOT a second accepted value either: someone merging while attesting an unclean
+    // NOT a third accepted value either: someone merging while attesting an unclean
     // round is the failure this field exists for. The restriction was never the
     // problem — its description was.
     // Since the range rule, "it ran at the head" is computed, not described (see `deltaRangeErrors`).
@@ -1610,15 +1607,14 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
           'carries neither. A merge of the base branch after the round may follow `<to>`.',
         );
       } else {
-        errors.push(...delta.check(range[1], range[2]));
+        errors.push(...delta.check(range[1], range[2], f.delta.startsWith('filed') ? 'filed privately' : 'clean'));
       }
     } else if (f.delta !== 'clean') {
       errors.push(
         `\`delta:\` must be \`clean\` (got \`${f.delta ?? '<missing>'}\`) — an unclean delta round is not a merge.`,
-        'Clean does NOT mean the round found nothing. It means nothing it found is left',
-        'unhandled — fixed here, or filed as a register row (not listed in `closes:`, which',
-        'names rows this PR settles) — and that it ran at the head `head:` names.',
-        'Findings are normal; carrying them silently is not.',
+        'This branch predates the range rule, so it knows only the bare `clean`: nothing the round',
+        'found is left unhandled (fixed here, or filed as a register row, not listed in `closes:`),',
+        'and it ran at the head `head:` names. Rebase onto main for `filed privately on <from>..<to>`.',
       );
     }
 
@@ -1735,8 +1731,9 @@ export const DELTA_LINE_MARK = 'export function ' + 'deltaRangeErrors(';
  * `clean on <from>..<to>` or `filed privately on <from>..<to>`: abbreviated or full commit ids,
  * lower-case hex. `filed privately` (2026-12-11) is for a last round whose findings were all filed
  * as register rows: `clean` would claim it found nothing, and a count or row in a public body is
- * not allowed. Like `security: … findings filed privately`, it carries no number. The private
- * push request carries the countable form, which lx delta-check checks against the rows.
+ * not allowed. Like `security: … findings filed privately`, it carries no number. The rows and
+ * their count go into the private push request instead, in the operator's delta-check form,
+ * which checks them; that request is not this body and this check does not read it.
  */
 export const DELTA_RANGE = /^(?:clean|filed privately) on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
 
@@ -1897,12 +1894,13 @@ export function deltaPredates({ base, read }) {
  * `firstParents(a, b)` (the commits of `a..b` along the first parent, newest first, each
  * `{ sha, parents }`) and `cleanMerge(sha, parents)`. Any throw is "cannot be checked".
  */
-export function deltaRangeErrors({ from, to, head, tip, git }) {
+export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean' }) {
+  const line = `\`delta: ${word} on ${from}..${to}\``;
   const cannot = (what, e) => [
-    `\`delta: clean on ${from}..${to}\` cannot be checked: ${what}${e === undefined ? '' : ` (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`}.`,
+    `${line} cannot be checked: ${what}${e === undefined ? '' : ` (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`}.`,
     'A range this check cannot read is not a covered one.',
   ];
-  const redo = (h) => `Run the delta round to the head and write \`delta: clean on <from>..${h.slice(0, 12)}\`.`;
+  const redo = (h) => `Run the delta round to the head and write \`delta: ${word} on <from>..${h.slice(0, 12)}\`.`;
   if (!head) return cannot('there is no `--head` to compare it with');
   if (!tip) return cannot('there is no `--base-tip` to tell a merge of the base branch from any other');
   let f, t, h;
@@ -1913,13 +1911,13 @@ export function deltaRangeErrors({ from, to, head, tip, git }) {
   const gone = 'After a rebase or a force-push the old commits are gone: run the delta round on the new commits and name that range.';
   try { f = git.full(from); } catch (e) { return [...cannot(`\`${from}\` is not a commit this checkout has`, e), gone]; }
   try { t = git.full(to); } catch (e) { return [...cannot(`\`${to}\` is not a commit this checkout has`, e), gone]; }
-  if (f === t) return [`\`delta: clean on ${from}..${to}\` is an empty range: a round over no commits covered nothing.`];
+  if (f === t) return [`${line} is an empty range: a round over no commits covered nothing.`];
   try {
-    if (!git.isAncestor(f, t)) return [`\`delta: clean on ${from}..${to}\`: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
+    if (!git.isAncestor(f, t)) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
   } catch (e) { return cannot(`git could not relate \`${from}\` and \`${to}\``, e); }
   let chain;
   try {
-    if (!git.isAncestor(t, h)) return [`\`delta: clean on ${from}..${to}\` ends at a commit that is not in this head's history. ${redo(h)}`];
+    if (!git.isAncestor(t, h)) return [`${line} ends at a commit that is not in this head's history. ${redo(h)}`];
     chain = git.firstParents(t, h);
   } catch (e) { return cannot(`git could not walk from \`${to}\` to the head`, e); }
   let next = h;
@@ -2108,7 +2106,7 @@ function main() {
   const agentAwareness = agentAwarenessOwed({ files, base: args.base || '', head: args.head || '', read: gitRead });
   const delta = {
     predates: deltaPredates({ base: args.base || '', read: gitRead }),
-    check: (from, to) => deltaRangeErrors({ from, to, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
+    check: (from, to, word) => deltaRangeErrors({ from, to, word, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
   };
   const securityModel = { predates: securityModelPredates({ base: args.base || '', read: gitRead }) };
   const verdict = evaluate({ body, title, commits, head: args.head ?? '', files, author: args.author ?? '', visibility, ux, delta, securityModel, agentAwareness });
