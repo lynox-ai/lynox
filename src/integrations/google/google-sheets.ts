@@ -20,6 +20,8 @@ import { documentTargets, UnknownSendTargetError, type SendTarget } from '../../
 import { currentCallLiftedTarget } from '../../core/call-connection.js';
 import { resolveContractTargets } from './contract-targets.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
+import { extractSecretRefNames } from '../../core/secret-store.js';
+import { originUnreadable } from '../../core/origin-notices.js';
 
 // === Types ===
 
@@ -399,9 +401,57 @@ export function liftableSheetsTarget(input: unknown): SendTarget | null {
   }
 }
 
+/** The actions that put `spreadsheet_id` into the request's path, and those that put `range` there too. */
+const SHEETS_ID_ACTIONS = new Set<string>(['read', 'write', 'append', 'format']);
+const SHEETS_RANGE_ACTIONS = new Set<string>(['read', 'write', 'append']);
+
+/** One cell or a whole column or row of A1 notation, `$` for an absolute one: `A1`, `$A$1`, `A`, `1`. */
+const A1_REF = '(?:\\$?[A-Za-z]{1,3}\\$?[0-9]*|\\$?[0-9]+)';
+/** A sheet named without quotes: letters, digits, `_`, `-`, `.` and inner spaces. */
+const SHEET_BARE = "[\\p{L}\\p{N}_.-](?:[\\p{L}\\p{N}_. -]*[\\p{L}\\p{N}_.-])?";
+/** A sheet named in quotes, a quote inside doubled: `'Q1 ''24'`. No control character. */
+const SHEET_QUOTED = "'(?:[^'\\p{Cc}]|'')+'";
+const A1_CELLS = `${A1_REF}(?::${A1_REF})?`;
+const A1_RANGE = new RegExp(`^(?:(?:${SHEET_QUOTED}|${SHEET_BARE})(?:!${A1_CELLS})?|${A1_CELLS})$`, 'u');
+
+/**
+ * Whether `range` is an A1 range: cells (`A1:D10`, `A:Z`, `1:3`), a sheet (`Sheet1`, `'Q1 ''24'`)
+ * or both (`Sheet1!A1:D10`). It goes into the request's path as one encoded segment, and
+ * `encodeURIComponent` leaves `.` as it is: a range that is only dots would be a dot segment and
+ * address the spreadsheet itself, so a bare sheet name needs a character that is not a dot.
+ */
+export function isA1Range(range: unknown): range is string {
+  return typeof range === 'string' && A1_RANGE.test(range) && !/^\.+(?:!|$)/.test(range);
+}
+
+/**
+ * The refusal a Sheets call gets before any question and any request when the spreadsheet ID or
+ * the range it would put into the request's path is not of its form; `null` when both are, or
+ * the action puts neither there. A value with a `secret:` reference is left to the handler,
+ * which sees it resolved.
+ */
+export function sheetsPathProblem(input: SheetsInput): string | null {
+  if (!SHEETS_ID_ACTIONS.has(input.action)) return null;
+  const nothing = input.action === 'read' ? 'Nothing was read.' : 'Nothing was written.';
+  const id: unknown = input.spreadsheet_id;
+  if (id !== undefined && !(typeof id === 'string' && extractSecretRefNames(id).length > 0) && !isFileId(id)) {
+    // A write is told what the origin check would tell it: which part of a link is the ID.
+    return input.action === 'read'
+      ? 'Error: "spreadsheet_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.'
+      : originUnreadable('spreadsheet');
+  }
+  const range: unknown = input.range;
+  if (SHEETS_RANGE_ACTIONS.has(input.action) && range !== undefined && !(typeof range === 'string' && extractSecretRefNames(range).length > 0) && !isA1Range(range)) {
+    return `Error: "range" must be an A1 range, e.g. "Sheet1!A1:D10", "'Q1 plan'!A:Z" or "A1:Z" (a sheet name with other characters in single quotes). ${nothing}`;
+  }
+  return null;
+}
+
 export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<SheetsInput> {
   return {
     contractTargetOf: (input) => liftableSheetsTarget(input),
+    // An ID or a range not of its form is refused before any question (`sheetsPathProblem`).
+    refusesUnasked: (input) => sheetsPathProblem(input),
     outwardWrite: (input) => (SHEETS_OUTWARD_ACTIONS.has(input.action) ? input.action : null),
     // The spreadsheet a write, an append or a format call writes to: checked once foreign content
     // is in the conversation, before the handler's own question (an ID the owner did not name, or
@@ -495,6 +545,11 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           const refusal = refuseUnlessScoped(auth, ACTION_SCOPES[input.action], ACTION_DESCRIPTIONS[input.action]);
           if (refusal) return refusal;
         }
+
+        // The spreadsheet ID and the range go into the request's path: one not of its form is
+        // refused before the question and any request, on a clean conversation too.
+        const pathProblem = sheetsPathProblem(input);
+        if (pathProblem !== null) return pathProblem;
 
         // Read as a list before anything is asked: the question shows the requests it covers.
         if (input.action === 'format' && input.format_requests !== undefined && !Array.isArray(input.format_requests)) {

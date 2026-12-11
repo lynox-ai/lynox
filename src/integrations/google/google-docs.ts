@@ -12,6 +12,8 @@ import { wrapChannelMessage } from '../../core/data-boundary.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
 import { documentTargets } from '../../core/send-target.js';
+import { extractSecretRefNames } from '../../core/secret-store.js';
+import { originUnreadable } from '../../core/origin-notices.js';
 
 // === Types ===
 
@@ -84,9 +86,24 @@ async function docsFetch(auth: GoogleAuth, url: string, options?: RequestInit): 
 // permission prompts — keep it aligned with the enumerated write actions.
 const DOCS_WRITE_ACTIONS = new Set<DocsInput['action']>(['create', 'append', 'replace']);
 
+/**
+ * The refusal a Docs call gets before any question and any request when the document ID it would
+ * put into the request's path is not a bare file ID; `null` when it is, or the action puts none
+ * there. A value with a `secret:` reference is left to the handler, which sees it resolved.
+ */
+export function docsPathProblem(input: DocsInput): string | null {
+  if (input.action !== 'read' && input.action !== 'append' && input.action !== 'replace') return null;
+  const id: unknown = input.document_id;
+  if (id === undefined || (typeof id === 'string' && extractSecretRefNames(id).length > 0) || isFileId(id)) return null;
+  // A write is told what the origin check would tell it: which part of a link is the ID.
+  return input.action === 'read' ? 'Error: "document_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.' : originUnreadable('document');
+}
+
 export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<DocsInput> {
   return {
     outwardWrite: (input) => (DOCS_WRITE_ACTIONS.has(input.action) ? input.action : null),
+    // An ID not of its form is refused before the permission guard's question (`docsPathProblem`).
+    refusesUnasked: (input) => docsPathProblem(input),
     // The document an append or a replace writes to: checked once foreign content is in the
     // conversation (an ID the owner did not name, or that this conversation did not create, is
     // asked about). Read from `document_id` as the handler writes to it; an ID in any other shape
@@ -160,6 +177,11 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
           const refusal = refuseUnlessScoped(auth, ACTION_SCOPES[input.action], ACTION_DESCRIPTIONS[input.action]);
           if (refusal) return refusal;
         }
+
+        // The document ID goes into the request's path: one not of its form is refused before any
+        // request, on a clean conversation too (before the guard's question: `refusesUnasked`).
+        const pathProblem = docsPathProblem(input);
+        if (pathProblem !== null) return pathProblem;
 
         // Write actions confirmation is owned by the permission guard
         // (src/tools/permission-guard.ts), which fires the canonical

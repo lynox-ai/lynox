@@ -224,27 +224,29 @@ describe('Google confirmation prompts — an interpolated value cannot forge a l
     });
   });
 
+  // A spreadsheet ID or a range that could carry a line into the question is no ID and no A1
+  // range: refused before the question, which never shows it.
   describe('google_sheets', () => {
-    it.each(['write', 'append'] as const)('%s stays single-line', async (action) => {
+    it.each(['write', 'append'] as const)('%s with a line break in the ID or the range is refused unasked', async (action) => {
       const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
-      const { agent, prompt } = capturingAgent();
+      const { agent } = capturingAgent();
 
-      const result = await tool.handler(
-        { action, spreadsheet_id: FORGERIES[0] as string, range: FORGERIES[1] as string, values: [['x']] },
-        agent,
-      );
+      const byId = await tool.handler({ action, spreadsheet_id: FORGERIES[0] as string, range: 'A1', values: [['x']] }, agent);
+      const byRange = await tool.handler({ action, spreadsheet_id: 'Sheet_0123456789', range: FORGERIES[1] as string, values: [['x']] }, agent);
 
-      expect(result).toBe('Action cancelled by user.');
-      expectNotInFrame(prompt(), 'Time: 09:00 - 09:15');
+      expect(byId).toMatch(/^Not written: the spreadsheet ID of this call is not a bare Google file ID/);
+      expect(byRange).toMatch(/^Error: "range" must be an A1 range/);
+      expect(agent.promptUser).not.toHaveBeenCalled();
     });
 
-    it('format stays single-line', async () => {
+    it('format with a line break in the ID is refused unasked', async () => {
       const tool = createSheetsTool(() => mockAuth([SCOPES.SHEETS]));
-      const { agent, prompt } = capturingAgent();
+      const { agent } = capturingAgent();
 
-      await tool.handler({ action: 'format', spreadsheet_id: FORGERIES[0] as string, format_requests: [] }, agent);
+      const result = await tool.handler({ action: 'format', spreadsheet_id: FORGERIES[2] as string, format_requests: [] }, agent);
 
-      expectNotInFrame(prompt(), 'Time: 09:00 - 09:15');
+      expect(result).toMatch(/^Not written: the spreadsheet ID of this call is not a bare Google file ID/);
+      expect(agent.promptUser).not.toHaveBeenCalled();
     });
   });
 });
