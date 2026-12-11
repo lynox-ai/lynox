@@ -258,6 +258,19 @@ describe('SearXNGProvider', () => {
     expect(results).toEqual([]);
   });
 
+  it('names each engine of a merged hit once, and only engines given by name', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        results: [{ title: 'Merged', url: 'https://example.com', content: 'c', engine: 'google', engines: ['google', 'google', 7, 'bing'] }],
+      }),
+    });
+
+    const provider = new SearXNGProvider('http://localhost:8888');
+    const results = await provider.search('test');
+    expect(results[0]?.engines).toEqual(['google', 'bing']);
+  });
+
   it('handles missing optional fields in results', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
