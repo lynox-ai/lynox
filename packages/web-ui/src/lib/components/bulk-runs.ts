@@ -346,7 +346,7 @@ const BULK_NO_RESTART_BUTTON: ReadonlySet<BulkRestartKind> = new Set(['none', 'n
 /** A planned run's steps that tell the owner to go on, or that they can: shown only with a button to do so. */
 const BULK_BEFORE_PROMISES_GOING_ON: ReadonlySet<string> = new Set([
 	'bulk.halt.unavailable_before', 'bulk.halt.unavailable_judge_before', 'bulk.halt.unauthorized_before',
-	'bulk.halt.forbiddenWrite_before', 'bulk.halt.forbiddenRead_before',
+	'bulk.halt.forbiddenRead_before',
 	'bulk.halt.blocked_before_managed', 'bulk.halt.blocked_before_selfhost', 'bulk.halt.creditRefused_before',
 	'bulk.halt.spendLimit_before_managed', 'bulk.halt.spendLimit_before_selfhost', 'bulk.halt.consecutiveFailures_before',
 	'bulk.halt.storeAccessEnded_before', 'bulk.halt.storeClientMisnamed_before',
