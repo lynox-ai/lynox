@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,8 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { EngineDb } from '../core/engine-db.js';
-import { RESTORE_INBOX_BOUND_MS, RESTORE_HOOKS_BOUND_MS, type LynoxHooks } from '../core/engine.js';
+import { RESTORE_INBOX_BOUND_MS, RESTORE_HOOKS_BOUND_MS, RESTORE_SHUTDOWN_BOUND_MS, type LynoxHooks } from '../core/engine.js';
+import { TARGET_REQUEST_TIMEOUTS_MS } from '../core/migration-target-reply.js';
 import { SHUTDOWN_FLUSH_BUDGET_MS } from '../core/managed-hook.js';
 import { MigrationExporter } from '../core/migration-export.js';
 import type { MigrationImporter } from '../core/migration-import.js';
@@ -16,7 +17,7 @@ import { MailStateDb } from '../integrations/mail/state.js';
 import { bootstrapInbox, type InboxRuntime } from '../integrations/inbox/bootstrap.js';
 import type { InboxQueuePayload } from '../integrations/inbox/runner.js';
 import { BackupManager, RESTORE_REFUSED_FOR_IMPORT } from '../core/backup.js';
-import { IMPORT_REFUSED_FOR_RESTORE, restoreLockHolder, takeRestoreLock } from '../core/restore-lock.js';
+import { IMPORT_REFUSED_FOR_RESTORE, RESTORE_LOCK_FILE, RESTORE_LOCK_UNCHECKED, releaseRestoreLock, restoreLockHolder, takeRestoreLock } from '../core/restore-lock.js';
 import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey } from '../core/migration-crypto.js';
 
 /**
@@ -84,6 +85,28 @@ describe('the shutdown before a migration restore', () => {
     expect(runtime.queue.activeCount, 'fixture: two jobs running').toBe(2);
     engine()._inboxRuntime = runtime;
     return { runtime, classifierCalls: () => create.mock.calls.length };
+  }
+
+  /**
+   * Every file under `root` with its inode, size and modification time, the journals of open
+   * databases left out. A file the restore renamed over an old one, wrote in place or added shows
+   * as a changed entry or a new name.
+   */
+  function filesIn(root: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (d: string, rel: string): void => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name);
+        const r = rel === '' ? e.name : `${rel}/${e.name}`;
+        if (e.isDirectory()) walk(p, r);
+        else if (!/-(wal|shm|journal)$/.test(e.name)) {
+          const s = statSync(p);
+          out[r] = `${String(s.ino)}:${String(s.size)}:${String(s.mtimeMs)}`;
+        }
+      }
+    };
+    walk(root, '');
+    return out;
   }
 
   const versions = (): string[] =>
@@ -209,11 +232,14 @@ describe('the shutdown before a migration restore', () => {
       expect(res?.status).toBe(500);
       expect(((await res!.json()) as { error?: string }).error).toMatch(/inbox shutdown did not settle within 60 s/);
       expect(restore).not.toHaveBeenCalled();
+      // The engine's stores were never closed: the lock stays held until the exit.
+      expect(restoreLockHolder()).toBe('import');
       await vi.advanceTimersByTimeAsync(1_000);
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
       vi.useRealTimers();
       exit.mockRestore();
+      releaseRestoreLock('import');
     }
   }, 120_000);
 
@@ -273,6 +299,87 @@ describe('the shutdown before a migration restore', () => {
       expect(((await res!.json()) as { error?: string }).error).toMatch(/inbox shutdown did not settle within 60 s/);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      vi.useRealTimers();
+      exit.mockRestore();
+    }
+  }, 120_000);
+
+  it('bounds the whole shutdown above its inbox and hook bounds and below the source\'s wait for the restore', () => {
+    expect(RESTORE_SHUTDOWN_BOUND_MS).toBeGreaterThan(RESTORE_INBOX_BOUND_MS + RESTORE_HOOKS_BOUND_MS + 30_000);
+    expect(RESTORE_SHUTDOWN_BOUND_MS).toBeLessThan(TARGET_REQUEST_TIMEOUTS_MS.restore);
+  });
+
+  it('a shutdown that never ends after its inbox settled ends the restore after the bound: nothing applied, the session released, a failure for the source, the lock held until the restart', async () => {
+    const importer = await session();
+    const restore = vi.spyOn(importer, 'restore');
+    let hookShutdowns = 0;
+    (api as unknown as { engine: { registerHooks: (h: LynoxHooks) => void } }).engine.registerHooks({
+      // The first shutdown never ends; the one in afterEach does.
+      onShutdown: () => { hookShutdowns++; return hookShutdowns === 1 ? new Promise<void>(() => {}) : Promise.resolve(); },
+    });
+
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let res: Response | undefined;
+      void fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } }).then((r) => { res = r; });
+      for (let i = 0; i < 400 && hookShutdowns === 0; i++) await new Promise((r) => setImmediate(r));
+      expect(hookShutdowns, 'the shutdown reached the hooks without waiting on the inbox').toBe(1);
+      // From here on only the restore could change the data dir.
+      const before = filesIn(dir);
+      // Just short of the bound nothing has answered yet.
+      await vi.advanceTimersByTimeAsync(RESTORE_SHUTDOWN_BOUND_MS - 1_000);
+      for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+      expect(res, 'answered before the bound').toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      for (let i = 0; i < 200 && res === undefined; i++) await new Promise((r) => setImmediate(r));
+      // A 5xx, which the source reports as a restore that failed on the target.
+      expect(res?.status).toBe(500);
+      expect(((await res!.json()) as { error?: string }).error).toBe('The engine did not finish shutting down within 3 minutes, so nothing was restored. The instance restarts on its own data.');
+      expect(restore).not.toHaveBeenCalled();
+      expect(filesIn(dir)).toEqual(before);
+      // The session and its data are released.
+      expect(importer.isComplete()).toBe(false);
+      expect((api as unknown as { _migrationImporter: unknown })._migrationImporter).toBeNull();
+      // The shutdown may still hold stores open: nothing else may replace the data dir before the exit.
+      expect(restoreLockHolder()).toBe('import');
+      expect(exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(restoreLockHolder(), 'still held just before the exit').toBe('import');
+      expect(exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(exit).not.toHaveBeenCalledWith(0);
+    } finally {
+      vi.useRealTimers();
+      exit.mockRestore();
+      releaseRestoreLock('import');
+    }
+  }, 120_000);
+
+  it('a slow shutdown that ends within the bound still restores', async () => {
+    const importer = await session();
+    const restore = vi.spyOn(importer, 'restore');
+    let hookShutdowns = 0;
+    (api as unknown as { engine: { registerHooks: (h: LynoxHooks) => void } }).engine.registerHooks({
+      // The first shutdown ends a second before the bound; the one in afterEach at once.
+      onShutdown: () => { hookShutdowns++; return hookShutdowns === 1 ? new Promise<void>((r) => { setTimeout(r, RESTORE_SHUTDOWN_BOUND_MS - 1_000); }) : Promise.resolve(); },
+    });
+
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let res: Response | undefined;
+      void fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } }).then((r) => { res = r; });
+      for (let i = 0; i < 400 && hookShutdowns === 0; i++) await new Promise((r) => setImmediate(r));
+      expect(hookShutdowns, 'the shutdown reached the hooks').toBe(1);
+      await vi.advanceTimersByTimeAsync(RESTORE_SHUTDOWN_BOUND_MS - 1_000);
+      for (let i = 0; i < 400 && res === undefined; i++) await new Promise((r) => setImmediate(r));
+      expect(res?.status).toBe(200);
+      expect(restore).toHaveReturned();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(exit).toHaveBeenCalledWith(0);
     } finally {
       vi.useRealTimers();
       exit.mockRestore();
@@ -339,7 +446,7 @@ describe('the shutdown before a migration restore', () => {
     const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
     const spy = vi.spyOn(eng, 'shutdown');
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    expect(takeRestoreLock('restore')).toBeNull();
+    expect(takeRestoreLock('restore', dir)).toBeNull();
     try {
       const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
       expect(res.status).toBe(409);
@@ -351,6 +458,57 @@ describe('the shutdown before a migration restore', () => {
       expect(health.status).not.toBe(503);
       expect(exit).not.toHaveBeenCalled();
     } finally {
+      exit.mockRestore();
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it.skipIf(process.getuid?.() === 0)('refuses an import while the lock file cannot be read, with the same code, and leaves the file', async () => {
+    await session();
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const spy = vi.spyOn(eng, 'shutdown');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: 'host:here', bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    chmodSync(lockFile, 0o000);
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: RESTORE_LOCK_UNCHECKED, code: 'restore_lock_unchecked' });
+      expect(spy).not.toHaveBeenCalled();
+      expect(restoreLockHolder()).toBeNull();
+      expect(exit).not.toHaveBeenCalled();
+      chmodSync(lockFile, 0o600);
+      expect(JSON.parse(readFileSync(lockFile, 'utf8'))).toMatchObject({ token: 'another-process' });
+    } finally {
+      chmodSync(lockFile, 0o600);
+      rmSync(lockFile, { force: true });
+      exit.mockRestore();
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it('refuses an import while a holder it cannot check holds the lock file, with its own code and the text naming the file', async () => {
+    await session();
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const spy = vi.spyOn(eng, 'shutdown');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: 'host:elsewhere', bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: RESTORE_LOCK_UNCHECKED, code: 'restore_lock_unchecked' });
+      expect(spy).not.toHaveBeenCalled();
+      expect(restoreLockHolder()).toBeNull();
+      expect(existsSync(lockFile)).toBe(true);
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      rmSync(lockFile, { force: true });
       exit.mockRestore();
       spy.mockRestore();
     }
@@ -382,7 +540,24 @@ describe('the shutdown before a migration restore', () => {
     }
   }, 120_000);
 
-  it('frees the lock when the import fails after it was taken', async () => {
+  it('frees the lock when the import fails after the shutdown ended', async () => {
+    const importer = await session();
+    const restore = vi.spyOn(importer, 'restore').mockImplementation(() => { throw new Error('restore failed'); });
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(500);
+      expect(restoreLockHolder()).toBeNull();
+      await new Promise((r) => setTimeout(r, 1100));
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+      restore.mockRestore();
+    }
+  }, 120_000);
+
+  it('keeps the lock held until the exit when the shutdown throws, since its stores may still be open', async () => {
     await session();
     const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
     const spy = vi.spyOn(eng, 'shutdown').mockRejectedValue(new Error('shutdown failed'));
@@ -390,12 +565,42 @@ describe('the shutdown before a migration restore', () => {
     try {
       const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
       expect(res.status).toBe(500);
-      expect(restoreLockHolder()).toBeNull();
+      expect(restoreLockHolder()).toBe('import');
+      await new Promise((r) => setTimeout(r, 1100));
+      expect(restoreLockHolder()).toBe('import');
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+      spy.mockRestore();
+      releaseRestoreLock('import');
+    }
+  }, 120_000);
+
+  it('still schedules the exit when writing the failure answer throws', async () => {
+    await session();
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const shutdownSpy = vi.spyOn(eng, 'shutdown').mockRejectedValue(new Error('shutdown failed'));
+    const writeHead = ServerResponse.prototype.writeHead;
+    let thrown = 0;
+    const spy = vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementation(function (this: ServerResponse, ...args: Parameters<ServerResponse['writeHead']>) {
+      if (args[0] === 500 && thrown === 0) {
+        thrown++;
+        throw new Error('the answer could not be written');
+      }
+      return (writeHead as (...a: Parameters<ServerResponse['writeHead']>) => ServerResponse).apply(this, args);
+    } as ServerResponse['writeHead']);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(thrown, 'the failure answer threw').toBe(1);
+      expect(res.status).toBe(500);
+      expect(restoreLockHolder()).toBe('import');
       await new Promise((r) => setTimeout(r, 1100));
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
       exit.mockRestore();
       spy.mockRestore();
+      shutdownSpy.mockRestore();
     }
   }, 120_000);
 
@@ -407,5 +612,35 @@ describe('the shutdown before a migration restore', () => {
     expect(classifierCalls()).toBe(6);
     expect(versions().filter((v) => v === 'restore-drain')).toEqual([]);
     expect(versions()).toHaveLength(6);
+  }, 120_000);
+
+  it('keeps the session it restores when its time runs out during the shutdown', async () => {
+    // Fake timers from the handshake on, so the session's own deadline is one the test can pass.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const importer = await session();
+    const restore = vi.spyOn(importer, 'restore');
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const shutdown = eng.shutdown.bind(eng);
+    // The session's 30 minutes run out while the engine shuts down for the restore.
+    const spy = vi.spyOn(eng, 'shutdown').mockImplementation(async (o) => { vi.advanceTimersByTime(30 * 60 * 1000 + 1); await shutdown(o); });
+
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      let res: Response | undefined;
+      void fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } }).then((r) => { res = r; });
+      for (let i = 0; i < 400 && res === undefined; i++) {
+        await new Promise((r) => setImmediate(r));
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(res?.status).toBe(200);
+      expect(restore).toHaveReturned();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(exit).toHaveBeenCalledWith(0);
+    } finally {
+      vi.useRealTimers();
+      exit.mockRestore();
+      spy.mockRestore();
+    }
   }, 120_000);
 });

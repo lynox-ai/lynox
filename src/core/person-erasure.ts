@@ -33,6 +33,9 @@ import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { KnowledgeStatus, MemoryBlockId } from '../types/memory.js';
 import { readdirSync } from 'node:fs';
 import { setAsideDatabaseOf } from './set-aside-stores.js';
+import { erasePlanMarks, grantsNaming, planMarksNaming } from './plan-mark-erasure.js';
+import type { MandateEnds } from './mandate-ends.js';
+import { grantHasEnded } from './request-principal.js';
 
 /** The confirmation word the erase call must carry. */
 export const PERSON_ERASURE_CONFIRM = 'ERASE_PERSON';
@@ -50,6 +53,7 @@ export const PERSON_ERASURE_NOT_COVERED = [
   'crm_records',
   'flat_file_memory',
   'tasks_and_automations',
+  'access_holder_marks',
   'change_ledger',
   'other_relationships',
   'files',
@@ -66,7 +70,7 @@ export type PersonErasureNotCovered = typeof PERSON_ERASURE_NOT_COVERED[number];
  * `DATA_DIR_INVENTORY` fails the test until it is decided here.
  */
 export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covered' | PersonErasureNotCovered> | { none: string }>> = {
-  'engine.db': ['covered', 'tasks_and_automations', 'agent_questions', 'change_ledger', 'other_relationships', 'audit_log'],
+  'engine.db': ['covered', 'tasks_and_automations', 'access_holder_marks', 'agent_questions', 'change_ledger', 'other_relationships', 'audit_log'],
   'agent-memory.db': ['covered'],
   'history.db': ['chat_and_run_history'],
   'datastore.db': ['crm_records'],
@@ -77,6 +81,9 @@ export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covere
   'workspace': ['files'],
   'sweeps': ['files'],
   'backups': ['backups'],
+  // A database of a backup, copied for its integrity check: removed when the check ends, so empty
+  // unless a process died mid-check. What one left behind is a backup's copy, reached as the backups are.
+  'backup-check': ['backups'],
   // An export on its way out: a staged archive (decrypted stores, files) or a workspace copy. The
   // person erasure refuses while an export holds the slot, removes staged exports whose holder is
   // gone (`sweepStaleExports`), and holds the slot itself while it runs (`export-slot.ts`), so the
@@ -129,7 +136,7 @@ export function personErasureSetAsideCopies(dir: string): PersonErasureSetAsideC
   return copies;
 }
 
-export type PersonErasureStep = 'durable_knowledge' | 'memories_legacy' | 'memories_engine' | 'subject';
+export type PersonErasureStep = 'durable_knowledge' | 'memories_legacy' | 'memories_engine' | 'plan_marks' | 'subject';
 
 export interface PersonErasureDeps {
   engineDb: EngineDb;
@@ -138,6 +145,14 @@ export interface PersonErasureDeps {
   layer: KnowledgeLayer;
   /** Masks secrets in a text shown to the owner. */
   mask: (text: string) => string;
+  /** Whether a grant is live: `MandateEnds.isLive`, the check a run makes. */
+  isLive: (mandateId: string) => boolean;
+  /**
+   * The store of grant ends on engine.db, to end the person's grants in the transaction that
+   * rewrites their marks. Null without one: then no grant is ended, and an erasure that would
+   * have to end one is refused like a live one.
+   */
+  grants: Pick<MandateEnds, 'revokeInTransaction' | 'announceRevoked' | 'endRow'> | null;
 }
 
 export interface PersonErasureEntry { id: string; status: KnowledgeStatus; text: string; matchedBy: 'subject' | 'hint' | 'mention' }
@@ -152,6 +167,18 @@ export interface PersonErasurePreview {
   legacyEntities: PersonErasureLegacyEntity[];
   /** The always-loaded blocks that mention the person. Named, not edited. */
   blocksMentioning: MemoryBlockId[];
+  /**
+   * How many schedules and saved workflows name the person, as someone with access, by their
+   * address: their marks and pause records get a pseudonym per access, so the plans keep pausing
+   * and waiting for the owner's stamp without the address.
+   */
+  plans: number;
+  /**
+   * How many grants of the person beside those marks the erasure ends: each one not revoked
+   * already. A later login through it is refused. A grant of theirs that no mark names is not
+   * found, which the preview says.
+   */
+  accessEnds: number;
   /** Derived from the ids found, never from text. The erase call must send it back. */
   plan: string;
   notCovered: readonly PersonErasureNotCovered[];
@@ -163,7 +190,9 @@ export type PersonErasureRefusal =
   | { refused: 'is_self' }
   | { refused: 'plan_changed' }
   | { refused: 'unknown_ids'; ids: string[] }
-  | { refused: 'audit_unavailable' };
+  | { refused: 'audit_unavailable' }
+  /** A person with access whose access still runs: end or revoke it first. */
+  | { refused: 'access_live' };
 
 export interface PersonErasureResult {
   erased: boolean;
@@ -177,7 +206,7 @@ export interface PersonErasureResult {
    * What went: durable entries; memories (each erased in both stores, counted once when both
    * memory steps finished); legacy entities; the person's subjects that are gone afterwards.
    */
-  counts: { entries: number; memories: number; legacyEntities: number; subjects: number };
+  counts: { entries: number; memories: number; legacyEntities: number; subjects: number; plans: number };
   /** Whether the write-ahead logs were folded in and truncated. */
   scrubbed: boolean;
   /** Name matches the owner did not select: they stay. */
@@ -209,8 +238,8 @@ export function personMatcher(forms: readonly string[]): (text: string) => boole
   return (text: string) => re.test(text.normalize('NFKC'));
 }
 
-type Resolved = { canonical: string; shells: string[]; name: string; aliases: string[]; forms: string[] };
-type Collected = { preview: PersonErasurePreview; unlinkedStubs: ReadonlySet<string> };
+type Resolved = { canonical: string; shells: string[]; name: string; aliases: string[]; forms: string[]; email: string | null };
+type Collected = { preview: PersonErasurePreview; unlinkedStubs: ReadonlySet<string>; email: string | null };
 
 function resolve(deps: PersonErasureDeps, subjectId: string): Resolved | PersonErasureRefusal {
   const canonical = deps.subjects.resolveActiveSubject(subjectId);
@@ -230,12 +259,14 @@ function resolve(deps: PersonErasureDeps, subjectId: string): Resolved | PersonE
   aliases.delete(row.name);
   const email = deps.subjects.personEmailForErasure(canonical);
   const forms = [row.name, ...aliases, ...(email ? [email] : [])];
-  return { canonical, shells, name: row.name, aliases: [...aliases], forms };
+  return { canonical, shells, name: row.name, aliases: [...aliases], forms, email };
 }
 
-function planOf(deps: PersonErasureDeps, r: Resolved, p: Omit<PersonErasurePreview, 'plan' | 'subject' | 'notCovered' | 'blocksMentioning'>): string {
+function planOf(deps: PersonErasureDeps, r: Resolved, p: Omit<PersonErasurePreview, 'plan' | 'subject' | 'notCovered' | 'blocksMentioning' | 'plans' | 'accessEnds'>, plans: readonly string[], grants: readonly string[]): string {
   return deps.engineDb.keyedHash([
-    'person-erasure:v2',
+    'person-erasure:v4',
+    ...plans.map(id => `p:${id}`),
+    ...grants.map(id => `g:${id}`),
     r.canonical,
     ...[...r.shells].sort().map(id => `s:${id}`),
     ...p.entries.map(e => `e:${e.id}:${e.matchedBy}`).sort(),
@@ -247,6 +278,11 @@ function planOf(deps: PersonErasureDeps, r: Resolved, p: Omit<PersonErasurePrevi
 function collect(deps: PersonErasureDeps, subjectId: string): Collected | PersonErasureRefusal {
   const r = resolve(deps, subjectId);
   if ('refused' in r) return r;
+  // A person whose access still runs keeps writing their address into plans: the owner ends or
+  // revokes it first. Checked again by the erase, which collects anew. Without a store of ends
+  // no grant can be ended with the marks, so one beside them refuses as well.
+  const grants = grantsNaming(deps.engineDb.getDb(), r.email);
+  if (grants.some((g) => !grantHasEnded(g, (id) => deps.isLive(id))) || (grants.length > 0 && deps.grants === null)) return { refused: 'access_live' };
   const ids = new Set([r.canonical, ...r.shells]);
   const matches = personMatcher(r.forms);
   const entries = deps.knowledge.erasureCandidates(ids, matches);
@@ -255,6 +291,7 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
   const found = deps.layer.erasureMemoryCandidates(ids, names, matches);
   const memories = found.memories.map(m => ({ ...m, text: deps.mask(m.text) }));
   const legacyEntities = found.entities.map(n => ({ ...n, name: deps.mask(n.name), description: deps.mask(n.description) }));
+  const plans = planMarksNaming(deps.engineDb.getDb(), r.email);
   return {
     preview: {
       subject: { id: r.canonical, name: r.name, aliases: r.aliases },
@@ -262,10 +299,13 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
       memories,
       legacyEntities,
       blocksMentioning: deps.knowledge.blocksMentioning(matches),
-      plan: planOf(deps, r, { entries, memories, legacyEntities }),
+      plans: plans.length,
+      accessEnds: grants.filter((g) => (deps.grants?.endRow(g)?.revoked_at ?? null) === null).length,
+      plan: planOf(deps, r, { entries, memories, legacyEntities }, plans, grants),
       notCovered: PERSON_ERASURE_NOT_COVERED,
     },
     unlinkedStubs: new Set(found.unlinkedStubs),
+    email: r.email,
   };
 }
 
@@ -333,7 +373,7 @@ export function erasePerson(
     failed: null,
     error: null,
     subjectId: canonical,
-    counts: { entries: 0, memories: 0, legacyEntities: 0, subjects: 0 },
+    counts: { entries: 0, memories: 0, legacyEntities: 0, subjects: 0, plans: 0 },
     scrubbed: false,
     left: {
       entries: preview.entries.length - entryIds.length,
@@ -362,6 +402,15 @@ export function erasePerson(
     ['memories_engine', () => {
       deps.layer.purgeMemoryStubsForErasure(memoryIds);
       result.counts.memories = memoryIds.length;
+    }],
+    // Before the subject: its id is what a retry starts from, and its email is how the marks are found.
+    // The person's grants end in the transaction that rewrites the marks; who listens for a
+    // revoke hears of it once that transaction has committed.
+    ['plan_marks', () => {
+      const ended: string[] = [];
+      const ends = deps.grants;
+      result.counts.plans = erasePlanMarks(deps.engineDb.getDb(), collected.email, ends === null ? undefined : (g) => { if (ends.revokeInTransaction(g)) ended.push(g); });
+      for (const g of ended) ends?.announceRevoked(g);
     }],
     // Counted as the person's subjects that are gone afterwards: the engine.db step's orphan
     // reap can already have taken one that nothing else held.
@@ -403,4 +452,4 @@ export function erasePerson(
 }
 
 /** The steps in the order {@link erasePerson} runs them. */
-export const PERSON_ERASURE_STEPS: readonly PersonErasureStep[] = ['durable_knowledge', 'memories_legacy', 'memories_engine', 'subject'];
+export const PERSON_ERASURE_STEPS: readonly PersonErasureStep[] = ['durable_knowledge', 'memories_legacy', 'memories_engine', 'plan_marks', 'subject'];

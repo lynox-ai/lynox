@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
+import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests, releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
 import { handleRunBackfillMetadata, type InboxApiDeps } from '../integrations/inbox/api.js';
 import type { Engine } from '../core/engine.js';
 import { GoogleAuth } from '../integrations/google/google-auth.js';
@@ -469,17 +469,67 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
   }, 60_000);
 
   it('refuses while the restore lock is held, as after a successful restore before its exit', async () => {
-    expect(takeRestoreLock('restore')).toBeNull();
+    expect(takeRestoreLock('restore', dir)).toBeNull();
     try {
       await expectRefused('backup_running');
     } finally {
       releaseRestoreLock('restore');
     }
-    expect(takeRestoreLock('import')).toBeNull();
+    expect(takeRestoreLock('import', dir)).toBeNull();
     try {
       await expectRefused('backup_running');
     } finally {
       releaseRestoreLock('import');
+    }
+  }, 60_000);
+
+  it('refuses while another process on this data dir holds the restore lock file, and not once its holder is gone', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => true, startTicks: () => '1000' });
+      await expectRefused('backup_running');
+      _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => false, startTicks: () => null });
+      const blockedBy = (api as unknown as { erasureBlockedBy: (e: Engine, b: () => boolean) => { code: string } | null }).erasureBlockedBy(engineOf(), () => false);
+      expect(blockedBy?.code).not.toBe('backup_running');
+      // Read only: the check removed nothing.
+      expect(existsSync(lockFile)).toBe(true);
+    } finally {
+      _resetRestoreLockForTests();
+      rmSync(lockFile, { force: true });
+    }
+  }, 60_000);
+
+  it('refuses with its own code, naming the lock file, while a holder it cannot check holds the restore lock file', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: 'host:elsewhere', bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      const error = await expectRefused('restore_lock_unchecked');
+      expect(error).toContain(`remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`);
+      expect(error).not.toContain('Wait until');
+      // Read only: the check removed nothing.
+      expect(existsSync(lockFile)).toBe(true);
+    } finally {
+      rmSync(lockFile, { force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(process.getuid?.() === 0)('refuses with the same code, naming the lock file, while the restore lock file cannot be read', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    chmodSync(lockFile, 0o000);
+    try {
+      const error = await expectRefused('restore_lock_unchecked');
+      expect(error).toContain(`remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`);
+    } finally {
+      chmodSync(lockFile, 0o600);
+      rmSync(lockFile, { force: true });
     }
   }, 60_000);
 

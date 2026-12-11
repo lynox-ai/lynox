@@ -56,6 +56,7 @@ function client(opts: { contract?: CapabilityContract; methods?: string[]; recor
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan: () => null,
     // A preset profile: the account is connected, where an unmeasured write is refused.
     connectedAccount: () => true,

@@ -68,6 +68,24 @@ describe('persistAgentMessages', () => {
     expect(onPersisted).not.toHaveBeenCalled();
   });
 
+  it('hands a client key to the store only together with the question it belongs on', () => {
+    const question = msg('user', 'hello');
+    const answer = msg('assistant', 'hi');
+    const withQuestion = makeMockThreadStore();
+    persistAgentMessages({ threadStore: withQuestion, sessionId: 's1', delta: [question, answer], clientKey: 'k1', keyOn: question });
+    expect(vi.mocked(withQuestion.appendMessages).mock.calls[0]!.slice(4)).toEqual([undefined, undefined, 'k1', question]);
+    // No key: nothing past the rollup, the question or not.
+    const keyless = makeMockThreadStore();
+    persistAgentMessages({ threadStore: keyless, sessionId: 's1', delta: [question, answer], keyOn: question });
+    expect(vi.mocked(keyless.appendMessages).mock.calls[0]!).toHaveLength(4);
+    // No question to put it on: no key at all, else the store would put it on every row.
+    for (const keyOn of [null, undefined]) {
+      const store = makeMockThreadStore();
+      persistAgentMessages({ threadStore: store, sessionId: 's1', delta: [question, answer], clientKey: 'k1', keyOn });
+      expect(vi.mocked(store.appendMessages).mock.calls[0]!).toHaveLength(4);
+    }
+  });
+
   it('appends the whole delta and advances the mark via onPersisted', () => {
     const store = makeMockThreadStore({ initialCount: 2 });
     const onPersisted = vi.fn();

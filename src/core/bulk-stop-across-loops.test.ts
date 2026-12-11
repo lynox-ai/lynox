@@ -502,7 +502,8 @@ describe('the owner\'s stop as a mark in the ledger', () => {
       const m = memory(initial);
       expect((await runB(runId, m.writer, ledB, lease)).status).toBe('stopped');
       expect(m.writes).toEqual([]);
-      expect(runRow(runId)).toMatchObject({ phase: 'writing', halt_reason: BULK_HALT_REASONS.stoppedByOwner });
+      // Halted before it began to write: it never left `approved`.
+      expect(runRow(runId)).toMatchObject({ phase: 'approved', halt_reason: BULK_HALT_REASONS.stoppedByOwner });
     }
   });
 

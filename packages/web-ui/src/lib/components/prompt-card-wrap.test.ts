@@ -46,6 +46,16 @@ const CHATVIEW = readFileSync(fileURLToPath(new URL('./ChatView.svelte', import.
  * stands in a piece that is `max-w-full` and `break-all` and hides nothing, and only white space
  * stands between the pieces. The box is the value the owner agrees to.
  */
+/** A glued element's text, as escaped markup: one to three hyphens and one grapheme of at most
+ *  twelve UTF-16 units that is no space, no hyphen and no break of its own (as `hyphenGlued` glues). */
+function oneGlue(escaped: string): boolean {
+	const text = escaped.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+	const m = /^[-\u2010\u2212]{1,3}/u.exec(text);
+	if (!m) return false;
+	const rest = [...new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text.slice(m[0].length))].map((g) => g.segment);
+	return rest.length === 1 && rest[0]!.length <= 12 && !/^[\s\-\u2010\u2212\u200b\u2060\u00ad]/u.test(rest[0]!);
+}
+
 function valueBoxProblems(html: string): string[] {
 	const problems: string[] = [];
 	const DISPLAY = /^(block|inline-block|flex|inline-flex|grid|inline-grid|table|inline-table|contents|inline)$/;
@@ -62,7 +72,11 @@ function valueBoxProblems(html: string): string[] {
 		// And in a quoted value an escape the engine set, `\` right before the character it escapes:
 		// the value is shown as written, and what a screen reader reads and a copy takes keeps it.
 		const inner = m[2]!.replace(/^<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>/u, '').replace(/<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>$/u, '')
-			.replace(HIDDEN_ESCAPE, '');
+			.replace(HIDDEN_ESCAPE, '')
+			// Inside a piece a hyphen stays with the character after it: at most three hyphens and ONE
+			// grapheme of at most twelve units in an element that does not wrap. That holds no line
+			// sideways; anything wider stays a finding (`whitespace-nowrap` below).
+			.replace(/<span data-hyphen-glued class="whitespace-nowrap">([^<]*)<\/span>/g, (whole, text: string) => (oneGlue(text) ? text : whole));
 		for (const p of inner.matchAll(/<span\b([^>]*)>/g)) {
 			// A piece without a class attribute is a finding too, not a piece the removal below swallows.
 			const pc = (/\bclass="([^"]*)"/.exec(p[1]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
@@ -154,6 +168,21 @@ describe('a question in the question card hides nothing sideways', () => {
 			expect(valueBoxProblems(box(piece(`a<span class="sr-only">\\</span>${c}b`))), `a hidden backslash before ${c}`).not.toEqual([]);
 		expect(valueBoxProblems(box(piece('a<span class="sr-only">\\</span>&quot;b'))), 'before an escaped straight mark').toEqual([]);
 		expect(valueBoxProblems(box(piece('a<span class="sr-only">x</span>”b'))), 'a hidden letter').not.toEqual([]);
+	});
+
+	it('the check of the value box lets a hyphen held with one character pass, and refuses one held with more', () => {
+		const box = (inner: string): string => `<p><bdi data-foreign-value dir="ltr" class="inline-block max-w-full [overflow-wrap:anywhere]">${inner}</bdi></p>`;
+		const piece = (inner: string): string => `<span class="inline-block max-w-full break-all">${inner}</span>`;
+		const glue = (t: string): string => `<span data-hyphen-glued class="whitespace-nowrap">${t}</span>`;
+		expect(valueBoxProblems(box(piece(`kunden${glue('-c')}rm`)))).toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue('-&lt;')}b`)))).toEqual([]);
+		expect(valueBoxProblems(box(piece(`kunden${glue('-crm')}`))), 'a hyphen held with a word').not.toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue('----b')}`))), 'a run of four').not.toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue('- b')}`))), 'a hyphen held with a space').not.toEqual([]);
+		const mark = String.fromCodePoint(0x301);
+		expect(valueBoxProblems(box(piece(`a${glue(`-e${mark.repeat(11)}`)}`))), 'one character of twelve units').toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue(`-e${mark.repeat(12)}`)}`))), 'one character of thirteen units').not.toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue(`-${String.fromCodePoint(0x200b)}`)}`))), 'a hyphen held with a zero-width space').not.toEqual([]);
 	});
 
 	it('the check of the value box refuses what would hold a line sideways or hide a value', () => {

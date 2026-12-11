@@ -13,8 +13,9 @@
 
 import { originCardMail } from './origin-notices.js';
 import type { ApprovalEntry, ApprovalKind, ApprovalOrigin, ApprovalListScope, ApprovalSource, ApprovalStatus, StoredAddress } from './approval-store.js';
-import { isMandateTag, MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal } from './request-principal.js';
+import { isMandateTag, MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal, isErasedMandateEmail } from './request-principal.js';
 import { recipientSpread } from '../integrations/mail/send-core.js';
+import { isOwnMark } from './foreign-marks.js';
 
 /** Whose list is read: the owner sees every entry, a mandate only the ones filed under its own grant. */
 export type ApprovalScope =
@@ -219,13 +220,13 @@ export type MarkGrant = (mandateId: string | null, tag: string | null) => string
 /**
  * The grant a mark counts as for a reader. A mark stamped with a mandate's own tag is its own,
  * whichever grant for that address stamped it, or none: it counts as the grant the mandate reads
- * under. Exact equality of the tag, as a helper's trigger fields are masked by it; nothing is
- * normalized. Every other mark, and every mark the owner reads, keeps the grant id it was
+ * under. Which marks are its own is {@link isOwnMark}, the rule a helper's trigger fields are
+ * masked by. Every other mark, and every mark the owner reads, keeps the grant id it was
  * stored with (the owner tells a person's grants apart).
  */
 export function markGrantIn(scope: ApprovalScope): MarkGrant {
   if (scope.viewer !== 'mandate') return (mandateId) => mandateId;
-  return (mandateId, tag) => (tag !== null && tag === scope.tag ? scope.mandateId : mandateId);
+  return (mandateId, tag) => (isOwnMark(tag, scope.tag) ? scope.mandateId : mandateId);
 }
 
 /**
@@ -271,6 +272,9 @@ export function mandateAddressOf(tag: string | null): string | null {
 /** The name of a mandate that has neither a name it may be shown under nor an address. */
 export const UNNAMED_MANDATE = 'unnamed mandate';
 
+/** The name of a mandate a person erasure took the address of. */
+export const ERASED_MANDATE = 'deleted person';
+
 /**
  * How a mandate is named to another mandate: not by its name, not by its address. A mandate
  * learns that a mark is not its own, never whose it is (as the workflow library does).
@@ -303,9 +307,12 @@ export function mandateNamer(scope: ApprovalScope, displayNameOf: DisplayNameOf)
     const mandateId = grantOf(markId, tag);
     if (scope.viewer === 'mandate' && mandateId === null) return SOME_MANDATE;
     if (scope.viewer === 'mandate' && mandateId !== scope.mandateId) return OTHER_MANDATE;
+    // A person an erasure took the address of is not named by the name the audit kept either.
+    const address = mandateAddressOf(tag);
+    if (isErasedMandateEmail(address)) return ERASED_MANDATE;
     const display = mandateId !== null ? displayNameOf(mandateId) : null;
     if (display !== null && display !== '') return display;
-    return mandateAddressOf(tag) ?? UNNAMED_MANDATE;
+    return address ?? UNNAMED_MANDATE;
   };
 }
 
@@ -367,8 +374,9 @@ export interface ApprovalCardSources {
   /** The trail's name for a grant; which grants the card may name by it is the scope's to say. */
   displayNameOf: DisplayNameOf;
   now: number;
-  /** Who opened a thread and whether it is contained, or undefined when there is no such thread. */
-  threadOf?: ((threadId: string) => { createdBy: string | null; contained: boolean } | undefined) | undefined;
+  /** Who opened a thread, whether it is contained, and whether a run in it has not ended yet; or
+   *  undefined when there is no such thread. */
+  threadOf?: ((threadId: string) => { createdBy: string | null; contained: boolean; runActive: boolean } | undefined) | undefined;
 }
 
 const copyAddresses = (list: ReadonlyArray<StoredAddress>): StoredAddress[] =>
@@ -399,7 +407,9 @@ function cardMail(entry: ApprovalEntry): ApprovalCardMail | null {
  * workflow run has no thread, and continuing a mandate's thread would put the owner's turn into
  * a conversation the mandate's run had, foreign content included. A contained thread may not
  * send mail, so changing the draft there could not end in a send: a new chat. A thread that is
- * gone, or a reader that cannot say who opened it, also means a new chat.
+ * gone, or a reader that cannot say who opened it, also means a new chat. So does a thread a run
+ * is still at work in: a run that filed goes on and writes its answer there, and a second session
+ * on the same thread would interleave with it. Once the run has ended, the thread is continued.
  */
 export function approvalChatThread(
   entry: Pick<ApprovalEntry, 'origin' | 'mandateId' | 'createdBy'>,
@@ -409,8 +419,25 @@ export function approvalChatThread(
   if (o === null || o.source !== 'task' || o.threadId === undefined || o.threadId === '') return null;
   if (entry.mandateId !== null || isMandateTag(entry.createdBy)) return null;
   const thread = threadOf?.(o.threadId);
-  if (thread === undefined || isMandateTag(thread.createdBy) || thread.contained) return null;
+  if (thread === undefined || isMandateTag(thread.createdBy) || thread.contained || thread.runActive) return null;
   return o.threadId;
+}
+
+/**
+ * Whether a run in a thread has not ended, as the card's `threadOf` reports it. When nothing can
+ * tell — no run history, or a read that fails — it reads as at work, and the card offers a new
+ * chat rather than a thread a run may still write to. A failed read is not logged.
+ */
+export function threadRunActive(
+  runs: { hasActiveRunInSession(sessionId: string): boolean } | null,
+  threadId: string,
+): boolean {
+  if (runs === null) return true;
+  try {
+    return runs.hasActiveRunInSession(threadId);
+  } catch {
+    return true;
+  }
 }
 
 /** The side of `afterUntrusted` a stored origin records. A record filed before the sides were

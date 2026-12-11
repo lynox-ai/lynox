@@ -103,7 +103,7 @@ describe('google_drive tool', () => {
         text: async () => 'This is the document content.',
       });
 
-      const result = await tool.handler({ action: 'read', file_id: 'doc1' }, createMockAgent());
+      const result = await tool.handler({ action: 'read', file_id: 'Doc_0123456789' }, createMockAgent());
 
       expect(result).toContain('My Document');
       expect(result).toContain('This is the document content.');
@@ -127,7 +127,7 @@ describe('google_drive tool', () => {
         text: async () => 'name,age\nAlice,30',
       });
 
-      const result = await tool.handler({ action: 'read', file_id: 'file1' }, createMockAgent());
+      const result = await tool.handler({ action: 'read', file_id: 'File_0123456789' }, createMockAgent());
 
       expect(result).toContain('data.csv');
       expect(result).toContain('name,age');
@@ -350,6 +350,31 @@ describe('google_drive tool', () => {
       expect(tool.definition.input_schema.required).toEqual(['action']);
     });
   });
+  describe('an ID put into the address or the query as given', () => {
+    it('read and share send nothing for a file ID that is not bare', async () => {
+      const auth = createMockAuth();
+      const tool = createDriveTool(() => auth);
+      for (const fileId of ['./File_0123456789', 'x/../File_0123456789', 'File_0123456789?alt=media', 'File_0123456789/permissions', 'short']) {
+        expect(await tool.handler({ action: 'read', file_id: fileId }, createMockAgent()), fileId)
+          .toBe('Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.');
+        expect(await tool.handler({ action: 'share', file_id: fileId, email: 'user@example.com' }, createMockAgent('confirm')), fileId)
+          .toBe('Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was shared.');
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('list sends nothing for a folder ID that would end its quotes, and still takes root', async () => {
+      const auth = createMockAuth();
+      const tool = createDriveTool(() => auth);
+      expect(await tool.handler({ action: 'list', folder_id: "Folder_0123456789' or name contains '" }, createMockAgent()))
+        .toBe('Error: "folder_id" must be a bare Google folder ID (letters, digits, _ and -) or "root". Nothing was listed.');
+      expect(mockFetch).not.toHaveBeenCalled();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ files: [] }) });
+      await tool.handler({ action: 'list', folder_id: 'root' }, createMockAgent());
+      expect(new URL(String(mockFetch.mock.calls[0]?.[0])).searchParams.get('q')).toBe("trashed = false and 'root' in parents");
+    });
+  });
+
   describe('move', () => {
     it('sends nothing for an ID that is not bare: a path or a query in file_id or target_folder_id', async () => {
       const auth = createMockAuth();

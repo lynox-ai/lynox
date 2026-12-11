@@ -371,6 +371,9 @@ export class ThreadStore {
    * the run's own typed turn passes one; every other writer leaves it out, and the rows are NULL.
    * `clientKey` likewise (`ThreadMessageRecord.client_key`): only the typed turn of a run whose
    * client sent a key passes it. Without one the statement is the one from before the column.
+   * With `keyOn`, the key goes only on the row of that very message (held by identity), and the
+   * other rows of the call stay without one: a run whose typed turn was not stored ahead of it
+   * writes that turn later together with the rows after it (`Agent.currentUserTurn`).
    *
    * A thread armed with {@link armReadOutside}, or a call whose messages carry outside content,
    * writes the thread's record of outside reads (`thread_read_outside`) in the same transaction:
@@ -380,7 +383,7 @@ export class ThreadStore {
     message_count?: number | undefined;
     total_tokens?: number | undefined;
     total_cost_usd?: number | undefined;
-  }, author?: string | undefined, typedText?: string | undefined, clientKey?: string | undefined): void {
+  }, author?: string | undefined, typedText?: string | undefined, clientKey?: string | undefined, keyOn?: BetaMessageParam | undefined): void {
     const insert = clientKey !== undefined
       ? this.db.prepare(`
       INSERT INTO thread_messages (thread_id, seq, role, content_json, author, client_key)
@@ -407,7 +410,7 @@ export class ThreadStore {
       for (let i = 0; i < msgs.length; i++) {
         const msg = msgs[i]!;
         const values: Array<string | number | null> = [threadId, start + i, msg.role, JSON.stringify(msg.content), author ?? null];
-        if (clientKey !== undefined) values.push(clientKey);
+        if (clientKey !== undefined) values.push(keyOn === undefined || msg === keyOn ? clientKey : null);
         insert.run(...values);
       }
       if (insertTyped !== undefined && msgs.length > 0) insertTyped.run(threadId, start, typedText ?? '', author ?? null);

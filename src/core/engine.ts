@@ -5,6 +5,7 @@ import type { RunFailure } from './provider-failure.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { pinTlsFloor } from './tls-floor.js';
 import { resolveProviderApiKey, enrichTierSetCreds, enrichSlotCreds, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { hasAnthropicKeyShape, anthropicWireTargetsAnthropicApi, recordEngineAnthropicEnvCopy } from './llm/anthropic-key-shape.js';
 import { resolveInboxMistralKey } from '../integrations/inbox/mistral-key.js';
 import { evaluateEndpointBootGate, buildBootRefusalMessage, buildBootAcceptedWarning } from './llm/endpoint-allowlist.js';
 import type {
@@ -26,6 +27,7 @@ import { resetProviderOffList } from './exchange-provider-reset.js';
 import { readEnvAlias } from './env.js';
 import { RunHistory } from './run-history.js';
 import { pruneWireSinks, isProvisionedInstance } from './wire-capture.js';
+import { noticeLanguage } from './notice-language.js';
 import { EngineDb } from './engine-db.js';
 import { ApprovalStore, approvalQueueEnabled } from './approval-store.js';
 import { ApprovalExecutor, type TickResult } from './approval-executor.js';
@@ -125,7 +127,9 @@ import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
 import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
-import { OWNER_PRINCIPAL } from './request-principal.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
@@ -149,8 +153,8 @@ import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
 import { isFeatureEnabled } from './features.js';
-import { bulkRunsOn } from './bulk-switch.js';
-import type { MemoryScopeRef } from '../types/index.js';
+import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
+import type { MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
 import type { EscalationNoticeKind } from '../contract/http.js';
@@ -245,6 +249,17 @@ export const RESTORE_INBOX_BOUND_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const RESTORE_HOOKS_BOUND_MS = 50_000;
 
 /**
+ * How long the migration restore route waits for the engine's whole shutdown before it gives up,
+ * restores nothing and restarts. The inbox and hook bounds above cover their own parts only; the
+ * hooks of a shutdown whose inbox settled, and the closes after them, have no bound of their own.
+ * Well above the two bounds together (110 s) plus the closes, so a healthy but slow shutdown still
+ * restores: a 120 s watchdog over the whole shutdown would cut off such a one. Below the source's
+ * wait for the restore (`TARGET_REQUEST_TIMEOUTS_MS.restore`, 15 min), so the source still gets
+ * the failure, unless the migration's overall deadline ends first.
+ */
+export const RESTORE_SHUTDOWN_BOUND_MS = 3 * 60_000;
+
+/**
  * A shutdown on a signal (SIGTERM, SIGINT) has until the container runtime kills the process:
  * 10 s by default, and no deploy path sets another grace. The inbox keeps classifying for
  * `SHUTDOWN_INBOX_CLASSIFY_MS` and surfaces what still waits unclassified; a job still running at
@@ -263,8 +278,8 @@ export const SHUTDOWN_INBOX_CUTOFF_MS = 8_000;
 export const REBOOTSTRAP_INBOX_DRAIN_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const REBOOTSTRAP_INBOX_HANDOVER_MS = 5_000;
 
-/** Await `work` for at most `ms`; true when it settled in time. */
-async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
+/** Await `work` for at most `ms`; true when it settled in time. A rejection of `work` in time rejects. */
+export async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // run-group-starter: a single timeout, cleared below whichever way this ends; its callback
   // only settles a local promise and reports no spend.
@@ -865,8 +880,17 @@ export class Engine {
     // docs_url bootstrap, etc.) pick it up. Only for Anthropic — for
     // openai/custom the adapter consumes the key directly via constructor,
     // and we must NOT leak a Mistral/custom key into ANTHROPIC_API_KEY.
-    if (apiKey && this.userConfig.provider === 'anthropic') {
+    // Those instances take no base URL of ours: they go to `ANTHROPIC_BASE_URL`, else to
+    // api.anthropic.com. A key cleared for the configured proxy goes there only when it is
+    // an Anthropic key. A copy the engine writes is recorded, so the resolver checks it as the
+    // stored value it is and does not take it for a key the user set in the environment.
+    if (
+      apiKey && this.userConfig.provider === 'anthropic' &&
+      (hasAnthropicKeyShape(apiKey) || !anthropicWireTargetsAnthropicApi(undefined)) &&
+      process.env['ANTHROPIC_API_KEY'] !== apiKey
+    ) {
       process.env['ANTHROPIC_API_KEY'] = apiKey;
+      recordEngineAnthropicEnvCopy(apiKey);
     }
     // Vertex AI: resolve GCP credentials from env > vault > config
     const gcpProjectId = process.env['GCP_PROJECT_ID']
@@ -2880,6 +2904,7 @@ export class Engine {
       const clearance = this._toolContext.exactClearance;
       this.registerHooks(createManagedHook({
         onExactHeld: (held) => { void clearance?.reassert(held); },
+        language: () => noticeLanguage(this.config.language),
       }));
     }
 
@@ -3132,12 +3157,23 @@ export class Engine {
   getSecretsBriefing(): string | undefined { return this.secretsBriefing; }
   /** Freshly compute the first-turn task overview (overdue / due tasks) — pure SQL,
    *  no LLM. Called per-Session so the overview is current, not frozen at engine boot.
-   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up. */
-  getTaskBriefing(scopes?: MemoryScopeRef[]): string | undefined {
+   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up.
+   *  Built for `reader`, the principal the session is built for: a plan whose words come from a
+   *  chat that reader may not read, or from a chat that is gone (`planChatUnreadable`, the rule of
+   *  GET /api/triggers and the task tools), is named by `unsharedChatPlan` instead of its title.
+   *  The owner reads every title. A read that fails leaves the overview out (fail-closed). */
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      if (isOwnerPrincipal(reader)) return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      const ctx = this._toolContext;
+      const notice = WORKER_NOTICES[noticeLanguage(this.config.language)].unsharedChatPlan;
+      const titleOf = (t: TriggerRecord): string => planChatUnreadable(t, ctx.runHistory, {
+        unreadable: (chats) => chatsReaderCannotRead(reader, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+        gone: (chats) => chatsGone(ctx.threadStore, chats),
+      }) ? notice : t.title;
+      return tm.getBriefingSummary(scopes ?? this.activeScopes, titleOf) || undefined;
     } catch {
       return undefined;
     }
@@ -3482,10 +3518,17 @@ export class Engine {
   /** The bulk-run ledger — null unless `bulk_runs_enabled` and engine.db are both on. */
   getBulkLedger(): BulkLedger | null { return this._toolContext.bulkLedger; }
   /** The bulk ledger while bulk runs are OFF, and null while they are on or without engine.db.
-   *  Only for the worker: a bulk trigger that fires while they are off ends its run on it as
-   *  the owner's stop would (`WorkerLoop`), instead of skipping and leaving the run unhalted. */
+   *  For the worker (`WorkerLoop`): among others, a bulk trigger that fires while they are off
+   *  ends its run on it as the owner's stop would, instead of skipping and leaving the run
+   *  unhalted. For the reads that stay while bulk runs are off: the trigger list's host and the
+   *  access log's product names. */
   getBulkLedgerSwitchedOff(): BulkLedger | null {
     return this._toolContext.bulkLedger === null ? this._bulkLedgerIfOn : null;
+  }
+  /** Whether bulk runs are off because the lynox team turned them off (`bulkRunsOffByOperator`),
+   *  not the owner. Only for the worker: a run it ends while they are off stores the team's reason. */
+  bulkOffByOperator(): boolean {
+    return bulkRunsOffByOperator(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER'));
   }
 
   /**
