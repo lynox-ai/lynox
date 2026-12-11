@@ -12,6 +12,8 @@ export interface SearchResult {
   content?: string | undefined;
   publishedDate?: string | undefined;
   source?: string | undefined;
+  /** The engines of a SearXNG backend that brought this hit; absent for a backend that names none. */
+  engines?: string[] | undefined;
 }
 
 /**
@@ -38,7 +40,7 @@ export interface WebSearchEvent {
 }
 
 /** Stable, opaque, GDPR-safe identifier for query grouping. Truncated for compactness. */
-function hashQuery(query: string): string {
+export function hashQuery(query: string): string {
   return createHash('sha256').update(query).digest('hex').slice(0, 16);
 }
 
@@ -68,12 +70,20 @@ export interface SearchProvider {
 
 // --- SearXNG ---
 
+/** The engines that brought a SearXNG hit: all of a merged hit, else the one it names. */
+function hitEngines(r: { engine?: string | undefined; engines?: string[] | undefined }): string[] {
+  if (Array.isArray(r.engines) && r.engines.length > 0) return [...new Set(r.engines.filter((e): e is string => typeof e === 'string'))];
+  return [r.engine ?? ENGINE_UNATTRIBUTED];
+}
+
 interface SearXNGResult {
   title: string;
   url: string;
   content: string;
   publishedDate?: string | undefined;
   engine?: string | undefined;
+  /** Every engine that brought this URL; SearXNG merges the same URL from several engines into one hit. */
+  engines?: string[] | undefined;
 }
 
 interface SearXNGResponse {
@@ -239,6 +249,7 @@ export class SearXNGProvider implements SearchProvider {
       snippet: r.content,
       publishedDate: r.publishedDate ?? undefined,
       source: 'searxng',
+      engines: hitEngines(r),
     }));
 
     const unresponsive = (data.unresponsive_engines ?? [])
@@ -247,8 +258,7 @@ export class SearXNGProvider implements SearchProvider {
     if (channels.webSearch.hasSubscribers) {
       const engineHits: Record<string, number> = {};
       for (const r of sliced) {
-        const name = r.engine ?? ENGINE_UNATTRIBUTED;
-        engineHits[name] = (engineHits[name] ?? 0) + 1;
+        for (const name of hitEngines(r)) engineHits[name] = (engineHits[name] ?? 0) + 1;
       }
       const event: WebSearchEvent = {
         provider: this.name,
