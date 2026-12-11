@@ -1,8 +1,11 @@
 /**
- * Every sequence of one to three steps a store connection's id can go through — a save that
- * names no shop, a save naming shop A or B, a connect callback for A or B, a restart — on an id
- * whose chats hold a store's data and on one whose chats hold none. After every step the binding
- * invariant holds, whatever came before.
+ * Every sequence of one to three steps a store connection's id can go through, from three
+ * starting points (nothing stored; a connection an older engine made for shop A before it
+ * recorded the shop; one it made on no store host), with a non-store profile beside it. The
+ * steps: a save that names no shop, a save naming shop A or B, a connect callback for A or B, a
+ * restart with its boot backfill, the engine's own revocation and refresh saves, and chats
+ * starting or ceasing to hold a store's data, or the read of that failing. After every step the
+ * binding invariant holds, whatever came before.
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -32,9 +35,13 @@ function noShop(): ApiProfile {
     custom_endpoint_ack: { accepted: true, hosts: ['proxy.example'], accepted_at: '2026-10-18T00:00:00.000Z' },
   } as ApiProfile;
 }
+const NEIGHBOUR: ApiProfile = { id: 'crm', name: 'CRM', base_url: 'https://api.crm.example', description: 'crm', auth: { type: 'bearer', vault_keys: ['CRM_KEY'] } } as ApiProfile;
 
-type Step = 'save none' | 'save A' | 'save B' | 'callback A' | 'callback B' | 'restart';
-const STEPS: readonly Step[] = ['save none', 'save A', 'save B', 'callback A', 'callback B', 'restart'];
+type Start = 'nothing stored' | 'legacy connection to A' | 'legacy connection on no store host';
+const STARTS: readonly Start[] = ['nothing stored', 'legacy connection to A', 'legacy connection on no store host'];
+type Step = 'save none' | 'save A' | 'save B' | 'callback A' | 'callback B' | 'restart' | 'revoke' | 'refresh'
+  | 'data held' | 'data erased' | 'data read fails';
+const STEPS: readonly Step[] = ['save none', 'save A', 'save B', 'callback A', 'callback B', 'restart', 'revoke', 'refresh', 'data held', 'data erased', 'data read fails'];
 
 function sequences(): Step[][] {
   const out: Step[][] = [];
@@ -48,29 +55,44 @@ function sequences(): Step[][] {
 }
 
 const root = mkdtempSync(join(tmpdir(), 'lynox-shop-binding-'));
-afterAll(() => { rmSync(root, { recursive: true, force: true }); });
-let n = 0;
+const db = new EngineDb(join(root, 'engine.db'), '');
+const cs = new ConnectionStore(db);
+afterAll(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
 
-/** One id's world: engine.db on disk, and the store a boot made of it. */
+type Data = 'none' | 'held' | 'read fails';
+
+/** One id's world on engine.db, from its starting point, and the store a boot made of it. */
 class World {
-  readonly db: EngineDb;
-  readonly cs: ConnectionStore;
+  data: Data = 'none';
   store: ApiStore;
-  constructor(readonly contained: boolean) {
-    this.db = new EngineDb(join(root, `engine-${n++}.db`), '');
-    this.cs = new ConnectionStore(this.db);
+  constructor(start: Start) {
+    db.getDb().prepare('DELETE FROM connections').run();
+    const writer = new ApiStore();
+    writer.setConnectionStore(cs);
+    expect(writer.save(NEIGHBOUR).ok).toBe(true);
+    if (start !== 'nothing stored') {
+      expect(writer.save(start === 'legacy connection to A' ? shopProfile('acme') : noShop()).ok).toBe(true);
+      // As an older engine left it: a connect callback's grant, with no shop recorded.
+      const cfg = JSON.parse(this.row(X)!) as ApiProfile;
+      db.getDb().prepare('UPDATE connections SET config_json = ? WHERE id = ?')
+        .run(JSON.stringify({ ...cfg, oauth_grant: { origin: 'callback', state: 'connected' } }), X);
+    }
     this.store = this.boot();
   }
   boot(): ApiStore {
     const store = new ApiStore();
-    store.loadFromConnections(this.cs);
-    store.setConnectionStore(this.cs);
-    store.setContainedNames((id) => this.contained && id === X);
+    store.loadFromConnections(cs);
+    store.setConnectionStore(cs);
+    store.setContainedNames((id) => {
+      if (id !== X) return false;
+      if (this.data === 'read fails') throw new Error('history.db is busy');
+      return this.data === 'held';
+    });
     store.backfillBoundShops();
     return store;
   }
-  row(): string | null {
-    const r = this.db.getDb().prepare('SELECT config_json FROM connections WHERE id = ?').get(X) as { config_json: string } | undefined;
+  row(id: string): string | null {
+    const r = db.getDb().prepare('SELECT config_json FROM connections WHERE id = ?').get(id) as { config_json: string } | undefined;
     return r?.config_json ?? null;
   }
   /** The connect callback as the route runs it: the profile still naming the signed shop, the
@@ -91,56 +113,76 @@ class World {
       case 'callback A': return this.callback(A);
       case 'callback B': return this.callback(B);
       case 'restart': this.store = this.boot(); return true;
+      case 'revoke': {
+        if (this.store.get(X) === undefined) return false;
+        try { this.store.markRevokedWithRecord(X, 'fp-refused', new Date(0), true); return true; } catch { return false; }
+      }
+      case 'refresh': {
+        // The save a refresh makes after its vault write: the stored profile, a new expiry.
+        const p = this.store.get(X);
+        if (p === undefined || p.auth?.oauth === undefined) return false;
+        return this.store.save({ ...p, auth: { ...p.auth, oauth: { ...p.auth.oauth, token_expires_at: 1 } }, oauth_grant: { ...p.oauth_grant, refresh_expires_at: 2 } }).ok;
+      }
+      case 'data held': this.data = 'held'; return true;
+      case 'data erased': this.data = 'none'; return true;
+      case 'data read fails': this.data = 'read fails'; return true;
     }
   }
-  close(): void { this.db.close(); }
 }
 
 const ALL = sequences();
+const bindingOf = (store: ApiStore): string | null => {
+  const b = store.shopBinding(X, undefined, 'boot');
+  expect(b.ok).toBe(true);
+  return b.ok ? b.bound : null;
+};
 
 describe('the shop binding of a store connection\'s id', () => {
-  it('covers every sequence of one to three steps, on an id with and without held data', () => {
-    expect(ALL.length).toBe(6 + 36 + 216);
+  it('covers every sequence of one to three steps', () => {
+    expect(ALL.length).toBe(11 + 121 + 1331);
   });
 
-  for (const contained of [false, true]) {
-    it(`keeps its invariant after every step of every sequence (${contained ? 'chats hold a store\'s data' : 'no data held'}): bound once a callback connected or data is held, never to two shops, never naming a shop it is not bound to, and a refused step changes nothing`, () => {
+  for (const start of STARTS) {
+    it(`never takes two shops for an id that holds data or is bound, binds once a callback connected, never names a shop it is not bound to, changes nothing on a refused step, and never touches the profile beside it (${start})`, () => {
       const seen = new Set<string | null>();
       let refused = 0;
       for (const seq of ALL) {
-        const world = new World(contained);
-        const where = (i: number): string => `${contained ? 'held' : 'free'} [${seq.join(', ')}] after step ${i + 1}`;
-        let firstBound: string | null = null;
-        try {
-          seq.forEach((step, i) => {
-            const storedBefore = JSON.stringify(world.store.storedProfile(X) ?? null);
-            const rowBefore = world.row();
-            const ok = world.run(step);
-            if (!ok) {
-              refused++;
-              expect(JSON.stringify(world.store.storedProfile(X) ?? null), where(i)).toBe(storedBefore);
-              expect(world.row(), where(i)).toBe(rowBefore);
-            }
-            const binding = world.store.shopBinding(X, undefined, 'boot');
-            expect(binding.ok, where(i)).toBe(true);
-            const bound = binding.ok ? binding.bound : null;
-            expect([null, A, B, SHOP_HOST_UNKNOWN], where(i)).toContain(bound);
-            seen.add(bound);
-            const stored = world.store.storedProfile(X);
-            if (contained || stored?.oauth_grant?.origin === 'callback') expect(bound, where(i)).not.toBeNull();
-            if (bound === A || bound === B) {
-              for (const host of stored === undefined ? [] : namedShopHosts(stored)) expect(host.toLowerCase(), where(i)).toBe(bound);
-            }
-            if (firstBound !== null) expect(bound, where(i)).toBe(firstBound);
-            else if (bound !== null) firstBound = bound;
-          });
-        } finally {
-          world.close();
-        }
+        const world = new World(start);
+        const neighbourRow = world.row(NEIGHBOUR.id);
+        const neighbour = JSON.stringify(world.store.storedProfile(NEIGHBOUR.id));
+        const where = (i: number): string => `${start} [${seq.join(', ')}] after step ${i + 1}`;
+        let firstBound = bindingOf(world.store);
+        seq.forEach((step, i) => {
+          const storedBefore = JSON.stringify(world.store.storedProfile(X) ?? null);
+          const rowBefore = world.row(X);
+          const namedBefore = new Set(world.store.storedProfile(X) === undefined ? [] : namedShopHosts(world.store.storedProfile(X)!));
+          const boundBefore = bindingOf(world.store);
+          const heldBefore = world.data !== 'none';
+          const ok = world.run(step);
+          if (!ok) {
+            refused++;
+            expect(JSON.stringify(world.store.storedProfile(X) ?? null), where(i)).toBe(storedBefore);
+            expect(world.row(X), where(i)).toBe(rowBefore);
+          }
+          expect(world.row(NEIGHBOUR.id), where(i)).toBe(neighbourRow);
+          expect(JSON.stringify(world.store.storedProfile(NEIGHBOUR.id)), where(i)).toBe(neighbour);
+          const bound = bindingOf(world.store);
+          seen.add(bound);
+          expect([null, A, B, SHOP_HOST_UNKNOWN], where(i)).toContain(bound);
+          const stored = world.store.storedProfile(X);
+          const named = stored === undefined ? [] : namedShopHosts(stored).map((h) => h.toLowerCase());
+          if (stored?.oauth_grant?.origin === 'callback') expect(bound, where(i)).not.toBeNull();
+          if (bound === A || bound === B) for (const host of named) expect(host, where(i)).toBe(bound);
+          // Data held and nothing bound: an accepted step brings no shop in.
+          if (ok && heldBefore && boundBefore === null) for (const host of named) expect(namedBefore.has(host), where(i)).toBe(true);
+          if (firstBound !== null) expect(bound, where(i)).toBe(firstBound);
+          else if (bound !== null) firstBound = bound;
+        });
       }
-      // The sequences reach every state they should: not a run in which every step was refused.
+      // The sequences reach the states they should: not a run in which every step was refused.
       expect(refused).toBeGreaterThan(0);
-      expect([...seen].sort()).toEqual(contained ? [SHOP_HOST_UNKNOWN] : [null, A, B].sort());
-    }, 120_000);
+      const expected = start === 'nothing stored' ? [null, A, B] : start === 'legacy connection to A' ? [A] : [SHOP_HOST_UNKNOWN];
+      expect([...seen].sort()).toEqual([...expected].sort());
+    }, 300_000);
   }
 });

@@ -33,7 +33,7 @@ vi.mock('./config.js', async (orig) => ({ ...(await orig<typeof import('./config
 import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
 import { GrantLedger } from './grant-ledger.js';
-import { ApiStore, accessTokenKey, refreshTokenKey, type ApiProfile } from './api-store.js';
+import { ApiStore, SHOP_HOST_UNKNOWN, accessTokenKey, refreshTokenKey, type ApiProfile } from './api-store.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { hasRevokedGrant } from './api-store.js';
@@ -1164,6 +1164,51 @@ describe('the refresh of an expiring store connection', () => {
       expect(storeAccessEnd({ ...dead, oauth_grant: { ...dead.oauth_grant!, state: 'connected', store_binding: 'b', refresh_expires_at: NOW + STORE_RECONNECT_HINT_MS + DAY } } as ApiProfile, NOW)).toBeNull();
       expiring(NOW + DAY, { state: 'revoked' });
       expect(storeAccessEnd(profile(), NOW)).toBeNull();
+    });
+  });
+
+  describe('on a connection bound to a shop lynox cannot tell, the engine\'s own bookkeeping still saves', () => {
+    /** The stored grant carries the unknown binding, as the boot writes it; the store booted again. */
+    const unknownBound = (): void => {
+      const conn = new ConnectionStore(db);
+      const row = db.getDb().prepare('SELECT config_json FROM connections WHERE id = ?').get(ID) as { config_json: string };
+      const cfg = JSON.parse(row.config_json) as ApiProfile;
+      db.getDb().prepare('UPDATE connections SET config_json = ? WHERE id = ?').run(JSON.stringify({ ...cfg, oauth_grant: { ...cfg.oauth_grant, bound_shop_host: SHOP_HOST_UNKNOWN } }), ID);
+      store = new ApiStore();
+      store.loadFromConnections(conn);
+      store.setConnectionStore(conn);
+      store.setGrantLedger(new GrantLedger(db.getDb()));
+      store.setFingerprinter({
+        keyCheck: 'check-k', ofValue: (v) => (v === '' ? '' : `k-${tokenFingerprint(v)}`), tokenOfValue: (v) => (v === '' ? '' : `t-${tokenFingerprint(v)}`),
+        read: (name, hash) => hash(vault.get(name) ?? ''),
+      });
+      expect(profile().oauth_grant?.bound_shop_host).toBe(SHOP_HOST_UNKNOWN);
+    };
+
+    it('the refresh stores what it renewed after the vault write, and the binding stays unknown', async () => {
+      unknownBound();
+      const before = Date.now();
+      expect(await refreshStoreToken(ID, 'due', ctx())).toBe('renewed');
+      expect(vault.get(accessTokenKey(ID))).toBe('at-new');
+      expect(profile().oauth_grant?.store_binding).toBe(bind(ID, ORIGIN, 'at-new'));
+      expect(profile().auth?.oauth?.token_expires_at).toBeGreaterThanOrEqual(before + 3_600_000 - 1000);
+      expect(profile().oauth_grant?.bound_shop_host).toBe(SHOP_HOST_UNKNOWN);
+    });
+
+    it('a refresh the store refuses ends the connection: its binding digest is removed, and the binding stays unknown', async () => {
+      unknownBound();
+      hold.answer = async () => answer({ error: 'invalid_grant' }, 400);
+      expect(await refreshStoreToken(ID, 'due', ctx())).toBe('dead');
+      expect(profile().oauth_grant?.store_binding).toBeUndefined();
+      expect(profile().oauth_grant?.bound_shop_host).toBe(SHOP_HOST_UNKNOWN);
+    });
+
+    it('a revocation is recorded, and the binding stays unknown', () => {
+      unknownBound();
+      expect(store.markRevokedWithRecord(ID, 'fp-refused', new Date(), true)).not.toBe('none');
+      expect(profile().oauth_grant?.state).toBe('revoked');
+      expect(profile().oauth_grant?.revoked_fp).toBe('fp-refused');
+      expect(profile().oauth_grant?.bound_shop_host).toBe(SHOP_HOST_UNKNOWN);
     });
   });
 });

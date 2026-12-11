@@ -9,7 +9,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApiStore, SHOP_HOST_UNKNOWN, boundShopHost, refreshTokenKey, shopBindingRefusal, type ApiProfile, type ShopBinding } from './api-store.js';
+import { ApiStore, SHOP_HOST_UNKNOWN, boundShopHost, refreshTokenKey, shopBindingRefusal, type ApiProfile } from './api-store.js';
 import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
 import { shopIdHeldText, shopRebindText } from './shop-binding-text.js';
@@ -40,22 +40,24 @@ function storeWith(p: ApiProfile): ApiStore {
   return store;
 }
 
-const on = (bound: string | null, held = false): ShopBinding => ({ bound, held });
+/** A stored profile on `shop`, bound to `host`. */
+const on = (host: string, shop = 'acme'): ApiProfile => shopProfile(shop, boundTo(host));
+const free = (): boolean => false;
 
 describe('the comparison of two shop hosts', () => {
   it('reads hosts that differ only in case or a trailing dot as the same shop (kills: un-normalized comparison)', () => {
-    expect(shopBindingRefusal(on(ACME), 'callback', shopProfile('acme'), 'ACME.myshopify.com')).toEqual({ ok: true, bound: ACME });
-    expect(shopBindingRefusal(on('SHOP.myshopify.com'), 'callback', shopProfile('shop'), 'shop.myshopify.com').ok).toBe(true);
-    expect(shopBindingRefusal(on(ACME), 'callback', shopProfile('acme'), 'acme.myshopify.com.').ok).toBe(true);
+    expect(shopBindingRefusal(on(ACME), free, 'callback', shopProfile('acme'), 'ACME.myshopify.com')).toEqual({ ok: true, bound: ACME });
+    expect(shopBindingRefusal(on('SHOP.myshopify.com', 'shop'), free, 'callback', shopProfile('shop'), 'shop.myshopify.com').ok).toBe(true);
+    expect(shopBindingRefusal(on(ACME), free, 'callback', shopProfile('acme'), 'acme.myshopify.com.').ok).toBe(true);
   });
 
   it('refuses another shop with the text for this kind of instance (kills: comparison removed)', () => {
-    expect(shopBindingRefusal(on(ACME), 'callback', shopProfile('acme'), 'other.myshopify.com')).toEqual({ ok: false, reason: shopRebindText() });
+    expect(shopBindingRefusal(on(ACME), free, 'callback', shopProfile('acme'), 'other.myshopify.com')).toEqual({ ok: false, reason: shopRebindText() });
   });
 
   it('refuses nothing on an id with nothing bound, and the boot nothing at all', () => {
-    expect(shopBindingRefusal(on(null), 'save', shopProfile('other'))).toEqual({ ok: true, bound: null });
-    expect(shopBindingRefusal(on(SHOP_HOST_UNKNOWN), 'boot', undefined)).toEqual({ ok: true, bound: SHOP_HOST_UNKNOWN });
+    expect(shopBindingRefusal(undefined, free, 'save', shopProfile('other'))).toEqual({ ok: true, bound: null });
+    expect(shopBindingRefusal(on(SHOP_HOST_UNKNOWN), () => { throw new Error('not asked'); }, 'boot', undefined)).toEqual({ ok: true, bound: SHOP_HOST_UNKNOWN });
   });
 });
 
@@ -98,8 +100,8 @@ describe('a profile save', () => {
   });
 
   it('with a base whose host ends in a dot names the same shop (kills: un-normalized comparison)', () => {
-    expect(shopBindingRefusal(on(ACME), 'save', shopProfile('acme', { base_url: 'https://acme.myshopify.com./admin' }))).toEqual({ ok: true, bound: ACME });
-    expect(shopBindingRefusal(on(ACME), 'save', shopProfile('acme', { base_url: 'https://other.myshopify.com./admin' }))).toEqual({ ok: false, reason: shopRebindText() });
+    expect(shopBindingRefusal(on(ACME), free, 'save', shopProfile('acme', { base_url: 'https://acme.myshopify.com./admin' }))).toEqual({ ok: true, bound: ACME });
+    expect(shopBindingRefusal(on(ACME), free, 'save', shopProfile('acme', { base_url: 'https://other.myshopify.com./admin' }))).toEqual({ ok: false, reason: shopRebindText() });
   });
 
   it('keeps the engine\'s bound host whatever the saved profile carries (kills: save writes the bound host through)', () => {
@@ -130,25 +132,35 @@ describe('a profile save', () => {
   });
 });
 
-describe('an id no profile is stored under, whose earlier connection\'s data chats still hold', () => {
-  it('takes no profile at all, naming a shop or none, since the host on record cannot be told, so no second save can name a shop; another id is saved', () => {
+describe('an id whose chats still hold what an earlier store connection under it read', () => {
+  it('takes no profile that names a shop, any shop, since the host on record cannot be told; one that names none is saved, and a later save naming a shop is refused again', () => {
     const store = new ApiStore();
     store.setContainedNames((id) => id === X);
     expect(store.save(shopProfile('acme'))).toEqual({ ok: false, reason: shopIdHeldText() });
     expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopIdHeldText() });
-    expect(store.save(noShop())).toEqual({ ok: false, reason: shopIdHeldText() });
     expect(store.save(shopProfile('acme'), undefined, { boundShopHost: ACME })).toEqual({ ok: false, reason: shopIdHeldText() });
     expect(store.storedProfile(X)).toBeUndefined();
-    expect(store.save(shopProfile('acme', { id: 'shop-new' })).ok).toBe(true);
-  });
-
-  it('with a profile stored and nothing bound, takes no save and no callback either', () => {
-    const store = storeWith(noShop());
-    store.setContainedNames((id) => id === X);
+    expect(store.save(noShop()).ok).toBe(true);
     const before = JSON.stringify(store.storedProfile(X));
     expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopIdHeldText() });
     expect(store.shopBinding(X, shopProfile('other'), 'callback', 'other.myshopify.com')).toEqual({ ok: false, reason: shopIdHeldText() });
     expect(JSON.stringify(store.storedProfile(X))).toBe(before);
+    expect(store.save(shopProfile('acme', { id: 'shop-new' })).ok).toBe(true);
+  });
+
+  it('counts a read of it that fails as holding data, for a step that names a shop only', () => {
+    const store = new ApiStore();
+    store.setContainedNames(() => { throw new Error('history.db is busy'); });
+    expect(store.save(shopProfile('acme'))).toEqual({ ok: false, reason: shopIdHeldText() });
+    expect(store.save(noShop()).ok).toBe(true);
+  });
+
+  it('bound to one shop, takes a save of that shop (control)', () => {
+    const store = storeWith(shopProfile('acme', boundTo(ACME)));
+    store.setContainedNames((id) => id === X);
+    expect(store.save(shopProfile('acme', { description: 'changed' })).ok).toBe(true);
+    expect(boundShopHost(store.storedProfile(X))).toBe(ACME);
+    expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopRebindText() });
   });
 });
 
@@ -211,7 +223,7 @@ describe('the boot backfill of the bound shop, for connections made before the c
     expect(boundShopHost(store.storedProfile(X))).not.toBe('myshopify.com');
   });
 
-  it('binds a store that names no store host to the unknown host, a dead end: every save and every connect callback is refused (kills: unknown host left unbound)', () => {
+  it('binds a store that names no store host to the unknown host, a dead end: every connect callback and every save naming other shops than it does is refused (kills: unknown host left unbound)', () => {
     const cs = seeded([noShop()], legacy);
     const { store, bound } = boot(cs);
     expect(bound).toBe(1);
@@ -220,12 +232,20 @@ describe('the boot backfill of the bound shop, for connections made before the c
     expect(store.save(shopProfile('acme'))).toEqual({ ok: false, reason: shopRebindText() });
     expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopRebindText() });
     expect(rowOf(cs, X)).toBe(before);
-    expect(store.save(noShop())).toEqual({ ok: false, reason: shopRebindText() });
     // A connect callback does not lift it either: the way out is the erasure.
     expect(store.shopBinding(X, shopProfile('acme'), 'callback', ACME)).toEqual({ ok: false, reason: shopRebindText() });
     expect(store.save(shopProfile('acme'), undefined, { boundShopHost: ACME })).toEqual({ ok: false, reason: shopRebindText() });
     expect(rowOf(cs, X)).toBe(before);
     expect(boundShopHost(store.storedProfile(X))).toBe(SHOP_HOST_UNKNOWN);
+  });
+
+  it('under the unknown host, takes the engine\'s own save of the same profile, which names the same shops, and keeps it unknown (kills: unknown refuses same-shop save)', () => {
+    const cs = seeded([noShop()], legacy);
+    const { store } = boot(cs);
+    const p = store.storedProfile(X)!;
+    expect(store.save({ ...p, oauth_grant: { ...p.oauth_grant, state: 'refresh-dead' } })).toEqual({ ok: true, isNew: false });
+    expect(boundShopHost(store.storedProfile(X))).toBe(SHOP_HOST_UNKNOWN);
+    expect(store.save(shopProfile('acme'))).toEqual({ ok: false, reason: shopRebindText() });
   });
 
   it('touches no grant that carries the field, and a second boot changes nothing, byte for byte', () => {
@@ -254,6 +274,34 @@ describe('the boot backfill of the bound shop, for connections made before the c
     expect(boundShopHost(store.storedProfile(X))).toBe(ACME);
     expect(JSON.parse(rowOf(cs, X)).oauth_grant.bound_shop_host).toBe(ACME);
     expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopRebindText() });
+  });
+
+  it('read error at boot: no mark, and the next boot binds (kills: backfill writes on read error)', () => {
+    const cs = seeded([shopProfile('acme')], legacy);
+    const before = rowOf(cs, X);
+    const first = new ApiStore();
+    first.loadFromConnections(cs);
+    first.setConnectionStore(cs);
+    expect(first.backfillBoundShops(() => { throw new Error('the profile could not be read'); })).toBe(0);
+    expect(rowOf(cs, X)).toBe(before);
+    expect(boundShopHost(first.storedProfile(X))).toBeNull();
+    const { store, bound } = boot(cs);
+    expect(bound).toBe(1);
+    expect(boundShopHost(store.storedProfile(X))).toBe(ACME);
+  });
+
+  it('writes down nothing for data chats hold, whether the read says so or fails: a profile no connect callback made stays as it is (kills: backfill writes held)', () => {
+    const plain: ApiProfile = { id: 'crm', name: 'CRM', base_url: 'https://api.crm.example', description: 'crm', auth: { type: 'bearer', vault_keys: ['CRM_KEY'] } } as ApiProfile;
+    const cs = seeded([plain, noShop({ id: 'shop-none' })], () => undefined);
+    const before = ['crm', 'shop-none'].map((id) => rowOf(cs, id));
+    for (const contained of [() => true, () => { throw new Error('history.db is busy'); }]) {
+      const store = new ApiStore();
+      store.loadFromConnections(cs);
+      store.setConnectionStore(cs);
+      store.setContainedNames(contained);
+      expect(store.backfillBoundShops()).toBe(0);
+      expect(['crm', 'shop-none'].map((id) => rowOf(cs, id))).toEqual(before);
+    }
   });
 
   it('leaves a store whose grant no connect callback made, and a callback connection to no store, unbound (control)', () => {
