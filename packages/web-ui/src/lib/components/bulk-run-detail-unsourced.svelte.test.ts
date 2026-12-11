@@ -542,13 +542,13 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 
 	const HASH = 'a'.repeat(32);
 	const OEKO = 'Bezug aus Oeko-Tex-Standard-100 zertifiziert.';
-	async function shown(text: string, marked: Partial<BulkTarget>, answers: number[] = []): Promise<{ row: Element; posts: unknown[]; again: () => Promise<void> }> {
+	async function shown(text: string, marked: Partial<BulkTarget>, answers: number[] = [], viewer: 'owner' | 'mandate' = 'owner'): Promise<{ row: Element; posts: unknown[]; again: () => Promise<void> }> {
 		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true, seen: 0 } });
 		const posts: unknown[] = [];
 		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 			const u = String(url);
 			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (u.endsWith('/config')) return reply({ managed: true, viewer });
 			if (/\/targets\?/.test(u)) return reply({ targets: [{ ...TARGETS()[0]!, diff: { kind: 'fields', fields: [{ field: 'seo_description', before: 'Kanne.', after: text }] }, ...marked }] });
 			if (u.endsWith('/seen')) {
 				posts.push(JSON.parse(String(init?.body ?? 'null')));
@@ -598,12 +598,28 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		expect(posts).toEqual([{ acks: [{ seq: 1, hash: HASH }] }]);
 	});
 
-	it('counter: past the most claims says why in place of the list, and reports no list', async () => {
-		const { row, posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
+	it('counter: past the most claims says why in place of the list and the marks, and reports no list', async () => {
+		const { row, posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], words: [[0, 5]], claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')).toBeNull();
 		expect(row.querySelector('[data-testid="bulk-unsourced-over"]')!.textContent).toBe(t('bulk.unsourced.over'));
+		// No place is marked: marks that stop somewhere would make the rest look sourced.
+		expect(row.querySelectorAll('[data-testid="bulk-unsourced-mark"]')).toHaveLength(0);
+		expect(row.querySelector('[data-testid="bulk-after"]')!.textContent).toBe(DESC_AFTER);
 		expect(row.querySelector('[data-testid="bulk-unsourced-list-mark"]')).toBeNull();
 		expect(posts).toEqual([]);
+	});
+
+	it('tells a mandate past the most claims why there is no list, not what approving waits for', async () => {
+		const { row } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true }, [], 'mandate');
+		expect(row.querySelector('[data-testid="bulk-unsourced-over"]')!.textContent).toBe(t('bulk.unsourced.over_mandate'));
+		expect(row.querySelectorAll('[data-testid="bulk-unsourced-mark"]')).toHaveLength(0);
+	});
+
+	it('counter: still marks the places of a target under the most claims', async () => {
+		const { row } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], claims: ['1.5|l'] }], unsourcedCount: 1, unsourcedList: [{ ids: ['1.5|l'], excerpt: '1,5 l' }], unsourcedHash: HASH });
+		const marks = [...row.querySelectorAll('[data-testid="bulk-unsourced-mark"]')];
+		expect(marks).toHaveLength(1);
+		expect(marks[0]!.textContent!.trim().startsWith('1,5 l')).toBe(true);
 	});
 
 	it('counter: a list without a hash is shown, and not reported', async () => {
