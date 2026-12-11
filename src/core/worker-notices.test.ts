@@ -330,6 +330,22 @@ describe('the notice tables', () => {
     expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'discarded']);
   });
 
+  // A metafield's definition: the page's sentence is too long for a push (U-618), so the push says
+  // it short and the page says what to do. Pinned word for word, and held apart from the page's.
+  it('says a metafield definition\'s halt in the push in its own short form, within the cut, and not as the page\'s sentence', () => {
+    const k = 'metafieldDefinitionRefused';
+    const de = BULK_NOTICES.de.halted('apply', BULK_HALT_REASONS[k]);
+    const en = BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k]);
+    expect(de).toBe('Ein Metafeld dieses Laufs kann lynox nicht schreiben: Im Shop fehlt eine passende Definition, oder sie hat sich geändert. Der Lauf ist beendet.');
+    expect(en).toBe('lynox cannot write a metafield of this run: the store has no fitting definition for it, or the definition has changed. The run has ended.');
+    expect(de.length).toBeLessThanOrEqual(157);
+    expect(en.length).toBeLessThanOrEqual(180);
+    const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
+    const page = /'bulk\.halt\.metafieldDefinitionRefused': \{ de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)' \}/.exec(i18n);
+    expect(page).not.toBeNull();
+    expect([page![1] === de, page![2]!.replace(/\\'/g, "'") === en]).toEqual([false, false]);
+  });
+
   it('says a store\'s own cause in the push and the start check with the run page\'s words (U-232)', () => {
     const i18n = readFileSync(join(process.cwd(), 'packages/web-ui/src/lib/i18n.svelte.ts'), 'utf8');
     const page = new Map<string, { de: string; en: string }>();
@@ -748,7 +764,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete',
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
-    'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff',
+    'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff',
     'shopifySelfHosted', 'storeRequestRefused', 'shopifyNoApiVersion', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
     'creditRefused', 'judgeModel', 'judgeProvider',
   ]);

@@ -8,7 +8,7 @@ import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
 import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, BULK_PHASE_NOT_KEPT, BULK_REQUEST_TIMEOUT_MS, bulkFailureLimit } from './bulk-ledger.js';
 import type { PlannedTarget } from './bulk-ledger.js';
-import { BulkSecretError, BulkWriterHalt, bulkWriterFor, runBulkEffect, workspaceWriter, type BulkRunTrail, type TargetWriter } from './bulk-apply.js';
+import { BulkSecretError, BulkWriteConflict, BulkWriterHalt, bulkWriterFor, runBulkEffect, workspaceWriter, type BulkRunTrail, type TargetWriter } from './bulk-apply.js';
 import { TriggerStore } from './trigger-store.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { deriveSourceEffect } from './task-manager.js';
@@ -4070,6 +4070,27 @@ describe('the head counts after a write', () => {
     const s = ledger.getStatus(runId)!;
     expect(s.heads).toEqual({ ...none, deselected: 1, written: 2, conflict: 1, failed: 1 });
     expect(sum(s.heads)).toBe(s.total);
+  });
+
+  // A host that refuses a write because the target moved on since the run read it (a Shopify
+  // metafield's digest or type) wrote nothing: the target is a conflict, never a failure that
+  // counts toward the run's failure rules.
+  it('a write the host refuses as stale counts as a conflict, and the run goes on', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    const inner = memory(initial).writer;
+    const stale: TargetWriter = {
+      read: (k, f) => inner.read(k, f),
+      async write(key, after, onSend) {
+        if (key === 'k001' || key === 'k002' || key === 'k003') throw new BulkWriteConflict();
+        return inner.write(key, after, onSend);
+      },
+    };
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(stale))).status).toBe('done');
+    const s = ledger.getStatus(runId)!;
+    // Three in a row would halt a run as failures; as conflicts they do not.
+    expect(s.heads).toEqual({ ...none, written: 1, conflict: 3 });
+    expect([s.haltReason, s.failed]).toEqual([null, 0]);
   });
 
   it('a target two loops raced on, written by one and found in conflict by the other, counts as written', async () => {

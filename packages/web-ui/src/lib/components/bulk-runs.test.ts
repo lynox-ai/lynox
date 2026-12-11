@@ -5,14 +5,14 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
@@ -249,6 +249,19 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'constructor')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'title')).toBeNull();
 		expect(bulkFieldLabelKey(null, 'title')).toBeNull();
+	});
+
+	it('names a metafield of the store\'s own by the word for it and the name the Shopify admin shows', () => {
+		expect(bulkMetafieldName('acme.myshopify.com', 'metafield:custom.material')).toBe('custom.material');
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'metafield:custom.material')).toBeNull();
+		expect(bulkFieldNamesText('acme.myshopify.com', ['metafield:custom.material', 'tags'], (k) => ({ 'bulk.field.shopify.metafield': 'Metafeld', 'bulk.field.shopify.tags': 'Tags' })[k] ?? k))
+			.toBe('Metafeld custom.material, Tags');
+		// Only the engine's own form of a key, and only on a store.
+		for (const field of ['metafield:custom.Material', 'metafield:custom.a', 'metafield:global.material', 'metafield:custom.ma terial', 'metafield:custom.material ', 'custom.material']) {
+			expect(bulkMetafieldName('acme.myshopify.com', field)).toBeNull();
+		}
+		expect(bulkMetafieldName('shop.example.com', 'metafield:custom.material')).toBeNull();
+		expect(bulkMetafieldName(null, 'metafield:custom.material')).toBeNull();
 	});
 
 	it('joins readable names, and shows a field of its own name with its hidden characters', () => {
@@ -1067,7 +1080,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
+		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
@@ -1590,6 +1603,36 @@ describe('going on from a run that halted', () => {
 				const checked = any(k, { haltReason: engine, sentUnknown: 1, resumeSends: 0 });
 				expect(bulkResumeKind(checked)).toBe('check');
 				expect([lang, k, bulkHaltCause(checked, true, null, mandate, true)]).toEqual([lang, k, t[`bulk.halt.${k}`]]);
+			}
+		}
+	});
+
+	// A metafield's definition is checked when the run is planned and again before each pass writes:
+	// both halts read the page's sentence, with the namespace filled in, and offer no writing on.
+	it('says a metafield definition\'s halt with the page\'s sentence and its namespace in every phase, and offers no writing on', () => {
+		const k = 'metafieldDefinitionRefused';
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			const said = t[`bulk.halt.${k}`]!.replace('{namespace}', 'custom');
+			for (const phase of ['planned', 'previewed', 'approved', 'writing', 'aborted', 'done', 'undone'] as const) {
+				expect([lang, phase, bulkHaltCause(any(k, { phase, haltReason: BULK_HALT_REASONS[k] }), true, null, i)]).toEqual([lang, phase, said]);
+			}
+		}
+		expect(BULK_METAFIELD_NAMESPACE).toBe('custom');
+		expect(bulkResumeKind(w(k))).toBeNull();
+	});
+
+	// An undo halts on the same check before its passes: it is started again from the run it undoes,
+	// so it reads its own sentence, a mandate the one that names the owner (U-618).
+	it('says a metafield definition\'s halt on an undo in the undo\'s own words, the owner\'s and a mandate\'s, with the namespace and the link as slots', () => {
+		const k = 'metafieldDefinitionRefused';
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			const fill = (s: string) => s.replace('{namespace}', 'custom').replace('{link}', t['bulk.resume.none_undo_link']!);
+			for (const phase of ['approved', 'writing'] as const) {
+				const undo = any(k, { phase, kind: 'undo', sourceRunId: 'r0', haltReason: BULK_HALT_REASONS[k] });
+				expect([lang, phase, bulkHaltCause(undo, true, null, i)]).toEqual([lang, phase, fill(t[`bulk.halt.${k}_undo`]!)]);
+				expect([lang, phase, bulkHaltCause(undo, true, null, bulkMandateI18n(i), true)]).toEqual([lang, phase, fill(t[`bulk.halt.${k}_undo_mandate`]!)]);
+				const slots = bulkEveryPhaseCause(undo, i)!.parts.flatMap((p) => ('slot' in p ? [p.slot] : []));
+				expect([lang, phase, slots]).toEqual([lang, phase, ['namespace', 'link']]);
 			}
 		}
 	});
