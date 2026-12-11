@@ -50,3 +50,33 @@ describe('the origin chats of several workflows in one read', () => {
     expect(history.getWorkflowOriginChats(nul)).toEqual(['c-nul']);
   });
 });
+
+/**
+ * `getPipelineRunWorkflows`, the read that names the workflows above a run, for an id the JSON list
+ * it matches through may not carry byte for byte.
+ */
+describe('the workflows above runs whose id the list could not carry', () => {
+  let dir: string;
+  let history: RunHistory;
+  afterEach(() => {
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('answers null for such an id, a run no one but the owner reads, and the others as before', () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-run-workflows-'));
+    history = new RunHistory(join(dir, 'h.db'));
+    const lone = 'run-\uD800-x';
+    const nul = 'run-\u0000-x';
+    for (const id of [lone, nul, 'run-a']) history.insertPipelineRun({ id, manifestName: 'm', status: 'completed', manifestJson: '{}', workflowId: 'wf-a' });
+    const list = history.getPipelineRunWorkflows([lone, nul, 'run-a', 'chat-1']);
+    expect(list.get(lone)).toBeNull();
+    expect(list.get(nul)).toBeNull();
+    expect(list.has(lone) && list.has(nul)).toBe(true);
+    expect(list.get('run-a')).toEqual(['wf-a']);
+    // A chat id, or a run under no workflow, still has no entry.
+    expect(list.has('chat-1')).toBe(false);
+    // Asked alone, as a run's detail asks it.
+    expect(history.getPipelineRunWorkflows([lone]).get(lone)).toBeNull();
+  });
+});
