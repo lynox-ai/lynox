@@ -731,8 +731,7 @@ describe('Google epochs', () => {
     // v85's own tables go as well (they are empty here), so that finding them again shows v85 ran.
     const rewindTo84 = (): void => {
       expect(raw.prepare('SELECT (SELECT COUNT(*) FROM connection_epochs) + (SELECT COUNT(*) FROM connection_epoch_grants) AS n').get()).toEqual({ n: 0 });
-      raw.exec(`ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers;
-        ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
+      raw.exec(`ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
         ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values;
         ALTER TABLE bulk_host_probes DROP COLUMN target_measured;
         ALTER TABLE audit_log DROP COLUMN target_named;
@@ -743,9 +742,9 @@ describe('Google epochs', () => {
         DELETE FROM schema_version WHERE version >= 85;`);
       expect(raw.prepare('SELECT MAX(version) AS v FROM schema_version').get()).toEqual({ v: 84 });
     };
-    // After the reopen: v85 to v92 are recorded again, and v85's tables are back.
+    // After the reopen: v85 to v93 are recorded again, and v85's tables are back.
     const expectRanAgain = (): void => {
-      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }, { version: 92 }]);
+      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }, { version: 92 }, { version: 93 }]);
       expect(raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connection_epochs', 'connection_epoch_grants') ORDER BY name`).all())
         .toEqual([{ name: 'connection_epoch_grants' }, { name: 'connection_epochs' }]);
     };

@@ -1907,14 +1907,20 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
    ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
    ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
-  // v92: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
+  // v92: the metafield definitions a Shopify metafield run writes by — namespace, key and the
+  // type read from the store's definition, as JSON — bound by the ledger at the run's first
+  // preview and never from input. Part of the checksum where it is set, and not written once the
+  // run is approved. NULL on every existing run: none writes metafields.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
+   ALTER TABLE bulk_runs ADD COLUMN metafield_types TEXT;`,
+  // v93: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
   // bulk-unsourced.ts), encrypted, as a JSON list of `value|unit` keys and never as text: the
   // preview marks a number the new text states that neither the before-image nor this read carries.
   // NULL on every existing target (read before it was kept) and on one whose read did not plan.
   // And the owner's acknowledgement that a target's list of such claims came on screen: encrypted,
   // the hash of exactly the claims it listed, bound to the run and the target (U-638). Apart from
   // `seen_at`, which counts a judged run's verdicts.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (93);
    ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;
    ALTER TABLE bulk_targets ADD COLUMN unsourced_ack TEXT;`,
 ];
