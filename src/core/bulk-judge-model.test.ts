@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
-import { JUDGE_MODELS, JUDGE_REASONING_ROOM, NO_JUDGE_FOR_PROVIDER, judgeAxisOf, judgeModelId, judgeOutputBudget, resolveJudgeModel } from './bulk-judge.js';
+import { JUDGE_MODELS, JUDGE_REASONING_FLOOR, JUDGE_REASONING_ROOM, NO_JUDGE_FOR_PROVIDER, judgeAxisOf, judgeModelId, judgeOutputBudget, resolveJudgeModel } from './bulk-judge.js';
 import { judgeMaxOutputTokens } from './bulk-judge-rule.js';
 import { REASONING_SUPPRESSION_MAX_TOKENS } from './openai-adapter.js';
 import type { ExtractSchema } from './llm-helper.js';
@@ -156,15 +156,28 @@ describe('judgeOutputBudget', () => {
     // It reasons unless told not to: small utility calls get `'none'`, the judge must not.
     expect(modelCapability(JUDGE_MODELS.fireworks)?.defaultReasoningEffort).toBe('none');
     expect(modelCapability(JUDGE_MODELS.fireworks)?.thinkingOnly).toBeUndefined();
-    // The room as a literal: a smaller room cuts the verdicts off that were measured to need it.
-    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, small)).toBe(judgeMaxOutputTokens(small) + 2048);
+    // The floor as a literal: on a small rule a lower budget cuts off answers measured to need it.
+    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, small)).toBe(16_000);
     expect(judgeOutputBudget(JUDGE_MODELS.fireworks, small)).toBeGreaterThan(REASONING_SUPPRESSION_MAX_TOKENS);
+    // The two SEO fields of a store rule: their own bound plus the room is far below the floor.
+    const seo: ExtractSchema = { type: 'object', properties: { seo_title: { type: 'string', maxLength: 70 }, seo_description: { type: 'string', maxLength: 320 } } };
+    expect(judgeMaxOutputTokens(seo) + 2048).toBeLessThan(16_000);
+    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, seo)).toBe(16_000);
   });
 
-  it('leaves every other judge on the schema bound', () => {
-    for (const id of [JUDGE_MODELS.anthropic, JUDGE_MODELS.vertex, JUDGE_MODELS.mistral]) {
+  it('keeps the room on top of a bound that is already above the floor', () => {
+    // A rewritten description: the verdict itself is long, and the reasoning comes on top of it.
+    const html: ExtractSchema = { type: 'object', properties: { descriptionHtml: { type: 'string', maxLength: 20_000 } } };
+    expect(judgeMaxOutputTokens(html)).toBeGreaterThanOrEqual(16_000);
+    expect(judgeOutputBudget(JUDGE_MODELS.fireworks, html)).toBe(judgeMaxOutputTokens(html) + 2048);
+  });
+
+  it('leaves every other judge on the schema bound, the 5.5 models included', () => {
+    // Measured 2026-12-11 on the same rules: neither 5.5 model reasons before its verdict there.
+    for (const id of [JUDGE_MODELS.anthropic, JUDGE_MODELS.vertex, JUDGE_MODELS.mistral, 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
       expect(modelCapability(id)?.thinkingOnly, id).toBeUndefined();
       expect(JUDGE_REASONING_ROOM[id], id).toBeUndefined();
+      expect(JUDGE_REASONING_FLOOR[id], id).toBeUndefined();
       expect(judgeOutputBudget(id, small), id).toBe(judgeMaxOutputTokens(small));
     }
   });
