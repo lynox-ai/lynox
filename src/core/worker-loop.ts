@@ -44,7 +44,7 @@ import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwa
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
-import { planOfTrigger, stampFromRow } from './plan-stamp.js';
+import { planOfTrigger, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
@@ -2704,7 +2704,9 @@ export class WorkerLoop {
               // agents on it, so it has a stop handle — set at the hand-over.
               entry.readsSignal = true;
               this.#stopIfStarterEnded(entry, starter, task.id);
-              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event);
+              // The confirmation the stamp's list was checked against, when the run carries a list:
+              // the runner refuses a copy of the workflow confirmed since (`stampedWorkflowRefusal`).
+              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, stamp !== null ? stampedWf : undefined);
               break;
             case 'run_agent':
               // Consent gate (triggers-consent) — DEFENSE-IN-DEPTH backstop to the
@@ -2773,10 +2775,10 @@ export class WorkerLoop {
         // held to the stamp they were written with: a stamp moved since the snapshot this run was
         // leased from, or a workflow confirmed again since the stamp, leaves none.
         let stamp: readonly StampEntry[] | null = null;
+        const stampedWf = (plan as { workflowConfirmedAt?: string | null }).workflowConfirmedAt ?? null;
         if (entry.planOf !== undefined) {
           const row = this.engine.getRunHistory?.()?.getTriggerStampConnections?.(task.id);
-          const wf = (plan as { workflowConfirmedAt?: string | null }).workflowConfirmedAt ?? null;
-          if (row !== undefined && row.confirmedAt === (task.confirmed_at ?? null)) stamp = stampFromRow(row.stampConnections, row.confirmedAt, wf);
+          if (row !== undefined && row.confirmedAt === (task.confirmed_at ?? null)) stamp = stampFromRow(row.stampConnections, row.confirmedAt, stampedWf);
         }
         // Outermost, so every request of the run — whichever effect, whichever plan — notes a
         // refused member connection where `#recordRun` and the notification read it.
@@ -4311,6 +4313,7 @@ export class WorkerLoop {
   /** Execute a pipeline task — always orchestrated via the DAG engine (D9). */
   private async executePipeline(
     task: TriggerRecord, starter: RequestPrincipal | undefined, ownerStop: AbortSignal, event?: SlotEvent,
+    stampedWf?: string | null,
   ): Promise<void> {
     const runAs = this.#runAs(task.id, starter);
     // What the run is handed for a stop: the OWNER'S signal (`ActiveTask.ownerStop`), not
@@ -4520,10 +4523,14 @@ export class WorkerLoop {
       // reference the stored text would: a moved reference becomes a run name, never `params`.
       // Only an id or an `input_from` entry outside the shape, whose text no run substitutes into,
       // is read as its run name there.
-      ...(event !== undefined ? { checkWorkflow: (p: PlannedPipeline) => {
+      // Asked of the copy the runner executes: with a stamp's connection list, that copy must
+      // carry the confirmation the list was checked against (`stampedWorkflowRefusal`).
+      checkWorkflow: (p: PlannedPipeline) => {
+        const moved = stampedWorkflowRefusal(p, stampedWf);
+        if (moved !== null || event === undefined) return moved;
         const where = mappedValueOutsideTaskText(runStepIds(p.steps, stepRunNames(p.steps)), event.mappedNames);
         return where === null ? null : `${EVENT_MAPPING_REFUSED} ${where}`;
-      } } : {}),
+      },
       stopSignal: ownerStop,
       abortScope: scope,
       // The run's id is set here when it may ask: its questions and its thread carry it.

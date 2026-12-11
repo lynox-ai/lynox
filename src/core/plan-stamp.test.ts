@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { encodeStamp, planOfTrigger, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
+import { encodeStamp, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampedWorkflowRefusal, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
 import type { ApiProfile, OAuthGrantRecord } from './api-store.js';
 import { runAsPlanOf } from './plan-run-context.js';
 import { bindingOf, planConnectionState } from './profile-secret-view.js';
@@ -205,5 +205,25 @@ describe('stampListState: what the owner\'s list of a confirmed plan shows (B3)'
     const p = crm();
     const out = JSON.stringify(stampListState(stamped([p]), AT, null, EVA, store(p, crm({ id: 'x', oauth_grant: { ...G, grant_id: 'grant-x' } as OAuthGrantRecord })), live));
     for (const secret of ['grant-1', 'grant-x', bindingOf(p), 'M-1', 'crm-api']) expect(out).not.toContain(secret);
+  });
+});
+
+describe('stampedWorkflowRefusal: the copy a run executes carries the confirmation its list was checked against', () => {
+  const C1 = '2026-12-11T09:00:00.000Z';
+  const C2 = '2026-12-11T09:00:05.000Z';
+
+  it('refuses a copy confirmed since, and one whose confirmation was taken away', () => {
+    expect(stampedWorkflowRefusal({ confirmedAt: C2 }, C1)).toBe(STAMPED_WORKFLOW_MOVED);
+    expect(stampedWorkflowRefusal({ confirmedAt: null }, C1)).toBe(STAMPED_WORKFLOW_MOVED);
+    expect(stampedWorkflowRefusal({}, C1)).toBe(STAMPED_WORKFLOW_MOVED);
+  });
+
+  it('lets the copy run that carries the same confirmation, a missing one read as null on both sides', () => {
+    expect(stampedWorkflowRefusal({ confirmedAt: C1 }, C1)).toBeNull();
+    expect(stampedWorkflowRefusal({}, null)).toBeNull();
+  });
+
+  it('asks nothing of a run that carries no list', () => {
+    expect(stampedWorkflowRefusal({ confirmedAt: C2 }, undefined)).toBeNull();
   });
 });

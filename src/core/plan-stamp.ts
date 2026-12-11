@@ -163,6 +163,22 @@ export function encodeStamp(at: string, wf: string | null, entries: readonly Sta
   return JSON.stringify({ at, wf, entries } satisfies StoredStamp);
 }
 
+/** Why a run that carries a stamp's connection list does not run the workflow it read last. */
+export const STAMPED_WORKFLOW_MOVED =
+  'Not run: the workflow was confirmed again after this run checked its connections against the owner\'s stamp. It runs at its next start, with the confirmation it has then.';
+
+/**
+ * The run reads its workflow twice: once for the plan (`planOfTrigger`, whose confirmation
+ * `stampFromRow` holds the connection list to) and once more where it executes the steps. A
+ * confirmation between the two would run the newer steps under the list of the older one, so
+ * the copy the runner executes must carry the confirmation the list was checked against.
+ * `stampedWf` is that confirmation; undefined when the run carries no list.
+ */
+export function stampedWorkflowRefusal(planned: { readonly confirmedAt?: string | null | undefined }, stampedWf: string | null | undefined): string | null {
+  if (stampedWf === undefined) return null;
+  return (planned.confirmedAt ?? null) === stampedWf ? null : STAMPED_WORKFLOW_MOVED;
+}
+
 /**
  * The list a run may use, read back from the column: null unless the stored value is well formed,
  * was written with the stamp the trigger carries now (`confirmedAt`), and, for a workflow

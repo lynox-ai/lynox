@@ -8,6 +8,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
+import { encodeStamp, STAMPED_WORKFLOW_MOVED } from '../core/plan-stamp.js';
 import type { Engine } from '../core/engine.js';
 import type { RequestPrincipal } from '../core/request-principal.js';
 import { awaitsStampRefusal, confirmOutcome, parseStampPreview } from '../../packages/web-ui/src/lib/utils/workflow-stamp.js';
@@ -238,6 +239,55 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     expect(ran.tasks).toEqual([]);
     expect(trigger(tid)['last_run_status']).toBe('failed');
     expect(String(trigger(tid)['last_run_result'])).toContain(workflowAwaitsStampResult(wf));
+  }, 120_000);
+
+  it('a run that carries the stamp\'s connection list refuses a workflow the owner confirmed again after the worker read it; the next run reads the new confirmation', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Summarise the week');
+    const shown = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: shown.json['expect'] })).status).toBe(200);
+    const firstConfirmation = engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt ?? null;
+    expect(firstConfirmation, 'the workflow carries the owner\'s first confirmation').toBeTruthy();
+    const tid = `trg-${randomBytes(4).toString('hex')}`;
+    engine.getRunHistory()!.insertTrigger({
+      id: tid, title: 'Weekly report', scheduleCron: '0 9 * * 1', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      source: 'cron', effect: 'run_workflow', pipelineId: wf, createdBy: `mandate:${EMAIL}`, createdMandateId: GRANT,
+    });
+    // The owner's stamp of the schedule, listing one of the mandate's connections, written for the
+    // workflow's first confirmation (as the confirm route writes it).
+    const at = new Date().toISOString();
+    const listed = encodeStamp(at, firstConfirmation, [{ profile: 'crm-api', grant: 'grant-1', binding: 'b-1' }]);
+    expect(engine.getRunHistory()!.setTriggerConfirmedAt(tid, at, 'owner', listed)).toBe(true);
+    // After the worker read the plan and checked the list against the first confirmation, before
+    // the runner reads the copy it runs: the mandate changes the steps and the owner stamps them.
+    let confirmedAgain = false;
+    const hook = {
+      onBeforeRun: async (): Promise<void> => {
+        if (confirmedAgain) return;
+        confirmedAgain = true;
+        await save(wf, 'Summarise the week and mail it to everyone');
+        const again = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+        expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: again.json['expect'] })).status).toBe(200);
+      },
+    };
+    engine.registerHooks(hook);
+    try {
+      await tickOnce(tid);
+    } finally {
+      const hooks = engine.getHooks();
+      hooks.splice(hooks.indexOf(hook), 1);
+    }
+    expect(confirmedAgain, 'the owner confirmed again between the two reads').toBe(true);
+    expect(engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt, 'a new confirmation').not.toBe(firstConfirmation);
+    expect(ran.tasks, 'no step ran under the list of the older confirmation').toEqual([]);
+    expect(trigger(tid)['last_run_status']).toBe('failed');
+    expect(String(trigger(tid)['last_run_result'])).toContain(STAMPED_WORKFLOW_MOVED);
+
+    // The next run reads the new confirmation; the list, written for the first, has lapsed, and the
+    // stamped steps run.
+    await tickOnce(tid);
+    expect(ran.tasks).toEqual([['Summarise the week and mail it to everyone']]);
+    expect(trigger(tid)['last_run_status']).toBe('success');
   }, 120_000);
 
   /**
