@@ -140,3 +140,27 @@ describe('/api/health names whether the instance log keeps its retention', () =>
     expect(r.text).not.toMatch(/audit_log|retention sweep|SQLITE_/i);
   }, 60_000);
 });
+
+/**
+ * `engine.search`: whether web search still returns useful results, from the probe the engine runs
+ * on a timer (`search-probe.ts`). One word; it never turns the instance's own status.
+ */
+describe('/api/health names whether web search still returns useful results', () => {
+  const word = (body: Record<string, unknown>): unknown => (body['engine'] as Record<string, unknown>)['search'];
+
+  it('says unconfigured on an engine that runs no probe, as under tests', async () => {
+    expect(word((await bootAndProbe(null)).body)).toBe('unconfigured');
+  }, 60_000);
+
+  it('says degraded from the probe, and the instance stays ok', async () => {
+    const spy = vi.spyOn(Engine.prototype, 'getSearchProbeState').mockReturnValue('degraded');
+    try {
+      const r = await bootAndProbe(null);
+      expect(word(r.body)).toBe('degraded');
+      expect(r.body['status']).toBe('ok');
+      expect(Object.keys(r.body).sort()).toEqual(CONTRACT_KEYS);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+});

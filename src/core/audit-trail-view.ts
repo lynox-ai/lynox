@@ -746,11 +746,12 @@ export interface TrailNames {
 }
 
 /**
- * The one bulk read whose target is named: a product's own read. Its row is
- * `POST <host><path> shopify_product_read <gid>` (`graphqlRead`, bulk-external.ts); the list reads
- * name no single product, and an image read's target has no stored title.
+ * The bulk reads whose target is named: a product's own read and the read of its metafields, both
+ * of one product whose title the run stored. Their row is `POST <host><path> <form> <gid>`
+ * (`graphqlRead`, bulk-external.ts); the list reads name no single product, and an image read's
+ * target has no stored title.
  */
-const NAMED_BULK_FORM = 'shopify_product_read';
+const NAMED_BULK_FORMS: ReadonlySet<string> = new Set(['shopify_product_read', 'shopify_metafield_read']);
 
 /**
  * The product key a bulk read's row names, or undefined for every other bulk read. A row whose
@@ -760,7 +761,7 @@ const NAMED_BULK_FORM = 'shopify_product_read';
 function bulkReadKey(target: string | null): string | undefined {
   if (target === null) return undefined;
   const words = target.split(' ');
-  return words.length === 4 && words[0] === 'POST' && words[2] === NAMED_BULK_FORM && words[3] !== '' ? words[3] : undefined;
+  return words.length === 4 && words[0] === 'POST' && NAMED_BULK_FORMS.has(words[2]!) && words[3] !== '' ? words[3] : undefined;
 }
 
 /**
