@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { BackupManager, backupOnVersionChange, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
 import { WorkspaceAccessError } from './workspace-fd.js';
@@ -278,12 +279,29 @@ describe('BackupManager', () => {
     expect(manager.listBackups().length).toBe(2);
   });
 
-  /** Date a backup's manifest back by `days`, which is all `pruneBackups` reads its age from. */
-  function age(path: string, days: number): void {
+  /**
+   * Date a backup's manifest back by `days`, which is all `pruneBackups` reads its age from, and
+   * optionally name the engine version that took it.
+   */
+  function age(path: string, days: number, version?: string): void {
     const file = join(path, 'manifest.json');
-    const manifest = JSON.parse(readFileSync(file, 'utf-8')) as { created_at: string };
+    const manifest = JSON.parse(readFileSync(file, 'utf-8')) as { created_at: string; version: string };
     manifest.created_at = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    if (version !== undefined) manifest.version = version;
     writeFileSync(file, JSON.stringify(manifest));
+  }
+
+  /** `count` backups, oldest first, each `days[i]` old and taken by `versions[i]`. */
+  async function backups(days: number[], versions: string[]): Promise<string[]> {
+    const paths: string[] = [];
+    for (let i = 0; i < days.length; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, 20));
+      const made = await manager.createBackup();
+      expect(made.success).toBe(true);
+      paths.push(made.path);
+    }
+    paths.forEach((p, i) => age(p, days[i]!, versions[i]!));
+    return paths;
   }
 
   /** Every path under the data dir, relative, sorted. */
@@ -306,19 +324,26 @@ describe('BackupManager', () => {
     mkdirSync(join(backupDir, 'half-written.tmp'));
     writeFileSync(join(backupDir, 'notes.txt'), 'keep');
     // The check folder the prune sweeps: only its stale `check-*` copies may go.
-    mkdirSync(join(lynoxDir, BACKUP_CHECK_DIR), { recursive: true });
-    writeFileSync(join(lynoxDir, BACKUP_CHECK_DIR, 'keep.txt'), 'keep');
-    const gone = [basename(old1.path), basename(old2.path)];
+    const checks = join(lynoxDir, BACKUP_CHECK_DIR);
+    mkdirSync(checks, { recursive: true, mode: 0o700 });
+    chmodSync(checks, 0o700);
+    writeFileSync(join(checks, 'keep.txt'), 'keep');
+    mkdirSync(join(checks, 'check-live'));
+    mkdirSync(join(checks, 'check-dead'));
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+    utimesSync(join(checks, 'check-dead'), twoDaysAgo, twoDaysAgo);
     const within = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + sep);
-    const before = tree().filter(p => !gone.some(g => within(p, join('backups', g))));
+    const gone = [join('backups', basename(old1.path)), join('backups', basename(old2.path)), join(BACKUP_CHECK_DIR, 'check-dead')];
+    const before = tree().filter(p => !gone.some(g => within(p, g)));
 
-    const made = await manager.backupBeforeUpdate();
+    const made = await manager.backupBeforeUpdate('0.0.0-no-such-version');
 
     expect(made.success).toBe(true);
     // MUTATION THIS KILLS: a version-change backup that prunes nothing (the old behaviour).
     expect(made.pruned).toBe(2);
     expect(existsSync(old1.path)).toBe(false);
     expect(existsSync(old2.path)).toBe(false);
+    expect(existsSync(join(checks, 'check-dead'))).toBe(false);
     expect(existsSync(recent.path)).toBe(true);
     expect(existsSync(made.path)).toBe(true);
     // Everything that was there apart from the two expired backups is still there, and the
@@ -331,11 +356,7 @@ describe('BackupManager', () => {
   });
 
   it('at startup on a new version: backs up, removes expired backups but keeps the old version\'s last one, records the version', async () => {
-    const oldest = await manager.createBackup();
-    await new Promise(r => setTimeout(r, 20));
-    const lastOfOldVersion = await manager.createBackup();
-    age(oldest.path, 50);
-    age(lastOfOldVersion.path, 40);
+    const [oldest, firstOfOld, lastOfOldVersion] = await backups([60, 50, 40], ['2.20.0', '2.20.0', '2.20.0']);
     const versionFile = join(lynoxDir, '.last_version');
     writeFileSync(versionFile, '2.20.0');
     const lines: string[] = [];
@@ -343,13 +364,70 @@ describe('BackupManager', () => {
     await backupOnVersionChange(manager, versionFile, '2.21.0', (l) => lines.push(l));
 
     // MUTATION THIS KILLS: startup taking the backup without the retention prune.
-    expect(existsSync(oldest.path)).toBe(false);
+    expect(existsSync(oldest!)).toBe(false);
+    expect(existsSync(firstOfOld!)).toBe(false);
     // MUTATION THIS KILLS: keeping only the newest backup — the one just taken carries the new
-    // schema already (migrations run first), so the backup before it is the way back.
-    expect(existsSync(lastOfOldVersion.path)).toBe(true);
+    // schema already (migrations run first), so the old version's last backup is the way back.
+    expect(existsSync(lastOfOldVersion!)).toBe(true);
     expect(manager.listBackups()).toHaveLength(2);
     expect(readFileSync(versionFile, 'utf-8')).toBe('2.21.0');
-    expect(lines.join('')).toContain('Removed 1 backup(s) older than the retention period');
+    expect(lines.join('')).toContain('Removed 2 backup(s) older than the retention period');
+  });
+
+  it('the way back is the old version\'s last backup, not the second-newest: a newer backup of another version does not take its place', async () => {
+    const [lastOfOld, other] = await backups([50, 40], ['2.20.0', '2.19.0']);
+
+    const made = await manager.backupBeforeUpdate('2.20.0');
+
+    expect(made.success).toBe(true);
+    // MUTATION THIS KILLS: keeping the two newest whatever their version.
+    expect(existsSync(lastOfOld!)).toBe(true);
+    expect(existsSync(other!)).toBe(false);
+  });
+
+  it('a backup of the old version that fails its check is not the way back: the last good one before it stays too', async () => {
+    const [olderGood, good, broken] = await backups([70, 60, 50], ['2.20.0', '2.20.0', '2.20.0']);
+    // A copied file no longer matches the checksum the manifest holds for it.
+    const copied = readdirSync(broken!, { recursive: true }).map(String).find(p => p.endsWith('config.json'));
+    expect(copied).toBeDefined();
+    writeFileSync(join(broken!, copied!), '{"tampered":true}');
+    expect(manager.verifyBackup(broken!).valid).toBe(false);
+
+    await manager.backupBeforeUpdate('2.20.0');
+
+    // MUTATION THIS KILLS: taking the newest backup of the old version as the way back unchecked.
+    expect(existsSync(good!)).toBe(true);
+    expect(existsSync(broken!)).toBe(true);
+    expect(existsSync(olderGood!)).toBe(false);
+  });
+
+  it('a pre-restore safety copy of the old version is not the way back: the last backup before it stays too', async () => {
+    const [olderGood, good] = await backups([70, 60], ['2.20.0', '2.20.0']);
+    // A restore under the old version: its safety copy holds the state the restore replaced.
+    const restored = await manager.restoreBackup(good!, { allowUnverified: true });
+    expect(restored.success).toBe(true);
+    const safetyPath = restored.pre_restore_backup_path;
+    expect(existsSync(safetyPath + '.pre-restore')).toBe(true);
+    age(safetyPath, 50, '2.20.0');
+
+    await manager.backupBeforeUpdate('2.20.0');
+
+    // MUTATION THIS KILLS: a restore that does not mark its safety copy, or a prune that ignores the mark.
+    expect(existsSync(good!)).toBe(true);
+    expect(existsSync(safetyPath)).toBe(true);
+    expect(existsSync(olderGood!)).toBe(false);
+  });
+
+  it('the old version\'s first-start backup is the way back when it is its only one; a pruned backup\'s mark goes with it', async () => {
+    const [olderVersion, firstStart] = await backups([90, 80], ['2.19.0', '2.20.0']);
+    writeFileSync(olderVersion! + '.pre-restore', '');
+
+    const made = await manager.backupBeforeUpdate('2.20.0');
+
+    expect(made.pruned).toBe(1);
+    expect(existsSync(firstStart!)).toBe(true);
+    expect(existsSync(olderVersion!)).toBe(false);
+    expect(existsSync(olderVersion! + '.pre-restore')).toBe(false);
   });
 
   it('at a first startup (no version file): records the version, owner-only, and takes no backup', async () => {
@@ -363,7 +441,7 @@ describe('BackupManager', () => {
   });
 
   it('the engine takes its version-change backup through backupOnVersionChange, never a bare createBackup', () => {
-    const src = readFileSync(join(dirname(new URL(import.meta.url).pathname), 'engine.ts'), 'utf-8');
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'engine.ts'), 'utf-8');
     const start = src.indexOf('// Auto-backup on version change');
     expect(start).toBeGreaterThan(-1);
     const end = src.indexOf('// Version check failed', start);
@@ -389,20 +467,19 @@ describe('BackupManager', () => {
   });
 
   it('a failed backup at a version change removes no earlier backup', async () => {
-    const old = await manager.createBackup();
+    const all = await backups([60, 50, 40], ['2.19.0', '2.19.0', '2.20.0']);
     await new Promise(r => setTimeout(r, 20));
-    const older = await manager.createBackup();
-    age(old.path, 40);
-    age(older.path, 50);
-    vi.spyOn(manager, 'createBackup').mockResolvedValueOnce({ ...old, success: false, error: 'disk full' });
+    const newest = await manager.createBackup();
+    age(newest.path, 30, '2.19.0');
+    all.push(newest.path);
+    vi.spyOn(manager, 'createBackup').mockResolvedValueOnce({ ...newest, success: false, error: 'disk full' });
 
-    const made = await manager.backupBeforeUpdate();
+    const made = await manager.backupBeforeUpdate('2.20.0');
 
     expect(made.success).toBe(false);
     // MUTATION THIS KILLS: a prune after a failed backup, which would leave no way back.
     expect(made.pruned).toBe(0);
-    expect(existsSync(old.path)).toBe(true);
-    expect(existsSync(older.path)).toBe(true);
+    for (const p of all) expect(existsSync(p)).toBe(true);
   });
 
   it('restoreBackup creates safety backup first', async () => {
