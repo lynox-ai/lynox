@@ -216,9 +216,18 @@
 			const marks = seenMarks.get(seq) ?? new Set<string>();
 			marks.add(mark);
 			seenMarks.set(seq, marks);
-			if (SEEN_MARKS.every((m) => marks.has(m))) (early ? seenEarly : seenQueued).add(seq);
+			if (SEEN_MARKS.every((m) => marks.has(m)) && claimsDrawn(seq, el)) (early ? seenEarly : seenQueued).add(seq);
 		}
 		seenLater();
+	}
+	// A row marked for claims without a source counts as on screen only with as many marks drawn as
+	// its chip counts claims (U-638): where the two part, it stays unseen, the approval waits, and
+	// taking the target out is the way on.
+	function claimsDrawn(seq: number, el: HTMLElement): boolean {
+		const need = approving ? (targets.find((x) => x.seq === seq)?.unsourcedCount ?? 0) : 0;
+		if (need === 0) return true;
+		const row = el.closest('[data-testid="bulk-target-row"]');
+		return row !== null && row.querySelectorAll('[data-testid="bulk-unsourced-mark"]').length >= need;
 	}
 	$effect(() => {
 		if (!isViewerKnown() || seenEarly.size === 0) return;

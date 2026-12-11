@@ -521,3 +521,47 @@ describe('approving a preview with numbers nothing the run read carries', () => 
 		expect(byId('bulk-unsourced-filter')).toBeNull();
 	});
 });
+
+describe('a row counts as on screen only with its claims drawn', () => {
+	/** A stand-in for the browser's observer: naming a row stands for all of its marks on screen. */
+	type Seen = { target: Element; isIntersecting: boolean };
+	let observed: Element[];
+	let report: ((entries: Seen[]) => void) | null;
+	const marksOf = (row: Element): Element[] => [...row.querySelectorAll('[data-testid="bulk-seen-mark"]')];
+	beforeEach(() => {
+		observed = [];
+		report = null;
+		vi.stubGlobal('IntersectionObserver', class {
+			constructor(cb: (entries: Seen[]) => void) {
+				report = (entries) => cb(entries.flatMap((e) => marksOf(e.target).map((m) => ({ ...e, target: m }))));
+			}
+			observe(el: Element): void { observed.push(el); }
+			unobserve(el: Element): void { observed = observed.filter((x) => x !== el); }
+			disconnect(): void { observed = []; }
+		});
+	});
+
+	it.each([
+		// The engine's chip counts 1 claim, drawn at 2 places: reported.
+		['drawn', { unsourced: [{ field: 'seo_description', spans: [[16, 21], [27, 32]], claims: ['1.5|l'] }], unsourcedCount: 1 }, [{ seqs: [1] }]],
+		// The chip counts 2, no place is drawn: never reported, so the approval keeps waiting.
+		['not drawn', { unsourced: [{ field: 'seo_description', spans: [], claims: ['1.5|l', '2|kg'] }], unsourcedCount: 2 }, []],
+	] as const)('a marked row whose claims are %s', async (_, marked, sent) => {
+		run = makeRun({ total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, unsourced: { targets: 1, of: 1, read: true, seen: 0 } });
+		const posts: unknown[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+			if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+			if (/\/targets\?/.test(u)) return reply({ targets: [{ ...TARGETS()[0]!, ...marked }] });
+			if (u.endsWith('/seen')) { posts.push(JSON.parse(String(init?.body ?? 'null'))); return reply({ marked: 1, unsourced: { seen: 1 } }); }
+			return reply(run);
+		}));
+		await render();
+		const row = rows()[0]!;
+		report!([{ target: row, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts).toEqual(sent);
+	});
+});
