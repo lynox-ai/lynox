@@ -332,6 +332,17 @@ export function resolveInboxLlmRegion(opts: {
 }
 
 /**
+ * A Google credential could not be built because a revoke of the stored token is still running.
+ * Answered as 503 with this sentence; nothing was built.
+ */
+export class GoogleConnectionBusyError extends Error {
+  constructor() {
+    super('The Google connection is busy with a disconnect. Try again in a moment.');
+    this.name = 'GoogleConnectionBusyError';
+  }
+}
+
+/**
  * Engine — shared singleton per process.
  * Owns all expensive, long-lived resources (KG, Memory, DataStore, Secrets, Config).
  * Creates lightweight Sessions for per-conversation state.
@@ -436,6 +447,24 @@ export class Engine {
    */
   private _connectionStore: import('./connection-store.js').ConnectionStore | null = null;
   private _googleAuth: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+  /**
+   * The one creation of `_googleAuth` under way. The process holds ONE Google credential: the
+   * engine's tools, the mail context and the routes all read the same object, and a later
+   * configuration change reaches it through `reconfigure` instead of a second instance. Two
+   * callers that both find none share this creation instead of building two.
+   */
+  private _googleAuthCreating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | null = null;
+  /**
+   * Set while a revoke runs on a credential built for it alone (`withGoogleAuthToRevoke`). Every
+   * creation in the slot waits for it, so no credential is built that could take the token the
+   * revoke is removing.
+   */
+  private _googleRevoking: Promise<void> | null = null;
+  /**
+   * Set when the credential was built or handed to the claim path, cleared by a reload, which
+   * re-reads the vault; see `getGoogleAuth`.
+   */
+  private _googleAuthHeld = false;
   /** Which source supplied the Google client pair — the UI routes the card on it. */
   private _googleClientSource: ClientPairSource | null = null;
 
@@ -551,6 +580,8 @@ export class Engine {
   /** The bulk sweep (ended mandates, judged-run retention), run again when bulk runs go on. */
   private _bulkSweep: (() => void) | null = null;
   private _erasureSweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** The timed search probe (`search-probe.ts`); null without a search backend of its own, and under tests. */
+  private _searchProbe: import('../integrations/search/search-probe.js').SearchProbeRunner | null = null;
   private _runSweepTimer: ReturnType<typeof setInterval> | null = null;
   /** The approval queue's sweep and executor ticks; see `_startApprovalQueue`. */
   private _approvalSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -2474,6 +2505,29 @@ export class Engine {
       }
     }
 
+    // The search probe: a fixed query every few hours, so a backend that still answers but with
+    // nothing useful shows in the health body (`engine.search`). Only on a backend of its own (the
+    // DuckDuckGo scrape is the no-config fallback, not something an operator set up), and never
+    // under tests: each run is a real query.
+    if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
+      try {
+        const { SearchProbeRunner, observeProbeEngines } = await import('../integrations/search/search-probe.js');
+        const { channels: probeChannels } = await import('./observability.js');
+        const provider = this._searchProvider;
+        this._searchProbe?.stop();
+        this._searchProbe = new SearchProbeRunner({
+          provider,
+          // The engine rule is for the sidecar, which names its engines; a backend that is one
+          // engine itself is judged by its results alone.
+          observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
+          ctx: this._toolContext,
+        });
+        this._searchProbe.start();
+      } catch (err) {
+        process.stderr.write(`[lynox] search probe init failed: ${err instanceof Error ? err.name : 'error'}\n`);
+      }
+    }
+
     // Google Workspace tools (conditional — requires client ID + secret)
     // Resolved as a PAIR, from ONE source — see google-client-pair.ts for why
     // resolving the halves independently produced a mixed credential.
@@ -2488,16 +2542,9 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    if (googlePair) {
-      try {
-        this._googleAuth = await this._createGoogleAuth(googlePair);
-      } catch {
-        // Google Workspace init failed — non-critical, continue without it
-      }
-    } else {
-      // Before the mail context below, which takes the credential as a value.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-    }
+    // Before the mail context below, which takes the credential as a value.
+    if (googlePair) await this._googleAuthSlot(googlePair, 'any');
+    else await this._brokeredGoogleAuthFromVault();
     // The Google epochs, after the credential is built and before the mail context's init, which
     // can refresh the token: a refresh before this could drop the token's grant, or be refused
     // with no grant to name.
@@ -3271,14 +3318,63 @@ export class Engine {
    * is correct: there is nothing for it to claim.
    */
   async ensureGoogleAuth(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
-    if (this._googleAuth) return this._googleAuth;
-    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
-    try {
-      this._googleAuth = await this._createGoogleAuth(null);
+    if (this._googleAuth) {
+      if (process.env['LYNOX_MANAGED_INSTANCE_ID']) this._googleAuthHeld = true;
       return this._googleAuth;
-    } catch {
-      return null;
     }
+    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
+    return this._googleAuthSlot(null, 'any');
+  }
+
+  /**
+   * The process's one Google credential: created only when there is none, no creation is under
+   * way and no revoke holds the vault's token (`withGoogleAuthToRevoke`); otherwise the existing
+   * one or the one being created. One of the two callers of `_createGoogleAuth` (the other builds
+   * a revoke's credential, which is never installed), and the only place `_googleAuth` is
+   * assigned, from null only, so no caller replaces an instance another holder still uses.
+   *
+   * `keep` says what a new credential must hold to be kept: `'any'` keeps it as built (a pair, or
+   * the claim path that fills it), `'broker-handle'` only when it loaded a token with the control
+   * plane's refresh handle — without a pair, a token without one cannot be refreshed. A failed
+   * build leaves the slot empty, and the next call creates.
+   */
+  private async _googleAuthSlot(
+    pair: { clientId: string; clientSecret: string } | null,
+    keep: 'any' | 'broker-handle',
+  ): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
+    if (this._googleAuth) return this._googleAuth;
+    if (this._googleRevoking) {
+      // A revoke of a token no credential took is running: nothing is built until it ends, and
+      // then everything is looked at again.
+      await this._afterGoogleRevoke();
+      return this._googleAuthSlot(pair, keep);
+    }
+    if (this._googleAuthCreating) {
+      // A creation for another purpose may have kept nothing (a broker build that found no
+      // handle); a caller that keeps anything then creates its own.
+      const joined = await this._googleAuthCreating;
+      return joined === null && keep === 'any' ? this._googleAuthSlot(pair, keep) : joined;
+    }
+    let creating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | undefined;
+    creating = (async () => {
+      try {
+        let built: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+        try {
+          built = await this._createGoogleAuth(pair);
+        } catch {
+          // Google Workspace init failed — non-critical, continue without it
+        }
+        if (built !== null && keep === 'broker-handle' && !built.hasBrokerRefreshHandle()) built = null;
+        if (this._googleAuth === null && built !== null) this._googleAuth = built;
+        if (built !== null && this._googleAuth === built) this._googleAuthHeld = true;
+        return this._googleAuth;
+      } finally {
+        // Only this creation's own entry: a caller that started a new one after it keeps its own.
+        if (this._googleAuthCreating === creating) this._googleAuthCreating = null;
+      }
+    })();
+    this._googleAuthCreating = creating;
+    return creating;
   }
 
   /**
@@ -3299,33 +3395,38 @@ export class Engine {
    * Build a `GoogleAuth` with everything the engine owes it — including the
    * §3.10 token-change hook.
    *
-   * There are three construction sites (init, `reloadGoogle`, and the CLAIM
-   * path after the §3.2 fork), and the claim one is the flow Stage 1 exists
-   * for. A hook attached at two of three would leave the connection row
-   * unwritten for exactly the brokered tenant, and nothing would say so. So the
-   * options are assembled once, here, and a fourth site gets them by calling
-   * this rather than by remembering.
+   * Two callers: the creation slot, through which every installed credential is built (init,
+   * `reloadGoogle`, the claim path after the §3.2 fork, the broker build), and the revoke's
+   * credential, built for one revoke and never installed. A hook attached at some sites only would
+   * leave the connection row unwritten for exactly the brokered tenant, and nothing would say so,
+   * so the options are assembled once, here. The revoke's credential gets no hooks (`hooks:
+   * false`): it must not write a record or the connection row for a consent the installed
+   * credential may hold; its caller announces the disconnect itself.
    */
   private async _createGoogleAuth(
     pair: { clientId: string; clientSecret: string } | null,
+    opts: { serviceAccount: boolean; hooks: boolean } = { serviceAccount: true, hooks: true },
   ): Promise<import('../integrations/google/google-auth.js').GoogleAuth> {
     const { createGoogleAuth } = await import('../integrations/google/index.js');
-    return createGoogleAuth({
-      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
-      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
-      vault: this.secretVault ?? undefined,
-      scopes: this.userConfig.google_oauth_scopes,
-      // The live host-policy view (§3.8). `_toolContext` is created once in the
-      // constructor and mutated in place, so this reference keeps seeing the
-      // CURRENT policy — a snapshot would freeze the value this credential was
-      // built under.
-      hostPolicy: hostPolicyOf(this._toolContext),
-      onTokenChange: (event) => { this._onGoogleTokenChange(event); },
+    const cfg = this._googleAuthConfig(pair);
+    const hooks = opts.hooks ? {
+      onTokenChange: (event: import('../integrations/google/google-auth.js').GoogleTokenChange) => { this._onGoogleTokenChange(event); },
       // The grant a stored token belongs to, and the record of Google's refusal of it, both in
       // engine.db. Read through the getter: engine.db can be absent (degraded mode), and then the
       // token is stored without a grant and the next boot with engine.db gives it one.
       mintGrant: googleMintHandler(() => this.engineDb?.getDb() ?? null),
       onProviderRevoked: googleProviderRevokedHandler(() => this.engineDb?.getDb() ?? null),
+    } : {};
+    return createGoogleAuth({
+      ...cfg,
+      serviceAccountKeyPath: opts.serviceAccount ? cfg.serviceAccountKeyPath : undefined,
+      vault: this.secretVault ?? undefined,
+      // The live host-policy view (§3.8). `_toolContext` is created once in the
+      // constructor and mutated in place, so this reference keeps seeing the
+      // CURRENT policy — a snapshot would freeze the value this credential was
+      // built under.
+      hostPolicy: hostPolicyOf(this._toolContext),
+      ...hooks,
     });
   }
 
@@ -3416,7 +3517,17 @@ export class Engine {
     });
   }
 
-  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null { return this._googleAuth; }
+  /**
+   * The Google credential, or null when there is none to use. The process keeps one object across
+   * configuration changes (`reloadGoogle`); one left with no pair, no token and no key reads as
+   * absent here after a reload, as it did when a reload dropped it. Until a reload it stays, as
+   * the built instance did: a revoke empties it without making it disappear, and the claim path
+   * (`ensureGoogleAuth`) installs it for the claim that fills it.
+   */
+  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null {
+    const google = this._googleAuth;
+    return google !== null && (google.isConfigured || this._googleAuthHeld) ? google : null;
+  }
   getMailContext(): import('../integrations/mail/context.js').MailContext | null { return this._mailContext; }
   /** The mail-state.db handle, for the Art. 17 erasure; `null` when mail never initialised. */
   getMailStateDb(): import('../integrations/mail/state.js').MailStateDb | null { return this._mailStateDb; }
@@ -3486,7 +3597,7 @@ export class Engine {
   private async registerGoogleTools(): Promise<void> {
     try {
       const { createGoogleTools } = await import('../integrations/google/index.js');
-      const { tools } = createGoogleTools(() => this._googleAuth);
+      const { tools } = createGoogleTools(() => this.getGoogleAuth());
       for (const tool of tools) {
         this.registry.register(tool);
       }
@@ -3494,6 +3605,73 @@ export class Engine {
       // Non-critical: without the tools the agent simply cannot reach Google.
     }
   }
+
+  /** Whether the vault holds a Google token, whether or not a credential took it: a live grant at Google either way. */
+  googleTokenStored(): boolean {
+    return (this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY) ?? null) !== null;
+  }
+
+  /**
+   * Run a revoke on the credential it acts on, and answer its result; null when there is nothing
+   * to revoke. The credential in use when there is one (after a creation under way has ended).
+   * Otherwise, while the vault still holds a token no credential took (a restart without a client
+   * pair, a brokered token without a handle), one built for this revoke alone — without a client
+   * pair, a service account or hooks, never installed — while every creation in the slot waits
+   * (`_googleRevoking`). So no credential can take the token while it is being removed. The
+   * disconnect is announced here once the vault holds no token, as the installed credential's
+   * hook would.
+   */
+  async withGoogleAuthToRevoke<T>(
+    run: (google: import('../integrations/google/google-auth.js').GoogleAuth) => Promise<T>,
+  ): Promise<T | null> {
+    if (this._googleAuthCreating) {
+      await this._googleAuthCreating;
+      return this.withGoogleAuthToRevoke(run);
+    }
+    const google = this.getGoogleAuth();
+    if (google !== null) return run(google);
+    if (!this.googleTokenStored()) return null;
+    if (this._googleRevoking) {
+      await this._afterGoogleRevoke();
+      return this.withGoogleAuthToRevoke(run);
+    }
+    let release!: () => void;
+    this._googleRevoking = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      const own = await this._createGoogleAuth(null, { serviceAccount: false, hooks: false });
+      const result = await run(own);
+      if (!this.googleTokenStored()) this._onGoogleTokenChange({ reason: 'disconnect', tokenData: null });
+      return result;
+    } finally {
+      this._googleRevoking = null;
+      release();
+    }
+  }
+
+  /**
+   * Wait for a running revoke (`_googleRevoking`), at most `GOOGLE_REVOKE_WAIT_MS`. Past that the
+   * caller fails with `GoogleConnectionBusyError` rather than building beside it.
+   */
+  private async _afterGoogleRevoke(): Promise<void> {
+    const revoking = this._googleRevoking;
+    if (revoking === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<'expired'>((resolve) => {
+      // run-group-starter: a bounded wait for one revoke; cleared below, holds nothing open.
+      timer = setTimeout(() => { resolve('expired'); }, Engine.GOOGLE_REVOKE_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      if (await Promise.race([revoking.then(() => 'done' as const), expired]) === 'expired') {
+        throw new GoogleConnectionBusyError();
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** How long a creation waits for a running revoke before it gives up (`_afterGoogleRevoke`). */
+  static GOOGLE_REVOKE_WAIT_MS = 60_000;
 
   /**
    * The credential of a brokered connection stored in the vault, or null.
@@ -3506,38 +3684,48 @@ export class Engine {
    */
   private async _brokeredGoogleAuthFromVault(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (!process.env['LYNOX_MANAGED_INSTANCE_ID'] || !this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY)) return null;
-    try {
-      const auth = await this._createGoogleAuth(null);
-      return auth.hasBrokerRefreshHandle() ? auth : null;
-    } catch {
-      // Google Workspace init failed — non-critical, continue without it
-      return null;
-    }
+    return this._googleAuthSlot(null, 'broker-handle');
   }
 
   /**
-   * Re-build the Google credential after a credential change.
+   * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It no longer touches the registry: the tools are registered from boot and
-   * read `this._googleAuth` through a resolver, so swapping the instance here
-   * is the whole of the change. That is also why the resolver must not memoise
-   * — see `google/index.ts`.
+   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
+   * route mid-request all see it. Only when none exists yet is one created, through the one
+   * creation slot.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = pair?.source ?? null;
-    if (!pair) {
-      // No pair is also the normal state of a brokered tenant, whose connection lives in the
-      // vault — the same rebuild the boot does, or a reload would drop that connection.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-      return this._googleAuth !== null;
+    // The credential that exists, or the one being created, takes the new configuration in place:
+    // every holder of it — the tools, the mail context, a route mid-request — sees the change.
+    const existing = this._googleAuth ?? (this._googleAuthCreating ? await this._googleAuthCreating : null);
+    // A reload re-reads the vault: a credential the claim path asked for reads as absent again
+    // until it holds something, as it did when the reload rebuilt it from the vault.
+    this._googleAuthHeld = false;
+    if (existing) {
+      existing.reconfigure(this._googleAuthConfig(pair));
+      return existing.isAuthenticated();
     }
-    try {
-      this._googleAuth = await this._createGoogleAuth(pair);
-      return true;
-    } catch {
-      return false;
-    }
+    // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
+    // the vault — the same build the boot does, or a reload would not find that connection.
+    const created = pair ? await this._googleAuthSlot(pair, 'any') : await this._brokeredGoogleAuthFromVault();
+    if (created === null) return false;
+    // A creation that another caller started may have been built under another configuration.
+    created.reconfigure(this._googleAuthConfig(pair));
+    return created.isAuthenticated();
+  }
+
+  /** The configuration a Google credential is built and reconfigured with, from one place. */
+  private _googleAuthConfig(
+    pair: { clientId: string; clientSecret: string } | null,
+  ): import('../integrations/google/google-auth.js').GoogleAuthConfig {
+    return {
+      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
+      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
+      scopes: this.userConfig.google_oauth_scopes,
+    };
   }
   getTaskManager(): import('./task-manager.js').TaskManager | null { return this._taskManager; }
   getDataStore(): DataStore | null { return this._dataStore; }
@@ -3612,6 +3800,8 @@ export class Engine {
   /** The web-search provider (Brave with its fallback, SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }
+  /** The health body's search word: the last probe verdict, `pending` before the first, `unconfigured` without a probe. */
+  getSearchProbeState(): import('../contract/http.js').SearchProbeState { return this._searchProbe?.state() ?? 'unconfigured'; }
   getNotificationRouter(): NotificationRouter { return this._notificationRouter; }
   getWorkerLoop(): WorkerLoop | null { return this._workerLoop; }
   /**
@@ -3881,6 +4071,8 @@ export class Engine {
       clearInterval(this._bulkSweepTimer);
       this._bulkSweepTimer = null;
     }
+    this._searchProbe?.stop();
+    this._searchProbe = null;
     if (this._erasureSweepTimer) {
       clearInterval(this._erasureSweepTimer);
       this._erasureSweepTimer = null;
