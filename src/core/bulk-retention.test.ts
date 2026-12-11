@@ -284,6 +284,80 @@ describe('an emptied run refuses', () => {
   });
 });
 
+// Another process on the same database empties the family after the act's first check and before
+// its write. Placed there by the call the act makes in between; the write lock then sees it.
+describe('an act on a run emptied between its check and its write', () => {
+  /** Run `act` with the family emptied the first time `method` is called, after its real answer. */
+  function emptiedDuring<T>(method: 'computeChecksum' | 'htmlFieldsOf' | 'listStartChecksum' | 'probeCandidate', act: () => T): T {
+    const target = ledger as unknown as Record<typeof method, (...a: unknown[]) => unknown>;
+    const real = target[method].bind(ledger);
+    let emptied = 0;
+    const spy = vi.spyOn(target, method).mockImplementation((...a: unknown[]) => {
+      const out = real(...a);
+      if (emptied === 0) emptied = ledger.purgeIdleRuns(LATER());
+      return out;
+    });
+    try {
+      return act();
+    } finally {
+      spy.mockRestore();
+      expect(emptied).toBeGreaterThan(0);
+    }
+  }
+
+  it('refuses the approval as emptied and leaves the run unarmed', () => {
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+    }).id;
+    const checksum = ledger.computeChecksum(id)!;
+    expect(emptiedDuring('computeChecksum', () => ledger.approve(id, { checksum }))).toEqual({ ok: false, reason: 'purged' });
+    expect(rawRun(id)).toMatchObject({ phase: 'previewed', approved_at: null, approval_checksum: null });
+    expect(new TriggerStore(engineDb).list().filter((t) => JSON.stringify(t).includes(id))).toEqual([]);
+  });
+
+  it('refuses the resume as emptied and leaves the halt standing', () => {
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+    }).id;
+    const ok = ledger.approve(id, { checksum: ledger.computeChecksum(id)! });
+    if (!ok.ok) throw new Error(ok.reason);
+    const checksum = ledger.computeChecksum(id)!;
+    ledger.halt(id, BULK_HALT_REASONS.expired);
+    expect(emptiedDuring('computeChecksum', () => ledger.resume(id, { checksum }))).toEqual({ ok: false, reason: 'purged' });
+    expect(rawRun(id)).toMatchObject({ halt_reason: BULK_HALT_REASONS.expired });
+  });
+
+  it('refuses the undo as emptied, after its source was read, and leaves no undo run behind', () => {
+    const src = writtenLocalRun();
+    expect(emptiedDuring('htmlFieldsOf', () => ledger.planUndo(src))).toEqual({ ok: false, reason: 'purged' });
+    expect(db().prepare('SELECT COUNT(*) AS n FROM bulk_runs WHERE source_run_id = ?').get(src)).toEqual({ n: 0 });
+    expect(everyCell()).not.toContain('before-value-secret');
+    expect(everyCell()).not.toContain('anna@example.com');
+  });
+
+  it('refuses the start of a read as emptied, and leaves the run halted with no trigger', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { name: 'X' } }, 'PUT', () => null);
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    const listChecksum = ledger.listStartChecksum(id)!;
+    const halted = rawRun(id)['halt_reason'];
+    expect(halted).not.toBeNull();
+    expect(emptiedDuring('listStartChecksum', () => ledger.resumePreview(id, Date.now(), { listChecksum }))).toEqual({ ok: false, reason: 'purged' });
+    expect(rawRun(id)).toMatchObject({ halt_reason: halted, started_at: null });
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(id))).toBeUndefined();
+  });
+
+  it('refuses a probe confirmation as emptied, after the probe\'s target was read, and files no probe for it', async () => {
+    const probe = approvedRun({ description: '<p>P</p>' }, [{ description: '<p>A</p>' }]);
+    await effect(probe, markingWriter(new Map([[`${LIST}/1`, { description: '<p>A</p>' }]]), null));
+    expect(emptiedDuring('probeCandidate', () => ledger.confirmProbe(probe))).toEqual({ ok: false, reason: 'purged' });
+    expect(db().prepare('SELECT COUNT(*) AS n FROM bulk_host_probes WHERE run_id = ?').get(probe)).toEqual({ n: 0 });
+  });
+});
+
 describe('the deadline an undoable run shows', () => {
   it('is the family\'s last activity plus 90 days while the switch is on, and nothing once off or emptied', () => {
     const src = writtenLocalRun();
