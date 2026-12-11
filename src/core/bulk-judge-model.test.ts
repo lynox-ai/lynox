@@ -91,6 +91,9 @@ describe('the judge model per provider', () => {
     // The list holds prefixes: blocking Sonnet as a family blocks the judge on both providers.
     expect(judgeModelId(uc({ blocked_model_ids: ['claude-sonnet'] }), 'fast', 'anthropic')).toBeNull();
     expect(judgeModelId(uc({ blocked_model_ids: ['claude-sonnet'] }), 'fast', 'vertex')).toBeNull();
+    // A prefix entry for Sonnet 5 also covers Sonnet 5.5: the Anthropic judge is blocked, Vertex's is not.
+    expect(judgeModelId(uc({ blocked_model_ids: ['claude-sonnet-5'] }), 'fast', 'anthropic')).toBeNull();
+    expect(judgeModelId(uc({ blocked_model_ids: ['claude-sonnet-5'] }), 'fast', 'vertex')).toBe(JUDGE_MODELS.vertex);
     // The Anthropic judge is no longer the balanced chat model: blocking only that one leaves the judge.
     expect(MODEL_MAP.balanced).not.toBe(JUDGE_MODELS.anthropic);
     expect(judgeModelId(uc({ blocked_model_ids: [MODEL_MAP.balanced] }), 'fast', 'anthropic')).toBe(JUDGE_MODELS.anthropic);
