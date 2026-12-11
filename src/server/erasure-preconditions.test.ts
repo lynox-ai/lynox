@@ -332,7 +332,7 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     }
   }, 60_000);
 
-  it('a token no credential took after a restart without a pair blocks the erasure, the revoke reaches Google, and leaves no credential behind', async () => {
+  it('a token no credential took after a restart without a pair blocks the erasure, the revoke reaches Google on a credential without the service account, and leaves no credential behind', async () => {
     // As after a restart without a client pair: the boot built no credential, so neither the
     // engine nor the mail context holds one, and the vault still holds the grant's token.
     const engine = engineOf() as unknown as { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
@@ -348,6 +348,15 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     // A service account configured in the env, which the revoke's credential must not carry: a
     // disconnect must never leave the agent's Google tools with a credential they lacked.
     vi.stubEnv('GOOGLE_SERVICE_ACCOUNT_KEY', '/nonexistent/service-account.json');
+    type Create = (pair: unknown, opts?: unknown) => Promise<GoogleAuth>;
+    const creator = engineOf() as unknown as { _createGoogleAuth: Create };
+    const original: Create = creator._createGoogleAuth.bind(creator);
+    const built: GoogleAuth[] = [];
+    const spy = vi.spyOn(creator, '_createGoogleAuth').mockImplementation(async (pair, opts) => {
+      const auth = await original(pair, opts);
+      built.push(auth);
+      return auth;
+    });
     try {
       expect(engineOf().getGoogleAuth(), 'fixture: no credential holds it').toBeNull();
       await expectRefused('google_connected');
@@ -359,11 +368,16 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       expect(url).toBe('https://oauth2.googleapis.com/revoke');
       expect(init.body.get('token')).toBe(refreshToken);
       expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+      // The revoke's credential holds nothing of its own (the token was not one it may take), and
+      // it must not fall back to the service account for what the route still asks of it.
+      expect(built, 'one credential, built for the revoke').toHaveLength(1);
+      expect(built[0]!.usesServiceAccount()).toBe(false);
       // The revoke's credential was never installed: no slot field changed, nothing to resolve.
       expect(engine._googleAuth).toBeNull();
       expect(engine._googleAuthHeld).toBe(false);
       expect(engineOf().getGoogleAuth()).toBeNull();
     } finally {
+      spy.mockRestore();
       vi.unstubAllEnvs();
       vaultOf().delete('GOOGLE_OAUTH_TOKENS');
       engine._googleAuth = saved.instance;
@@ -454,6 +468,43 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       } finally {
         delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
       }
+    }, 60_000);
+
+    it('a revoke that starts while a credential is being built waits for it and revokes on that credential', async () => {
+      await withUntakenToken(async ({ release }) => {
+        type Create = (pair: unknown, opts?: unknown) => Promise<GoogleAuth>;
+        const engine = engineOf() as unknown as Slots & { _createGoogleAuth: Create };
+        const original: Create = engine._createGoogleAuth.bind(engine);
+        let open!: () => void;
+        const gate = new Promise<void>((resolve) => { open = resolve; });
+        let builds = 0;
+        const spy = vi.spyOn(engine, '_createGoogleAuth').mockImplementation(async (pair, opts) => {
+          builds += 1;
+          if (builds === 1) await gate;
+          return original(pair, opts);
+        });
+        try {
+          const reloading = engineOf().reloadGoogle();
+          for (let i = 0; i < 200 && builds === 0; i++) await new Promise((r) => setImmediate(r));
+          expect(builds, 'fixture: the reload is building').toBe(1);
+          const revoking = call('POST', '/api/google/revoke');
+          for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+          expect(googleFetchMock, 'the revoke waits for the creation').not.toHaveBeenCalled();
+
+          open();
+          await reloading;
+          const built = engine._googleAuth;
+          expect(built?.holdsGrant, 'fixture: the creation took the stored token').toBe(true);
+          await revokeInFlight();
+          release();
+          expect((await revoking).body['revoked_at_google']).toBe(true);
+          expect(builds, 'the revoke used that credential and built none of its own').toBe(1);
+          expect(built!.holdsGrant).toBe(false);
+          expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+        } finally {
+          spy.mockRestore();
+        }
+      });
     }, 60_000);
 
     it('a revoke on its own credential still removes the Google connection row', async () => {

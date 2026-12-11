@@ -138,6 +138,27 @@ describe('a refresh across a reconfigure (P3)', () => {
     expect(JSON.parse(seen[1]!.body)).toMatchObject({ refresh_handle: 'handle-2' });
   });
 
+  it('a refresh is merged onto what the instance holds at the commit, not onto what it presented', async () => {
+    // The same token (same handle) gains a scope while the refresh waits: a re-read takes it into the
+    // instance, and the answer must keep it instead of writing back the fields it presented.
+    brokered();
+    const v = makeVault();
+    const WIDER = 'https://www.googleapis.com/auth/drive.file';
+    v.write(token('t1', { refresh_token: '', refresh_handle: 'handle-1' }));
+    const { auth } = build(v, null);
+    const open = deferred();
+    answer(() => open.promise);
+    const call = auth.getAccessToken();
+    await settle();
+    v.write({ ...v.read()!, scopes: [READ, WIDER] });
+    auth.reconfigure({});
+    expect(auth.hasScope(WIDER), 'fixture: the instance holds the wider grant').toBe(true);
+    open.resolve(cpGranted('access-cp-2'));
+    await expect(call).resolves.toBe('access-cp-2');
+    expect(v.read()?.scopes).toEqual([READ, WIDER]);
+    expect(auth.hasScope(WIDER)).toBe(true);
+  });
+
   it('(ii) a direct refresh that rotates the refresh token is stored, and with the same pair the next refresh succeeds', async () => {
     const v = makeVault();
     v.write(token('t1'));
