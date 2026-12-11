@@ -3,8 +3,8 @@
  * starting points (nothing stored; a connection an older engine made for shop A before it
  * recorded the shop; one it made on no store host), with a non-store profile beside it. The
  * steps: a save that names no shop, a save naming shop A or B, a connect callback for A or B, a
- * restart with its boot backfill, the engine's own revocation and refresh saves, and chats
- * starting or ceasing to hold a store's data, or the read of that failing. After every step the
+ * restart with its boot backfill, the engine's own revocation and refresh saves, a removal, and
+ * chats starting or ceasing to hold a store's data, or the read of that failing, for every id. After every step the
  * binding invariant holds, whatever came before.
  */
 import { describe, it, expect, afterAll } from 'vitest';
@@ -39,9 +39,9 @@ const NEIGHBOUR: ApiProfile = { id: 'crm', name: 'CRM', base_url: 'https://api.c
 
 type Start = 'nothing stored' | 'legacy connection to A' | 'legacy connection on no store host';
 const STARTS: readonly Start[] = ['nothing stored', 'legacy connection to A', 'legacy connection on no store host'];
-type Step = 'save none' | 'save A' | 'save B' | 'callback A' | 'callback B' | 'restart' | 'revoke' | 'refresh'
+type Step = 'save none' | 'save A' | 'save B' | 'callback A' | 'callback B' | 'restart' | 'revoke' | 'refresh' | 'remove'
   | 'data held' | 'data erased' | 'data read fails';
-const STEPS: readonly Step[] = ['save none', 'save A', 'save B', 'callback A', 'callback B', 'restart', 'revoke', 'refresh', 'data held', 'data erased', 'data read fails'];
+const STEPS: readonly Step[] = ['save none', 'save A', 'save B', 'callback A', 'callback B', 'restart', 'revoke', 'refresh', 'remove', 'data held', 'data erased', 'data read fails'];
 
 function sequences(): Step[][] {
   const out: Step[][] = [];
@@ -83,8 +83,8 @@ class World {
     const store = new ApiStore();
     store.loadFromConnections(cs);
     store.setConnectionStore(cs);
-    store.setContainedNames((id) => {
-      if (id !== X) return false;
+    // Answers for every id, the profile beside the store's included.
+    store.setContainedNames(() => {
       if (this.data === 'read fails') throw new Error('history.db is busy');
       return this.data === 'held';
     });
@@ -123,6 +123,7 @@ class World {
         if (p === undefined || p.auth?.oauth === undefined) return false;
         return this.store.save({ ...p, auth: { ...p.auth, oauth: { ...p.auth.oauth, token_expires_at: 1 } }, oauth_grant: { ...p.oauth_grant, refresh_expires_at: 2 } }).ok;
       }
+      case 'remove': return this.store.remove(X);
       case 'data held': this.data = 'held'; return true;
       case 'data erased': this.data = 'none'; return true;
       case 'data read fails': this.data = 'read fails'; return true;
@@ -139,11 +140,11 @@ const bindingOf = (store: ApiStore): string | null => {
 
 describe('the shop binding of a store connection\'s id', () => {
   it('covers every sequence of one to three steps', () => {
-    expect(ALL.length).toBe(11 + 121 + 1331);
+    expect(ALL.length).toBe(12 + 144 + 1728);
   });
 
   for (const start of STARTS) {
-    it(`never takes two shops for an id that holds data or is bound, binds once a callback connected, never names a shop it is not bound to, changes nothing on a refused step, and never touches the profile beside it (${start})`, () => {
+    it(`never takes two shops for an id that holds data or is bound, binds nothing and brings in no shop while data is held with nothing bound or the binding is unknown, binds once a callback connected, never names a shop it is not bound to, changes nothing on a refused step, and never touches the profile beside it (${start})`, () => {
       const seen = new Set<string | null>();
       let refused = 0;
       for (const seq of ALL) {
@@ -173,15 +174,23 @@ describe('the shop binding of a store connection\'s id', () => {
           const named = stored === undefined ? [] : namedShopHosts(stored).map((h) => h.toLowerCase());
           if (stored?.oauth_grant?.origin === 'callback') expect(bound, where(i)).not.toBeNull();
           if (bound === A || bound === B) for (const host of named) expect(host, where(i)).toBe(bound);
-          // Data held and nothing bound: an accepted step brings no shop in.
-          if (ok && heldBefore && boundBefore === null) for (const host of named) expect(namedBefore.has(host), where(i)).toBe(true);
+          // Unknown: no step brings a shop in.
+          if (boundBefore === SHOP_HOST_UNKNOWN && bound === SHOP_HOST_UNKNOWN) for (const host of named) expect(namedBefore.has(host), where(i)).toBe(true);
+          // Data held and nothing bound: an accepted step binds nothing and brings no shop in.
+          if (ok && heldBefore && boundBefore === null) {
+            expect(bound, where(i)).toBeNull();
+            for (const host of named) expect(namedBefore.has(host), where(i)).toBe(true);
+          }
+          // A binding stays as it is until the profile is removed.
+          if (step === 'remove' && ok) firstBound = null;
           if (firstBound !== null) expect(bound, where(i)).toBe(firstBound);
           else if (bound !== null) firstBound = bound;
         });
       }
       // The sequences reach the states they should: not a run in which every step was refused.
       expect(refused).toBeGreaterThan(0);
-      const expected = start === 'nothing stored' ? [null, A, B] : start === 'legacy connection to A' ? [A] : [SHOP_HOST_UNKNOWN];
+      // A removal frees the id, so every start reaches nothing bound and both shops after it.
+      const expected = start === 'legacy connection on no store host' ? [null, A, B, SHOP_HOST_UNKNOWN] : [null, A, B];
       expect([...seen].sort()).toEqual([...expected].sort());
     }, 300_000);
   }
