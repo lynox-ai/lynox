@@ -1603,11 +1603,11 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
       const range = DELTA_RANGE.exec(f.delta ?? '');
       if (!range) {
         errors.push(
-          `\`delta:\` must read \`clean on <from>..<to>\` (got \`${f.delta ?? '<missing>'}\`): the commits the delta round read,`,
-          'ending at this head — e.g. `delta: clean on e91555e4..35644af2`, where `35644af2` is `head:`.',
-          'Clean does NOT mean the round found nothing. It means nothing it found is left',
-          'unhandled — fixed here, or filed as a register row (not listed in `closes:`, which',
-          'names rows this PR settles). A merge of the base branch after the round may follow `<to>`.',
+          `\`delta:\` must read \`clean on <from>..<to>\` or \`filed privately on <from>..<to>\` (got \`${f.delta ?? '<missing>'}\`):`,
+          'the commits the delta round read, ending at this head — e.g. `delta: clean on e91555e4..35644af2`,',
+          'where `35644af2` is `head:`. `clean` means the round found nothing. `filed privately` means its',
+          'findings were all filed as register rows: no count and no row here, since a public body',
+          'carries neither. A merge of the base branch after the round may follow `<to>`.',
         );
       } else {
         errors.push(...delta.check(range[1], range[2]));
@@ -1731,8 +1731,14 @@ export function readEventPr(path) {
  * that cannot be read, holds the branch to the range.
  */
 export const DELTA_LINE_MARK = 'export function ' + 'deltaRangeErrors(';
-/** `clean on <from>..<to>`: abbreviated or full commit ids, lower-case hex. */
-export const DELTA_RANGE = /^clean on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
+/**
+ * `clean on <from>..<to>` or `filed privately on <from>..<to>`: abbreviated or full commit ids,
+ * lower-case hex. `filed privately` (2026-12-11) is for a last round whose findings were all filed
+ * as register rows: `clean` would claim it found nothing, and a count or row in a public body is
+ * not allowed. Like `security: … findings filed privately`, it carries no number. The private
+ * push request carries the countable form, which lx delta-check checks against the rows.
+ */
+export const DELTA_RANGE = /^(?:clean|filed privately) on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
 
 /**
  * ⭐ EQUIVALENT MUTANTS.
