@@ -437,7 +437,8 @@ function metafieldDocuments(build: (n: number) => string): readonly string[] {
  * The reads of a product's metafields, one aliased field per key, the namespace a literal. A
  * metafield the product does not have answers `null`. With them the product's own texts, type,
  * vendor and tags, as `shopify_product_read` reads them: the context a judged run may read
- * (`shopifyContextOf`), never part of the before-image, so never compared or written.
+ * (`shopifyContextOf`), never part of the before-image, so never compared or written. A run with
+ * fixed values reads them too and drops them: one document for every metafield read.
  */
 export const SHOPIFY_METAFIELD_READ_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
   `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id title descriptionHtml productType vendor tags seo { title description } ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);

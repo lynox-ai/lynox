@@ -363,8 +363,13 @@ export function normalizeJudgeRule(
   const properties: Record<string, ExtractSchemaProperty> = {};
   for (const name of names) {
     if (opts.metafields === true) {
-      if (shopifyMetafieldKeyOf(name) === null) {
+      const key = shopifyMetafieldKeyOf(name);
+      if (key === null) {
         throw new BulkSourceError('judge.schema: on form shopify_metafields each field is a metafield of the store\'s own namespace, named metafield:custom.<key> (lower-case letters, digits and _).');
+      }
+      // The judge sees the key alone (`judgeModelView`), so the key is a top-level name of its answer.
+      if (RESERVED_NAMES.has(key)) {
+        throw new BulkSourceError('judge.schema: a judged metafield\'s key must not be __proto__, constructor or prototype.');
       }
     } else if (!FIELD_RE.test(name) || RESERVED_NAMES.has(name)) {
       throw new BulkSourceError('judge.schema: a field name must be one top-level name (letters, digits, _), not __proto__, constructor or prototype.');

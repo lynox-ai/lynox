@@ -610,12 +610,6 @@ function schemaRefusalOf(err: unknown): SchemaRefusal | undefined {
   return err instanceof SchemaValueError || err instanceof ExtractShapeError ? err.refusal : undefined;
 }
 
-/**
- * Which field of the run's rule an unusable verdict broke and by which rule, as the target keeps
- * it: the field by its name in the rule (an envelope's `after.` taken off), the rule's kind and
- * its bound. Only a field the rule names is kept; a refusal elsewhere (the envelope's `keep`, the
- * verdict's own shape) keeps none, and the page says the sentence without a field.
- */
 /** A verdict as the model gave it, its fields read back under F's names (`judgeModelView`): an
  *  envelope's `after`, or a flat verdict itself. Anything else is left as it came. */
 export function fromModelVerdict(data: Record<string, unknown>, rule: Pick<JudgeRule, 'verdict'>, view: Pick<JudgeModelView, 'fromModel'>): Record<string, unknown> {
@@ -625,6 +619,12 @@ export function fromModelVerdict(data: Record<string, unknown>, rule: Pick<Judge
   return { ...data, after: view.fromModel(after as Record<string, unknown>) };
 }
 
+/**
+ * Which field of the run's rule an unusable verdict broke and by which rule, as the target keeps
+ * it: the field by its name in the rule (an envelope's `after.` taken off), the rule's kind and
+ * its bound. Only a field the rule names is kept; a refusal elsewhere (the envelope's `keep`, the
+ * verdict's own shape) keeps none, and the page says the sentence without a field.
+ */
 export function judgeRefusalDetail(
   err: unknown, rule: Pick<JudgeRule, 'schema' | 'verdict'>, fieldOf: (name: string) => string | null = (n) => n,
 ): BulkRefusalDetail | undefined {

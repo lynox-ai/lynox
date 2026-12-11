@@ -30,7 +30,8 @@ import { BulkSourceError } from './bulk-plan.js';
 import {
   SHOPIFY_CONTEXT_FIELDS, contextFieldsOfListForm, judgeModelView, judgeTemplate, judgesMetafieldsOfListForm, normalizeJudgeRule, type JudgeRule,
 } from './bulk-judge-rule.js';
-import { runBulkJudge, type BulkJudgeDeps } from './bulk-judge.js';
+import { judgeRefusalDetail, runBulkJudge, type BulkJudgeDeps } from './bulk-judge.js';
+import { SchemaValueError } from './llm-helper.js';
 import type { callForStructuredJson } from './llm-helper.js';
 import { SHOPIFY_METAFIELD_JUDGE_TYPES, SHOPIFY_METAFIELD_READ_DOCUMENTS, type ShopifyWrite } from './shopify-graphql.js';
 import { shopifyMetafieldTargetIo } from './bulk-shopify.js';
@@ -260,6 +261,7 @@ describe('planning a judge on metafields', () => {
     ['no literal at all', { literal: undefined }, /judge\.literal must name every metafield/],
     ['no context', { context: undefined }, /judge\.literal needs judge\.context/],
     ['a context name that is also a key', { schema: { 'metafield:custom.title': { type: 'string', maxLength: 50 } }, literal: ['metafield:custom.title'] }, /judge\.context names title, which is also the key of a metafield/],
+    ['a key the answer cannot hold', { schema: { 'metafield:custom.constructor': { type: 'string', maxLength: 50 } }, literal: ['metafield:custom.constructor'] }, /key must not be __proto__, constructor or prototype/],
     ['more metafields than one write holds', {
       schema: Object.fromEntries(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map((k) => [`metafield:custom.${k}`, { type: 'string', maxLength: 10 }])),
       literal: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map((k) => `metafield:custom.${k}`),
@@ -282,7 +284,8 @@ describe('planning a judge on metafields', () => {
     const id = await listed(loose);
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     const started = ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 });
-    expect(started.ok).toBe(false);
+    expect(started).toMatchObject({ ok: false, reason: 'rule_refused' });
+    expect((started as { message: string }).message).toMatch(/judge\.literal must name every metafield/);
   });
 });
 
@@ -302,6 +305,7 @@ describe('reading a judged metafield run', () => {
   });
 
   it('reads every product\'s texts in the fixed form too, and stores no context there (twin)', async () => {
+    // The texts are read: the same document as a judged run's.
     fill();
     const src = parseListSource(HOST, { form: 'shopify_metafields', after: { [MATERIAL]: 'Wool' } }, 'PATCH', scan);
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src) });
@@ -312,6 +316,9 @@ describe('reading a judged metafield run', () => {
     expect(ledger.resumePreview(id).ok).toBe(true);
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', haltReason: null });
+    const reads = s.requests.filter((r) => r.query.includes('metafield(namespace'));
+    expect(reads.length).toBe(3);
+    for (const r of reads) expect(r.query).toContain('descriptionHtml productType vendor tags seo { title description }');
     const row = engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND context IS NOT NULL').get(id) as { n: number };
     expect(row.n).toBe(0);
   });
@@ -324,8 +331,8 @@ describe('reading a judged metafield run', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.metafieldJudgeType);
     expect(ledger.metafieldTypesOf(id)).toBeNull();
     expect(s.requests.every((r) => r.query.includes('metafieldDefinitions'))).toBe(true);
-    // Final: going on meets the same field.
-    expect(ledger.resumePreview(id).ok).toBe(false);
+    // Final: going on meets the same field, even with the list's own checksum.
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! })).toEqual({ ok: false, reason: 'wrong_phase' });
   });
 
   it('binds and reads on when every judged metafield is text (twin)', async () => {
@@ -334,6 +341,18 @@ describe('reading a judged metafield run', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     expect(ledger.metafieldTypesOf(id)).toEqual({ care: 'multi_line_text_field', material: 'single_line_text_field' });
     expect(ledger.getStatus(id)!.haltReason).not.toBe(BULK_HALT_REASONS.metafieldJudgeType);
+  });
+
+  it('refuses to approve a judged run whose stored binding is not all text, and approves it once the binding is text again', async () => {
+    fill();
+    const { id } = await judged();
+    const types = (): unknown => (engineDb.getDb().prepare('SELECT metafield_types FROM bulk_runs WHERE id = ?').get(id) as { metafield_types: string }).metafield_types;
+    const bound = types();
+    const setTypes = (v: unknown): void => { engineDb.getDb().prepare('UPDATE bulk_runs SET metafield_types = ? WHERE id = ?').run(v, id); };
+    setTypes(JSON.stringify({ care: 'date', material: 'single_line_text_field' }));
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toEqual({ ok: false, reason: 'wrong_phase' });
+    setTypes(bound);
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
   });
 
   it('stores no binding of another type for a judged run, and one of text only (twin)', async () => {
@@ -428,6 +447,14 @@ describe('writing a judged metafield run, and taking it back', () => {
 });
 
 describe('the model\'s view of a rule', () => {
+  it('names a refused answer\'s field by its metafield, and none for a key the rule does not decide', () => {
+    const view = judgeModelView(judgeOf());
+    const refused = new SchemaValueError('long', 'after.material', 'longer than 50 characters', { kind: 'maxLength', limit: 50 });
+    expect(judgeRefusalDetail(refused, view.rule, view.fieldOf)).toEqual({ field: MATERIAL, kind: 'maxLength', limit: 50 });
+    expect(judgeRefusalDetail(new SchemaValueError('x', 'after.colour', 'x', { kind: 'maxLength', limit: 1 }), view.rule, view.fieldOf)).toBeUndefined();
+  });
+
+
   it('is the rule itself for a rule that decides no metafield', () => {
     const rule = normalizeJudgeRule({ rule: 'r', schema: { title: { type: 'string', maxLength: 20 } } });
     const view = judgeModelView(rule);

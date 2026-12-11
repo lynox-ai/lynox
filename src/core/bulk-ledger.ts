@@ -3252,7 +3252,9 @@ export class BulkLedger {
         else if (value === null && run.kind === 'undo') removed[field] = null;
         // A judged field the judge did not find, on a product that has none: it stays empty, and
         // is not sent (`foundOverBefore`). Only a judge's verdict plans a null on a run that is not
-        // an undo; a fixed value is text that is not empty (`isShopifyMetafieldAfter`).
+        // an undo; a fixed value is text that is not empty (`isShopifyMetafieldAfter`). The field
+        // still belongs to the image the target is checked against before its write, so a value
+        // someone else gives it meanwhile makes the target a conflict, though it is never sent.
         else if (value === null && was[field] === null) continue;
         else if (typeof value === 'string' && value !== '' && Object.hasOwn(digests, field)) set[field] = value;
         else if (typeof value === 'string' && value !== '' && run.kind === 'undo') noDigest = true;
