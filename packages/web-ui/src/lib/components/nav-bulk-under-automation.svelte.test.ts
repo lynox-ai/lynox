@@ -44,7 +44,11 @@ beforeEach(() => {
 	for (const v of Object.values(views)) v.mockClear();
 	// The section bar fades its edges with a ResizeObserver, which the test DOM does not have.
 	vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} });
-	vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })));
+	// The workflow run list renders for real, so it gets a list in its own shape; anything else an empty object.
+	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+		const body = String(url).includes('/workflows') ? '{"runs":[]}' : '{}';
+		return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+	}));
 });
 
 afterEach(() => {
