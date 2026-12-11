@@ -32,8 +32,10 @@ describe('the judge model per provider', () => {
 
   it('pins Sonnet as the judge on Anthropic and Vertex, by its fixed id', () => {
     // The ids as literals: a test that reads them back from JUDGE_MODELS holds whatever it says.
-    expect(judgeModelId(uc(), 'fast', 'anthropic')).toBe('claude-sonnet-4-6');
+    // Anthropic judges on Sonnet 5.5; Vertex stays on 4.6, the catalog has no Vertex entry for 5.5.
+    expect(judgeModelId(uc(), 'fast', 'anthropic')).toBe('claude-sonnet-5-5');
     expect(judgeModelId(uc(), 'fast', 'vertex')).toBe('claude-sonnet-4-6');
+    expect(modelCapability('claude-sonnet-5-5')?.tier).toBe('balanced');
     expect(modelCapability('claude-sonnet-4-6')?.tier).toBe('balanced');
   });
 
@@ -86,10 +88,12 @@ describe('the judge model per provider', () => {
     expect(resolveJudgeModel(uc({ blocked_model_ids: [JUDGE_MODELS.anthropic] }), 'balanced', ambient, 'anthropic')).toBeNull();
     expect(judgeModelId(uc({ blocked_model_ids: [JUDGE_MODELS.mistral], api_base_url: MISTRAL_BASE }), 'fast', 'openai')).toBeNull();
     expect(judgeModelId(uc({ blocked_model_ids: [JUDGE_MODELS.vertex] }), 'fast', 'vertex')).toBeNull();
-    // The judge is the balanced chat model: blocking that model for chat blocks the judge too.
-    expect(MODEL_MAP.balanced).toBe(JUDGE_MODELS.anthropic);
-    expect(judgeModelId(uc({ blocked_model_ids: [MODEL_MAP.balanced] }), 'fast', 'anthropic')).toBeNull();
+    // The list holds prefixes: blocking Sonnet as a family blocks the judge on both providers.
+    expect(judgeModelId(uc({ blocked_model_ids: ['claude-sonnet'] }), 'fast', 'anthropic')).toBeNull();
     expect(judgeModelId(uc({ blocked_model_ids: ['claude-sonnet'] }), 'fast', 'vertex')).toBeNull();
+    // The Anthropic judge is no longer the balanced chat model: blocking only that one leaves the judge.
+    expect(MODEL_MAP.balanced).not.toBe(JUDGE_MODELS.anthropic);
+    expect(judgeModelId(uc({ blocked_model_ids: [MODEL_MAP.balanced] }), 'fast', 'anthropic')).toBe(JUDGE_MODELS.anthropic);
     // A blocked chat model that is not the judge's leaves it alone: the judge still judges.
     expect(MODEL_MAP.fast).not.toBe(JUDGE_MODELS.anthropic);
     expect(judgeModelId(uc({ blocked_model_ids: [MODEL_MAP.fast] }), 'fast', 'anthropic')).toBe(JUDGE_MODELS.anthropic);
