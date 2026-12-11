@@ -641,7 +641,7 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
   });
 
   it('v88 migration marks the runs a v87 database approved wide, leaves the others, and a second start changes nothing', () => {
-    // A v87 database: the current schema with v88's columns, v89's column, v90's column, v91's columns and their versions taken back out.
+    // A v87 database: the current schema with v88's columns, v89's column, v90's column, v91's columns, v92's columns and their versions taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig88-'));
     tmpDirs.push(dir);
     const dbPath = join(dir, 'engine.db');
@@ -837,7 +837,7 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
       .toEqual({ name: 'text_by', type: 'TEXT' });
     fresh.close();
 
-    // A v85 database: the current schema with v86's column, v87's table, v88's columns, v89's column, v90's column, v91's columns and their versions taken back out.
+    // A v85 database: the current schema with v86's column, v87's table, v88's columns, v89's column, v90's column, v91's columns, v92's columns and their versions taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig86-'));
     tmpDirs.push(dir);
     const dbPath = join(dir, 'engine.db');
@@ -883,7 +883,7 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
       .toEqual({ name: 'text_by_mandate_id', type: 'TEXT' });
     fresh.close();
 
-    // A v88 database: the current schema with v89's and v90's columns, v91's columns and their versions taken back out.
+    // A v88 database: the current schema with v89's and v90's columns, v91's and v92's columns and their versions taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig89-'));
     tmpDirs.push(dir);
     const dbPath = join(dir, 'engine.db');

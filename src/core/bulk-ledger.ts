@@ -2586,11 +2586,12 @@ export class BulkLedger {
    * engine's own reading at this moment, never a list the page sends. A compare-and-set on the
    * checksum the owner saw, like {@link deselectTarget}; `taken` is how many it took out.
    */
-  deselectUnsourced(runId: string, params: { checksum: string; now?: number | undefined }): { ok: true; checksum: string; taken: number } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'atomic_undo' | 'checksum' | 'not_writing' } {
+  deselectUnsourced(runId: string, params: { checksum: string; now?: number | undefined }): { ok: true; checksum: string; taken: number } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'atomic_undo' | 'checksum' | 'not_writing' | 'purged' } {
     const db = this.engineDb.getDb();
     return db.transaction(() => {
       const run = this.runRow(runId);
       if (!run) return { ok: false as const, reason: 'not_found' as const };
+      if (run.purged_at !== null) return { ok: false as const, reason: 'purged' as const };
       if (run.phase !== 'previewed') return { ok: false as const, reason: 'wrong_phase' as const };
       if (run.kind === 'undo' && run.atomic === 1) return { ok: false as const, reason: 'atomic_undo' as const };
       if (params.checksum !== this.computeChecksum(runId)) return { ok: false as const, reason: 'checksum' as const };

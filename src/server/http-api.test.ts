@@ -16037,13 +16037,13 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
-      it('refuses approving, deselecting a target of and confirming the probe of an emptied run with the sentence', async () => {
+      it('refuses approving, deselecting a target of, taking the marked targets out of and confirming the probe of an emptied run with the sentence', async () => {
         repayRateWindow();
         const previewed = planRun();
         const checksum = bulkLedger.computeChecksum(previewed)!;
         const written = writtenRun();
         bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
-        for (const path of [`/api/bulk/runs/${previewed}/approve`, `/api/bulk/runs/${previewed}/targets/0/deselect`, `/api/bulk/runs/${written}/confirm-probe`]) {
+        for (const path of [`/api/bulk/runs/${previewed}/approve`, `/api/bulk/runs/${previewed}/targets/0/deselect`, `/api/bulk/runs/${previewed}/deselect-unsourced`, `/api/bulk/runs/${written}/confirm-probe`]) {
           const res = await jsonFetch(path, { method: 'POST', body: JSON.stringify({ checksum }) });
           expect(res.status, path).toBe(409);
           expect(await res.json(), path).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });

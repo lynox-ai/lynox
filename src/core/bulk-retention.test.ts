@@ -242,6 +242,7 @@ describe('an emptied run refuses', () => {
     expect(ledger.getPreview(src)).toEqual([]);
     expect(ledger.approve(previewed, { checksum })).toEqual({ ok: false, reason: 'purged' });
     expect(ledger.deselectTarget(previewed, 0, { checksum })).toEqual({ ok: false, reason: 'purged' });
+    expect(ledger.deselectUnsourced(previewed, { checksum })).toEqual({ ok: false, reason: 'purged' });
     expect(ledger.confirmProbe(src)).toEqual({ ok: false, reason: 'purged' });
   });
 });

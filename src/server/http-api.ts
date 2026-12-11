@@ -12564,6 +12564,7 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/deselect-unsourced', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
       const out = ledger.deselectUnsourced(params['id']!, { checksum });
