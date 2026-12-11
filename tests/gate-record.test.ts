@@ -3146,13 +3146,16 @@ describe('gate-record — `delta:` names the range its round covered', () => {
 
   it('evaluate holds a branch under the rule to the range, and hands the range to the check', () => {
     const seen: string[][] = [];
-    const strict = { predates: false, check: (f: string, t: string) => { seen.push([f, t]); return []; } };
+    const strict = { predates: false, check: (f: string, t: string, w?: string) => { seen.push(w === 'clean' ? [f, t] : [f, t, String(w)]); return []; } };
     const bare = evaluate({ body: record({ ux: 'reviewed U-001' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
     expect(bare.ok).toBe(false);
     expect(bare.errors.join('\n')).toContain('must read `clean on <from>..<to>`');
     const ranged = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'clean on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
     expect(ranged.errors ?? []).toEqual([]);
     expect(seen).toEqual([['e91555e4', 'abc1234d']]);
+    const filed = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'filed privately on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
+    expect(filed.errors ?? []).toEqual([]);
+    expect(seen).toEqual([['e91555e4', 'abc1234d'], ['e91555e4', 'abc1234d', 'filed privately']]);
     const refused = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'clean on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: { predates: false, check: () => ['nope'] } });
     expect(refused.errors).toContain('nope');
   });
