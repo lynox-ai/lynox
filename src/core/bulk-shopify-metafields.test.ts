@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BulkWriteConflict, runBulkEffect } from './bulk-apply.js';
 import { EngineDb } from './engine-db.js';
-import { BULK_HALT_REASONS, BulkLedger, canonicalMetafieldBindings, type BulkMetafieldBinding } from './bulk-ledger.js';
+import { BULK_HALT_REASONS, BULK_IDLE_RETENTION_MS, BulkLedger, canonicalMetafieldBindings, type BulkMetafieldBinding } from './bulk-ledger.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { isOfferedListSource, listReadContract, parseListSource, type BulkListSource } from './bulk-list.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -235,6 +235,15 @@ describe('a metafield run in the ledger', () => {
     expect(approve(id)).toMatchObject({ ok: true });
     expect(ledger.bindMetafieldTypes(id, [BINDINGS[0]!])).toBe(false);
     expect(ledger.metafieldTypesOf(id)).toEqual({ delivery_date: 'date', material: 'single_line_text_field' });
+  });
+
+  it('loses its binding when the idle run is emptied, and takes no new one afterwards', () => {
+    const id = listed();
+    expect(ledger.bindMetafieldTypes(id, BINDINGS)).toBe(true);
+    expect(ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000)).toBe(1);
+    expect(engineDb.getDb().prepare('SELECT metafield_types FROM bulk_runs WHERE id = ?').get(id)).toEqual({ metafield_types: null });
+    expect(ledger.bindMetafieldTypes(id, BINDINGS)).toBe(false);
+    expect(engineDb.getDb().prepare('SELECT metafield_types FROM bulk_runs WHERE id = ?').get(id)).toEqual({ metafield_types: null });
   });
 
   it('halts at the checksum when its binding changes after the approval', async () => {

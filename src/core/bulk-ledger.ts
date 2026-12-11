@@ -3129,14 +3129,15 @@ export class BulkLedger {
    * Bind the metafield definitions a metafield run writes by, as the preview read them from the
    * store. Only before the run is approved: a preview may bind again (the checksum then changes
    * with it), an approved run's binding is frozen. False for a binding that does not fit
-   * ({@link canonicalMetafieldBindings}), a run that is not a metafield run, or one past its preview.
+   * ({@link canonicalMetafieldBindings}), a run that is not a metafield run, one past its preview, or
+   * an emptied one.
    */
   bindMetafieldTypes(runId: string, bindings: readonly BulkMetafieldBinding[]): boolean {
     const run = this.runRow(runId);
     const canonical = canonicalMetafieldBindings(bindings);
     if (run === undefined || canonical === null || run.kind !== 'apply' || this.shopifyFormOfRun(run) !== 'shopify_product_metafields') return false;
     return this.engineDb.getDb().prepare(
-      `UPDATE bulk_runs SET metafield_types = ? WHERE id = ? AND phase IN ('planned','previewed') AND approval_checksum IS NULL`,
+      `UPDATE bulk_runs SET metafield_types = ? WHERE id = ? AND phase IN ('planned','previewed') AND approval_checksum IS NULL AND purged_at IS NULL`,
     ).run(canonical, runId).changes === 1;
   }
 
@@ -4956,8 +4957,8 @@ export class BulkLedger {
    * Empty every run family whose last activity ({@link FAMILY_ACTIVITY_SQL}) is more than
    * `maxAgeMs` before `now`: per target the key, the values before and after, the host's answer,
    * the context, the link domain, the title and the refusal's detail; per run the rule, its hash,
-   * the approval checksum, the collection, the list's source and the start domains, and the paths
-   * and parameters of its contract. What stays is the run with its host, principals, phase and
+   * the approval checksum, the collection, the list's source and the start domains, the metafield
+   * definitions it writes by, and the paths and parameters of its contract. What stays is the run with its host, principals, phase and
    * counts, and, for a target whose store added markup, the mark with keyed digests of its key and
    * of the values the store kept marked, so a later run on the same product holding such a value is
    * still refused. The family is a run with its undos and theirs (`source_run_id`), a preview's
@@ -5037,7 +5038,7 @@ export class BulkLedger {
     // gone with them, and nothing compares against it any more: every act on the run is refused.
     const emptyRun = db.prepare(
       `UPDATE bulk_runs SET purged_at = ?, list_form = ?, list_source = NULL, judge_rule = NULL, start_domains = NULL, contract_json = ?,
-         rule_hash = '', approval_checksum = NULL, target_collection = NULL
+         rule_hash = '', approval_checksum = NULL, target_collection = NULL, metafield_types = NULL
        WHERE id = ? AND purged_at IS NULL`,
     );
     let n = 0;
