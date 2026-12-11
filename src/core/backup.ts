@@ -19,6 +19,7 @@ import { leaseWorkspaceFor } from './workspace-access.js';
 import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
+import { erasureOpenInFile, STORE_ERASURE_RESTORE_REFUSAL } from './containment-erasure.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 
 /**
@@ -324,8 +325,9 @@ export interface RestoreResult {
    * `workspace_sidecar_mode`: refused because the backup holds workspace files and the engine runs in shell sidecar mode.
    * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
    * `restore_lock_unchecked`: refused at once because the restore lock is held by a process this one cannot check; the error names the lock file.
+   * `store_erasure_open`: refused because a store connection's data is being erased; the restore would replace that erasure's record.
    */
-  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | undefined;
+  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | 'store_erasure_open' | undefined;
   provenance?: BackupProvenance | undefined;
   /**
    * Entries the restore did not write: a name outside the inventory, or one renamed since the
@@ -1154,6 +1156,12 @@ export class BackupManager {
 
   private async _restoreBackup(backupPath: string, options: RestoreOptions): Promise<RestoreResult> {
     const start = Date.now();
+
+    // A restore replaces engine.db, and with it the mark that fences a store connection being
+    // erased: the connection could be contained again and the erasure's record would be lost.
+    if (erasureOpenInFile(join(this.lynoxDir, 'engine.db'))) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'store_erasure_open', error: STORE_ERASURE_RESTORE_REFUSAL };
+    }
 
     // Load and validate manifest
     const manifestPath = join(backupPath, 'manifest.json');

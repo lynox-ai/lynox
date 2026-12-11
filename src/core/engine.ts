@@ -2024,6 +2024,9 @@ export class Engine {
     try {
       const { ApiStore } = await import('./api-store.js');
       this._apiStore = new ApiStore();
+      // A shop is not connected under an id whose earlier store connection's data is still held.
+      const containment = this._toolContext.containment;
+      if (containment) this._apiStore.setContainedNames((id) => containment.namesConnection({ kind: 'api', connectionId: id }));
       const apisDir = join(getLynoxDir(), 'apis');
       let loaded: number;
       if (this.engineDb) {
@@ -2080,6 +2083,13 @@ export class Engine {
           this._apiStore.checkFingerprints();
         } catch (err: unknown) {
           process.stderr.write(`[lynox:api-store] Grant backfill failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
+        }
+        // Store connections made before their connect recorded the shop get it now. Its own try:
+        // a failure leaves them as they were until the next boot.
+        try {
+          this._apiStore.backfillBoundShops();
+        } catch (err: unknown) {
+          process.stderr.write(`[lynox:api-store] Bound shop backfill failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
         }
         // Its own try: like the backfill, a failure here costs attribution, not the connections.
         try {

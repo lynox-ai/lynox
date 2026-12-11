@@ -74,9 +74,9 @@ export function setContainmentErasureForTests(on: boolean): () => void {
 export const STORE_REMOVAL_SUPPORT_TEXT =
   'Removing a store connection erases what lynox holds from that store, and lynox cannot do that here yet. Nothing was changed. To remove the connection, ask lynox support to erase the store\'s data.';
 
-// owner text: the settings page's delete of a store connection, which goes through the erase dialog instead.
-export const STORE_REMOVAL_DIALOG_TEXT =
-  'A store connection is not deleted here: removing it erases what lynox holds from that store, and that is done in the connection\'s erase dialog. Nothing was changed.';
+// owner text: the settings page's delete of a store connection, which lynox support erases for now.
+export const STORE_REMOVAL_SETTINGS_TEXT =
+  'A store connection is not deleted here: removing it erases what lynox holds from that store. Nothing was changed. To remove it, ask lynox support to erase the store\'s data.';
 
 // owner text: a store connection whose stored settings could not be read.
 export const STORE_UNREADABLE_TEXT =
@@ -399,6 +399,10 @@ async function waitUntil(done: () => boolean, boundMs: number): Promise<void> {
 // owner text: a migration import while a store connection is being erased.
 export const STORE_ERASURE_IMPORT_REFUSAL =
   'lynox is erasing the data of a store connection on this instance, and an import would replace that erasure\'s record. Nothing was imported or changed. Import again once the erasure has finished; if it does not finish, ask lynox support.';
+
+// owner text: a backup restore refused while a store connection's data is being erased.
+export const STORE_ERASURE_RESTORE_REFUSAL =
+  'lynox is erasing the data of a store connection on this instance, and a restore would replace that erasure\'s record. Nothing was restored or changed. Restore again once the erasure has finished; if it does not finish, ask lynox support.';
 
 /**
  * Whether the engine.db file at `path` holds an open erasure mark. Read-only, for the migration

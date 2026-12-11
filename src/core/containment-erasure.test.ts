@@ -14,6 +14,8 @@ import { ApiStore, accessTokenKey, type ApiProfile } from './api-store.js';
 import { Containment, containRunFromRun, containRunFromThread, containThreadFrom } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
+import { flattenPrompt } from './prompt-value.js';
+import type { PromptText } from '../types/agent.js';
 import { beginStoreConnect, endStoreConnect, holdStoreRefreshForTests, resetStoreRefreshForTests } from './store-token-refresh.js';
 import {
   CONTAINMENT_ERASURE_PHASES, ContainmentErasure, containmentErasureEnabled, erasureOpenInFile, isStoreProfileId, phaseNo,
@@ -303,7 +305,7 @@ describe('an unreadable store profile', () => {
     expect(isStoreProfileId(store, containment, X)).toBe(true);
   });
 
-  it('sets no mark, writes one failed profile_unreadable record, and deletes or purges nothing (the delete/purge does not proceed blind)', () => {
+  it('sets no mark, writes one failed profile_unreadable record, and leaves the contained rows, the copy and the vault names as they were (kills: the delete/purge proceeds blind)', () => {
     containment.contain({ kind: 'thread', id: 't-1' }, { kind: 'api', connectionId: X });
     containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: X });
     unreadableX();
@@ -519,6 +521,22 @@ describe('the migration import\'s read of the mark', () => {
   });
 });
 
+describe('a backup restore', () => {
+  it('is refused while a store connection\'s erasure is open, before the backup is read, and engine.db stays byte-identical', async () => {
+    const { BackupManager } = await import('./backup.js');
+    const { STORE_ERASURE_RESTORE_REFUSAL } = await import('./containment-erasure.js');
+    const backups = new BackupManager(dir, { backupDir: join(dir, 'backups'), retentionDays: 30, encrypt: false }, null);
+    // The control: without a mark the restore goes on to the backup, which is not there.
+    expect(await backups.restoreBackup(join(dir, 'no-backup'))).toMatchObject({ success: false, error: 'Missing manifest.json' });
+    erasureWith().begin(X);
+    engine.getDb().pragma('wal_checkpoint(TRUNCATE)');
+    const before = readFileSync(join(dir, 'engine.db'));
+    const out = await backups.restoreBackup(join(dir, 'no-backup'));
+    expect(out).toMatchObject({ success: false, code: 'store_erasure_open', error: STORE_ERASURE_RESTORE_REFUSAL, files_restored: 0 });
+    expect(readFileSync(join(dir, 'engine.db')).equals(before)).toBe(true);
+  });
+});
+
 describe('who writes the table', () => {
   it('no file in src/ but containment-erasure.ts inserts, updates or deletes containment_erasures (kills: persistGrant deletes the mark, boot clears open marks)', () => {
     const root = join(import.meta.dirname, '..');
@@ -552,14 +570,15 @@ describe('who writes the table', () => {
 });
 
 describe('api_setup delete of a store connection', () => {
-  const del = async (over: { principal?: unknown; answer?: string } = {}, id: string = X): Promise<string> => {
+  const asked: string[] = [];
+  const del = async (over: { principal?: unknown; answer?: string; noPrompt?: boolean } = {}, id: string = X): Promise<string> => {
     const { apiSetupTool } = await import('../tools/builtin/api-setup.js');
-    const asked: string[] = [];
+    asked.length = 0;
     const out = await apiSetupTool.handler({ action: 'delete', id } as never, {
       principal: over.principal ?? { kind: 'owner' },
       sessionCounters: { httpRequests: 0 },
       secretStore: { resolve: (n: string) => vault.get(n) ?? null },
-      promptUser: (q: string) => { asked.push(q); return Promise.resolve(over.answer ?? 'allow'); },
+      promptUser: over.noPrompt === true ? undefined : (q: string | PromptText) => { asked.push(flattenPrompt(q)); return Promise.resolve(over.answer ?? 'allow'); },
       getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
       toolContext: { apiStore: store, containment, containmentErasure: erasureWith(), secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
     } as never) as string;
@@ -601,6 +620,25 @@ describe('api_setup delete of a store connection', () => {
   it('a person with access is refused, and no mark is set', async () => {
     const out = await del({ principal: { kind: 'mandate', mandateId: 'm-1', tag: 'mandate:someone@example.invalid' } });
     expect(out).toMatch(/^Error: /);
+    expect(rows()).toEqual([]);
+  });
+
+  it('an id with no stored profile, only chats that hold what it read, is asked about by its id before anything starts (kills: skip the question when no profile)', async () => {
+    containment.contain({ kind: 'thread', id: 't-held' }, { kind: 'api', connectionId: 'gone' });
+    expect(store.storedProfile('gone')).toBeUndefined();
+    const out = await del({}, 'gone');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('gone');
+    expect(asked[0]).toContain('chats and runs still hold what it read from the store; they are erased');
+    expect(out).toContain('Started erasing store connection "gone"');
+    expect(openMarks()).toBe(1);
+    await erasureWith().runOnce(String(rows()[0]!['id']));
+  });
+
+  it('an id with no stored profile, declined or with no way to ask, sets no mark', async () => {
+    containment.contain({ kind: 'thread', id: 't-held' }, { kind: 'api', connectionId: 'gone' });
+    expect(await del({ answer: 'deny' }, 'gone')).toContain('not removed');
+    expect(await del({ noPrompt: true }, 'gone')).toContain('needs the user\'s confirmation');
     expect(rows()).toEqual([]);
   });
 

@@ -520,6 +520,8 @@ export interface ApiSetupDialog {
   readonly outsideSubProcessors: (oauth: boolean, hosts: readonly string[], disclosures: string) => string;
   readonly deleteUnreadable: (word: PromptText, id: string, source: string) => PromptText;
   readonly deleteProfile: (word: PromptText, name: string, id: string, host: string | undefined, loses: PromptText) => PromptText;
+  /** A store connection with no stored settings whose chats and runs still hold what it read: removing it erases them. */
+  readonly eraseHeldOnly: (word: PromptText, id: string) => PromptText;
   readonly losesTokens: (tokens: number) => PromptText;
   readonly losesSettings: PromptText;
   /**
@@ -583,6 +585,8 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
     deleteProfile: (word, name, id, host, loses) => pv`⚠ ${word}: delete the API connection ${name} (id ${id}${host ? pv`, host ${host}` : pv``})?${loses} Delete it?`,
     losesTokens: (tokens) => pv` The ${tokens} token(s) its sign-in stored are removed from the vault with it, also where another connection reads them, which then has to be authorized again.`,
     losesSettings: pv` Its settings (endpoints, guidelines, sign-in method) are removed.`,
+    // owner text: removing a store connection that has no stored settings any more, only chats and runs that hold what it read.
+    eraseHeldOnly: (word, id) => pv`⚠ ${word}: remove the store connection ${id}? No settings are stored for it any more, but chats and runs still hold what it read from the store; they are erased. Remove it?`,
     release: (word, p) => {
       const name = escapeQuoted(p.name);
       const moreSentence = p.more === 0 ? ''
@@ -618,6 +622,8 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
       ? pv` Das Token, das ihre Anmeldung gespeichert hat, wird mit ihr aus dem Vault entfernt, auch dort, wo eine andere Verbindung es liest; diese muss dann neu autorisiert werden.`
       : pv` Die ${tokens} Tokens, die ihre Anmeldung gespeichert hat, werden mit ihr aus dem Vault entfernt, auch dort, wo eine andere Verbindung sie liest; diese muss dann neu autorisiert werden.`,
     losesSettings: pv` Die Einstellungen der Verbindung (Endpunkte, Richtlinien, Anmeldeart) werden entfernt.`,
+    // owner text: removing a store connection that has no stored settings any more, only chats and runs that hold what it read.
+    eraseHeldOnly: (word, id) => pv`⚠ ${word}: die Shop-Verbindung ${id} entfernen? Für sie sind keine Einstellungen mehr gespeichert, aber Chats und Läufe enthalten noch, was sie aus dem Shop gelesen hat; diese werden gelöscht. Entfernen?`,
     release: (word, p) => {
       const name = escapeQuoted(p.name);
       const moreSentence = p.more === 0 ? ''

@@ -76,6 +76,10 @@ export const SHOPIFY_NOT_CLEARED =
 export const SHOP_REBIND_TEXT =
   'This connection belongs to another shop, so it was not changed. To use another shop, first disconnect this one in lynox, which erases what lynox holds from it, then connect the new shop. If lynox cannot disconnect it yet, ask lynox support to erase the store\'s data.';
 
+// owner text: no profile is stored under this name, but chats or runs still hold what an earlier store connection under it read.
+export const SHOP_ID_HELD_TEXT =
+  'lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved. Use another name, or ask lynox support to erase the store\'s data.';
+
 /**
  * Whether a connection bound to the shop host `bound` would be bound to another shop by `next`:
  * the text that refuses it, or `null`. Hosts are compared as matched everywhere else

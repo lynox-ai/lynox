@@ -184,9 +184,11 @@
 		try {
 			const res = await fetch(`${getApiBase()}/api-profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' });
 			if (!res.ok) {
-				// An engine that started without engine.db refuses every delete; it says so with a code.
+				// An engine that started without engine.db refuses every delete, and a store connection is
+				// not deleted here; each says so with a code.
 				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
-				error = t(body?.code === 'engine_less' ? 'apis.delete_engine_less' : 'apis.delete_failed');
+				error = t(body?.code === 'engine_less' ? 'apis.delete_engine_less'
+					: body?.code === 'store_erasure_support' ? 'apis.delete_store_support' : 'apis.delete_failed');
 				deleting = null;
 				return;
 			}

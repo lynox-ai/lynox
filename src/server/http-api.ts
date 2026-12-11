@@ -38,9 +38,8 @@ import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '..
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
-import { accessTokenKey, boundShopHost, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
+import { accessTokenKey, boundShopHost, callbackRebindRefusal, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
-import { shopRebindRefusal } from '../core/shopify-host.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
@@ -14997,7 +14996,7 @@ export class LynoxHTTPApi {
       // (A profile with no store host gives `https://null`, which no signed shop is.)
       // A connection bound to one shop stores no token of another: the way there is to disconnect
       // it, which erases what lynox holds from the first shop, and connect the new one.
-      if (storeCallback !== undefined && current !== undefined && shopRebindRefusal(boundShopHost(current), new URL(storeCallback.origin).hostname) !== null) {
+      if (storeCallback !== undefined && current !== undefined && callbackRebindRefusal(boundShopHost(current), new URL(storeCallback.origin).hostname) !== null) {
         sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.shopRebind, 'apis');
         return;
       }
@@ -15247,7 +15246,9 @@ export class LynoxHTTPApi {
             // still holds, which after a consent without one is the previous account's token.
             // The actor is the session that started the connection: whether its consent cancels a
             // provider's erasure still held is decided by whose grant was refused.
-            { newConsent: true, consentRefresh: refreshToken, actor: reader },
+            // A store's connect binds the connection to the store the provider signed for: the only
+            // place the bound shop host is written.
+            { newConsent: true, consentRefresh: refreshToken, actor: reader, ...(storeCallback !== undefined ? { boundShopHost: new URL(storeCallback.origin).hostname } : {}) },
           );
           // The result is READ. `save` does not throw when `_admit` refuses — it
           // returns `{ok:false}` — so ignoring it meant the tokens were stored,
@@ -16310,11 +16311,11 @@ export class LynoxHTTPApi {
       const engineLess = store.engineLessRefusal('remove', 'client');
       // The code lets the settings page say it in its own language.
       if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
-      // A store connection is removed only through its erase dialog (`POST /api/connections/:id/erase`),
-      // switch on or off: removing it erases what its containers hold, which this route does not.
-      const { isStoreProfileId, STORE_REMOVAL_DIALOG_TEXT } = await import('../core/containment-erasure.js');
+      // A store connection is not removed here, switch on or off: removing it erases what its
+      // containers hold, which this route does not. The owner asks lynox support for now.
+      const { isStoreProfileId, STORE_REMOVAL_SETTINGS_TEXT } = await import('../core/containment-erasure.js');
       if (isStoreProfileId(store, engine.getToolContext().containment, params['id']!)) {
-        errorResponse(res, 409, STORE_REMOVAL_DIALOG_TEXT, 'store_erasure_dialog');
+        errorResponse(res, 409, STORE_REMOVAL_SETTINGS_TEXT, 'store_erasure_support');
         return;
       }
       // Read before the delete: the tokens to purge are named on the profile, registered or held

@@ -8761,12 +8761,12 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
-    // A store connection is removed only through its erase dialog, which erases what its chats
-    // and runs hold; this route removes the profile only. Switched on or off, it refuses the same.
+    // A store connection is not removed here: removing it erases what its chats and runs hold,
+    // which this route does not. Switched on or off, it refuses the same and names lynox support.
     for (const on of [false, true]) {
-      it(`refuses a store connection with the erase dialog's text and changes nothing (erasure switched ${on ? 'on' : 'off'})`, async () => {
+      it(`refuses a store connection with the way to lynox support and changes nothing (erasure switched ${on ? 'on' : 'off'})`, async () => {
         const { ApiStore } = await import('../core/api-store.js');
-        const { setContainmentErasureForTests, STORE_REMOVAL_DIALOG_TEXT } = await import('../core/containment-erasure.js');
+        const { setContainmentErasureForTests, STORE_REMOVAL_SETTINGS_TEXT } = await import('../core/containment-erasure.js');
         const restore = setContainmentErasureForTests(on);
         const store = new ApiStore();
         expect(store.register({
@@ -8779,7 +8779,9 @@ describe('LynoxHTTPApi', () => {
         try {
           const res = await jsonFetch('/api/api-profiles/shop-acme', { method: 'DELETE' });
           expect(res.status).toBe(409);
-          expect(await res.json()).toMatchObject({ error: STORE_REMOVAL_DIALOG_TEXT, code: 'store_erasure_dialog' });
+          expect(await res.json()).toMatchObject({ error: STORE_REMOVAL_SETTINGS_TEXT, code: 'store_erasure_support' });
+          expect(STORE_REMOVAL_SETTINGS_TEXT).toContain('ask lynox support to erase the store\'s data');
+          expect(STORE_REMOVAL_SETTINGS_TEXT).not.toMatch(/dialog/);
           expect(store.get('shop-acme')).toBeDefined();
           expect(mockSecretDelete).not.toHaveBeenCalled();
         } finally {
@@ -25879,38 +25881,38 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
   });
 
   describe('a connection bound to one shop', () => {
-    const connected = { origin: 'callback', state: 'connected' };
+    const boundToAcme = { origin: 'callback', state: 'connected', bound_shop_host: 'acme.myshopify.com' };
 
-    it('a callback for the shop the connection is bound to stores the token (control)', async () => {
+    it('a callback for the shop the connection is bound to stores the token and keeps it bound there (control)', async () => {
       repayRateWindow(); // this file shares one per-IP rate window
-      const { cookie } = await arrange({ grant: connected });
+      const { cookie, store } = await arrange({ grant: boundToAcme });
       expect((await call(signed(good()), cookie)).status).toBe(200);
       expect(mockSecretSet).toHaveBeenCalledWith(expect.stringMatching(/ACCESS_TOKEN$/), 'at-1');
+      expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('the first callback of a connection records the shop the provider signed for as its bound shop', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange();
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
     });
 
     it('a callback for a shop other than the one the connection is bound to stores no token and leaves the profile as it is (kills: comparison removed)', async () => {
       repayRateWindow(); // this file shares one per-IP rate window
-      const { cookie, store } = await arrange({ grant: connected });
-      // The connection is bound to another shop while the exchange is out, by a path that does
-      // not go through the save's own refusal.
-      mockExchangeToken.mockImplementation(async () => {
-        const p = store.get(PROFILE)!;
-        expect(store.register({ ...p, base_url: 'https://other.myshopify.com', auth: { ...p.auth, oauth: { ...p.auth?.oauth, preset_params: { shop: 'other' } } }, custom_endpoint_ack: { accepted: true, hosts: ['other.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' } } as never, 'save')).toBe(true);
-        return { ok: true, status: 200, responseOk: true, text: JSON.stringify({ access_token: 'at-1' }) };
-      });
-      const before = (): string => JSON.stringify(store.get(PROFILE));
-      const res = call(signed(good()), cookie);
-      const answer = await res;
-      const after = before();
-      expect(answer.status).toBe(409);
-      expect(await answer.text()).toContain('This connection belongs to another shop, so nothing was stored.');
+      // The profile was pointed at another shop by a path that does not go through the save's own
+      // refusal; the bound shop on record is still the first one.
+      const { cookie, store } = await arrange({ base: 'https://other.myshopify.com', oauthExtra: { preset_params: { shop: 'other' } }, grant: boundToAcme });
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good({ shop: 'other.myshopify.com' })), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This connection belongs to another shop, so nothing was stored.');
       expect(mockSecretSet).not.toHaveBeenCalled();
-      expect(store.get(PROFILE)?.base_url).toBe('https://other.myshopify.com');
-      expect(before()).toBe(after);
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
     });
 
-    it('a save that would move the connected profile to another shop is refused before any connect', async () => {
-      const { store } = await arrange({ grant: connected });
+    it('a save that would move the bound profile to another shop is refused before any connect', async () => {
+      const { store } = await arrange({ grant: boundToAcme });
       const p = store.get(PROFILE)!;
       const out = store.save({ ...p, base_url: 'https://other.myshopify.com', auth: { ...p.auth, oauth: { ...p.auth?.oauth, preset_params: { shop: 'other' } } } } as never, dataDir);
       expect(out.ok).toBe(false);

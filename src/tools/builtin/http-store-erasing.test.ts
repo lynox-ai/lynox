@@ -27,7 +27,8 @@ import { Containment } from '../../core/containment.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
-import { attachStoredCredential, httpRequestTool, storeAttachRefusal } from './http.js';
+import { attachStoredCredential, httpRequestTool, storeAttachRefusal, storeExchangePassFor } from './http.js';
+import { STORE_EXCHANGE_PATH } from '../../core/store-pass.js';
 import { CONNECTION_ERASING } from '../../core/shopify-host.js';
 import { ContainmentErasure, setContainmentErasureForTests } from '../../core/containment-erasure.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
@@ -168,14 +169,34 @@ describe('an attach for a connection being erased', () => {
     expect(storeAttachRefusal(`Error: ${CONNECTION_ERASING}`)).toBe('connectionErasing');
   });
 
-  it('a mark set while the clearance is asked is refused by engine.db\'s trigger, so step 1b is not the only guard', async () => {
+  it('a mark set while the clearance is asked is refused by engine.db\'s trigger, so step 1b is not the only guard, and the refusal names the erasure', async () => {
     const clearance = ctx.exactClearance!;
     const ensure = clearance.ensure.bind(clearance);
     clearance.ensure = async () => { const got = await ensure(); markRow(); return got; };
     const out = await request('thread-1');
     expect(cpAsked).toBe(1);
-    expect(out).toContain('could not record that this chat or run reads the store');
+    expect(out).toContain(CONNECTION_ERASING);
+    expect(out).not.toContain('could not record that this chat or run reads the store');
     expect(sent).toEqual([]);
+    expect(containedRows()).toEqual([]);
+  });
+
+  it('a bulk run whose mark is set while the clearance is asked halts on connectionErasing, not on an unwritable record', async () => {
+    const clearance = ctx.exactClearance!;
+    const ensure = clearance.ensure.bind(clearance);
+    clearance.ensure = async () => { const got = await ensure(); markRow(); return got; };
+    const out: { refusal?: unknown; pass?: unknown } = {};
+    const attached = await attachStoredCredential(URL_OK, {}, false, {
+      hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false },
+      apiStore: ctx.apiStore!,
+      secretStore: { resolve: (n: string) => (n === accessTokenKey(X) ? TOKEN : null) } as never,
+      principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
+      exactClearance: ctx.exactClearance, storeBindingDigest: ctx.storeBindingDigest,
+      containment, vaultNameBindings: ctx.vaultNameBindings, shellIsolation: ctx.shellIsolation,
+    }, { bulkRunId: 'run-1' }, out as never);
+    expect(cpAsked).toBe(1);
+    expect(attached).toBeNull();
+    expect(out.refusal).toBe('connectionErasing');
     expect(containedRows()).toEqual([]);
   });
 
@@ -231,5 +252,23 @@ describe('a refresh that answers erasing', () => {
     expect(out).toContain('the store\'s access was not renewed');
     expect(out).toContain(CONNECTION_ERASING);
     expect(out).not.toContain('Agent reminder');
+  });
+});
+
+describe('the exchange pass of a connect for a connection being erased', () => {
+  const tokenUrl = `${ORIGIN}${STORE_EXCHANGE_PATH}`;
+
+  it('the control: without a mark the pass is minted after the clearance is asked', async () => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '1');
+    const got = await storeExchangePassFor({ profileId: X, origin: ORIGIN } as never, tokenUrl, 'code=c', ctx);
+    expect(typeof got).not.toBe('string');
+    expect(cpAsked).toBe(1);
+  });
+
+  it('answers erasing and never asks the clearance, so no code is exchanged for it', async () => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '1');
+    markRow();
+    expect(await storeExchangePassFor({ profileId: X, origin: ORIGIN } as never, tokenUrl, 'code=c', ctx)).toBe('erasing');
+    expect(cpAsked).toBe(0);
   });
 });

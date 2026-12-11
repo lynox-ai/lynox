@@ -2250,36 +2250,39 @@ function autonomousDeleteRefusal(id: unknown): string {
 /**
  * The delete of a store connection: the erasure of what its containers hold
  * (`containment-erasure.ts`), started here and not awaited. Refused while that is switched off,
- * and for anyone but the owner; asked like any delete of a stored profile. The answer names the
- * erasure's id.
+ * and for anyone but the owner, and asked before every start, also where no profile is stored.
+ * The answer names the erasure's id.
  */
 async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProfile | undefined): Promise<string> {
   if (!containmentErasureEnabled()) return `Error: ${STORE_REMOVAL_SUPPORT_TEXT}`;
   if (!isOwnerPrincipal(agent.principal)) return `Error: ${STORE_REMOVAL_OWNER_ONLY_TEXT}`;
   const erasure = agent.toolContext?.containmentErasure;
   if (!erasure) return `Error: store connection "${id}" was not removed: this engine has no database to record its erasure in. Nothing was changed.`;
+  // Asked before every start, also for an id no settings are stored under: the erasure deletes the
+  // chats and runs that hold what the connection read.
+  if (!agent.promptUser) {
+    return `Blocked: removing store connection "${id}" needs the user's confirmation, and no interactive prompt is available here. Nothing was deleted.`;
+  }
+  const promptUser = agent.promptUser;
+  const runSignal = agent.runSignal;
+  const said = API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'];
+  const word = toolWordFrame('api_setup', agent.dialogLanguage ?? 'en');
+  let question: ReturnType<typeof said.eraseHeldOnly>;
   if (existing) {
-    if (!agent.promptUser) {
-      return `Blocked: removing store connection "${id}" needs the user's confirmation, and no interactive prompt is available here. Nothing was deleted.`;
-    }
-    const promptUser = agent.promptUser;
-    const runSignal = agent.runSignal;
     let host = '';
     try { host = new URL(existing.base_url).hostname; } catch { /* no host to name */ }
     const tokens = recordedWrites(existing).length;
-    const said = API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'];
     const loses = tokens > 0 ? said.losesTokens(tokens) : said.losesSettings;
-    const answer = await inSessionPromptChain(agent.sessionCounters, () => runSignal?.aborted
-      ? Promise.resolve(null)
-      : promptUser(
-        said.deleteProfile(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), singleLine(String(existing.name)), id, host, loses),
-        consentOptions('guard'),
-        consentMeta('guard'),
-      ));
-    if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
-    const outcome = decideConsent('guard', answer);
-    if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
+    question = said.deleteProfile(word, singleLine(String(existing.name)), id, host, loses);
+  } else {
+    question = said.eraseHeldOnly(word, singleLine(id));
   }
+  const answer = await inSessionPromptChain(agent.sessionCounters, () => runSignal?.aborted
+    ? Promise.resolve(null)
+    : promptUser(question, consentOptions('guard'), consentMeta('guard')));
+  if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
+  const outcome = decideConsent('guard', answer);
+  if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
   const begun = erasure.begin(id);
   switch (begun.kind) {
     case 'off': return `Error: ${STORE_REMOVAL_SUPPORT_TEXT}`;

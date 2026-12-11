@@ -2264,6 +2264,9 @@ async function mintStorePassFor(
       if (threads.getThread(target.id)?.skip_extraction !== 1) throw new Error('the private flag did not hold');
     }
   } catch {
+    // A mark set while the clearance was asked is refused by engine.db's trigger: said as what it
+    // is, so a bulk run halts on the erasure and not on a record it could write later.
+    if (containment.erasing(connection)) return { refusal: CONNECTION_ERASING };
     return { refusal: CONTAINMENT_UNWRITABLE };
   }
   return { pass: mintStorePass(origin, slot, value) };
