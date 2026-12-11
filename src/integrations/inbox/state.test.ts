@@ -1049,11 +1049,11 @@ describe('findItemByMessageId (outbound-reply reconcile lookup)', () => {
 });
 
 describe('InboxStateDb — the rule withheld on an item (v24)', () => {
-  const withheld = { id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' as const };
+  const withheld = { id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' as const, matcherKind: 'matches_description' as const };
 
   it('stores the withheld rule with the item and reads it back; an item without one reads null', () => {
     const id = insertSampleItem({ ruleWithheld: withheld });
-    expect(inbox.getItem(id)?.ruleWithheld).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' });
+    expect(inbox.getItem(id)?.ruleWithheld).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
     expect(inbox.getItem(id)?.matchedRuleId).toBeUndefined();
     const plain = insertSampleItem({ threadKey: 'imap:thread-2' });
     expect(inbox.getItem(plain)?.ruleWithheld).toBeNull();
@@ -1062,8 +1062,8 @@ describe('InboxStateDb — the rule withheld on an item (v24)', () => {
   });
 
   it('stores a rule without a name as name null', () => {
-    const id = insertSampleItem({ ruleWithheld: { id: 'rul_a', name: undefined, reason: 'rule_withheld_unchecked' } });
-    expect(inbox.getItem(id)?.ruleWithheld).toEqual({ id: 'rul_a', name: null, reason: 'rule_withheld_unchecked' });
+    const id = insertSampleItem({ ruleWithheld: { id: 'rul_a', name: undefined, reason: 'rule_withheld_unchecked', matcherKind: 'matches_description' } });
+    expect(inbox.getItem(id)?.ruleWithheld).toEqual({ id: 'rul_a', name: null, reason: 'rule_withheld_unchecked', matcherKind: 'matches_description' });
   });
 
   it('refuses an item that is filed by a rule and names one as withheld', () => {
@@ -1076,7 +1076,7 @@ describe('InboxStateDb — the rule withheld on an item (v24)', () => {
     expect(insertSampleItem({ matchedRuleId: 'rul_b' })).toBe(id);
     expect(insertSampleItem()).toBe(id);
     const item = inbox.getItem(id)!;
-    expect(item.ruleWithheld).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' });
+    expect(item.ruleWithheld).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
     expect(item.matchedRuleId).toBeUndefined();
   });
 
@@ -1092,25 +1092,25 @@ describe('InboxStateDb — the rule withheld on an item (v24)', () => {
     inbox.updateItemEnvelopeByThreadKey(TEST_ACCOUNT.id, 'imap:thread-1', {
       fromAddress: 'a@b.example', fromName: undefined, subject: 's', mailDate: undefined, snippet: undefined, messageId: undefined, inReplyTo: undefined,
     });
-    expect(inbox.getItem(id)?.ruleWithheld).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' });
+    expect(inbox.getItem(id)?.ruleWithheld).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
   });
 
   it('deleting the rule clears its id and keeps its name and the reason, on its items only', () => {
     const ruleId = inbox.insertRule({ accountId: TEST_ACCOUNT.id, matcherKind: 'from', matcherValue: 'a@b', bucket: 'auto_handled', action: 'archive', source: 'on_demand', name: 'Alt' });
     const otherId = inbox.insertRule({ accountId: TEST_ACCOUNT.id, matcherKind: 'from', matcherValue: 'c@d', bucket: 'auto_handled', action: 'archive', source: 'on_demand', name: 'Andere' });
-    const mine = insertSampleItem({ ruleWithheld: { id: ruleId, name: 'Alt', reason: 'rule_withheld_sensitive' } });
-    const other = insertSampleItem({ threadKey: 'imap:thread-2', ruleWithheld: { id: otherId, name: 'Andere', reason: 'rule_withheld_sensitive' } });
+    const mine = insertSampleItem({ ruleWithheld: { id: ruleId, name: 'Alt', reason: 'rule_withheld_sensitive', matcherKind: 'from' } });
+    const other = insertSampleItem({ threadKey: 'imap:thread-2', ruleWithheld: { id: otherId, name: 'Andere', reason: 'rule_withheld_sensitive', matcherKind: 'from' } });
     const filed = insertSampleItem({ threadKey: 'imap:thread-3', matchedRuleId: ruleId });
     expect(inbox.deleteRule(ruleId)).toBe(true);
-    expect(inbox.getItem(mine)?.ruleWithheld).toEqual({ id: null, name: 'Alt', reason: 'rule_withheld_sensitive' });
-    expect(inbox.getItem(other)?.ruleWithheld).toEqual({ id: otherId, name: 'Andere', reason: 'rule_withheld_sensitive' });
+    expect(inbox.getItem(mine)?.ruleWithheld).toEqual({ id: null, name: 'Alt', reason: 'rule_withheld_sensitive', matcherKind: 'from' });
+    expect(inbox.getItem(other)?.ruleWithheld).toEqual({ id: otherId, name: 'Andere', reason: 'rule_withheld_sensitive', matcherKind: 'from' });
     expect(inbox.getItem(filed)?.matchedRuleId).toBeUndefined();
     expect(inbox.getItem(filed)?.ruleWithheld).toBeNull();
   });
 
   it('deleting a rule in another tenant leaves the withheld id alone', () => {
     const ruleId = inbox.insertRule({ accountId: TEST_ACCOUNT.id, matcherKind: 'from', matcherValue: 'a@b', bucket: 'auto_handled', action: 'archive', source: 'on_demand', tenantId: 'other' });
-    const mine = insertSampleItem({ ruleWithheld: { id: ruleId, name: 'Alt', reason: 'rule_withheld_sensitive' } });
+    const mine = insertSampleItem({ ruleWithheld: { id: ruleId, name: 'Alt', reason: 'rule_withheld_sensitive', matcherKind: 'from' } });
     expect(inbox.deleteRule(ruleId, 'other')).toBe(true);
     expect(inbox.getItem(mine)?.ruleWithheld?.id).toBe(ruleId);
   });

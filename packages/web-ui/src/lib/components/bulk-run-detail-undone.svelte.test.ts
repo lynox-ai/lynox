@@ -128,7 +128,7 @@ describe('an undone run’s page', () => {
 		targets = [back, live, text, liveText];
 		await render();
 		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
-		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', 'Alt 1'], ['DEL', 'Alt 2'], ['SPAN', '- Alt 3'], ['DEL', '- Alt 4']]);
+		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', 'Alt 1'], ['DEL', 'Alt 2'], ['SPAN', 'Alt 3'], ['DEL', '- Alt 4']]);
 		expect(['no-underline', 'bg-danger/10', 'dark:bg-danger/20'].every((c) => befores[3]!.classList.contains(c))).toBe(true);
 		expect(befores[0]!.classList.contains('text-text')).toBe(true);
 		expect(befores[0]!.classList.contains('text-danger')).toBe(false);
@@ -136,6 +136,22 @@ describe('an undone run’s page', () => {
 		// Marked by a tint, not struck: a line through a „1“ reads as „4“.
 		expect(['no-underline', 'bg-danger/10', 'dark:bg-danger/20'].every((c) => befores[1]!.classList.contains(c))).toBe(true);
 		expect(befores[2]!.classList.contains('text-text')).toBe(true);
+	});
+
+	// A text diff on a target taken back: neither line carries a sign, the line that holds again in
+	// the normal colour, the one that no longer holds grey (as a field diff reads, U-228).
+	it('shows the lines of a text diff taken back without a sign, and keeps the signs on a live one', async () => {
+		const text = { ...written(3, true), diff: { kind: 'text', from: 0, removed: ['Alt 3'], added: ['Neu 3'] } } as BulkTarget;
+		const liveText = { ...written(4, false), diff: { kind: 'text', from: 0, removed: ['Alt 4'], added: ['Neu 4'] } } as BulkTarget;
+		targets = [text, liveText];
+		await render();
+		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
+		const afters = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-after"]')];
+		expect(befores.map((el) => el.textContent)).toEqual(['Alt 3', '- Alt 4']);
+		expect(afters.map((el) => el.textContent)).toEqual(['Neu 3', '+ Neu 4']);
+		expect(befores[0]!.classList.contains('text-text')).toBe(true);
+		expect(afters[0]!.classList.contains('text-text-subtle')).toBe(true);
+		expect(afters[1]!.classList.contains('text-success')).toBe(true);
 	});
 
 	it('shows a before-value with hidden characters marked, taken back or tinted, in a cell that breaks a long value', async () => {
@@ -148,7 +164,7 @@ describe('an undone run’s page', () => {
 		targets = [back, live, text, liveText];
 		await render();
 		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
-		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', marked], ['DEL', marked], ['SPAN', `- ${marked}`], ['DEL', `- ${marked}`]]);
+		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', marked], ['DEL', marked], ['SPAN', marked], ['DEL', `- ${marked}`]]);
 		// None of the hidden characters reaches the page as itself.
 		for (const el of befores) expect(/[\u202E\u200B\u0007]/.test(el.textContent ?? '')).toBe(false);
 		// The field cell and the text block both break a long value inside the cell.
@@ -251,6 +267,67 @@ describe('an undone run’s page', () => {
 		targets = [written(1, true)];
 		await render();
 		expect(target.querySelector('[data-testid="bulk-undone"]')?.textContent).toContain('1 Ziel hat seinen Wert von vorher zurück.');
+	});
+});
+
+describe('a diff taken back, as a screen reader hears it', () => {
+	// The colours tell the eye which value applies again and which no longer does; a screen reader
+	// hears a label before each, and the grey value is no inserted text any more.
+	for (const [locale, inPlace, takenBack] of [['de', 'gilt wieder:', 'zurückgenommen:'], ['en', 'back in place:', 'taken back:']] as const) {
+		it(`names the value that applies again and the one taken back in ${locale}, in a field diff and a text diff, and only where taken back`, async () => {
+			const before = getLocale();
+			setLocale(locale);
+			onTestFinished(() => setLocale(before));
+			const back = { ...written(1, true), diff: fieldsDiff('Alt 1', 'Neu 1') } as BulkTarget;
+			const live = { ...written(2, false), diff: fieldsDiff('Alt 2', 'Neu 2') } as BulkTarget;
+			const text = { ...written(3, true), diff: { kind: 'text', from: 0, removed: ['Alt 3'], added: ['Neu 3'] } } as BulkTarget;
+			const liveText = { ...written(4, false), diff: { kind: 'text', from: 0, removed: ['Alt 4'], added: ['Neu 4'] } } as BulkTarget;
+			targets = [back, live, text, liveText];
+			await render();
+			const beforeLabels = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before-label"]')];
+			const afterLabels = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-after-label"]')];
+			expect(beforeLabels.map((el) => el.textContent)).toEqual([`${inPlace} `, `${inPlace} `]);
+			expect(afterLabels.map((el) => el.textContent)).toEqual([`${takenBack} `, `${takenBack} `]);
+			// Heard, not seen, and not copied with the value.
+			for (const el of [...beforeLabels, ...afterLabels]) expect(['sr-only', 'select-none'].every((c) => el.classList.contains(c))).toBe(true);
+			// Each label stands right before the value it names.
+			expect(beforeLabels.map((el) => el.nextElementSibling?.textContent)).toEqual(['Alt 1', 'Alt 3']);
+			expect(afterLabels.map((el) => el.nextElementSibling?.textContent)).toEqual(['Neu 1', 'Neu 3']);
+			// The grey value is in no ins and no del; a live one stays an insertion.
+			expect(afters().map((el) => el.tagName)).toEqual(['SPAN', 'INS', 'SPAN', 'INS']);
+			for (const el of [afters()[0]!, afters()[2]!]) expect(el.closest('ins, del')).toBeNull();
+		});
+	}
+
+	it('gives a target taken out before the write no label: never written, it was not taken back, and its mark says so', async () => {
+		const before = getLocale();
+		setLocale('de');
+		onTestFinished(() => setLocale(before));
+		const out = { ...written(1, false), written: false, deselected: true, diff: fieldsDiff('Alt 1', 'Neu 1') } as BulkTarget;
+		const outText = { ...written(2, false), written: false, deselected: true, diff: { kind: 'text', from: 0, removed: ['Alt 2'], added: ['Neu 2'] } } as BulkTarget;
+		targets = [out, outText];
+		await render();
+		expect(target.querySelectorAll('[data-testid="bulk-before-label"], [data-testid="bulk-after-label"]')).toHaveLength(0);
+		// The value before is no deletion either: a span in the normal colour, as on a target taken back.
+		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
+		expect(befores.map((el) => [el.tagName, el.textContent])).toEqual([['SPAN', 'Alt 1'], ['SPAN', 'Alt 2']]);
+		for (const el of befores) expect(el.closest('ins, del')).toBeNull();
+		// Still grey and no insertion, as before.
+		expect(afters().map((el) => el.tagName)).toEqual(['SPAN', 'SPAN']);
+		for (const el of afters()) expect(el.closest('ins, del')).toBeNull();
+		expect(afters().every((el) => el.classList.contains('text-text-subtle'))).toBe(true);
+		// The mark beside each says what happened to it.
+		expect(target.textContent!.split(t('bulk.deselect.taken_out')).length - 1).toBe(2);
+	});
+
+	it('names the value that applies again where it was empty too', async () => {
+		const before = getLocale();
+		setLocale('de');
+		onTestFinished(() => setLocale(before));
+		targets = [written(1, true)];
+		await render();
+		expect([...target.querySelectorAll('[data-testid="bulk-before-label"]')].map((el) => el.textContent)).toEqual(['gilt wieder: ']);
+		expect([...target.querySelectorAll('[data-testid="bulk-before-label"]')][0]!.nextElementSibling?.textContent).toBe(t('bulk.preview.empty_value'));
 	});
 });
 

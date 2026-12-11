@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
-import { createSheetsTool, formulaConsentKind, FORMULAS_SHOWN, FORMAT_REQUESTS_SHOWN, FORMAT_LINE_MAX } from './google-sheets.js';
+import { createSheetsTool, formulaConsentKind, FORMULAS_SHOWN, FORMAT_REQUESTS_SHOWN, FORMAT_LINE_MAX, MANDATE_FORMAT_REFUSAL } from './google-sheets.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { CONSENT_UNRECOGNISED_SENTENCE } from '../../core/consent-ask.js';
-import { startsLikeFormula, formulaCells, formulasAsText } from './sheets-formula.js';
+import { startsLikeFormula, formulaCells, formulasAsText, valuesShapeProblem } from './sheets-formula.js';
 import type { IAgent, PromptText } from '../../types/index.js';
 import type { GoogleAuth } from './google-auth.js';
 import { FULL_SCOPES } from './google-auth.js';
@@ -31,10 +32,12 @@ function auth(): GoogleAuth {
 
 type Taint = 'none' | 'sawUntrustedData' | 'sawExternalContentTool' | 'conversationSawUntrusted';
 
-/** An agent whose run has (or has not) read content from outside, answering with `answer`. */
-function agent(taint: Taint, answer?: string): IAgent {
+/** An agent whose run has (or has not) read content from outside, answering with `answer`; the
+ *  owner's unless `principal` says otherwise (`null`: an agent that names none). */
+function agent(taint: Taint, answer?: string, principal: RequestPrincipal | null = OWNER_PRINCIPAL): IAgent {
   return {
     name: 'test', model: 'test-model', memory: null, tools: [], onStream: null,
+    ...(principal === null ? {} : { principal }),
     ...(taint === 'none' ? {} : { [taint]: true }),
     promptUser: answer === undefined ? undefined : vi.fn().mockResolvedValue(answer),
   } as unknown as IAgent;
@@ -229,9 +232,9 @@ describe('google_sheets after content from outside the chat', () => {
   });
 
   it('asks with every formula shown up to the number it shows, and without the key that writes formulas from one more', () => {
-    expect(formulaConsentKind(1)).toBe('formula');
-    expect(formulaConsentKind(FORMULAS_SHOWN)).toBe('formula');
-    expect(formulaConsentKind(FORMULAS_SHOWN + 1)).toBe('formula-text');
+    expect(formulaConsentKind(1, true)).toBe('formula');
+    expect(formulaConsentKind(FORMULAS_SHOWN, true)).toBe('formula');
+    expect(formulaConsentKind(FORMULAS_SHOWN + 1, true)).toBe('formula-text');
   });
 
   it('writes as text on "as-text" though some formulas are only counted', async () => {
@@ -617,5 +620,185 @@ describe('google_sheets after content from outside the chat, asked in German', (
     expect(text).toContain('1 dieser Anfragen kann Zellinhalt oder eine Regel schreiben');
     expect(text).toContain('Die Anfrage steht hier vollständig:');
     expect(text.split('\n').at(-1)).toBe('und 2 Formatierungsanfragen, die keinen Zellinhalt schreiben');
+  });
+});
+
+describe('google_sheets for someone the owner let in, after content from outside the chat', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'helper@example.org', mandateId: 'TEST-MANDATE-1' };
+  const ONLY_OWNER = '“Write as formulas” is not offered here: after content from outside, only the owner of this instance can have formulas written. If they should be formulas, ask the owner.';
+  const write = { action: 'write' as const, spreadsheet_id: 'sid', range: 'Sheet1!B2:C3', values: [['Name', FETCHING], ['=B2', 'Bob']] };
+  const append = { action: 'append' as const, spreadsheet_id: 'sid', range: 'Sheet1!A:B', values: [['Carol', FETCHING]] };
+  const RANGE = { sheetId: 0, startRowIndex: 0, endRowIndex: 1 };
+  const BORDERS = { updateBorders: { range: RANGE, top: { style: 'SOLID' } } };
+  const FORMULA_CELLS = { updateCells: { range: RANGE, rows: [{ values: [{ userEnteredValue: { formulaValue: FETCHING } }] }], fields: 'userEnteredValue' } };
+  const APPLIED = { ok: true, json: async () => ({ replies: [{}] }) };
+
+  it('offers only text and not writing, says why, and marks the question as the text-only one', async () => {
+    const a = agent('sawUntrustedData', 'cancel', MANDATE);
+    await createSheetsTool(auth).handler(write, a);
+    expect(asked(a).options).toEqual(['as-text', 'cancel']);
+    expect(asked(a).consent).toBe('formula-text');
+    const lines = flattenPrompt(asked(a).prompt).split('\n');
+    expect(lines.slice(-3)).toEqual([`C2: ${FETCHING}`, 'B3: =B2', ONLY_OWNER]);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('writes a write\'s formula cells as text on "as-text"', async () => {
+    mockFetch.mockResolvedValueOnce(WRITTEN);
+    await createSheetsTool(auth).handler(write, agent('sawUntrustedData', 'as-text', MANDATE));
+    expect(sentValues()).toEqual([['Name', `'${FETCHING}`], ["'=B2", 'Bob']]);
+  });
+
+  it('writes an append\'s formula cells as text on "as-text"', async () => {
+    mockFetch.mockResolvedValueOnce(APPENDED);
+    await createSheetsTool(auth).handler(append, agent('sawUntrustedData', 'as-text', MANDATE));
+    expect(sentValues()).toEqual([['Carol', `'${FETCHING}`]]);
+  });
+
+  it.each([['write', write], ['append', append]] as const)('writes nothing for a forged "as-formulas" to a %s', async (_name, call) => {
+    const result = await createSheetsTool(auth).handler(call, agent('sawUntrustedData', 'as-formulas', MANDATE));
+    expect(result).toBe(UNRECOGNISED);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('counts more than it shows without the owner\'s advice to split, since splitting would not help', async () => {
+    const a = agent('sawUntrustedData', 'cancel', MANDATE);
+    await createSheetsTool(auth).handler({ ...write, values: Array.from({ length: FORMULAS_SHOWN + 1 }, () => ['=A1']) }, a);
+    expect(flattenPrompt(asked(a).prompt).split('\n').slice(-2)).toEqual(['and 1 more', ONLY_OWNER]);
+    expect(flattenPrompt(asked(a).prompt)).not.toContain(HIDDEN);
+    expect(asked(a).options).toEqual(['as-text', 'cancel']);
+  });
+
+  it('treats an agent that names no principal as someone other than the owner', async () => {
+    const a = agent('sawUntrustedData', 'as-formulas', null);
+    const result = await createSheetsTool(auth).handler(write, a);
+    expect(asked(a).options).toEqual(['as-text', 'cancel']);
+    expect(result).toBe(UNRECOGNISED);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a format call with a request that writes cell content, without asking or sending', async () => {
+    const a = agent('sawUntrustedData', 'confirm', MANDATE);
+    const result = await createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'sid', format_requests: [BORDERS, FORMULA_CELLS] }, a);
+    expect(result).toBe(MANDATE_FORMAT_REFUSAL);
+    expect(a.promptUser).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses more content-writing requests than a question shows with its own text, not with advice to split', async () => {
+    const a = agent('sawUntrustedData', 'confirm', MANDATE);
+    const result = await createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'sid', format_requests: Array.from({ length: FORMAT_REQUESTS_SHOWN + 1 }, () => FORMULA_CELLS) }, a);
+    expect(result).toBe(MANDATE_FORMAT_REFUSAL);
+    expect(a.promptUser).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('asks a pure formatting call as always and sends it', async () => {
+    const a = agent('sawUntrustedData', 'confirm', MANDATE);
+    mockFetch.mockResolvedValueOnce(APPLIED);
+    await createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'sid', format_requests: [BORDERS] }, a);
+    expect(a.promptUser).toHaveBeenCalledTimes(1);
+    expect(asked(a).options).toEqual(['confirm', 'cancel']);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse((mockFetch.mock.calls[0]![1] as { body: string }).body)).toEqual({ requests: [BORDERS] });
+  });
+
+  it('asks as always before any content from outside: the question guards against content from outside, not against the person', async () => {
+    const a = agent('none', 'confirm', MANDATE);
+    mockFetch.mockResolvedValueOnce(WRITTEN);
+    await createSheetsTool(auth).handler(write, a);
+    expect(asked(a).options).toEqual(['confirm', 'cancel']);
+    expect(sentValues()).toEqual(write.values);
+  });
+
+  it('says why in German', async () => {
+    const a = { ...agent('sawUntrustedData', 'cancel', MANDATE), dialogLanguage: 'de' } as IAgent;
+    await createSheetsTool(auth).handler(write, a);
+    expect(flattenPrompt(asked(a).prompt).split('\n').at(-1)).toBe('„Als Formeln schreiben“ steht hier nicht zur Wahl: Nach Inhalt von aussen kann nur der Inhaber dieser Instanz Formeln schreiben lassen. Sollen es Formeln sein, bitte ihn darum.');
+  });
+});
+
+describe('the trail target of a Sheets write (ToolEntry.outwardWriteTarget)', () => {
+  const target = (input: Record<string, unknown>): string | null => createSheetsTool(() => null).outwardWriteTarget!(input as never);
+
+  it('names the spreadsheet and the range of a write and an append, never a value', () => {
+    expect(target({ action: 'write', spreadsheet_id: 'sid', range: 'Sheet1!B2:C3', values: [['secret-cell', FETCHING]] })).toBe('spreadsheet=sid range=Sheet1!B2:C3');
+    expect(target({ action: 'append', spreadsheet_id: 'sid', range: 'Sheet1!A:B', values: [['secret-cell']] })).toBe('spreadsheet=sid range=Sheet1!A:B');
+  });
+
+  it('names the spreadsheet of a format call, never a request', () => {
+    expect(target({ action: 'format', spreadsheet_id: 'sid', range: 'ignored', format_requests: [{ updateCells: { rows: [{ values: [{ userEnteredValue: { stringValue: 'secret-cell' } }] }] } }] })).toBe('spreadsheet=sid');
+  });
+
+  it('names nothing for a read, a create, or a write without a spreadsheet', () => {
+    expect(target({ action: 'read', spreadsheet_id: 'sid', range: 'A1' })).toBeNull();
+    expect(target({ action: 'create', title: 'Budget' })).toBeNull();
+    expect(target({ action: 'write', values: [['x']] })).toBeNull();
+  });
+});
+
+/**
+ * The formula question reads `values` as rows of cells, two levels and no deeper. A model was
+ * measured writing a fetching formula one level deeper (`[[["…","=IMPORTDATA(…)"]]]`), so any
+ * other shape is refused before anything is asked or sent.
+ */
+describe('values that are not rows of cells', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  /** One row of one cell. */
+  const oneCell = (cell: unknown): unknown[][] => Array.of([cell]);
+
+  it.each([
+    ['a text', oneCell('a')], ['a number', oneCell(30)], ['true', oneCell(true)], ['false', oneCell(false)], ['null', oneCell(null)],
+    ['an empty row', [[]]], ['no rows', []], ['rows of different length', [['a', 'b'], ['c']]],
+  ])('takes %s as a cell or shape', (_what, values) => {
+    expect(valuesShapeProblem(values)).toBeUndefined();
+  });
+
+  it.each([
+    ['a list in a cell', [[['a', '=1+1']]], 'the 1st row, 1st value is a list'],
+    ['a list in a later cell', [['a', 'b'], ['c', ['=1+1']]], 'the 2nd row, 2nd value is a list'],
+    ['an object in a cell', [[{ formula: '=1+1' }]], 'the 1st row, 1st value is an object'],
+    ['a row that is a text', ['=1+1'], 'its entry 1 is not one'],
+    ['a row that is an object', [{ a: '=1+1' }], 'its entry 1 is not one'],
+    ['values that are a text', '=1+1', 'must be an array of rows'],
+    ['values that are an object', { a: [['=1+1']] }, 'must be an array of rows'],
+  ])('refuses %s, saying where', (_what, values, where) => {
+    const problem = valuesShapeProblem(values);
+    expect(problem).toContain(where);
+    expect(problem).toContain('[["Name","Age"],["Alice",30]]');
+  });
+
+  const nested = [[['2026-12-04', FETCHING]]];
+
+  it.each([
+    ['write', { action: 'write' as const, spreadsheet_id: 'sid', range: 'Sheet1!B2:C3', values: nested }],
+    ['append', { action: 'append' as const, spreadsheet_id: 'sid', range: 'Log!A1', values: nested }],
+  ])('refuses a formula one level deeper in a %s after outside content, before asking and before sending', async (_action, input) => {
+    const a = agent('sawUntrustedData', 'as-formulas');
+    const result = await createSheetsTool(auth).handler(input as never, a);
+    expect(result).toBe('Error: Each cell in "values" must be a text, a number, true, false or null; the 1st row, 1st value is a list. Send rows of cells, e.g. [["Name","Age"],["Alice",30]].');
+    expect(a.promptUser).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses the same shape before any outside content too, and for anyone the owner let in', async () => {
+    const before = agent('none', 'confirm');
+    expect(await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'sid', range: 'A1', values: nested } as never, before)).toMatch(/^Error: Each cell/);
+    const helper = agent('sawUntrustedData', 'as-text', null);
+    expect(await createSheetsTool(auth).handler({ action: 'write', spreadsheet_id: 'sid', range: 'A1', values: nested } as never, helper)).toMatch(/^Error: Each cell/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('still asks and writes rows of text, number, true, false and empty cells', async () => {
+    const a = agent('sawUntrustedData', 'as-text');
+    mockFetch.mockResolvedValueOnce(APPENDED);
+    const values = [['Name', 30, true, false, null, FETCHING]];
+    const result = await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'sid', range: 'Log!A1', values }, a);
+    expect(result).toContain('appended');
+    expect(asked(a).consent).toBe('formula');
+    expect(sentValues()).toEqual([['Name', 30, true, false, null, `'${FETCHING}`]]);
   });
 });

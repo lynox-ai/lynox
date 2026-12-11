@@ -5,6 +5,7 @@ import type { RunFailure } from './provider-failure.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { pinTlsFloor } from './tls-floor.js';
 import { resolveProviderApiKey, enrichTierSetCreds, enrichSlotCreds, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { hasAnthropicKeyShape, anthropicWireTargetsAnthropicApi, recordEngineAnthropicEnvCopy } from './llm/anthropic-key-shape.js';
 import { resolveInboxMistralKey } from '../integrations/inbox/mistral-key.js';
 import { evaluateEndpointBootGate, buildBootRefusalMessage, buildBootAcceptedWarning } from './llm/endpoint-allowlist.js';
 import type {
@@ -22,9 +23,11 @@ import type { Memory } from './memory.js';
 import { BatchIndex } from './batch-index.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { loadConfig, getLynoxDir } from './config.js';
+import { resetProviderOffList } from './exchange-provider-reset.js';
 import { readEnvAlias } from './env.js';
 import { RunHistory } from './run-history.js';
 import { pruneWireSinks, isProvisionedInstance } from './wire-capture.js';
+import { noticeLanguage } from './notice-language.js';
 import { EngineDb } from './engine-db.js';
 import { ApprovalStore, approvalQueueEnabled } from './approval-store.js';
 import { ApprovalExecutor, type TickResult } from './approval-executor.js';
@@ -37,7 +40,7 @@ import { OnboardingFlagStore } from './onboarding-flag-store.js';
 import { AuditLog, recordMandateRevoked } from './audit-log.js';
 import { auditRetentionState, sqliteErrorCode, sweepAuditLog, type AuditSweepRecord } from './audit-retention.js';
 import type { AuditRetentionState } from '../contract/http.js';
-import { MandateEnds } from './mandate-ends.js';
+import { MandateEnds, liveIn } from './mandate-ends.js';
 import { OwnerSessions, OWNER_SESSIONS_GENERATION_KEY } from './owner-sessions.js';
 import { pauseEndedPlans } from './plan-pause.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
@@ -120,13 +123,18 @@ import {
   bulkPlanTool,
   bulkStatusTool,
 } from '../tools/builtin/index.js';
-import { BulkLedger } from './bulk-ledger.js';
-import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps } from './connection-erasure.js';
-import { OWNER_PRINCIPAL } from './request-principal.js';
+import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
+import { setPersistentCaps } from './session-budget.js';
+import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
+import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
   configureBudgetAndRateLimits,
+  budgetCapsFromConfig,
   applyEgressSettings,
   generateInitBriefing,
   initSecrets,
@@ -145,8 +153,8 @@ import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
 import { isFeatureEnabled } from './features.js';
-import { bulkRunsOn } from './bulk-switch.js';
-import type { MemoryScopeRef } from '../types/index.js';
+import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
+import type { MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
 import type { EscalationNoticeKind } from '../contract/http.js';
@@ -241,6 +249,17 @@ export const RESTORE_INBOX_BOUND_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const RESTORE_HOOKS_BOUND_MS = 50_000;
 
 /**
+ * How long the migration restore route waits for the engine's whole shutdown before it gives up,
+ * restores nothing and restarts. The inbox and hook bounds above cover their own parts only; the
+ * hooks of a shutdown whose inbox settled, and the closes after them, have no bound of their own.
+ * Well above the two bounds together (110 s) plus the closes, so a healthy but slow shutdown still
+ * restores: a 120 s watchdog over the whole shutdown would cut off such a one. Below the source's
+ * wait for the restore (`TARGET_REQUEST_TIMEOUTS_MS.restore`, 15 min), so the source still gets
+ * the failure, unless the migration's overall deadline ends first.
+ */
+export const RESTORE_SHUTDOWN_BOUND_MS = 3 * 60_000;
+
+/**
  * A shutdown on a signal (SIGTERM, SIGINT) has until the container runtime kills the process:
  * 10 s by default, and no deploy path sets another grace. The inbox keeps classifying for
  * `SHUTDOWN_INBOX_CLASSIFY_MS` and surfaces what still waits unclassified; a job still running at
@@ -259,8 +278,8 @@ export const SHUTDOWN_INBOX_CUTOFF_MS = 8_000;
 export const REBOOTSTRAP_INBOX_DRAIN_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const REBOOTSTRAP_INBOX_HANDOVER_MS = 5_000;
 
-/** Await `work` for at most `ms`; true when it settled in time. */
-async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
+/** Await `work` for at most `ms`; true when it settled in time. A rejection of `work` in time rejects. */
+export async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // run-group-starter: a single timeout, cleared below whichever way this ends; its callback
   // only settles a local promise and reports no spend.
@@ -310,6 +329,17 @@ export function resolveInboxLlmRegion(opts: {
   if (opts.envOverride === 'us') return 'us';
   if (opts.provider !== 'openai' || !opts.apiBaseURL) return 'us';
   return mistralCommitsEuInference(opts.apiBaseURL) ? 'eu' : 'us';
+}
+
+/**
+ * A Google credential could not be built because a revoke of the stored token is still running.
+ * Answered as 503 with this sentence; nothing was built.
+ */
+export class GoogleConnectionBusyError extends Error {
+  constructor() {
+    super('The Google connection is busy with a disconnect. Try again in a moment.');
+    this.name = 'GoogleConnectionBusyError';
+  }
 }
 
 /**
@@ -397,6 +427,13 @@ export class Engine {
    *  so the agent doesn't silently fabricate search results when search
    *  is unavailable. */
   private _webSearchStatus: 'configured' | 'fallback' | 'none' = 'none';
+  /**
+   * Why the boot did not use the configured SearXNG URL, by its code (`searxngUrlProblem`) or the
+   * egress rule that refused it (`policy-<rule>`), with the URL it was found for, or null. The
+   * settings status reads this, not a live check: until a restart the engine keeps what the boot
+   * decided, and only for that URL.
+   */
+  private _searxngBootRefusal: { readonly url: string; readonly code: string } | null = null;
   /** The web-search provider that landed in the registry (SearXNG or the DDG
    *  fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
   private _searchProvider: import('../integrations/search/index.js').SearchProvider | null = null;
@@ -410,6 +447,24 @@ export class Engine {
    */
   private _connectionStore: import('./connection-store.js').ConnectionStore | null = null;
   private _googleAuth: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+  /**
+   * The one creation of `_googleAuth` under way. The process holds ONE Google credential: the
+   * engine's tools, the mail context and the routes all read the same object, and a later
+   * configuration change reaches it through `reconfigure` instead of a second instance. Two
+   * callers that both find none share this creation instead of building two.
+   */
+  private _googleAuthCreating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | null = null;
+  /**
+   * Set while a revoke runs on a credential built for it alone (`withGoogleAuthToRevoke`). Every
+   * creation in the slot waits for it, so no credential is built that could take the token the
+   * revoke is removing.
+   */
+  private _googleRevoking: Promise<void> | null = null;
+  /**
+   * Set when the credential was built or handed to the claim path, cleared by a reload, which
+   * re-reads the vault; see `getGoogleAuth`.
+   */
+  private _googleAuthHeld = false;
   /** Which source supplied the Google client pair — the UI routes the card on it. */
   private _googleClientSource: ClientPairSource | null = null;
 
@@ -525,6 +580,8 @@ export class Engine {
   /** The bulk sweep (ended mandates, judged-run retention), run again when bulk runs go on. */
   private _bulkSweep: (() => void) | null = null;
   private _erasureSweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** The timed search probe (`search-probe.ts`); null without a search backend of its own, and under tests. */
+  private _searchProbe: import('../integrations/search/search-probe.js').SearchProbeRunner | null = null;
   private _runSweepTimer: ReturnType<typeof setInterval> | null = null;
   /** The approval queue's sweep and executor ticks; see `_startApprovalQueue`. */
   private _approvalSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -549,6 +606,13 @@ export class Engine {
   private _modelDerivedFromDefaultTier = false;
 
   constructor(config: LynoxConfig) {
+    // Before the first load: with the Shopify exchange on, a Mistral pick goes back to Anthropic
+    // (`exchange-provider-reset.ts`). A failed write leaves the pick, which the provider list refuses.
+    try {
+      if (resetProviderOffList() !== null) process.stderr.write('[lynox] Shopify exchange is on: the provider pick went from Mistral back to Anthropic.\n');
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] Could not move the provider pick off Mistral: ${processErrorText(err)}\n`);
+    }
     this.userConfig = loadConfig();
     // Apply user config defaults if not already set in LynoxConfig. The
     // main-chat tier comes from `default_tier` (the "Main chat model" picker),
@@ -694,6 +758,10 @@ export class Engine {
     // `network_policy`, host floor or `enforce_https` changed at runtime is stored and
     // reported back while the tools keep enforcing the boot value until a restart.
     applyEgressSettings(this.userConfig, this._toolContext);
+    // The same for the session/daily/monthly caps: a cap raised or lowered under
+    // Settings → Limits holds from the next admission or budget check on, not after
+    // the next restart. An env value still wins over the config, as at boot.
+    setPersistentCaps(budgetCapsFromConfig(this.userConfig));
     // Bulk runs follow the config live: no restart, and a run under way when they go
     // off is stopped as by its owner.
     this._applyBulkSwitch(bulkRunsOn(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER')));
@@ -762,6 +830,7 @@ export class Engine {
     // This path installs a freshly loaded config as well, so the tools must read its egress
     // settings too (see `reloadUserConfig`).
     applyEgressSettings(this.userConfig, this._toolContext);
+    setPersistentCaps(budgetCapsFromConfig(this.userConfig));
     // The fresh config may switch bulk runs too (a config.json edited by hand, then a secret
     // written): the tools and the ledger follow it here as in `reloadUserConfig`.
     this._applyBulkSwitch(bulkRunsOn(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER')));
@@ -842,8 +911,17 @@ export class Engine {
     // docs_url bootstrap, etc.) pick it up. Only for Anthropic — for
     // openai/custom the adapter consumes the key directly via constructor,
     // and we must NOT leak a Mistral/custom key into ANTHROPIC_API_KEY.
-    if (apiKey && this.userConfig.provider === 'anthropic') {
+    // Those instances take no base URL of ours: they go to `ANTHROPIC_BASE_URL`, else to
+    // api.anthropic.com. A key cleared for the configured proxy goes there only when it is
+    // an Anthropic key. A copy the engine writes is recorded, so the resolver checks it as the
+    // stored value it is and does not take it for a key the user set in the environment.
+    if (
+      apiKey && this.userConfig.provider === 'anthropic' &&
+      (hasAnthropicKeyShape(apiKey) || !anthropicWireTargetsAnthropicApi(undefined)) &&
+      process.env['ANTHROPIC_API_KEY'] !== apiKey
+    ) {
       process.env['ANTHROPIC_API_KEY'] = apiKey;
+      recordEngineAnthropicEnvCopy(apiKey);
     }
     // Vertex AI: resolve GCP credentials from env > vault > config
     const gcpProjectId = process.env['GCP_PROJECT_ID']
@@ -1598,7 +1676,7 @@ export class Engine {
         // The sweep reads engine.db as well; it fails on its own, so a failure there leaves the
         // questions working and is tried again on the next sweep.
         const promptStore = this._promptStore;
-        const mandateLive = (mandateId: string): boolean => this._mandateEnds?.isLive(mandateId) ?? false;
+        const mandateLive = (mandateId: string): boolean => liveIn(this._mandateEnds)(mandateId);
         const sweepEnded = (): void => {
           try {
             promptStore.expireEndedMandates(mandateLive);
@@ -2106,6 +2184,7 @@ export class Engine {
       // bulk-loop §3.1): its before-images went to a model, and the prune keeps it from a
       // newer plan — so it must not depend on a plan being made to end. Nor on the flag: a run
       // started before the flag went off is deleted on time all the same.
+      let retentionBlockedSaid = false;
       const sweep = (): void => {
         if (this._toolContext.bulkLedger !== null) {
           try {
@@ -2118,6 +2197,21 @@ export class Engine {
           ledger.expireStaleJudgedRuns();
         } catch (err: unknown) {
           process.stderr.write(`[lynox] ending judged bulk runs past their retention failed: ${err instanceof Error ? err.name : 'error'}\n`);
+        }
+        // Emptying a run family idle for 90 days, only while its switch is on. Not on the bulk
+        // switch either: a run kept from before bulk runs went off is emptied on time all the same.
+        if (bulkRetentionEnabled()) {
+          try {
+            // Without a vault key nothing is emptied (`retentionBlocked`): said once per process,
+            // and on the run pages; the first pass after a key is set catches up.
+            if (ledger.retentionBlocked() !== null) {
+              if (!retentionBlockedSaid) process.stderr.write('[lynox] emptying idle bulk runs is on but has no effect: this instance has no vault key\n');
+              retentionBlockedSaid = true;
+            }
+            ledger.purgeIdleRuns();
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox] emptying idle bulk runs failed: ${err instanceof Error ? err.name : 'error'}\n`);
+          }
         }
       };
       this._bulkSweep = sweep;
@@ -2321,10 +2415,23 @@ export class Engine {
     // fallback-quality prompt suffix so the agent never silently
     // fabricates search results when search is unavailable.
     this._webSearchStatus = 'none';
+    // A URL the boot refuses (`searxngUrlProblem`), as against one that is not reachable.
+    let searxngRefused = false;
     if (searxngUrl) {
       try {
-        const { SearXNGProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        const { SearXNGProvider, createWebSearchTool, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
+        const problem = searxngUrlProblem(searxngUrl);
+        searxngRefused = problem !== undefined;
+        this._searxngBootRefusal = problem === undefined ? null : { url: searxngUrl, code: problem.code };
         const searxng = new SearXNGProvider(searxngUrl);
+        // The egress settings every `web_research` runs under (set above, `configureBudgetAndRateLimits`):
+        // a URL they refuse for every search is not search set up either.
+        const policy = searxngPolicyRefusal(searxngUrl, this._toolContext);
+        if (policy !== undefined) {
+          searxngRefused = true;
+          this._searxngBootRefusal = { url: searxngUrl, code: policy.rule === 'policy' ? 'policy' : `policy-${policy.rule}` };
+          throw new Error(`SearXNG URL ${new URL(searxngUrl).origin} is refused for every search by this instance's network settings: ${policy.message}`);
+        }
         let healthy = await searxng.healthCheck();
         if (!healthy) {
           // SearXNG may still be starting (Docker Compose race) — retry with backoff
@@ -2355,14 +2462,43 @@ export class Engine {
     if (this._webSearchStatus === 'none') {
       try {
         const { DuckDuckGoProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        // Registered even when the egress settings refuse it too (deny-all, an allow-list without
+        // it): each call is then refused with the reason. Leaving `web_research` out instead would
+        // hand the agent the provider-side web_search, which runs outside `network_policy`
+        // (agent.ts, `builtinTools`).
         const ddg = new DuckDuckGoProvider();
         this.registry.register(createWebSearchTool(ddg));
         this._searchProvider = ddg;
         this._webSearchStatus = 'fallback';
-        process.stderr.write('[lynox] No SearXNG configured — using DuckDuckGo HTML-scrape fallback (best-effort). Set SEARXNG_URL or run via `docker compose up` for higher-quality results.\n');
+        // A URL the boot refused is configured, just not usable, so the line says so.
+        const lead = searxngRefused ? '[lynox] SearXNG URL refused, using' : '[lynox] No SearXNG configured — using';
+        process.stderr.write(`${lead} DuckDuckGo HTML-scrape fallback (best-effort). Set SEARXNG_URL or run via \`docker compose up\` for higher-quality results.\n`);
       } catch (err) {
         process.stderr.write(`[lynox] DuckDuckGo fallback init failed: ${err instanceof Error ? err.message : String(err)}\n`);
         process.stderr.write('[lynox] No web search configured. Use docker-compose for built-in SearXNG, or set SEARXNG_URL.\n');
+      }
+    }
+
+    // The search probe: a fixed query every few hours, so a backend that still answers but with
+    // nothing useful shows in the health body (`engine.search`). Only on a backend of its own (the
+    // DuckDuckGo scrape is the no-config fallback, not something an operator set up), and never
+    // under tests: each run is a real query.
+    if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
+      try {
+        const { SearchProbeRunner, observeProbeEngines } = await import('../integrations/search/search-probe.js');
+        const { channels: probeChannels } = await import('./observability.js');
+        const provider = this._searchProvider;
+        this._searchProbe?.stop();
+        this._searchProbe = new SearchProbeRunner({
+          provider,
+          // The engine rule is for the sidecar, which names its engines; a backend that is one
+          // engine itself is judged by its results alone.
+          observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
+          ctx: this._toolContext,
+        });
+        this._searchProbe.start();
+      } catch (err) {
+        process.stderr.write(`[lynox] search probe init failed: ${err instanceof Error ? err.name : 'error'}\n`);
       }
     }
 
@@ -2380,16 +2516,13 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    if (googlePair) {
-      try {
-        this._googleAuth = await this._createGoogleAuth(googlePair);
-      } catch {
-        // Google Workspace init failed — non-critical, continue without it
-      }
-    } else {
-      // Before the mail context below, which takes the credential as a value.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-    }
+    // Before the mail context below, which takes the credential as a value.
+    if (googlePair) await this._googleAuthSlot(googlePair, 'any');
+    else await this._brokeredGoogleAuthFromVault();
+    // The Google epochs, after the credential is built and before the mail context's init, which
+    // can refresh the token: a refresh before this could drop the token's grant, or be refused
+    // with no grant to name.
+    this._bootGoogleEpochs();
 
     // Provider-agnostic Mail integration (IMAP/SMTP + OAuth-Gmail).
     // Always initialised when a vault is available — the state DB is cheap
@@ -2818,6 +2951,7 @@ export class Engine {
       const clearance = this._toolContext.exactClearance;
       this.registerHooks(createManagedHook({
         onExactHeld: (held) => { void clearance?.reassert(held); },
+        language: () => noticeLanguage(this.config.language),
       }));
     }
 
@@ -2959,7 +3093,7 @@ export class Engine {
         mail: () => this.getMailContext(),
         audit: () => this.getAuditLog(),
         threads: () => this.getThreadStore(),
-        isMandateLive: (id) => this._mandateEnds?.isLive(id) ?? false,
+        isMandateLive: (id) => liveIn(this._mandateEnds)(id),
       });
     }
     return this._approvalExecutor;
@@ -3043,7 +3177,7 @@ export class Engine {
 
   /** Ends what mandates whose grant has ended are running (§3.13 B8). See the sweep in `init`. */
   private endEndedMandateRuns(): void {
-    const isLive = (mandateId: string): boolean => this._mandateEnds?.isLive(mandateId) ?? false;
+    const isLive = (mandateId: string): boolean => liveIn(this._mandateEnds)(mandateId);
     const parts: ReadonlyArray<readonly [string, () => unknown]> = [
       // First, so a run of a plan paused now is stopped by the part after it.
       ['plan pauses', () => this.pausePlansOfEndedMandates()],
@@ -3070,12 +3204,23 @@ export class Engine {
   getSecretsBriefing(): string | undefined { return this.secretsBriefing; }
   /** Freshly compute the first-turn task overview (overdue / due tasks) — pure SQL,
    *  no LLM. Called per-Session so the overview is current, not frozen at engine boot.
-   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up. */
-  getTaskBriefing(scopes?: MemoryScopeRef[]): string | undefined {
+   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up.
+   *  Built for `reader`, the principal the session is built for: a plan whose words come from a
+   *  chat that reader may not read, or from a chat that is gone (`planChatUnreadable`, the rule of
+   *  GET /api/triggers and the task tools), is named by `unsharedChatPlan` instead of its title.
+   *  The owner reads every title. A read that fails leaves the overview out (fail-closed). */
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      if (isOwnerPrincipal(reader)) return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      const ctx = this._toolContext;
+      const notice = WORKER_NOTICES[noticeLanguage(this.config.language)].unsharedChatPlan;
+      const titleOf = (t: TriggerRecord): string => planChatUnreadable(t, ctx.runHistory, {
+        unreadable: (chats) => chatsReaderCannotRead(reader, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+        gone: (chats) => chatsGone(ctx.threadStore, chats),
+      }) ? notice : t.title;
+      return tm.getBriefingSummary(scopes ?? this.activeScopes, titleOf) || undefined;
     } catch {
       return undefined;
     }
@@ -3109,7 +3254,7 @@ export class Engine {
   getBulkOwnership(): import('./bulk-ledger.js').BulkOwnership {
     const threads = this._threadStore;
     return {
-      isLive: (mandateId) => this._mandateEnds?.isLive(mandateId) ?? false,
+      isLive: (mandateId) => liveIn(this._mandateEnds)(mandateId),
       threadCreator: (threadId) => threads?.getThread(threadId)?.created_by,
       threadsKnown: threads !== null,
     };
@@ -3147,14 +3292,63 @@ export class Engine {
    * is correct: there is nothing for it to claim.
    */
   async ensureGoogleAuth(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
-    if (this._googleAuth) return this._googleAuth;
-    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
-    try {
-      this._googleAuth = await this._createGoogleAuth(null);
+    if (this._googleAuth) {
+      if (process.env['LYNOX_MANAGED_INSTANCE_ID']) this._googleAuthHeld = true;
       return this._googleAuth;
-    } catch {
-      return null;
     }
+    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
+    return this._googleAuthSlot(null, 'any');
+  }
+
+  /**
+   * The process's one Google credential: created only when there is none, no creation is under
+   * way and no revoke holds the vault's token (`withGoogleAuthToRevoke`); otherwise the existing
+   * one or the one being created. One of the two callers of `_createGoogleAuth` (the other builds
+   * a revoke's credential, which is never installed), and the only place `_googleAuth` is
+   * assigned, from null only, so no caller replaces an instance another holder still uses.
+   *
+   * `keep` says what a new credential must hold to be kept: `'any'` keeps it as built (a pair, or
+   * the claim path that fills it), `'broker-handle'` only when it loaded a token with the control
+   * plane's refresh handle — without a pair, a token without one cannot be refreshed. A failed
+   * build leaves the slot empty, and the next call creates.
+   */
+  private async _googleAuthSlot(
+    pair: { clientId: string; clientSecret: string } | null,
+    keep: 'any' | 'broker-handle',
+  ): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
+    if (this._googleAuth) return this._googleAuth;
+    if (this._googleRevoking) {
+      // A revoke of a token no credential took is running: nothing is built until it ends, and
+      // then everything is looked at again.
+      await this._afterGoogleRevoke();
+      return this._googleAuthSlot(pair, keep);
+    }
+    if (this._googleAuthCreating) {
+      // A creation for another purpose may have kept nothing (a broker build that found no
+      // handle); a caller that keeps anything then creates its own.
+      const joined = await this._googleAuthCreating;
+      return joined === null && keep === 'any' ? this._googleAuthSlot(pair, keep) : joined;
+    }
+    let creating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | undefined;
+    creating = (async () => {
+      try {
+        let built: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+        try {
+          built = await this._createGoogleAuth(pair);
+        } catch {
+          // Google Workspace init failed — non-critical, continue without it
+        }
+        if (built !== null && keep === 'broker-handle' && !built.hasBrokerRefreshHandle()) built = null;
+        if (this._googleAuth === null && built !== null) this._googleAuth = built;
+        if (built !== null && this._googleAuth === built) this._googleAuthHeld = true;
+        return this._googleAuth;
+      } finally {
+        // Only this creation's own entry: a caller that started a new one after it keeps its own.
+        if (this._googleAuthCreating === creating) this._googleAuthCreating = null;
+      }
+    })();
+    this._googleAuthCreating = creating;
+    return creating;
   }
 
   /**
@@ -3175,29 +3369,61 @@ export class Engine {
    * Build a `GoogleAuth` with everything the engine owes it — including the
    * §3.10 token-change hook.
    *
-   * There are three construction sites (init, `reloadGoogle`, and the CLAIM
-   * path after the §3.2 fork), and the claim one is the flow Stage 1 exists
-   * for. A hook attached at two of three would leave the connection row
-   * unwritten for exactly the brokered tenant, and nothing would say so. So the
-   * options are assembled once, here, and a fourth site gets them by calling
-   * this rather than by remembering.
+   * Two callers: the creation slot, through which every installed credential is built (init,
+   * `reloadGoogle`, the claim path after the §3.2 fork, the broker build), and the revoke's
+   * credential, built for one revoke and never installed. A hook attached at some sites only would
+   * leave the connection row unwritten for exactly the brokered tenant, and nothing would say so,
+   * so the options are assembled once, here. The revoke's credential gets no hooks (`hooks:
+   * false`): it must not write a record or the connection row for a consent the installed
+   * credential may hold; its caller announces the disconnect itself.
    */
   private async _createGoogleAuth(
     pair: { clientId: string; clientSecret: string } | null,
+    opts: { serviceAccount: boolean; hooks: boolean } = { serviceAccount: true, hooks: true },
   ): Promise<import('../integrations/google/google-auth.js').GoogleAuth> {
     const { createGoogleAuth } = await import('../integrations/google/index.js');
+    const cfg = this._googleAuthConfig(pair);
+    const hooks = opts.hooks ? {
+      onTokenChange: (event: import('../integrations/google/google-auth.js').GoogleTokenChange) => { this._onGoogleTokenChange(event); },
+      // The grant a stored token belongs to, and the record of Google's refusal of it, both in
+      // engine.db. Read through the getter: engine.db can be absent (degraded mode), and then the
+      // token is stored without a grant and the next boot with engine.db gives it one.
+      mintGrant: googleMintHandler(() => this.engineDb?.getDb() ?? null),
+      onProviderRevoked: googleProviderRevokedHandler(() => this.engineDb?.getDb() ?? null),
+    } : {};
     return createGoogleAuth({
-      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
-      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
+      ...cfg,
+      serviceAccountKeyPath: opts.serviceAccount ? cfg.serviceAccountKeyPath : undefined,
       vault: this.secretVault ?? undefined,
-      scopes: this.userConfig.google_oauth_scopes,
       // The live host-policy view (§3.8). `_toolContext` is created once in the
       // constructor and mutated in place, so this reference keeps seeing the
       // CURRENT policy — a snapshot would freeze the value this credential was
       // built under.
       hostPolicy: hostPolicyOf(this._toolContext),
-      onTokenChange: (event) => { this._onGoogleTokenChange(event); },
+      ...hooks,
     });
+  }
+
+  /** The boot's Google part (`runGoogleEpochBoot`). A failure costs the record, never the boot. */
+  private _bootGoogleEpochs(): void {
+    if (this.engineDb === null) {
+      process.stderr.write('[lynox:google] engine.db is not available: the Google epochs are left as they are.\n');
+      return;
+    }
+    try {
+      runGoogleEpochBoot(this.engineDb.getDb(), this.secretVault, this._googleAuth, new Date());
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:google] The Google epoch boot failed, retried next boot: ${processErrorText(err)}\n`);
+    }
+  }
+
+  /**
+   * The record of a person's removal of the Google connection, written by its route before the
+   * removal runs, by the grant `google` holds now. Synchronous: the route calls it before its first
+   * await. Best effort: it never fails the removal (`recordGoogleRemoval`).
+   */
+  recordGoogleRemoval(google: GoogleGrantHolder, cause: GoogleRemovalCause, principal: 'owner' | 'cp'): GoogleRemovalOutcome {
+    return recordGoogleRemoval(this.engineDb?.getDb() ?? null, this.secretVault, google, cause, principal, new Date());
   }
 
   private _onGoogleTokenChange(
@@ -3265,7 +3491,17 @@ export class Engine {
     });
   }
 
-  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null { return this._googleAuth; }
+  /**
+   * The Google credential, or null when there is none to use. The process keeps one object across
+   * configuration changes (`reloadGoogle`); one left with no pair, no token and no key reads as
+   * absent here after a reload, as it did when a reload dropped it. Until a reload it stays, as
+   * the built instance did: a revoke empties it without making it disappear, and the claim path
+   * (`ensureGoogleAuth`) installs it for the claim that fills it.
+   */
+  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null {
+    const google = this._googleAuth;
+    return google !== null && (google.isConfigured || this._googleAuthHeld) ? google : null;
+  }
   getMailContext(): import('../integrations/mail/context.js').MailContext | null { return this._mailContext; }
   /** The mail-state.db handle, for the Art. 17 erasure; `null` when mail never initialised. */
   getMailStateDb(): import('../integrations/mail/state.js').MailStateDb | null { return this._mailStateDb; }
@@ -3288,7 +3524,7 @@ export class Engine {
    * docks here with no second pour.
    */
   escalateToUser(opts: EscalateOpts): { threadId: string } | null {
-    return runEscalation(this.getThreadStore(), this.getNotificationRouter(), { ...opts, onReported: this.escalationReporter(opts.onReported) });
+    return runEscalation(this.getThreadStore(), this.getNotificationRouter(), { ...opts, onReported: this.escalationReporter(opts.onReported) }, this.getRunHistory());
   }
 
   /**
@@ -3335,7 +3571,7 @@ export class Engine {
   private async registerGoogleTools(): Promise<void> {
     try {
       const { createGoogleTools } = await import('../integrations/google/index.js');
-      const { tools } = createGoogleTools(() => this._googleAuth);
+      const { tools } = createGoogleTools(() => this.getGoogleAuth());
       for (const tool of tools) {
         this.registry.register(tool);
       }
@@ -3343,6 +3579,73 @@ export class Engine {
       // Non-critical: without the tools the agent simply cannot reach Google.
     }
   }
+
+  /** Whether the vault holds a Google token, whether or not a credential took it: a live grant at Google either way. */
+  googleTokenStored(): boolean {
+    return (this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY) ?? null) !== null;
+  }
+
+  /**
+   * Run a revoke on the credential it acts on, and answer its result; null when there is nothing
+   * to revoke. The credential in use when there is one (after a creation under way has ended).
+   * Otherwise, while the vault still holds a token no credential took (a restart without a client
+   * pair, a brokered token without a handle), one built for this revoke alone — without a client
+   * pair, a service account or hooks, never installed — while every creation in the slot waits
+   * (`_googleRevoking`). So no credential can take the token while it is being removed. The
+   * disconnect is announced here once the vault holds no token, as the installed credential's
+   * hook would.
+   */
+  async withGoogleAuthToRevoke<T>(
+    run: (google: import('../integrations/google/google-auth.js').GoogleAuth) => Promise<T>,
+  ): Promise<T | null> {
+    if (this._googleAuthCreating) {
+      await this._googleAuthCreating;
+      return this.withGoogleAuthToRevoke(run);
+    }
+    const google = this.getGoogleAuth();
+    if (google !== null) return run(google);
+    if (!this.googleTokenStored()) return null;
+    if (this._googleRevoking) {
+      await this._afterGoogleRevoke();
+      return this.withGoogleAuthToRevoke(run);
+    }
+    let release!: () => void;
+    this._googleRevoking = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      const own = await this._createGoogleAuth(null, { serviceAccount: false, hooks: false });
+      const result = await run(own);
+      if (!this.googleTokenStored()) this._onGoogleTokenChange({ reason: 'disconnect', tokenData: null });
+      return result;
+    } finally {
+      this._googleRevoking = null;
+      release();
+    }
+  }
+
+  /**
+   * Wait for a running revoke (`_googleRevoking`), at most `GOOGLE_REVOKE_WAIT_MS`. Past that the
+   * caller fails with `GoogleConnectionBusyError` rather than building beside it.
+   */
+  private async _afterGoogleRevoke(): Promise<void> {
+    const revoking = this._googleRevoking;
+    if (revoking === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<'expired'>((resolve) => {
+      // run-group-starter: a bounded wait for one revoke; cleared below, holds nothing open.
+      timer = setTimeout(() => { resolve('expired'); }, Engine.GOOGLE_REVOKE_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      if (await Promise.race([revoking.then(() => 'done' as const), expired]) === 'expired') {
+        throw new GoogleConnectionBusyError();
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** How long a creation waits for a running revoke before it gives up (`_afterGoogleRevoke`). */
+  static GOOGLE_REVOKE_WAIT_MS = 60_000;
 
   /**
    * The credential of a brokered connection stored in the vault, or null.
@@ -3355,48 +3658,65 @@ export class Engine {
    */
   private async _brokeredGoogleAuthFromVault(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (!process.env['LYNOX_MANAGED_INSTANCE_ID'] || !this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY)) return null;
-    try {
-      const auth = await this._createGoogleAuth(null);
-      return auth.hasBrokerRefreshHandle() ? auth : null;
-    } catch {
-      // Google Workspace init failed — non-critical, continue without it
-      return null;
-    }
+    return this._googleAuthSlot(null, 'broker-handle');
   }
 
   /**
-   * Re-build the Google credential after a credential change.
+   * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It no longer touches the registry: the tools are registered from boot and
-   * read `this._googleAuth` through a resolver, so swapping the instance here
-   * is the whole of the change. That is also why the resolver must not memoise
-   * — see `google/index.ts`.
+   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
+   * route mid-request all see it. Only when none exists yet is one created, through the one
+   * creation slot.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = pair?.source ?? null;
-    if (!pair) {
-      // No pair is also the normal state of a brokered tenant, whose connection lives in the
-      // vault — the same rebuild the boot does, or a reload would drop that connection.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-      return this._googleAuth !== null;
+    // The credential that exists, or the one being created, takes the new configuration in place:
+    // every holder of it — the tools, the mail context, a route mid-request — sees the change.
+    const existing = this._googleAuth ?? (this._googleAuthCreating ? await this._googleAuthCreating : null);
+    // A reload re-reads the vault: a credential the claim path asked for reads as absent again
+    // until it holds something, as it did when the reload rebuilt it from the vault.
+    this._googleAuthHeld = false;
+    if (existing) {
+      existing.reconfigure(this._googleAuthConfig(pair));
+      return existing.isAuthenticated();
     }
-    try {
-      this._googleAuth = await this._createGoogleAuth(pair);
-      return true;
-    } catch {
-      return false;
-    }
+    // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
+    // the vault — the same build the boot does, or a reload would not find that connection.
+    const created = pair ? await this._googleAuthSlot(pair, 'any') : await this._brokeredGoogleAuthFromVault();
+    if (created === null) return false;
+    // A creation that another caller started may have been built under another configuration.
+    created.reconfigure(this._googleAuthConfig(pair));
+    return created.isAuthenticated();
+  }
+
+  /** The configuration a Google credential is built and reconfigured with, from one place. */
+  private _googleAuthConfig(
+    pair: { clientId: string; clientSecret: string } | null,
+  ): import('../integrations/google/google-auth.js').GoogleAuthConfig {
+    return {
+      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
+      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
+      scopes: this.userConfig.google_oauth_scopes,
+    };
   }
   getTaskManager(): import('./task-manager.js').TaskManager | null { return this._taskManager; }
   getDataStore(): DataStore | null { return this._dataStore; }
   /** The bulk-run ledger — null unless `bulk_runs_enabled` and engine.db are both on. */
   getBulkLedger(): BulkLedger | null { return this._toolContext.bulkLedger; }
   /** The bulk ledger while bulk runs are OFF, and null while they are on or without engine.db.
-   *  Only for the worker: a bulk trigger that fires while they are off ends its run on it as
-   *  the owner's stop would (`WorkerLoop`), instead of skipping and leaving the run unhalted. */
+   *  For the worker (`WorkerLoop`): among others, a bulk trigger that fires while they are off
+   *  ends its run on it as the owner's stop would, instead of skipping and leaving the run
+   *  unhalted. For the reads that stay while bulk runs are off: the trigger list's host and the
+   *  access log's product names. */
   getBulkLedgerSwitchedOff(): BulkLedger | null {
     return this._toolContext.bulkLedger === null ? this._bulkLedgerIfOn : null;
+  }
+  /** Whether bulk runs are off because the lynox team turned them off (`bulkRunsOffByOperator`),
+   *  not the owner. Only for the worker: a run it ends while they are off stores the team's reason. */
+  bulkOffByOperator(): boolean {
+    return bulkRunsOffByOperator(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER'));
   }
 
   /**
@@ -3449,9 +3769,13 @@ export class Engine {
    *                   told to refuse search and ask for SEARXNG_URL.
    *  Drives the honesty-fallback / fallback-quality prompt suffixes. */
   getWebSearchStatus(): 'configured' | 'fallback' | 'none' { return this._webSearchStatus; }
+  /** Why the boot did not use the configured SearXNG URL (`_searxngBootRefusal`), or null. */
+  getSearxngBootRefusal(): { readonly url: string; readonly code: string } | null { return this._searxngBootRefusal; }
   /** The web-search provider (SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }
+  /** The health body's search word: the last probe verdict, `pending` before the first, `unconfigured` without a probe. */
+  getSearchProbeState(): import('../contract/http.js').SearchProbeState { return this._searchProbe?.state() ?? 'unconfigured'; }
   getNotificationRouter(): NotificationRouter { return this._notificationRouter; }
   getWorkerLoop(): WorkerLoop | null { return this._workerLoop; }
   /**
@@ -3721,6 +4045,8 @@ export class Engine {
       clearInterval(this._bulkSweepTimer);
       this._bulkSweepTimer = null;
     }
+    this._searchProbe?.stop();
+    this._searchProbe = null;
     if (this._erasureSweepTimer) {
       clearInterval(this._erasureSweepTimer);
       this._erasureSweepTimer = null;

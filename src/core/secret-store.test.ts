@@ -6,8 +6,9 @@ vi.mock('./observability.js', () => ({
   },
 }));
 
-import { SecretStore, maskEngineEnvSecrets, SECRET_REF_PATTERN, SECRET_SHAPES, isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, matchesSecretPattern, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
+import { SecretStore, MIN_ENV_SECRET_LENGTH, maskEngineEnvSecrets, SECRET_REF_PATTERN, SECRET_SHAPES, isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, maskSecretsAndPatterns, matchesSecretPattern, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
 import { MICROSOFT_OAUTH_TOKENS_KEY } from '../integrations/microsoft/vault-keys.js';
+import { JWT_SHAPE, LinearJwtRegExp, withFlags } from './jwt-scan.js';
 import { LLM_CATALOG } from './llm/catalog.js';
 import { VAULT_SLOT_BY_PROVIDER } from './llm/provider-keys.js';
 import type { LynoxUserConfig, SecretScope } from '../types/index.js';
@@ -406,6 +407,40 @@ describe('SecretStore', () => {
       expect(store.containsSecretAsHost('x.h.example')).toBe(false);
       delete process.env['LYNOX_SECRET_TINY'];
     });
+
+    describe('exportGuard with wholeTokenBelow', () => {
+      const store = (): SecretStore => new SecretStore(undefined, mockVault([
+        ['PIN', { value: '4711', scope: 'any', ttlMs: 0 }],
+        ['LONG', { value: 'Qp4zRt8wLm2Xv7Nk', scope: 'any', ttlMs: 0 }],
+      ]));
+
+      it('masks a short value where it stands as a word and leaves it inside a word', () => {
+        const { mask, maskListed } = store().exportGuard({ wholeTokenBelow: 8 });
+        expect(mask('pin 4711, order 147112')).toBe('pin ***, order 147112');
+        expect(maskListed('pin 4711, order 147112')).toBe('pin ***, order 147112');
+      });
+
+      it('masks a value of at least that length inside a word', () => {
+        const { mask } = store().exportGuard({ wholeTokenBelow: 8 });
+        expect(mask('tokenQp4zRt8wLm2Xv7Nkend')).not.toContain('Qp4zRt8wLm2Xv7Nk');
+      });
+
+      it('counts a JSON escape right before a short value as an edge, and a letter as none', () => {
+        const { mask } = store().exportGuard({ wholeTokenBelow: 8 });
+        // Text as a JSON string carries it: a backslash, then the escape's letter or hex digits.
+        const bs = String.fromCharCode(92);
+        for (const escape of ['n', 't', 'r', 'b', 'f', 'u00e9']) {
+          expect(mask(`{"note":"PIN:${bs}${escape}4711"}`), escape).toBe(`{"note":"PIN:${bs}${escape}***"}`);
+        }
+        expect(mask(`{"note":"x4711"}`)).toBe('{"note":"x4711"}');
+        expect(mask(`{"note":"${bs}x4711"}`)).toBe(`{"note":"${bs}x4711"}`);
+      });
+
+      it('without the option masks a short value inside a word too', () => {
+        const { mask } = store().exportGuard();
+        expect(mask('order 147112')).not.toContain('4711');
+      });
+    });
   });
 
   // The engine's own env secrets (env-registry rows marked `secret`) are masked in every
@@ -440,6 +475,16 @@ describe('SecretStore', () => {
       process.env['MISTRAL_API_KEY'] = mistral;
       const store = new SecretStore();
       expect(store.maskSecrets(`k=${mistral}`)).toBe('k=***efgh');
+    });
+
+    it('the export guard with wholeTokenBelow at the shortest env secret length masks an env secret of that length inside a word, and a short stored value there not', () => {
+      const env = 'zq7kp2m9'.slice(0, MIN_ENV_SECRET_LENGTH);
+      expect(env).toHaveLength(MIN_ENV_SECRET_LENGTH);
+      process.env['MISTRAL_API_KEY'] = env;
+      const store = new SecretStore(undefined, mockVault([['PIN', { value: 'wv3x', scope: 'any', ttlMs: 0 }]]));
+      const { mask, maskListed } = store.exportGuard({ wholeTokenBelow: MIN_ENV_SECRET_LENGTH });
+      expect(mask(`id a${env}b and awv3xb`)).toBe('id a***b and awv3xb');
+      expect(maskListed(`id a${env}b and awv3xb`)).toBe('id a***b and awv3xb');
     });
 
     it('keeps them mask-only: nothing lists or resolves them', () => {
@@ -808,6 +853,13 @@ describe('maskSecretPatterns — prefixed key forms', () => {
     expect(out).not.toContain('Hunter2Pw');
   });
 
+  it('reads the URL shape case-insensitively, as the shape list writes it', () => {
+    // The shape carries `i`. Matched case-sensitively, an upper-case scheme falls out of
+    // the match and stays in clear in front of the mask.
+    expect(maskSecretPatterns('connect failed: POSTGRES://lynox:Hunter2Pw@db.internal/app'))
+      .toBe('connect failed: ***db.internal/app');
+  });
+
   it('leaves an ordinary URL alone', () => {
     // The userinfo rule needs the `:`…`@` shape. Without this the pattern would
     // be a false-positive machine over every URL in every message.
@@ -1074,5 +1126,80 @@ describe('withoutTypedCredentials', () => {
   it('returns a message without one exactly as typed', () => {
     const plain = 'Wie ist der Umsatz im Q3?';
     expect(withoutTypedCredentials(plain)).toBe(plain);
+  });
+});
+
+describe('the maskers build their patterns once', () => {
+  // A large data export masks tens of thousands of texts; a pattern built again on every call was
+  // a third of each call's cost. Counted at the constructor, so a clock plays no part.
+  it('builds no pattern while masking many distinct texts, the linear JWT pattern included', () => {
+    const Real = globalThis.RegExp;
+    let built = 0;
+    // The JWT pattern is a subclass whose constructor reaches RegExp through `super`, past the
+    // proxy; building one asks `instanceof LinearJwtRegExp` (`withFlags`), which is counted.
+    let jwtBuilt = 0;
+    const hasInstance = Object.getOwnPropertyDescriptor(LinearJwtRegExp, Symbol.hasInstance);
+    Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, {
+      configurable: true,
+      value: (v: unknown): boolean => { jwtBuilt++; return Function.prototype[Symbol.hasInstance].call(LinearJwtRegExp, v); },
+    });
+    globalThis.RegExp = new Proxy(Real, {
+      construct(target, args, newTarget) { built++; return Reflect.construct(target, args, newTarget) as object; },
+    }) as RegExpConstructor;
+    const jwt = ['eyJ' + 'a'.repeat(12), 'eyJ' + 'b'.repeat(12), 'c'.repeat(8)].join('.');
+    try {
+      for (let i = 0; i < 200; i++) {
+        maskSecretsAndPatterns(`Invoice ${String(i)} paid by card, see Bearer abcdefghijklmnopqrstuvwxyz${String(i)} and ${jwt}`, ['value-123456'], { includeGeneric: i % 2 === 0 });
+        maskSecretPatterns(`Note ${String(i)}: the session was ${jwt}`, { includeGeneric: i % 2 === 1 });
+      }
+    } finally {
+      globalThis.RegExp = Real;
+      if (hasInstance) Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, hasInstance);
+      else delete (LinearJwtRegExp as unknown as Record<symbol, unknown>)[Symbol.hasInstance];
+    }
+    expect(built, 'patterns built during 400 masks').toBe(0);
+    // `matchAll` scans a copy of a global pattern, made through its constructor: one per call of
+    // the scanning masker (200 here). A pattern built on every call would come on top of that.
+    expect(jwtBuilt, 'JWT patterns built during 400 masks, beyond the copy each scan makes').toBeLessThanOrEqual(200);
+    expect(maskSecretPatterns(`the session was ${jwt}`), 'fixture: the JWT is masked').not.toContain(jwt);
+  });
+
+  it('CONTROL: the JWT counter sees a JWT pattern built', () => {
+    let jwtBuilt = 0;
+    const hasInstance = Object.getOwnPropertyDescriptor(LinearJwtRegExp, Symbol.hasInstance);
+    Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, {
+      configurable: true,
+      value: (v: unknown): boolean => { jwtBuilt++; return Function.prototype[Symbol.hasInstance].call(LinearJwtRegExp, v); },
+    });
+    try {
+      withFlags(new LinearJwtRegExp(JWT_SHAPE, 'g'), 'g');
+    } finally {
+      if (hasInstance) Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, hasInstance);
+      else delete (LinearJwtRegExp as unknown as Record<symbol, unknown>)[Symbol.hasInstance];
+    }
+    expect(jwtBuilt).toBeGreaterThan(0);
+  });
+
+  it('CONTROL: the counter sees a pattern built with the constructor', () => {
+    const Real = globalThis.RegExp;
+    let built = 0;
+    globalThis.RegExp = new Proxy(Real, {
+      construct(target, args, newTarget) { built++; return Reflect.construct(target, args, newTarget) as object; },
+    }) as RegExpConstructor;
+    try {
+      new RegExp('a', 'g').test('a');
+    } finally {
+      globalThis.RegExp = Real;
+    }
+    expect(built).toBe(1);
+  });
+
+  it('still masks every match on a second call over the same text', () => {
+    const text = 'two keys: Bearer abcdefghijklmnopqrstuvwxyz0123 and Bearer zyxwvutsrqponmlkjihgfedcba9876';
+    const first = maskSecretsAndPatterns(text, []);
+    expect(maskSecretsAndPatterns(text, []), 'a shared global pattern keeps no position between calls').toBe(first);
+    expect(maskSecretPatterns(text)).toBe(maskSecretPatterns(text));
+    expect(first).not.toContain('abcdefghijklmnopqrstuvwxyz0123');
+    expect(first).not.toContain('zyxwvutsrqponmlkjihgfedcba9876');
   });
 });

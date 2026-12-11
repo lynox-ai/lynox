@@ -53,7 +53,7 @@ import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import {
   FOLLOW_UP_EXCERPT_CHARS, FOLLOW_UP_MAX_TASK_CHARS, FOLLOW_UP_MAX_LABEL_CHARS, FOLLOW_UP_MAX_SUGGESTIONS,
-  FOLLOW_UP_FALLBACK_MAX_TOKENS,
+  FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_FALLBACK_SYSTEM,
 } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
 import { ForcedToolNotCalledError, forcedToolMissCounts, forcedToolCutOffCounts } from './llm-wire-rules.js';
@@ -199,6 +199,33 @@ describe('follow-up recovery — the call it makes', () => {
     const body = reply.mock.calls[0]![0] as Record<string, unknown>;
     expect(body['tool_choice']).toEqual({ type: 'tool', name: 'suggest_follow_ups' });
     expect((body['tools'] as unknown[]).length).toBe(1);
+  });
+
+  it('names the language the user wrote in, in the prompt of the recovery request', async () => {
+    const { agent, inner, reply } = makeAgent();
+    agent.writtenIn = 'en';
+    await inner._recoverFollowUps('There are 3 overdue tasks. Should I draft the budget email first?');
+    const en = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(en['system']).toContain('- The user wrote in English. Write labels and tasks in English.\n');
+    expect(en['system']).not.toContain('SAME language as the answer');
+    agent.writtenIn = 'de';
+    await inner._recoverFollowUps(ANSWER);
+    const de = reply.mock.calls[1]![0] as Record<string, unknown>;
+    expect(de['system']).toContain('- The user wrote in German. Write labels and tasks in German.\n');
+    // Everything else in the prompt stays as it was.
+    expect(de['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
+      '- Write labels in the SAME language as the answer.\n',
+      '- The user wrote in German. Write labels and tasks in German.\n',
+    ));
+  });
+
+  it('keeps the general wording where the turn names no language', async () => {
+    const { agent, inner, reply } = makeAgent();
+    agent.writtenIn = null;
+    await inner._recoverFollowUps(ANSWER);
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
+    expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
   });
 
   it('sends an EXCERPT, not the run context — this is what keeps recovery cheap', async () => {

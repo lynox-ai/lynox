@@ -22,6 +22,13 @@ describe('the sheets notes in German', () => {
     expect(CONSENT_LABELS.de['as-formulas']).toBe('Als Formeln schreiben');
   });
 
+  it('names the button it leaves out for someone the owner let in by that button\'s label, in both languages', () => {
+    expect(flattenPrompt(SHEETS_NOTE_DIALOG.de.formulaOnlyOwner)).toContain(`„${CONSENT_LABELS.de['as-formulas']}“`);
+    expect(flattenPrompt(SHEETS_NOTE_DIALOG.en.formulaOnlyOwner)).toContain(`“${CONSENT_LABELS.en['as-formulas']}”`);
+    // Our own words, not a value set apart: the button's name reads as part of the sentence.
+    for (const lang of ['de', 'en'] as const) expect(promptSegments(SHEETS_NOTE_DIALOG[lang].formulaOnlyOwner).every((s) => s.kind !== 'value')).toBe(true);
+  });
+
   it('has every entry the English one has, and none of them is the English text', () => {
     const en = said(SHEETS_NOTE_DIALOG.en);
     const de = said(SHEETS_NOTE_DIALOG.de);

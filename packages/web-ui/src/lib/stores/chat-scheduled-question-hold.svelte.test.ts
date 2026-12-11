@@ -45,6 +45,8 @@ let finishRun: (() => void) | null = null;
 let emitRun: ((event: string, data: unknown) => void) | null = null;
 /** The id the server gives the next new chat. */
 let nextSession = 't1';
+/** The `context` of every POST to `/run`, in order (`null` for none). */
+let runContexts: unknown[] = [];
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -75,6 +77,7 @@ function serve(): void {
 			return json(pending);
 		}
 		if (url.endsWith('/run')) {
+			runContexts.push(typeof init?.body === 'string' ? ((JSON.parse(init.body) as { context?: unknown }).context ?? null) : null);
 			const enc = new TextEncoder();
 			const open = openRun;
 			const body = new ReadableStream<Uint8Array>({
@@ -121,6 +124,7 @@ beforeEach(async () => {
 	i18n.setLocale('de');
 	toasts.length = 0;
 	calls = [];
+	runContexts = [];
 	active = NOTHING;
 	pending = { pending: false };
 	holdPending = null;
@@ -635,6 +639,21 @@ describe('a new message', () => {
 		await store.reconcileThread();
 		expect(store.getMessages().at(-1)).toMatchObject({ role: 'user', content: 'hello', held: true });
 		expect(store.getMessages().some((m) => m.content === 'the scheduled run went on'), 'positive control: the transcript was adopted').toBe(true);
+	});
+
+	it('a message sent with a context is held with it, and sent with it', async () => {
+		await questionWaits(QUESTION);
+		const ctx = { kind: 'approval' as const, id: 'apr-1' };
+		// As a failed turn opened with a context is sent again when it is no longer on screen.
+		await store.sendMessage('change the date', undefined, undefined, { context: ctx });
+		await settle();
+		const held = heldOnes();
+		expect(held.map((m) => [m.content, m.context]), 'positive control: held, with its context').toEqual([['change the date', ctx]]);
+		active = NOTHING;
+		pending = { pending: false };
+		await store.sendHeldMessage(held[0]!);
+		await settle();
+		expect(runContexts).toEqual([null, ctx]);
 	});
 
 	it('outlives a reload of the page', async () => {

@@ -43,6 +43,7 @@ const SITES: readonly Site[] = [
   { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/escalation.ts', fn: 'sendWakeup', names: 'passes through' },
   { file: 'core/notification-router.ts', fn: 'notify', names: 'passes through' },
   { file: 'core/notification-router.ts', fn: 'sendTo', names: 'passes through' },
@@ -51,21 +52,41 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#holdForLockedSlot', names: 'audience' },
+  // A run the lynox team's off halted: the owner is told, once per turning off.
+  { file: 'core/worker-loop.ts', fn: '#endOperatorStop', names: 'audience' },
+  // A failed workflow run whose plan the people with access may not read: the escalation is the
+  // owner's, and the person the run is for hears it where they may read the plan.
+  { file: 'core/worker-loop.ts', fn: 'executePipeline', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'notify', names: 'passes through' },
+  // Every worker push: inside a test run by hand only what is addressed to mandates leaves.
+  { file: 'core/worker-loop.ts', fn: '#notify', names: 'passes through' },
   // A run that did not start: to the owner, and inside a run to the mandate it ran for; refused at
   // admission there is no run, so the owner alone.
   { file: 'core/worker-loop.ts', fn: '#recordNotRun', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#recordNotRun', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
+  // A test run by hand: the end goes to its starter, as the standard path's end does.
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'broadcast', why: 'a run\'s end not told apart by reader and without member-connection lines: every reader reads the same end' },
+  // The same end where the people with access read the plan by another name (planChatUnreadable):
+  // the owner under its title, every grant under that name.
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#runFramed', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#runFramed', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
-  { file: 'core/worker-loop.ts', fn: '#tellAwaitsStampOnce', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  // Where the people with access read the plan by another name: the owner under the trigger's
+  // title, every grant under that name.
+  { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'audience' },
+  // Only the owner stamps a workflow.
+  { file: 'core/worker-loop.ts', fn: '#tellAwaitsStampOnce', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
-  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  // Only the owner confirms a plan: the consent reminder.
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/workflow-questions.ts', fn: '#notify', names: 'audience' },

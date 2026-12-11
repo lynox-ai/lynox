@@ -32,6 +32,9 @@ import {
  * unknown name is not a dead end, it MINTS an organization — a consequence of pressing
  * approve that the hint alone does not reveal.
  */
+/** A masker a caller brings for a list it writes somewhere (the data export brings its own). */
+export type TextMask = (text: string) => string;
+
 export type KnowledgeSubjectTarget =
   /** The name identifies exactly one subject; approval links the entry to it. */
   | { resolution: 'existing'; id: string; name: string; kind: string }
@@ -814,12 +817,12 @@ export class KnowledgeStore {
    * Each source's wording, masked, for the access export: a source keeps the words that
    * conversation used, which the entry itself may not carry.
    */
-  listSourcesMasked(limit = 500): Array<{ entryId: string; threadId: string | null; text: string; addedAt: string; threadDeletedAt: string | null }> {
+  listSourcesMasked(limit = 500, mask?: TextMask): Array<{ entryId: string; threadId: string | null; text: string; addedAt: string; threadDeletedAt: string | null }> {
     const rows = this.db.prepare(
       'SELECT entry_id, thread_id, text, added_at, thread_deleted_at FROM entry_sources ORDER BY id LIMIT ?',
     ).all(limit) as Array<{ entry_id: string; thread_id: string | null; text: string; added_at: string; thread_deleted_at: string | null }>;
     return rows.map(r => ({
-      entryId: r.entry_id, threadId: r.thread_id, text: this._maskText(this.engine.dec(r.text)),
+      entryId: r.entry_id, threadId: r.thread_id, text: (mask ?? this._maskText.bind(this))(this.engine.dec(r.text)),
       addedAt: r.added_at, threadDeletedAt: r.thread_deleted_at,
     }));
   }
@@ -984,8 +987,8 @@ export class KnowledgeStore {
    * forwarded, and shipping the queue raw beside a MASKED active list means the same fact is
    * redacted when approved and in the clear while it waits.
    */
-  listPendingMasked(limit = 100): KnowledgeEntry[] {
-    return this.listPending(limit).map(e => this._maskListed(e));
+  listPendingMasked(limit = 100, mask?: TextMask): KnowledgeEntry[] {
+    return this.listPending(limit).map(e => this._maskListed(e, mask));
   }
 
   /**
@@ -1006,17 +1009,17 @@ export class KnowledgeStore {
    * the active list is: the reader is the data export, a file that gets stored and forwarded.
    * Newest change first, capped at 500 like the other lists.
    */
-  listRejectedOrSupersededMasked(limit = 200): KnowledgeEntry[] {
+  listRejectedOrSupersededMasked(limit = 200, mask?: TextMask): KnowledgeEntry[] {
     const capped = Math.max(1, Math.min(limit, 500));
     const rows = this.db.prepare(
       "SELECT * FROM knowledge_entries WHERE status IN ('rejected', 'superseded') ORDER BY updated_at DESC, rowid DESC LIMIT ?",
     ).all(capped) as KnowledgeRow[];
     return rows.map(r => {
-      return this._maskListed(this._rowToEntry(r));
+      return this._maskListed(this._rowToEntry(r), mask);
     });
   }
 
-  listActive(limit = 200): Array<KnowledgeEntry & { subjectName: string | null }> {
+  listActive(limit = 200, mask?: TextMask): Array<KnowledgeEntry & { subjectName: string | null }> {
     const capped = Math.max(1, Math.min(limit, 500));
     const rows = this.db.prepare(
       "SELECT * FROM knowledge_entries WHERE status = 'active' ORDER BY pinned DESC, created_at DESC LIMIT ?",
@@ -1029,7 +1032,7 @@ export class KnowledgeStore {
       const subjectName = e.subjectId
         ? this.subjects.getSubject(this.subjects.resolveActiveSubject(e.subjectId))?.name ?? null
         : null;
-      return { ...this._maskListed(e), subjectName: subjectName === null ? null : this._maskListedText(subjectName) };
+      return { ...this._maskListed(e, mask), subjectName: subjectName === null ? null : (mask ?? this._maskListedText.bind(this))(subjectName) };
     });
   }
 
@@ -1073,9 +1076,9 @@ export class KnowledgeStore {
 
   /** One block's content, decrypted and masked as {@link readSurfaceBlocks} masks it, for a
    *  file that gets stored and forwarded (the data export); null when the block was never set. */
-  getBlockMasked(id: MemoryBlockId): string | null {
+  getBlockMasked(id: MemoryBlockId, mask?: TextMask): string | null {
     const block = this.getBlock(id);
-    return block === null ? null : this._maskText(block.content);
+    return block === null ? null : (mask ?? this._maskText.bind(this))(block.content);
   }
 
   /** The always-loaded blocks (profile + playbook) for the read-surface, decrypted AND
@@ -1745,9 +1748,11 @@ export class KnowledgeStore {
     return maskSecretPatterns(tenantMasked, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT });
   }
 
-  /** An entry as a list carries it: its text and the subject name it was filed under, masked. */
-  private _maskListed<E extends KnowledgeEntry>(e: E): E {
-    return { ...e, text: this._maskListedText(e.text), subjectHint: e.subjectHint === null ? null : this._maskListedText(e.subjectHint) };
+  /** An entry as a list carries it: its text and the subject name it was filed under, masked —
+   *  with `mask` where the caller brings its own (the data export), else {@link _maskListedText}. */
+  private _maskListed<E extends KnowledgeEntry>(e: E, mask?: TextMask): E {
+    const m = mask ?? this._maskListedText.bind(this);
+    return { ...e, text: m(e.text), subjectHint: e.subjectHint === null ? null : m(e.subjectHint) };
   }
 
   private _overlap(queryTokens: Set<string>, docTokens: string[]): number {

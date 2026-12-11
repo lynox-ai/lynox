@@ -137,6 +137,8 @@ describe('the consent reminder', () => {
     const sent = reminders(p);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ taskId: 'trg-1', priority: 'normal' });
+    // Only the owner confirms a plan, so only the owner's devices are reminded.
+    expect(sent[0]!).toHaveProperty('audience', 'owner');
     // The headline is the engine's sentence; the trigger's own title only appears quoted in
     // the body, next to where to look before confirming.
     expect(sent[0]!.title).not.toContain('Weekly digest');

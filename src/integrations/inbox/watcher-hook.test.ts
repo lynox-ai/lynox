@@ -48,6 +48,10 @@ afterEach(() => {
   mail.close();
 });
 
+/** What Gmail's receiving server writes for a mail whose sender it confirmed: DMARC passed for the
+ *  sender's domain. A rule on a sender applies at once only for such a mail. */
+const CONFIRMED = { authentication: { dmarcPassFrom: 'example.com' } };
+
 function envelope(overrides: Partial<MailEnvelope> = {}): MailEnvelope {
   return {
     uid: 1,
@@ -210,7 +214,7 @@ describe('createInboxClassifierHook — rule short-circuit', () => {
       source: 'on_demand',
     });
     const hook = createInboxClassifierHook({ state: inbox, rules, queue, accounts });
-    await hook(ACCOUNT.id, envelope());
+    await hook(ACCOUNT.id, envelope(CONFIRMED));
 
     expect(queueCalls).toHaveLength(0);
     const items = inbox.listItems();
@@ -355,7 +359,7 @@ describe('createInboxClassifierHook — sensitive-content pre-filter', () => {
       expect(payload['fail_reason']).toBe('rule_withheld_sensitive');
       expect(payload['rule_name']).toBe('Kunde Mustermann');
       expect(payload['sensitive_mode']).toBe(mode);
-      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Kunde Mustermann', reason: 'rule_withheld_sensitive' });
+      expect(item.ruleWithheld).toEqual({ id: ruleId, name: 'Kunde Mustermann', reason: 'rule_withheld_sensitive', matcherKind: 'from' });
     });
   }
 
@@ -382,7 +386,7 @@ describe('createInboxClassifierHook — sensitive-content pre-filter', () => {
     const hook = createInboxClassifierHook({ state: inbox, rules, queue, accounts });
     await hook(ACCOUNT.id, envelope({ subject: 'Your code', snippet: 'OTP 482917' }));
     const item = inbox.listItems()[0]!;
-    expect(item.ruleWithheld).toEqual({ id: ruleId, name: null, reason: 'rule_withheld_sensitive' });
+    expect(item.ruleWithheld).toEqual({ id: ruleId, name: null, reason: 'rule_withheld_sensitive', matcherKind: 'from' });
     const payload = JSON.parse(inbox.listAuditForItem(item.id)[0]!.payloadJson) as Record<string, unknown>;
     expect('rule_name' in payload).toBe(false);
   });
@@ -398,7 +402,7 @@ describe('createInboxClassifierHook — sensitive-content pre-filter', () => {
     expect(await hook(ACCOUNT.id, envelope({ uid: 2, messageId: '<m2@x>', subject: 'Your code', snippet: 'Danke.' }))).toBe('duplicate');
     const items = inbox.listItems();
     expect(items).toHaveLength(1);
-    expect(items[0]!.ruleWithheld).toEqual({ id: ruleId, name: 'Kunde Mustermann', reason: 'rule_withheld_sensitive' });
+    expect(items[0]!.ruleWithheld).toEqual({ id: ruleId, name: 'Kunde Mustermann', reason: 'rule_withheld_sensitive', matcherKind: 'from' });
     expect(items[0]!.matchedRuleId).toBeUndefined();
   });
 
@@ -408,7 +412,7 @@ describe('createInboxClassifierHook — sensitive-content pre-filter', () => {
       bucket: 'auto_handled', action: 'archive', source: 'on_demand',
     });
     const hook = createInboxClassifierHook({ state: inbox, rules, queue, accounts });
-    expect(await hook(ACCOUNT.id, envelope({ subject: 'Wochenbericht', snippet: 'Anbei der Bericht.' }))).toBe('rule_applied');
+    expect(await hook(ACCOUNT.id, envelope({ subject: 'Wochenbericht', snippet: 'Anbei der Bericht.', ...CONFIRMED }))).toBe('rule_applied');
     expect(inbox.listItems()[0]!.bucket).toBe('auto_handled');
     expect(inbox.listItems()[0]!.matchedRuleId).toBe(ruleId);
   });
@@ -778,7 +782,8 @@ describe('createInboxClassifierHook — prefilter rules', () => {
     const hook = createInboxClassifierHook({ state: inbox, rules, queue, accounts });
     const coded = { subject: 'Your verification code', snippet: 'Bestätigungscode 482917 ist gültig für 5 Minuten.' };
     expect(await hook(ACCOUNT.id, envelope({ listId: LIST, ...coded }))).toBe('sensitive_skipped');
-    expect(await hook(ACCOUNT.id, envelope({ threadKey: 'imap:thread-2', listId: LIST })), 'CONTROL: without a code the rule applies').toBe('rule_applied');
+    expect(await hook(ACCOUNT.id, envelope({ threadKey: 'imap:thread-2', listId: LIST, ...CONFIRMED })), 'CONTROL: without a code the rule goes to the check').toBe('enqueued');
+    expect(queueCalls.at(-1)?.unconfirmedRule?.matcherKind).toBe('list_id');
   });
 
   it('the sensitive check comes first: a newsletter mail with a code stores no body', async () => {
@@ -862,5 +867,72 @@ describe('createInboxClassifierHook — a flagged mail on the rule path and in t
     await createInboxClassifierHook({ state: inbox, rules, queue: fullQueue, accounts, notifier: { notifyNewItem } })(
       ACCOUNT.id, envelope({ ...PLAIN, messageId: '<m3@x>', threadKey: 'imap:thread-3' }));
     expect(notifyNewItem.mock.calls.map((c) => (c as unknown[])[1])).toEqual([{ flagged: true }, { flagged: true }, { flagged: false }]);
+  });
+});
+
+// Anyone can write a From or a List-Id. A rule that files a mail as handled by the sender applies
+// at once only when the receiving server confirmed the sender's domain, one by the list-id never;
+// otherwise the runner applies it once
+// the classifier also sees the mail as handled. A rule that files a mail as needing the user is
+// never held back.
+describe('createInboxClassifierHook — a rule on a sender the receiving server did not confirm', () => {
+  const SENDER = 'mustermann@example.com';
+  const LIST = 'news.example.com';
+  const rule = (matcherKind: 'from' | 'list_id', bucket: 'auto_handled' | 'requires_user' = 'auto_handled') => inbox.insertRule({
+    accountId: ACCOUNT.id, matcherKind, matcherValue: matcherKind === 'from' ? SENDER : LIST, bucket, action: bucket === 'auto_handled' ? 'archive' : 'show', source: 'on_demand',
+  });
+  const checks = (dmarcPassFrom: string | undefined) => ({ authentication: { dmarcPassFrom } });
+  const hook = () => createInboxClassifierHook({ state: inbox, rules, queue, accounts });
+
+  it('hands a from rule on an unconfirmed sender to the runner with the mail, and files nothing itself', async () => {
+    const ruleId = rule('from');
+    for (const [i, over] of ([
+      ['no result read', {}],
+      ['DMARC for another domain', checks('other.example')],
+      ['DMARC not passed', checks(undefined)],
+      ['two From addresses', { ...checks('example.com'), from: [{ address: SENDER }, { address: 'b@example.com' }] }],
+    ] satisfies [string, Partial<MailEnvelope>][]).entries()) {
+      expect(await hook()(ACCOUNT.id, envelope({ threadKey: `imap:u-${i}`, messageId: `<u${i}@x>`, ...over[1] })), over[0]).toBe('enqueued');
+      expect(queueCalls.at(-1)?.unconfirmedRule?.id, over[0]).toBe(ruleId);
+    }
+    expect(inbox.listItems()).toHaveLength(0);
+  });
+
+  it('applies a from rule at once when DMARC passed for the sender\'s domain', async () => {
+    const ruleId = rule('from');
+    expect(await hook()(ACCOUNT.id, envelope(checks('example.com')))).toBe('rule_applied');
+    expect(queueCalls).toHaveLength(0);
+    expect(inbox.listItems()[0]).toMatchObject({ bucket: 'auto_handled', matchedRuleId: ruleId });
+  });
+
+  it('applies a rule that files the mail as needing the user at once, confirmed or not', async () => {
+    const ruleId = rule('from', 'requires_user');
+    expect(await hook()(ACCOUNT.id, envelope())).toBe('rule_applied');
+    expect(queueCalls).toHaveLength(0);
+    expect(inbox.listItems()[0]).toMatchObject({ bucket: 'requires_user', matchedRuleId: ruleId });
+  });
+
+  it('never applies a list-id rule that files the mail as handled at once, whatever the checks say', async () => {
+    rule('list_id');
+    for (const [i, over] of ([
+      ['no result read', {}],
+      ['DMARC passed for the sender', checks('example.com')],
+    ] satisfies [string, Partial<MailEnvelope>][]).entries()) {
+      expect(await hook()(ACCOUNT.id, envelope({ listId: LIST, threadKey: `imap:l-${i}`, messageId: `<l${i}@x>`, ...over[1] })), over[0]).toBe('enqueued');
+      expect(queueCalls.at(-1)?.unconfirmedRule?.matcherKind, over[0]).toBe('list_id');
+    }
+    expect(inbox.listItems()).toHaveLength(0);
+  });
+
+  it('applies a list-id rule that files the mail as needing the user at once', async () => {
+    const ruleId = rule('list_id', 'requires_user');
+    expect(await hook()(ACCOUNT.id, envelope({ listId: LIST }))).toBe('rule_applied');
+    expect(inbox.listItems()[0]).toMatchObject({ bucket: 'requires_user', matchedRuleId: ruleId });
+  });
+
+  it('hands it on before the newsletter prefilter would file it', async () => {
+    inbox.insertRule({ accountId: ACCOUNT.id, matcherKind: 'from', matcherValue: 'info@newsletter.shop.example', bucket: 'auto_handled', action: 'archive', source: 'on_demand' });
+    expect(await hook()(ACCOUNT.id, envelope({ from: [{ address: 'info@newsletter.shop.example' }] }))).toBe('enqueued');
+    expect(queueCalls[0]?.unconfirmedRule?.matcherKind).toBe('from');
   });
 });

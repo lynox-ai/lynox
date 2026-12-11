@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
+import type { BulkHeads, BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 
 // A halted undo is continued in its own words: it takes targets back, so its page does not say
 // that what is written stays, nor offer to write on (U-335). A halted write keeps its words.
@@ -295,6 +295,24 @@ describe('a halted undo names its halt as taking back', () => {
 		expect(await render({ phase: 'aborted', haltKey: 'atomicTimeRolledBack', atomic: true, sourceRunId: null })).toContain(sentence);
 		expect(buttonByText(t('bulk.resume.none_undo_link'))).toBeUndefined();
 	});
+
+	// Only the owner plans an undo: a mandate reads who starts a rolled-back one again, with no step
+	// of its own and no link (U-437).
+	it.each(['de', 'en'] as const)('tells a mandate in %s that only the owner starts a rolled-back undo again, unlinked', async (lang) => {
+		setLocale(lang);
+		viewer = 'mandate';
+		const cause = (): string | undefined => target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent ?? undefined;
+		for (const key of ['atomicRolledBack', 'atomicTimeRolledBack'] as const) {
+			await render({ phase: 'aborted', haltKey: key, atomic: true });
+			expect(cause()).toBe(t(`bulk.halt.${key}_undo_mandate`));
+			expect(cause()).not.toContain(t(`bulk.halt.${key}_undo`).split('{link}')[0]!.split('. ').at(-1)!);
+			expect(buttonByText(t('bulk.resume.none_undo_link'))).toBeUndefined();
+			expect(opened).toEqual([]);
+			unmount(component!);
+			component = undefined;
+		}
+		expect(t('bulk.halt.atomicRolledBack_undo_mandate')).toContain(lang === 'de' ? 'Neu starten kann die Rücknahme nur der Inhaber der Instanz.' : 'Only the owner of the instance can start the undo again.');
+	});
 });
 
 describe('an undo with a send left unclear', () => {
@@ -359,3 +377,43 @@ describe('an undo with a send left unclear', () => {
 		expect(box()).toBe('For one target it is unclear whether the undo reached the provider. The send got no clear answer, and lynox does not send it again, or it could arrive twice. Start the undo again from the page of the bulk run it undoes: lynox then reads each target first and sends only where the run\'s change is still there.');
 	});
 });
+
+// A target the undo found already back on the old value was not taken back by it (the head's
+// `unchanged`): the sentences that say what the undo took back stays count only what it did.
+describe('an undo that only found its targets on the old value says it took nothing back', () => {
+	const NONE: BulkHeads = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+	const first = (key: string): string => t(key).split('. ')[0]!;
+
+	it('says no target is confirmed as undone and that the remaining ones are undone now, where it only found targets on the old value', async () => {
+		const text = await render({ applied: 2, heads: { ...NONE, unchanged: 2, open: 1 } });
+		expect(text).toContain(t('bulk.resume.kept_undo_none'));
+		expect(text).not.toContain(t('bulk.resume.kept_undo'));
+		expect(t('bulk.resume.kept_undo_none')).toContain('die übrigen Ziele');
+	});
+
+	it('says what is undone stays where it took one target back', async () => {
+		const text = await render({ applied: 2, heads: { ...NONE, unchanged: 1, written: 1, open: 1 } });
+		expect(text).toContain(t('bulk.resume.kept_undo'));
+		expect(text).not.toContain(t('bulk.resume.kept_undo_none'));
+	});
+
+	it('says the remaining targets in English too, also up to the maximum', async () => {
+		setLocale('en');
+		expect(await render({ applied: 2, heads: { ...NONE, unchanged: 2, open: 1 } })).toContain('No target is confirmed as undone yet. lynox now undoes the remaining targets.');
+		unmount(component!);
+		component = undefined;
+		expect(await render({ applied: 2, resumeTries: 1, heads: { ...NONE, unchanged: 2, open: 1 } })).toContain('lynox now undoes the remaining targets up to the approved maximum.');
+	});
+
+	it('says nothing of what stays after a refused request, and that it took nothing back on an outdated consent', async () => {
+		const kept = (): string | undefined => target.querySelector('[data-testid="bulk-resume-kept"]')?.textContent ?? undefined;
+		await render({ haltKey: 'storeRequestRefused', applied: 2, heads: { ...NONE, unchanged: 2, open: 1 } });
+		expect(kept()).toBeUndefined();
+		unmount(component!);
+		component = undefined;
+		const text = await render({ haltKey: 'consentOutdated', applied: 2, heads: { ...NONE, unchanged: 2, open: 1 } });
+		expect(text).toContain(first('bulk.halt.consentOutdated_undo'));
+		expect(text).not.toContain(first('bulk.halt.consentOutdated_more_undo'));
+	});
+});
+

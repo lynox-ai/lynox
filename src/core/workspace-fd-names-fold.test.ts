@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -56,5 +56,41 @@ describe('namesFoldAt', () => {
     }
     expect(readdirSync(join(root, 'sub'))).toEqual([]);
     expect(readdirSync(root)).toEqual(['sub']);
+  });
+
+  it('removes a probe file and a probe link a crash left in the folder it asks, and keeps names that only look like one', () => {
+    const left = join(root, 'sub', '.lynox-fold-probe-0123456789ab-\u00e9a');
+    writeFileSync(left, '');
+    const outside = join(root, 'outside.txt');
+    writeFileSync(outside, 'kept');
+    const leftLink = join(root, 'sub', '.lynox-fold-probe-ba9876543210-\u00e9a');
+    symlinkSync(outside, leftLink);
+    // Not of the probe's exact shape: a user's own files stay, and so does a folder of the shape.
+    const users = ['.lynox-fold-probe-mine', '.lynox-fold-probe-0123456789ab-\u00e9a.bak', '.lynox-fold-probe-0123456789AB-\u00e9a', 'notes.md'];
+    for (const n of users) writeFileSync(join(root, 'sub', n), 'mine');
+    const folder = '.lynox-fold-probe-aaaaaaaaaaaa-\u00e9a';
+    mkdirSync(join(root, 'sub', folder));
+    const anchor = openAnchor(root);
+    try {
+      expect(namesFoldAt(anchor, 'sub')).toBe(false);
+    } finally {
+      closeAnchor(anchor);
+    }
+    expect(readdirSync(join(root, 'sub')).sort()).toEqual([...users, folder].sort());
+    for (const n of users) expect(readFileSync(join(root, 'sub', n), 'utf8'), n).toBe('mine');
+    // The link was removed, not followed.
+    expect(readFileSync(outside, 'utf8')).toBe('kept');
+  });
+
+  it('control: a probe left in another folder is not the asked folder\'s, and stays', () => {
+    const left = join(root, '.lynox-fold-probe-0123456789ab-\u00e9a');
+    writeFileSync(left, '');
+    const anchor = openAnchor(root);
+    try {
+      expect(namesFoldAt(anchor, 'sub')).toBe(false);
+    } finally {
+      closeAnchor(anchor);
+    }
+    expect(readdirSync(root).sort()).toEqual(['.lynox-fold-probe-0123456789ab-\u00e9a', 'sub'].sort());
   });
 });

@@ -6,6 +6,7 @@
 
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { checkLinks, type LinkPolicy, type UncheckedWords } from './allowed-targets.js';
 import { fixMarkdownPreprocessing } from './markdown-preprocess.js';
 import { openArtifactPrintWindow } from './artifact-frame-host.js';
 
@@ -217,7 +218,22 @@ ${renderedBody}
  * Print a markdown artifact: render → sanitize → wrap in the print stylesheet →
  * open. Returns false on a blocked popup.
  */
-export function printMarkdownDocument(md: string, title: string): boolean {
-  const rendered = DOMPurify.sanitize(marked.parse(fixMarkdownPreprocessing(md), { async: false }) as string);
-  return openPrintWindow(buildPrintDocument(buildMarkdownPrintDocument(title || 'Artifact', rendered)));
+export function printMarkdownDocument(md: string, title: string, links: LinkPolicy, words: UncheckedWords): boolean {
+  return openPrintWindow(buildPrintDocument(buildMarkdownPrintDocument(title || 'Artifact', printedMarkdownBody(md, links, words))));
+}
+
+/**
+ * The body of a printed markdown artifact. A named exception to "insert the checked nodes": the
+ * print window takes a string and parses it again. So the links are checked on the sanitized
+ * nodes, and those are serialized exactly once; a test parses the printed string again and finds
+ * no target outside the set.
+ */
+export function printedMarkdownBody(md: string, links: LinkPolicy, words: UncheckedWords): string {
+  const fragment = DOMPurify.sanitize(marked.parse(fixMarkdownPreprocessing(md), { async: false }) as string, { RETURN_DOM_FRAGMENT: true });
+  // Input DOMPurify cannot parse prints nothing, as the chat renders nothing for it.
+  if (fragment === null) return '';
+  checkLinks(fragment, links, words);
+  const holder = fragment.ownerDocument.createElement('div');
+  holder.append(fragment);
+  return holder.innerHTML;
 }

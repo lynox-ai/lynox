@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { linkPolicyOfArtifact, NO_KNOWN_TARGETS, UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import type { LinkPolicy } from '../utils/allowed-targets.js';
 	import {
 		loadArtifacts,
 		getArtifacts,
@@ -12,6 +14,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { t, getLocale } from '../i18n.svelte.js';
+	import { loadFailedText } from '../load-failed.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import { addToast } from '../stores/toast.svelte.js';
 	import { printHtmlDocument, printMarkdownDocument } from '../utils/artifact-print.js';
@@ -87,12 +90,13 @@
 	});
 
 	async function openArtifact(meta: ArtifactMeta, fromChat = false) {
-		const full = await getArtifact(meta.id);
+		let failure: unknown;
+		const full = await getArtifact(meta.id, (cause) => { failure = cause; });
 		if (full) {
 			openedFromChat = fromChat;
 			selected = full;
 		} else {
-			addToast(t('common.load_failed'), 'error');
+			addToast(loadFailedText(failure), 'error');
 		}
 	}
 
@@ -203,9 +207,20 @@
 	// "Drucken" = the browser print pipeline (selectable PDF on desktop). A real
 	// one-tap mobile PDF DOWNLOAD is a server-side follow-up (client-side
 	// html2canvas can't faithfully render decks / hangs on complex HTML).
+	/** The link policy of the open artifact (its chat's, or the run's that saved it), loaded when it
+	 *  opens: a print opens a window in the click itself, with no time to ask first. Until it
+	 *  arrives, every target is text. */
+	let selectedLinks = $state<LinkPolicy>(NO_KNOWN_TARGETS);
+	$effect(() => {
+		const open = selected;
+		selectedLinks = NO_KNOWN_TARGETS;
+		if (open === null) return;
+		void linkPolicyOfArtifact(open).then((p) => { if (selected === open) selectedLinks = p; });
+	});
+
 	function handlePrint(a: Artifact) {
 		const ok = a.type === 'markdown'
-			? printMarkdownDocument(a.content, a.title)
+			? printMarkdownDocument(a.content, a.title, selectedLinks, UNCHECKED_WORDS)
 			: printHtmlDocument(a.content);
 		if (!ok) addToast(t('artifacts.popup_blocked'), 'error', 5000);
 	}
@@ -345,12 +360,20 @@
 				{/key}
 			{:else if selected.type === 'mermaid'}
 				<div class="p-6 overflow-auto h-full">
-					<MarkdownRenderer content={'```mermaid\n' + selected.content + '\n```'} />
+					{#await linkPolicyOfArtifact(selected)}
+						<MarkdownRenderer links={NO_KNOWN_TARGETS} content={'```mermaid\n' + selected.content + '\n```'} />
+					{:then policy}
+						<MarkdownRenderer links={policy} content={'```mermaid\n' + selected.content + '\n```'} />
+					{/await}
 				</div>
 			{:else if selected.type === 'markdown'}
 				<div class="p-6 overflow-auto h-full bg-bg">
 					<article class="prose prose-invert max-w-3xl mx-auto">
-						<MarkdownRenderer content={selected.content} />
+						{#await linkPolicyOfArtifact(selected)}
+							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={selected.content} />
+						{:then policy}
+							<MarkdownRenderer links={policy} content={selected.content} />
+						{/await}
 					</article>
 				</div>
 			{:else}

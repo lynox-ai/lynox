@@ -91,7 +91,7 @@ describe('the triggers view shows the waiting state and offers the confirmation'
 
 	it('a waiting trigger carries its own badge, whole', () => {
 		const { cond, body } = ifBlockAround("t('triggers.awaiting_confirmation')");
-		expect(cond).toBe('held(trigger)');
+		expect(cond).toBe('held(trigger) && stampable(trigger)');
 		expect(body.trim()).toBe(
 			'<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning" data-trigger-held>'
 			+ "{t('triggers.awaiting_confirmation')}</span>",
@@ -123,12 +123,16 @@ describe('the triggers view shows the waiting state and offers the confirmation'
 		const shape = body.split('\n').map((l) => l.trim()).filter((l) => l !== '').join('\n');
 		expect(shape).toBe([
 			'<div class="mt-2 space-y-1.5" data-trigger-consent>',
-			`<p class="text-xs text-warning" data-trigger-awaits>{t(ownerActs ? 'triggers.awaiting_hint' : 'triggers.confirm_owner_only_notice')}</p>`,
+			'{#if showsAwaitingHint(trigger)}',
+			`<p class="text-xs text-warning" data-trigger-awaits>{t(awaitingHintKey(trigger))}</p>`,
+			'{/if}',
 			'{#if ownerStamps(trigger)}',
 			'<StampConfirm id={trigger.id} mode="held" cronText={cronToHuman} onstamped={() => void stamped(trigger)} />',
 			'{:else if showsInstruction(trigger)}',
+			"{@const head = planTextHeading('instruction', trigger.text_by, viewerTag)}",
 			'<div class="text-xs text-text-muted" data-consent-instruction>',
-			`<span class="font-medium" data-consent-label="instruction">{t('triggers.instruction')}:</span>`,
+			'<span class="font-medium" data-consent-label="instruction">{head.heading}:</span>',
+			'{#if head.byLine !== null}<p class="break-words" data-consent-text-by><MarkedLine text={head.byLine} /></p>{/if}',
 			'<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{displaySafe(instructionOf(trigger))}</p>',
 			'</div>',
 			'{/if}',
@@ -167,7 +171,8 @@ describe('the triggers view shows the waiting state and offers the confirmation'
 		// Nor at a completed plan that keeps its pause (U-179): the refusal names no way out there.
 		// Nor at a plan that waits for its takeover (U-410): the takeover is the way out.
 		// Nor at a watch the policy keeps from its page (U-392): the run would read nothing.
-		expect(run.cond).toBe('!held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason)');
+		// Nor to a person at a plan only its owner may start (U-594): the server refuses that run.
+		expect(run.cond).toBe('!held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason) && trigger.owner_switches_on !== true');
 		expect(run.body.trim().startsWith('<button onclick={() => runNow(trigger)}')).toBe(true);
 	});
 

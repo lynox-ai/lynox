@@ -28,6 +28,7 @@ import { OwnerKnownTargets } from './owner-known-targets.js';
 import { flattenPrompt } from './prompt-value.js';
 import { createToolContext } from './tool-context.js';
 import { httpRequestTool } from '../tools/builtin/http.js';
+import { AllowedTargets } from './allowed-targets.js';
 
 const usage = { input_tokens: 1, output_tokens: 1 };
 const endTurn = { content: [{ type: 'text' as const, text: 'done' }], stop_reason: 'end_turn', usage };
@@ -90,6 +91,23 @@ describe('a search the provider ran counts as content from outside', () => {
     expect(agent.conversationRoot).toBe(false);
     await agent.send('find the CRM API');
     expect(seen[0]).toEqual({ latch: true, unknown: true });
+  });
+
+  it('notes its result addresses as link targets of the conversation, and not in the read gate\'s record', async () => {
+    const grants = ConversationGrants.detached(); const seen: Seen[] = [];
+    mockProcess.mockResolvedValueOnce(answer(searchCall, searchResult, { type: 'text', text: 'See [it](https://written.example/).' }));
+    const targets = new AllowedTargets();
+    const agent = new Agent({
+      name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', tools: [],
+      promptUser: async () => 'deny',
+      ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
+      conversationLatch: ConversationLatch.detached(), conversationGrants: grants,
+      toolContext: createToolContext({}), allowedTargets: targets,
+      onMessageCheckpoint: async () => { seen.push({ latch: true, unknown: true }); },
+    } as ConstructorParameters<typeof Agent>[0]);
+    await agent.send('find the CRM API');
+    expect(targets.entries()).toEqual([{ address: 'https://page.example/', source: 'listed' }]);
+    expect(agent.searchResultAddresses.has('https://page.example/')).toBe(false);
   });
 
   const fetchCall = { type: 'server_tool_use', id: 'srv_3', name: 'web_fetch', input: { url: 'https://page.example/' } };

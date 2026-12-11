@@ -20,6 +20,7 @@ import type {
   InboxRuleSource,
   InboxUserAction,
 } from '../../types/index.js';
+import { INBOX_RULE_MATCHER_KINDS } from '../../types/index.js';
 import type { ColdStartTracker } from './cold-start-tracker.js';
 import type { InboxContactResolver } from './contact-resolver.js';
 import type { InboxRulesLoader } from './rules-loader.js';
@@ -84,7 +85,6 @@ export interface ApiResponse<T = unknown> {
 
 const VALID_BUCKETS: ReadonlyArray<InboxBucket> = ['requires_user', 'draft_ready', 'auto_handled'];
 const VALID_USER_ACTIONS: ReadonlyArray<InboxUserAction> = ['archived', 'replied', 'snoozed', 'unhandled'];
-const VALID_MATCHER_KINDS: ReadonlyArray<InboxRuleMatcherKind> = ['from', 'subject_contains', 'list_id', 'matches_description'];
 const VALID_RULE_ACTIONS: ReadonlyArray<InboxRuleAction> = ['archive', 'mark_read', 'label', 'show'];
 // `agent` is not here: a rule with that source is proposed by the agent and waits for the owner;
 // the owner's route makes confirmed rules only.
@@ -1035,7 +1035,7 @@ function fallbackName(name: string, matcherValue: string): { name?: string } {
 
 export function handleCreateRule(deps: InboxApiDeps, body: CreateRuleBody): ApiResponse {
   if (!body.accountId) return bad('accountId is required');
-  if (!VALID_MATCHER_KINDS.includes(body.matcherKind)) return bad('invalid matcherKind');
+  if (!INBOX_RULE_MATCHER_KINDS.includes(body.matcherKind)) return bad('invalid matcherKind');
   if (!body.matcherValue || body.matcherValue.trim().length === 0) {
     return bad('matcherValue is required');
   }

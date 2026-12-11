@@ -157,7 +157,7 @@ export class StreamProcessor {
     const block = event.content_block;
     content.push(block);
 
-    if (block.type === 'tool_use') {
+    if (block.type === 'tool_use' || block.type === 'server_tool_use') {
       rawInputs.set(event.index, '');
     }
     // A real call has started (a server tool, such as web search, counts as one).
@@ -213,6 +213,19 @@ export class StreamProcessor {
 
     if (block.type === 'thinking') {
       await this.onEvent({ type: 'thinking_done', agent: this.agentName });
+      return;
+    }
+
+    // A server tool (the provider's web search) ran at the provider: its input is kept with the
+    // block, so what it searched for can be read next to its result block, and nothing is dispatched.
+    if (block.type === 'server_tool_use') {
+      const rawJson = rawInputs.get(event.index) ?? '';
+      if (rawJson === '') return;
+      try {
+        (block as { input: unknown }).input = JSON.parse(rawJson) as unknown;
+      } catch {
+        // Left as the block started: a search whose input could not be read names no query.
+      }
       return;
     }
 

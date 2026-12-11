@@ -10,6 +10,8 @@ import { stripHidden, stripHiddenInName } from './hidden-text.js';
 import { isStepIdShape, shownRunStepId, shownStepId, stepRunNames, storedSteps } from '../orchestrator/step-id.js';
 import { detectSensitiveContent } from '../integrations/inbox/sensitive-content.js';
 import { followUpsOf } from '../integrations/inbox/follow-ups.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
+import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor } from './plan-chat-words.js';
 
 const REWRITABLE: ReadonlySet<ApprovalOutcome> = new Set(APPROVAL_REWRITABLE_OUTCOMES);
 
@@ -24,6 +26,9 @@ export interface ChatContextReader {
   readonly threadStore: Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
   /** What a chat opened from a contained one may promise (`kind: 'contained-origin'`). */
   readonly wayOut?: ContainedWayOutState | undefined;
+  /** Who reads the chat. A run loads for the owner, or for a person with access only where they
+   *  may read its chats (`runUnreadableFor`); without one, the owner. */
+  readonly principal?: RequestPrincipal | undefined;
 }
 
 /** The state assumed when the caller gives none: nothing on, and support as the way. */
@@ -648,8 +653,14 @@ export function resolveChatContext(
 
 
   // ref.kind === 'run' — a (failed) workflow run to diagnose + fix in chat.
-  const run = runHistory.getPipelineRun(ref.id);
+  const principal = reader?.principal ?? OWNER_PRINCIPAL;
+  const run = runHistory.getPipelineRun(ref.id, principal);
   if (!run) return null;
+  // A person with access reads a run only where they may read its chats, before this chat is
+  // contained for it (`runUnreadableFor`, the rule `GET /api/workflows/:id` refuses by).
+  if (runUnreadableFor(principal, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, run.id)) {
+    return `[Loaded workflow run — id: ${run.id}]\n${RUN_NOT_SHARED_REFUSAL}`;
+  }
   // A run started from a contained chat: the reading chat is contained before anything of the
   // run is loaded, and without a reader (or when that fails) only the refusal is.
   const origin = runHistory.getPipelineRunOrigin(run.id);
@@ -821,7 +832,7 @@ function folderUidOf(v: string): { folder: string; uid: number } | null {
  */
 function replyRoute(
   r: { readAccountId?: string | undefined; originalFolderUid: string },
-  shown: { sender: boolean; subject: boolean; date: boolean; folder: boolean },
+  shown: { sender: boolean; subject: boolean; date: boolean; since: boolean; folder: boolean },
   acct: string,
   accountUidsStable: (id: string) => boolean,
 ): string {
@@ -834,14 +845,16 @@ function replyRoute(
     if (by.length === 0) return `Neither its sender nor its subject can be searched for: ask the user which mail this replies to. `;
     const also = [
       ...(shown.folder ? ['folder set to its folder'] : []),
-      ...(shown.date ? ['since set to the day before its date'] : []),
+      ...(shown.since ? ['since set to the day before its date'] : []),
     ];
     return `Find the original with mail_search, using what the first block shows under "In reply to": ${[...by, ...also].join(', ')} — ` +
       `first in account "${acct}", then with account omitted, which searches every account. ` +
       (shown.date
         ? `If it finds several, take the earliest dated on or after the original's date; if that does not single one out, ask the user. `
         : `If it finds several, ask the user which one. `) +
-      `If it finds none, ask the user. ` +
+      // A sender's clock can be ahead of when the mail arrived, which is what the server's since
+      // goes by: no hit with since is worth one more search without it.
+      (shown.since ? `If it finds none, search again without since; if that finds none, ask the user. ` : `If it finds none, ask the user. `) +
       // Without its folder the search looks in the inbox, where a later mail of the same thread
       // matches the same sender and subject.
       (at !== null && !shown.folder
@@ -887,6 +900,11 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
   const origSubjectWhole = original !== null && !origSubject.endsWith('…') && origSubject !== '';
   const origSender = original === null ? '' : oneLine(plainAddresses(original.from)[0] ?? '', MAX_NAME_CHARS);
   const origDate = original === null ? '' : isoDay(original.date);
+  // A sender can date a mail ahead, and a mail server's SINCE goes by when it arrived. A date after
+  // the day the entry was filed cannot be when it arrived: it bounds nothing, so the search does
+  // not start from it.
+  const filedDay = isoDay(entry.createdAt);
+  const origDateBounds = origDate !== '' && (filedDay === '' || origDate <= filedDay);
   const origAt = filing.kind === 'mail_reply' ? folderUidOf(filing.payload.originalFolderUid) : null;
   // A folder the block cannot show as it is — cut, or with its spacing collapsed — is treated like
   // a cut subject: not shown, not searched in, and no uid pointed at in it. IMAP uids hold per
@@ -932,9 +950,11 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
     // The date is the original's UTC day, a mail server's SINCE goes by its own: a day earlier
     // keeps a mail from near midnight in the search.
     send = replyRoute(filing.payload, {
-      sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', folder: origFolder !== '',
+      sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', since: origDateBounds, folder: origFolder !== '',
     }, acct, (a) => approvals.accountUidsStable(a)) +
-      `Pass to and cc as in the draft unless the user changes them. `;
+      `Pass to and cc as in the draft unless the user changes them. ` +
+      // mail_reply takes no subject: a reply goes out with the original's, "Re:" added unless it has one.
+      `A reply's subject is fixed, the one under Subject in the first block, and mail_reply cannot change it. If the user asks for another subject, say so and offer the two ways: send the reply under its subject, or send it as a new mail with the new subject: mail_send from account "${acct}" with to and cc as in the draft unless the user changed them; it reaches the recipient as a new mail, not as a reply in the thread of the mail it answers. Do the one the user picks. `;
   } else {
     send = `To send a changed version, call mail_send from account "${acct}" with to, cc and bcc as in the draft unless the user changes them. ` +
       (followup !== null

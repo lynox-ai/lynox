@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE, MEASURED_WRITE_FORMS, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
+import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE, MEASURED_SHOPIFY_FORMS, MEASURED_WRITE_FORMS, isMeasuredShopifySend, isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
+import { SHOPIFY_WRITE_DOCUMENTS, shopifyAdminApiVersion, shopifyProductWriteBody } from './shopify-graphql.js';
 import { OUTBOUND_EFFECT_FIELDS, OUTBOUND_EFFECT_PATHS, isOutboundEffectWrite, normalizeWritePath } from './outbound-write.js';
 
 describe('measured write forms', () => {
@@ -56,9 +57,21 @@ describe('measured write forms', () => {
 
   // "Measured" frees a form from the notice and the per-run probe, never from the field-effect
   // table (outbound-write.ts): that block holds in the client whatever the form or the approval.
-  // No test drives a measured form through approval into that block, because no measured form
-  // lies on the table today. This keeps it so until one is written.
-  it('lists no form that also lies on the field-effect table', () => {
+  // A measured form that lies on the table needs a test that drives it through approval into that
+  // block; `DRIVEN` names the overlaps that have one.
+  /** One overlap: the form, the table entry's path and the fields it holds, so a second entry on the same path is not let through by the first's test. */
+  const overlap = (form: { path: RegExp }, entry: { path: RegExp; fields: readonly string[] | 'any' }): string =>
+    `${form.path.source} ${entry.path.source} ${entry.fields === 'any' ? 'any' : entry.fields.join(',')}`;
+  /** The overlaps of a measured form and the field-effect table a test drives through approval into the block. */
+  const DRIVEN = new Set([
+    '^\\/wp-json\\/wc\\/v3\\/products\\/[0-9]+$ \\/wc(?:-[a-z0-9]+)?(?:\\/v\\d+)?\\/products\\/\\d+$ stock_status,in_stock,stock_quantity,manage_stock,backorders,inventory_delta,type,variations',
+  ]);
+
+  it('lists no form that also lies on the field-effect table, unless a test drives it through approval into the block', () => {
+    // Each allowed overlap is one that exists: a stale entry would let a later one through unread.
+    for (const key of DRIVEN) {
+      expect(MEASURED_WRITE_FORMS.some((f) => OUTBOUND_EFFECT_FIELDS.some((e) => key === overlap(f, e))), key).toBe(true);
+    }
     expect(MEASURED_WRITE_FORMS.length * OUTBOUND_EFFECT_FIELDS.length * OUTBOUND_EFFECT_PATHS.length).toBeGreaterThan(0);
     for (const form of MEASURED_WRITE_FORMS) {
       // One concrete target of the form, built from its own pattern. The pattern must match the
@@ -77,6 +90,9 @@ describe('measured write forms', () => {
       const seen = normalized.path;
       for (const entry of OUTBOUND_EFFECT_FIELDS) {
         const sameHost = form.host === null || entry.host === undefined || form.host === entry.host;
+        // Driven through approval into the block: bulk-external-apply.test.ts, "an approved
+        // WooCommerce product run never sends a field its stock status follows from".
+        if (DRIVEN.has(overlap(form, entry))) continue;
         expect(sameHost && entry.path.test(seen),
           `measured form ${form.host ?? 'any host'} ${sample} carries a field of the field-effect table (${entry.says}): ${advice}`).toBe(false);
       }
@@ -93,5 +109,85 @@ describe('measured write forms', () => {
   it('carries the approved texts word for word', () => {
     expect(BULK_UNMEASURED_NOTE).toBe('lynox has not checked this kind of change with this provider. It can trigger something else there, such as emails to your customers, a payment or an invoice.');
     expect(BULK_UNMEASURED_CONFIRMATION).toBe('I know lynox has not checked this kind of change, and I approve it anyway.');
+  });
+});
+
+describe('measured Shopify write forms', () => {
+  const doc = SHOPIFY_WRITE_DOCUMENTS.shopify_product;
+
+  it('holds for the document and the API version that were measured, and for nothing else', () => {
+    // A changed document or another version is a form nobody measured: it must be measured again.
+    expect(MEASURED_SHOPIFY_FORMS.map((f) => [f.form, f.document, f.apiVersion])).toEqual([[
+      'shopify_product',
+      'mutation($id: ID!, $title: String, $descriptionHtml: String, $seoTitle: String, $seoDescription: String) { productUpdate(product: {id: $id, title: $title, descriptionHtml: $descriptionHtml, seo: {title: $seoTitle, description: $seoDescription}}) { product { id } userErrors { field message } } }',
+      '2026-10',
+    ]]);
+    expect(doc).toBe(MEASURED_SHOPIFY_FORMS[0]!.document);
+    expect(shopifyAdminApiVersion()).toBe('2026-10');
+    const seo = { seoTitle: 'T', seoDescription: 'D' };
+    expect(isMeasuredShopifySend('shopify_product', seo, doc, '2026-10')).toBe(true);
+    expect(isMeasuredShopifySend('shopify_product', seo, doc.replace('title: $title, ', 'title: $title, handle: $title, '), '2026-10')).toBe(false);
+    expect(isMeasuredShopifySend('shopify_product', seo, doc, '2027-01')).toBe(false);
+    expect(isMeasuredShopifySend('shopify_product', seo, doc, null)).toBe(false);
+    // Only the form that was measured: the same variables under another form are not.
+    expect(isMeasuredShopifySend('shopify_media_alt', seo, doc, '2026-10')).toBe(false);
+  });
+
+  it('holds for the seo pair, the title, and both, with values and with the pair cleared', () => {
+    for (const after of [
+      { seo_title: 'T', seo_description: 'D' },
+      { seo_title: null, seo_description: 'D' },
+      { seo_title: '', seo_description: '' },
+      { seo_title: null, seo_description: null },
+      { title: 'Neu' },
+      { title: 'Neu', seo_title: 'T', seo_description: null },
+    ]) expect(isMeasuredShopifyWrite('shopify_product', after), JSON.stringify(after)).toBe(true);
+  });
+
+  // The description sets, each measured on its own: one test per set, so a set dropped from the table fails by name.
+  for (const [name, after] of [
+    ['the description alone', { descriptionHtml: '<p>Neu</p>' }],
+    ['the description with the title', { title: 'Neu', descriptionHtml: '<p>Neu</p>' }],
+    ['the description with the seo pair', { descriptionHtml: '<p>Neu</p>', seo_title: 'T', seo_description: 'D' }],
+    ['the description with the title and the seo pair', { title: 'Neu', descriptionHtml: '<p>Neu</p>', seo_title: 'T', seo_description: null }],
+  ] as const) {
+    it(`holds for ${name}`, () => {
+      expect(isMeasuredShopifyWrite('shopify_product', after)).toBe(true);
+    });
+  }
+
+  it('does not hold for a description that is null or empty, alone or beside measured fields', () => {
+    // The store answers a null description with success and keeps the old one; an empty one clears it.
+    for (const after of [
+      { descriptionHtml: null },
+      { descriptionHtml: '' },
+      { title: 'Neu', descriptionHtml: null },
+      { descriptionHtml: '', seo_title: 'T', seo_description: 'D' },
+    ]) expect(isMeasuredShopifyWrite('shopify_product', after), JSON.stringify(after)).toBe(false);
+  });
+
+  it('does not hold for a title cleared, a field the document does not name, one seo field alone, or an image', () => {
+    for (const after of [
+      { title: null },
+      { title: '' },
+      { title: '', seo_title: 'T', seo_description: 'D' },
+      { title: '', descriptionHtml: '<p>x</p>' },
+      { descriptionHtml: '<p>x</p>', seo_title: 'T' },
+      { seo_title: 'T' },
+      { vendor: 'X' },
+      {},
+    ]) expect(isMeasuredShopifyWrite('shopify_product', after), JSON.stringify(after)).toBe(false);
+    expect(isMeasuredShopifyWrite('shopify_media_alt', { alt: 'Bild' })).toBe(false);
+  });
+
+  it('judges exactly the variables the write body sends', () => {
+    // The set comes from the body's own variables, not from what changed: an unchanged seo
+    // description is still sent with the pair, so the write is the pair, which was measured.
+    const after = { seo_title: 'Neu', seo_description: 'wie bisher' };
+    const body = JSON.parse(shopifyProductWriteBody('gid://shopify/Product/1', after)!) as { variables: Record<string, unknown> };
+    expect(Object.keys(body.variables).filter((k) => k !== 'id').sort()).toEqual(['seoDescription', 'seoTitle']);
+    expect(isMeasuredShopifyWrite('shopify_product', after)).toBe(true);
+    // The same field set judged on its own (what a diff against the before-image would see) is not measured.
+    expect(isMeasuredShopifySend('shopify_product', { seoTitle: 'Neu' }, doc, '2026-10')).toBe(false);
   });
 });

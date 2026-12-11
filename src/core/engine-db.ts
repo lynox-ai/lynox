@@ -1750,6 +1750,163 @@ const MIGRATIONS: string[] = [
   // phase stays as it is; a resume clears the mark.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
    ALTER TABLE bulk_runs ADD COLUMN stop_requested_at TEXT;`,
+  // v84: the version of the markup rule (`MARKUP_RULE_VERSION`, bulk-html.ts) a bulk run's values
+  // were shown under, set by the ledger when the run reaches `previewed` and never from input.
+  // A Shopify write the rule refuses at mint then halts with its own cause when the run was
+  // previewed under an older rule. NULL on every existing run: its version is not known, and it
+  // counts as older. Not part of the checksum.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   ALTER TABLE bulk_runs ADD COLUMN markup_rule_version INTEGER;`,
+  // v85: epochs of a connection whose row does not carry one (`google`), and what a removal
+  // record says about the kind it ended, who ended it and which epoch it closed.
+  //
+  // `connection_epochs` holds one row per epoch: the grant it began with, its last grant (fixed
+  // when it closes) and, once closed, the record that closed it. At most one epoch per
+  // `(kind, connection_id)` is open. `connection_epoch_grants` maps every grant of such a kind
+  // to exactly one epoch, written in the mint's transaction. Neither table references
+  // `connection_grants` by a foreign key, as that table references nothing either.
+  //
+  // `connection_records` is rebuilt, because SQLite cannot alter a CHECK:
+  //  - `connection_kind` is the kind of the connection the record is about. Every record before
+  //    this version is an `api` one, and so is every record a writer that does not name a kind
+  //    writes; the list already holds `mail`, which no writer writes yet, so a later writer does
+  //    not need another rebuild.
+  //  - `principal` is who ended the connection. NULL with no default: no `api` record names one.
+  //  - `epoch_id` is the epoch of the grant the event named (`named_grant`), NULL when that grant
+  //    is unknown and for every `api` record; `closed_it` is 1 when this record closed it. Both
+  //    NULL with no default, like `principal`, so the existing `api` writers keep working.
+  //  - `cause` gains `client_switch` (a switch back to another client, without revoking),
+  //    `account_replaced`, `superseded` (a new consent ended the open epoch) and `ended_unseen`
+  //    (the boot found the epoch's token gone without a record).
+  // The `api` provider index and its conflict target stay exactly as they were.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (85);
+   CREATE TABLE IF NOT EXISTS connection_epochs (
+     epoch_id          TEXT PRIMARY KEY,
+     kind              TEXT NOT NULL,
+     connection_id     TEXT NOT NULL,
+     first_grant_id    TEXT NOT NULL,
+     last_grant_id     TEXT NOT NULL,
+     opened_at         TEXT NOT NULL,
+     closed_at         TEXT,
+     closed_record_id  INTEGER
+   );
+   CREATE UNIQUE INDEX IF NOT EXISTS idx_connection_epochs_open ON connection_epochs(kind, connection_id) WHERE closed_at IS NULL;
+   CREATE TABLE IF NOT EXISTS connection_epoch_grants (
+     grant_id  TEXT PRIMARY KEY,
+     epoch_id  TEXT NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS idx_connection_epoch_grants_epoch ON connection_epoch_grants(epoch_id);
+   CREATE TABLE connection_records_v85 (
+     id                  INTEGER PRIMARY KEY,
+     kind                TEXT NOT NULL CHECK (kind IN ('erasure', 'closing')),
+     connection_id       TEXT NOT NULL,
+     label               TEXT,
+     covered_grants_json TEXT NOT NULL DEFAULT '[]',
+     ended_grants_json   TEXT NOT NULL DEFAULT '[]',
+     runs_active_json    TEXT,
+     history_state       TEXT NOT NULL CHECK (history_state IN ('pending', 'done', 'not reached', 'failed', 'late', 'cancelled')),
+     created_at          TEXT NOT NULL,
+     deadline            TEXT NOT NULL,
+     done_at             TEXT,
+     wal_scrub_pending   INTEGER NOT NULL DEFAULT 0,
+     cause               TEXT NOT NULL DEFAULT 'owner_delete' CHECK (cause IN ('owner_delete', 'provider_revoked', 'client_switch', 'account_replaced', 'superseded', 'ended_unseen')),
+     hold_until          TEXT,
+     cancelled_at        TEXT,
+     revoked_grant       TEXT,
+     kept_after_hold     INTEGER,
+     connection_kind     TEXT NOT NULL DEFAULT 'api' CHECK (connection_kind IN ('api', 'google', 'mail')),
+     principal           TEXT CHECK (principal IN ('owner', 'mandate', 'cp', 'provider', 'system')),
+     epoch_id            TEXT,
+     named_grant         TEXT,
+     closed_it           INTEGER CHECK (closed_it IN (0, 1))
+   );
+   INSERT INTO connection_records_v85 (id, kind, connection_id, label, covered_grants_json, ended_grants_json, runs_active_json, history_state, created_at, deadline, done_at, wal_scrub_pending, cause, hold_until, cancelled_at, revoked_grant, kept_after_hold)
+     SELECT id, kind, connection_id, label, covered_grants_json, ended_grants_json, runs_active_json, history_state, created_at, deadline, done_at, wal_scrub_pending, cause, hold_until, cancelled_at, revoked_grant, kept_after_hold FROM connection_records;
+   DROP TABLE connection_records;
+   ALTER TABLE connection_records_v85 RENAME TO connection_records;
+   CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
+   CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
+     WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
+  // v86: who wrote a plan's own text (its title and description), set only where that text is
+  // written. `lynox` when the model wrote it through a tool; the writer's principal tag (`owner`,
+  // `mandate:<email>`) when a person entered it over the API. `created_by` and `edited_by` cannot
+  // answer this: they name who asked, not who formulated, and the stamp overwrites `edited_by`.
+  // NULL on every existing row and wherever no text was written (a workflow plan named by its
+  // workflow): nothing knows who wrote that text, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+   ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
+  // v87: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
+  // `content-chats.ts`. A plan or workflow written from a chat carries that chat's words, also
+  // when it never ran from there, so the rule that keeps a chat's words from a reader who may not
+  // read it (`planChatUnreadable`) needs the chats that wrote it, not only the chats its runs
+  // started from. One row per chat and row; every write from a chat adds one, a write from no
+  // chat adds nothing, and the deletion of the plan or workflow removes them in its transaction.
+  // No foreign key: `thread_id` names a chat in history.db, like `last_escalation_thread_id`, and
+  // `row_id` names a row of either table. Empty on every existing database: an older plan is
+  // judged by its runs alone, as before.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   CREATE TABLE IF NOT EXISTS content_chats (
+     kind       TEXT NOT NULL CHECK (kind IN ('workflow', 'trigger')),
+     row_id     TEXT NOT NULL,
+     thread_id  TEXT NOT NULL,
+     PRIMARY KEY (kind, row_id, thread_id)
+   );`,
+  // v88: when a target's verdict row first came on screen on the owner's page (`bulk_targets.seen_at`,
+  // NULL until then), and the cap a run was first approved with
+  // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it), and when the owner
+  // confirmed having looked through a run's verdicts (`bulk_runs.seen_confirmed_at`, offered once each
+  // of its rows came on screen). A judged run above the first-run size on a host and form needs an
+  // earlier one there, approved within it, whose rows all carry the stamp and which the owner
+  // confirmed (`BulkLedger.firstJudgedRunMissing`). A run approved wide
+  // before this step (no cap, or one above the first-run size of 50) is marked -1, which no approval
+  // writes: the rule does not hold it when it writes on, and it is never an earlier run that opens a
+  // host and form for others. A run approved within 50 before this step stays empty: held like a new
+  // one past 50, and no earlier run either.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
+   ALTER TABLE bulk_targets ADD COLUMN seen_at INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN seen_confirmed_at INTEGER;
+   UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
+  // v89: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
+  // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
+  // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
+  // the same address among the editor's, the creator's and the covered ones, the address after the
+  // `mandate:` prefix compared trimmed and in lower case on both sides. SQLite's trim() takes only
+  // spaces and its lower() folds only ASCII, where the erasure's comparison takes all white space
+  // and folds every letter: a mark that differs from the writer only there gets no id here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (89);
+   ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
+   UPDATE triggers SET text_by_mandate_id = CASE
+       WHEN substr(mandate_editor, 1, 8) = 'mandate:' AND lower(trim(substr(mandate_editor, 9))) = lower(trim(substr(text_by, 9))) THEN mandate_editor_id
+       WHEN substr(created_by, 1, 8) = 'mandate:' AND lower(trim(substr(created_by, 9))) = lower(trim(substr(text_by, 9))) THEN created_mandate_id
+       WHEN substr(covered_edited_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_edited_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_edited_id
+       WHEN substr(covered_created_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_created_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_created_id
+     END
+     WHERE substr(text_by, 1, 8) = 'mandate:';`,
+  // v90: whether the owner had named the file, folder or calendar a mandate's write went to, held
+  // on its attempt row when the write was tried (`AuditEntry.targetNamed`). 1 named, 0 not; NULL on
+  // every other row and on every row written before: what the owner had named then is not known
+  // now, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (90);
+   ALTER TABLE audit_log ADD COLUMN target_named INTEGER CHECK (target_named IN (0, 1));`,
+  // v91: emptying a bulk run family idle for 90 days (`BulkLedger.purgeIdleRuns`). On `bulk_runs`:
+  // `purged_at`, when its contents were cleared (NULL: never); `list_form`, the form its list read,
+  // kept when `list_source` goes, so the run's write form and HTML fields stay known; `started_at`,
+  // the owner's last start of its read or judge, an activity like any other. On `bulk_targets`, for
+  // a target whose store added markup: `markup_key_hmac`, a keyed digest of its key, and
+  // `markup_values`, keyed digests of the values the store kept marked with the fingerprint of the
+  // key they were taken under (JSON), so a later run on the same product holding that value is
+  // still refused once key and value are gone. On `bulk_host_probes`: `target_measured`, whether
+  // the probe's one target was of the row's kind and a measured write form, read from that target
+  // before it was emptied. NULL on every existing row: nothing was emptied yet.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (91);
+   ALTER TABLE bulk_runs ADD COLUMN purged_at TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN list_form TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN started_at TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
+   ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

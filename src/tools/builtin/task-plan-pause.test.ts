@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
-import { taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
+import { taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { MandateEnds } from '../../core/mandate-ends.js';
@@ -184,11 +184,62 @@ describe('a paused plan in the task tools', () => {
     const list = await taskListTool.handler({ status: 'paused' }, agent(MANDATE));
     expect(list).toContain(pausedDoneModelText(foreign));
     expect(list).not.toContain('FX-otto');
-    // CONTROL: the owner may plan on any workflow, so a new plan is the owner's way, in both.
+    // CONTROL: the owner may plan on any workflow, so a new plan is the owner's way, in both, once its
+    // steps are stamped: one another person set up waits for the owner's review first (U-522).
+    expect(history.setWorkflowConfirmedAt('wf-o', '2026-01-02T00:00:00.000Z')).toBe(true);
     expect(await taskUpdateTool.handler({ task_id: 'o1', title: 'Renamed' }, agent())).toBe(pausedDoneUpdateRefusal({ kind: 'none' }));
     const ownerList = await taskListTool.handler({ status: 'paused' }, agent());
     expect(ownerList).toContain(pausedDoneModelText({ kind: 'none' }));
     expect(ownerList).not.toContain(pausedDoneModelText(foreign));
+  });
+
+  it('a completed paused plan on a workflow a new plan would be refused on, for what it is, reads that way in task_list and task_update, as task_create refuses it (U-522)', async () => {
+    // Ida's access is live: her own workflow is hers to plan on, and waits for the owner's review.
+    const nowS = Math.floor(Date.now() / 1000);
+    new MandateEnds(engine.getDb()).record({ ...MANDATE, mandateExp: nowS + 3600 }, nowS - 60);
+    const wf = (id: string, by: RequestPrincipal | null, opts: { template?: boolean; asks?: boolean } = {}): void => {
+      history.insertPlannedPipeline({
+        id, name: `FX-${id}`, goal: 'g', steps: [opts.asks === true ? { id: 's1', task: 't', tools: ['ask_secret'] } : { id: 's1', task: 't' }],
+        reasoning: '', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', template: opts.template ?? true,
+      }, by);
+    };
+    const done = (id: string, workflow: string): void => {
+      history.insertTrigger({ id, title: `Plan ${id}`, source: 'cron', effect: 'run_workflow', pipelineId: workflow, scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z' });
+      engine.getDb().prepare("UPDATE triggers SET paused_at = 1, status = 'completed' WHERE id = ?").run(id);
+    };
+    const lineOf = (list: string, title: string): string => list.split(/\n(?=\S)/).find((l) => l.includes(title)) ?? '';
+    // Both read it, each with their own way; task_update says the same; task_create refuses it.
+    const reads = async (id: string, principal: RequestPrincipal, c: Parameters<typeof pausedDoneModelText>[0]): Promise<void> => {
+      expect(lineOf(await taskListTool.handler({ status: 'paused' }, agent(principal)), `Plan ${id}`)).toContain(pausedDoneModelText(c));
+      expect(await taskUpdateTool.handler({ task_id: id, title: 'Renamed' }, agent(principal))).toBe(pausedDoneUpdateRefusal(c));
+    };
+    const create = (principal: RequestPrincipal, workflow: string): Promise<string> =>
+      taskCreateTool.handler({ title: 'Again', workflow_id: workflow, schedule: '0 9 * * 1' }, agent(principal));
+    wf('wf-ns', null, { template: false });
+    wf('wf-ask', null, { asks: true });
+    wf('wf-i', MANDATE);
+    wf('wf-ok', null);
+    done('ns', 'wf-ns');
+    done('ask', 'wf-ask');
+    done('i', 'wf-i');
+    done('ok', 'wf-ok');
+    for (const [principal, owner] of [[OWNER_PRINCIPAL, true], [MANDATE, false]] as const) {
+      await reads('ns', principal, { kind: 'not_saved', workflowId: 'wf-ns', name: null, owner });
+      expect(await create(principal, 'wf-ns')).toBe('Error: workflow wf-ns is not a saved workflow. Save it to the workflow library first; scheduling it from there confirms it and creates the task.');
+      await reads('ask', principal, { kind: 'asks_more', workflowId: 'wf-ask', name: null, owner });
+      expect(await create(principal, 'wf-ask')).toMatch(/^Error: workflow wf-ask is '.+' and may ask for something other than an answer from its owner;/);
+      // The chat refuses a workflow that waits for the owner's review to anyone.
+      await reads('i', principal, { kind: 'awaits_stamp', workflowId: 'wf-i', name: null, owner });
+      expect(await create(principal, 'wf-i')).toMatch(/^Error: workflow wf-i waits for its owner to review its steps:/);
+    }
+    // The two ways differ: the owner acts on the workflow, a person with access asks the owner.
+    expect(pausedDoneModelText({ kind: 'asks_more', workflowId: 'w', name: null, owner: true })).toContain('or to change it so a plan can run it and then set up a new plan.');
+    expect(pausedDoneModelText({ kind: 'asks_more', workflowId: 'w', name: null, owner: false })).toContain('tell them to ask the owner to have lynox change it so a plan can run it;');
+    expect(pausedDoneModelText({ kind: 'awaits_stamp', workflowId: 'w', name: null, owner: true })).toContain('ask the user to review and confirm them under Automation → Workflows with "Review steps"');
+    expect(pausedDoneModelText({ kind: 'awaits_stamp', workflowId: 'w', name: null, owner: false })).toContain('the page under Triggers still lets them create the plan.');
+    expect(pausedDoneModelText({ kind: 'not_saved', workflowId: 'w', name: null, owner: true })).toContain('offer to save it to the library, then to set up a new plan.');
+    // CONTROL: a saved workflow a schedule may run, the owner's own: the new plan, for both.
+    for (const principal of [OWNER_PRINCIPAL, MANDATE]) await reads('ok', principal, { kind: 'none' });
   });
 
   it('with the switch off a paused_at is not read', async () => {

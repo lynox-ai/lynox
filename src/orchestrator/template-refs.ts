@@ -10,6 +10,7 @@
  * other stored or typed text back (`step-id.ts`).
  */
 import { placeholders } from './placeholders.js';
+import { stripHidden } from '../core/hidden-text.js';
 import { isReservedStepId, isStepIdShape, reservedStepIdRefusal } from './step-id.js';
 
 interface RefStep {
@@ -38,10 +39,16 @@ function templateStrings(value: unknown, path: string): Array<[string, string]> 
   return [];
 }
 
-/** The first field of `step` (`task`, `input_template.<path>`) with a reference to the output of `id`, or null. */
+/**
+ * The first field of `step` (`task`, `input_template.<path>`) with a reference to the output of `id`, or null.
+ * Each field is read as a run reads it. A run strips the characters that render as nothing from each
+ * task before it resolves a placeholder (`stripHidden`), so `{{a<zero width>.result}}` in a task is a
+ * reference to `a` there, and an edit that removes `a` must see it as one here too. An input template
+ * is resolved as stored, and a save keeps such characters in it, so its text is read unchanged.
+ */
 export function fieldReferencing(step: RefStep, id: string): string | null {
   const fields: Array<[string, string]> = [];
-  if (typeof step.task === 'string') fields.push(['task', step.task]);
+  if (typeof step.task === 'string') fields.push(['task', stripHidden(step.task)]);
   if (step.input_template) fields.push(...templateStrings(step.input_template, 'input_template'));
   for (const [field, text] of fields) {
     if (referencePaths(text).some(ref => ref.split('.')[0] === id)) return field;

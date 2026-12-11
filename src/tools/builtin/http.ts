@@ -48,7 +48,7 @@ import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallS
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, sentBytes, isOutboundEffectWrite, isRequestShapingHeaderName, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, type StorePass } from '../../core/store-pass.js';
@@ -57,6 +57,7 @@ import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFU
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
+import { mayHoldVaultValue } from '../../core/allowed-targets.js';
 
 // Network policy (`networkPolicy`, `allowedHosts`, `allowedWildcards`),
 // HTTPS-enforcement (`enforceHttps`), and cross-session rate limits
@@ -2287,13 +2288,25 @@ export function storeAttachRefusal(refusal: string): StoreAttachRefusal | null {
 
 /**
  * Whether the switch of {@link storeExchangePassFor}'s step 0 is on, read at each call. The one
- * reading of it: the exchange asks it, and so does the session that decides whether the system
- * prompt names the store preset (`core/session.ts`). The prompt only follows it; the exchange
- * is the boundary.
+ * reading of it: the exchange asks it, and so do the session that decides whether the system
+ * prompt names the store preset (`core/session.ts`) and {@link storeConnectOff}, which names the
+ * cause on the pages. Those only follow it; the exchange is the boundary.
  */
 export function shopifyExchangeSwitchOn(): boolean {
   const sw = process.env['LYNOX_SHOPIFY_EXCHANGE'];
   return sw === '1' || sw === 'true';
+}
+
+/**
+ * Why a store connect on this instance ends in a refusal whatever the request carries, for the
+ * pages that offer the connect and the page that refuses it: a self-hosted instance first, since
+ * no switch changes that (step 1 of {@link storeExchangePassFor} refuses it once the switch is
+ * on), then the switch of step 0; `null` when neither holds. It decides nothing:
+ * {@link storeExchangePassFor} stays the boundary.
+ */
+export function storeConnectOff(): 'self_hosted' | 'switched_off' | null {
+  if (controlPlaneFromEnv() === null) return 'self_hosted';
+  return shopifyExchangeSwitchOn() ? null : 'switched_off';
 }
 
 /**
@@ -3904,7 +3917,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const refusedAs = writeForNote(sentMethod, gatedMethod, named);
     const governing = isWriteMethod(gatedMethod) ? agent.governingContract() : null;
     const contract = governing?.contract;
-    const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod);
+    // A field whose value sets off such an effect (a WooCommerce order's status, a product's stock)
+    // counts the same, on a host with or without a connected account: the same table a bulk run
+    // holds back from (`OUTBOUND_EFFECT_FIELDS`), read from the query and from the body as sent.
+    const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
+      isOutboundEffectFieldWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
     // A write to an account connected through a built-in provider (a profile with `preset_id`)
     // is asked every time, and no contract grants one: one scope of such a provider can cover
     // creating, changing, cancelling, booking a payment, issuing and sending, and a provider
@@ -4267,6 +4284,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               contractGrants('http_request', { url: nextUrl, method: hop }, contract) &&
               writeMethodsNamed(redirectMethod, headers, nextUrl, hopBody).every((m) => contractGrants('http_request', { url: nextUrl, method: m }, contract)) &&
               !isOutboundEffectWrite(nextUrl, hop) &&
+              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody, headers) &&
               // No contract grants a write to a connected account, on a hop either.
               (!isWriteMethod(hop) || (presetProfilesOnHost(nextUrl, toolContext).length === 0 && hostClaimant(nextUrl) === undefined));
           }
@@ -4304,6 +4322,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         stopped,
       ]);
       const status = `${response.status} ${response.statusText}`;
+      // A read a server answered with 2xx opened its final address: an answer may link to it
+      // (`AllowedTargets`). A write, a redirect hop on the way and an error answer open nothing.
+      // An address that carries a vault value (a `secret:` ref resolved into its query) is never
+      // noted: the set is stored, streamed and served, and would hold the value in the clear.
+      if (response.ok && httpOutwardWrite(input) === null && !mayHoldVaultValue(agent, finalRequestUrl)) agent.allowedTargets?.noteRead(finalRequestUrl);
       // After a write turned into a GET on another origin, the answer is that GET's, not the write's.
       answeredStatus = writeFollowedAsRead === undefined ? status : `${status} to the GET it was redirected to on ${urlForNote(finalRequestUrl)}`;
       // Attributed to the final URL after redirects; when that host has no cost but an earlier hop

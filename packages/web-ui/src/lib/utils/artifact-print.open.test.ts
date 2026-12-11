@@ -34,7 +34,7 @@ afterEach(() => {
 describe('the print actions open the print window and send it a document with its own script policy', () => {
 	it.each([
 		['an HTML artifact', () => printHtmlDocument('<html><body><p>x</p></body></html>')],
-		['a markdown artifact', () => printMarkdownDocument('# Title\n\ntext', 'Title')],
+		['a markdown artifact', () => printMarkdownDocument('# Title\n\ntext', 'Title', { links: 'checked', allowed: new Set() }, { link: (t) => t, bare: (a) => a, image: (a) => a })],
 	])('%s', (_k, print) => {
 		const doc = opened(print).replace(/^<!DOCTYPE html>/i, '');
 		expect(doc.startsWith('<meta http-equiv="Content-Security-Policy" content="script-src \'nonce-')).toBe(true);

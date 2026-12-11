@@ -1,4 +1,5 @@
 import { connectCallText } from './oauth-presets.js';
+import type { MessageLanguage } from './message-language.js';
 
 /** Worker system prompt suffix — appended for headless background task sessions */
 export const WORKER_PROMPT_SUFFIX = `
@@ -135,8 +136,11 @@ The \`web_research\` tool is **not available** in this session. No SearXNG sidec
 - **You CAN still use \`http_request\`** for direct, user-specified URLs (e.g. "fetch JSON from this endpoint") — that's not search, it's a known target.
 - **Do NOT silently degrade** — if the user expects search and you can't search, *tell them*. Honest "I can't do that without search" beats a confident fabrication every time. This is the F-Halu honesty guardrail extended to web research.`;
 
+/** The improvement line of the fallback suffix, which a SearXNG refused by policy replaces. */
+const WEB_SEARCH_FALLBACK_IMPROVEMENT = '- For high-stakes research (citations, specs, current pricing), tell the user the search backend is the fallback and suggest enabling SearXNG (`docker compose up`, or set `SEARXNG_URL`) for higher-quality results.\n';
+
 /** Appended when web-search is running on the embedded DuckDuckGo HTML-scrape
- *  fallback (best-effort, no API key, no SearXNG sidecar). The user gets
+ *  fallback (best-effort, no API key, SearXNG not in use). The user gets
  *  results, but they're noisier than SearXNG — surface the limitation so
  *  the agent knows to caveat findings and to suggest configuring SearXNG
  *  for higher-stakes research. */
@@ -144,11 +148,97 @@ export const WEB_SEARCH_FALLBACK_PROMPT_SUFFIX = `
 
 ## Web search is running on a fallback provider (best-effort)
 
-\`web_research\` is wired up, but on the **embedded DuckDuckGo HTML-scrape fallback** — no SearXNG sidecar. Results are best-effort: fewer hits, no snippet enrichment, no time-range filter, and rate-limits / blocks from DDG can cause occasional empty results.
+\`web_research\` is wired up, but on the **embedded DuckDuckGo HTML-scrape fallback** — SearXNG is not in use. Results are best-effort: fewer hits, no snippet enrichment, no time-range filter, and rate-limits / blocks from DDG can cause occasional empty results.
 
 **Guidance:**
 - For high-stakes research (citations, specs, current pricing), tell the user the search backend is the fallback and suggest enabling SearXNG (\`docker compose up\`, or set \`SEARXNG_URL\`) for higher-quality results.
 - If a \`web_research\` call returns 0 results, **try one reformulation**, then either fall back to training-data with the cutoff caveat or tell the user the fallback didn't find anything — do NOT fabricate to fill the gap.`;
+
+/**
+ * Who can change the network settings, for {@link policyBlocksSearchPromptSuffix}:
+ * on a hosted instance lynox sets them, so the owner is pointed at support, not at a setting they
+ * do not have.
+ */
+function networkSettingsOwner(provisioned: boolean): string {
+  // Short sentences, no semicolon: a model quoting the reason stopped at the semicolon and dropped
+  // the way out.
+  return provisioned
+    ? ' lynox sets them for this hosted instance. The owner of this instance can ask lynox support about them at support@lynox.ai.'
+    : ' Only the owner of this instance can change them.';
+}
+
+/**
+ * Appended when \`web_research\` is registered but this instance's network settings refuse its
+ * provider, so each call ends with "Blocked: …". The way out is the network settings, so it names
+ * neither SearXNG nor docker. \`restartHelps\`: the settings allow a provider a restart would register
+ * (the SearXNG it would use, or the fallback); the line then says this instance can use it after a restart,
+ * not that search works again: whether that provider answers is not known here.
+ */
+export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelps = false): string {
+  const cause = restartHelps
+    ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart'
+    : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
+  // The restart comes first, then who can act on it. Short sentences, no semicolon, as above.
+  const who = !restartHelps ? networkSettingsOwner(provisioned)
+    : provisioned
+      ? ' They allow another search provider, which this instance can use after a restart. Only lynox can change these settings or restart this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai.'
+      : ' They allow another search provider, which this instance can use after a restart. Only the owner of this instance can change the settings or restart it.';
+  return `
+
+## Web search is blocked by the network settings of this instance
+
+\`web_research\` is registered, but ${cause}. This is a setting, not a fault, and nothing in this session can change it.
+
+**HARD RULES:**
+- **Never fabricate web search results.** Do not invent paper ids, headlines, prices, citations, URLs or any external fact you did not retrieve.
+- **Name the cause.** Whenever you cannot look something up on the web, say so with this reason, in the user's language:
+  > "Web search is blocked by the network settings of this instance.${who}"
+  Then offer to answer from what you already know, and say that this may be out of date.
+- Fetch a URL the user names with \`http_request\` only when the network settings allow its host. A result that starts with "Blocked:" means they do not; do not retry it.
+- Do not suggest SearXNG, \`docker compose\` or \`SEARXNG_URL\`: they do not change this setting.`;
+}
+
+/** The rule that refused the SearXNG URL, by its code, in the model's words. */
+const SEARXNG_REFUSED_RULE: Readonly<Record<string, string>> = {
+  'policy-https': 'they allow only https, and the SearXNG address uses http',
+  'policy-allowlist': 'the SearXNG host is not on the network allow-list',
+};
+
+/**
+ * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused SearXNG by an egress rule, where
+ * a rule refuses the URL a restart would use (\`code\`: \`policy-https\`, \`policy-allowlist\`,
+ * \`policy\`) while the fallback searches: the improvement points at that rule, not at setting
+ * SearXNG up; on a hosted instance at lynox support, which sets those settings.
+ */
+export function webSearchFallbackSearxngRefusedPromptSuffix(code: string, provisioned: boolean): string {
+  const rule = SEARXNG_REFUSED_RULE[code] ?? 'they do not allow the SearXNG address';
+  // On a hosted instance lynox sets the network settings and the integrations page shows no
+  // setting for them, so the owner is pointed at support, in short sentences the model can quote
+  // whole (it stopped quoting at a semicolon). Self-hosted, the model paraphrases the way.
+  const way = provisioned
+    ? 'add: "lynox sets the network settings for this hosted instance. The owner of this instance can ask lynox support about them at support@lynox.ai."'
+    : 'that the owner of this instance can allow SearXNG in the network settings; the integrations page shows where that setting is.';
+  return WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.replace(
+    WEB_SEARCH_FALLBACK_IMPROVEMENT,
+    `- SearXNG is set up for this instance, but its network settings do not allow it: ${rule}, so searches run on the fallback. If the user asks why results are few or how search could be better, tell them this, and ${way} Do not suggest \`docker compose\` or \`SEARXNG_URL\`.\n`,
+  );
+}
+
+/**
+ * {@link WEB_SEARCH_FALLBACK_PROMPT_SUFFIX} for a boot that refused the SearXNG URL by an egress
+ * rule the network settings no longer hold: SearXNG is allowed now, but the instance picks it up
+ * only when it restarts, so until then the fallback searches. On a hosted instance lynox restarts
+ * it, so the owner is pointed at support.
+ */
+export function webSearchFallbackSearxngAfterRestartPromptSuffix(provisioned: boolean): string {
+  const way = provisioned
+    ? 'add: "Only lynox can restart this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai."'
+    : 'that the owner of this instance can restart lynox to use SearXNG.';
+  return WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.replace(
+    WEB_SEARCH_FALLBACK_IMPROVEMENT,
+    `- SearXNG is set up for this instance and its network settings now allow it, but lynox uses it only after a restart, so searches run on the fallback until then. If the user asks why results are few or how search could be better, tell them this, and ${way} Do not suggest \`docker compose\` or \`SEARXNG_URL\`.\n`,
+  );
+}
 
 /**
  * Durable Knowledge Substrate (DK.1) — appended when `durable_memory_enabled` is on. Re-points
@@ -532,16 +622,25 @@ function formatLocalTime(d: Date, tz: string): string | null {
   }
 }
 
+/**
+ * The marker's note on the language the user wrote the message in, when the engine could tell
+ * ({@link messageLanguage}). A chat model left to read the language itself answered English
+ * questions in German, and its follow-up chips with it; named here, it follows the message.
+ */
+const WRITTEN_IN: Record<MessageLanguage, string> = { de: 'German', en: 'English' };
+
 export function withCurrentTimePrefix(
   userMessage: string | unknown[],
   userTimezone?: string | undefined,
+  writtenIn?: MessageLanguage | null | undefined,
 ): string | unknown[] {
   const now = new Date();
   const isoNow = now.toISOString();
   const local = userTimezone ? formatLocalTime(now, userTimezone) : null;
+  const language = writtenIn ? `; message written in ${WRITTEN_IN[writtenIn]}` : '';
   const marker = local
-    ? `${NOW_MARKER_PREFIX} ${isoNow}; user local ${local} ${userTimezone}]`
-    : `${NOW_MARKER_PREFIX} ${isoNow}]`;
+    ? `${NOW_MARKER_PREFIX} ${isoNow}; user local ${local} ${userTimezone}${language}]`
+    : `${NOW_MARKER_PREFIX} ${isoNow}${language}]`;
   if (typeof userMessage === 'string') {
     if (userMessage.startsWith(NOW_MARKER_PREFIX)) return userMessage;
     return `${marker}\n\n${userMessage}`;
@@ -555,6 +654,24 @@ export function withCurrentTimePrefix(
   }
   return userMessage;
 }
+
+/**
+ * For a sub-agent that can neither search the web nor open pages because the instance's network
+ * policy keeps it off the web (see `subAgentLacksWebSearch`). Measured without it:
+ * such a child, asked for a business's details "from its website", invented no hours or prices but
+ * named a guessed address as the business's "official website" in 10 of 10 runs; the coordinating
+ * agent then hands it on as a link. An address marked a guess still went out as a clickable link, so
+ * the sentence asks for plain text and "not checked".
+ */
+export const SUBAGENT_NO_WEB_PROMPT_BLOCK = 'In this run you cannot search the web or open web pages: the network settings of this instance do not allow it. Say so in your report. Do not present facts as looked up. If you mention a web address you have not opened, write it as plain text, not as a link, and say that you have not checked it.';
+
+/**
+ * Added after `SUBAGENT_NO_WEB_PROMPT_BLOCK` for a workflow step (named or inline) only. A step is
+ * told to return structured data, and measured with the sentence alone it put an address it never
+ * opened into a Markdown link or a code span, with the "not checked" note on another line; told only
+ * what not to do, it put the note inside the link. An example of the plain form holds better.
+ */
+export const STEP_NO_WEB_STRUCTURED_PROMPT_BLOCK = 'This holds for structured output too: in a table, list or JSON, write such an address as plain text followed by "(not checked)", exactly like this: example.org (not checked). Never put the address inside square brackets, parentheses or backticks.';
 
 /**
  * Grounding & provenance discipline — factored out so EVERY engine agent

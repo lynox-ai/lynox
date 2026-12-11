@@ -20,12 +20,12 @@ import type { RequestPrincipal } from '../core/request-principal.js';
  * itself is replaced, to see whom a run is for without running a model.
  */
 
-const runs = vi.hoisted(() => ({ principals: [] as unknown[] }));
+const runs = vi.hoisted(() => ({ principals: [] as unknown[], answer: undefined as unknown }));
 vi.mock('../core/saved-workflow-runner.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/saved-workflow-runner.js')>()),
   runGuardedSavedWorkflow: async (_engine: unknown, _id: string, _params: unknown, opts: { principal: RequestPrincipal }) => {
     runs.principals.push(opts.principal);
-    return { ok: true, runId: `run-${String(runs.principals.length)}`, status: 'completed' };
+    return runs.answer ?? { ok: true, runId: `run-${String(runs.principals.length)}`, status: 'completed' };
   },
 }));
 
@@ -86,7 +86,7 @@ describe('the workflow takeover routes (real engine)', () => {
     await api?.shutdown();
     rmSync(dir, { recursive: true, force: true });
   });
-  beforeEach(() => { restore = setPlanPauseForTests(true); runs.principals.length = 0; });
+  beforeEach(() => { restore = setPlanPauseForTests(true); runs.principals.length = 0; runs.answer = undefined; });
   afterEach(() => { restore(); });
 
   const ask = async (method: string, path: string, cookie: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> => {
@@ -130,6 +130,18 @@ describe('the workflow takeover routes (real engine)', () => {
     expect([p.status, p.json['refusal']]).toEqual([200, null]);
     return ask('POST', `/api/workflows/${id}/takeover`, ownerCookie, { expect: p.json['expect'] });
   };
+
+  it('a run not started under the hold answers with its code and the amount, for the page to word', async () => {
+    const id = workflow(null, { stamped: true });
+    runs.answer = { ok: false, error: 'Run blocked: This workflow was not started: what is left of your AI budget is less than the $50 a workflow run may spend at most.', refusal: { code: 'hold_exhausted', cap: '$50' } };
+    const refused = await run(id);
+    expect([refused.status, refused.json['code'], refused.json['cap']]).toEqual([400, 'hold_exhausted', '$50']);
+    // Control: any other refusal carries no code, as before.
+    runs.answer = { ok: false, error: 'Budget exceeded.' };
+    const other = await run(id);
+    expect([other.status, other.json['code'], other.json['cap']]).toEqual([400, undefined, undefined]);
+    expect(other.json['error']).toBe('Budget exceeded.');
+  });
 
   it('stamp holds, mandate ended: Run is refused, and after the takeover Run runs as the owner', async () => {
     const id = workflow('a@example.invalid', { stamped: true });

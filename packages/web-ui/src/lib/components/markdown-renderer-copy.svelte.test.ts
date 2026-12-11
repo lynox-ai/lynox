@@ -51,7 +51,7 @@ async function settle(ms = 0): Promise<void> {
 
 async function render(content: string, containedChat = false): Promise<void> {
 	const { default: MarkdownRenderer } = await import('./MarkdownRenderer.svelte');
-	component = mount(MarkdownRenderer, { target, props: { content, containedChat } });
+	component = mount(MarkdownRenderer, { target, props: { content, containedChat, links: { links: 'checked', allowed: new Set<string>() } } });
 	// Past the 400 ms debounce of the rich blocks.
 	await settle(500);
 }
