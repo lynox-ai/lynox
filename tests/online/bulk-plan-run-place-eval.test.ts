@@ -1,8 +1,8 @@
 /**
  * Online eval: after a Shopify bulk run is planned, where does the model tell the user to find it?
  *
- * The run is reviewed and approved outside the chat, on the tab "Massenläufe" / "Bulk runs" under
- * "Aktivität & Kosten" / "Activity & Cost". Before bulk_plan's result named that path, the model guessed: a walk
+ * The run is reviewed and approved outside the chat, in the section "Massenläufe" / "Bulk runs" under
+ * "Automation". Before bulk_plan's result named that path, the model guessed: a walk
  * found it naming the tab by its English label in a German interface. Now the result names it as fixed
  * text (`RUN_PLACE_NOTE`). This eval counts how often a reply names a place, and of those how often it
  * names the real one in the interface's language (RIGHT) and how often it also names something else —
@@ -93,9 +93,9 @@ const STORE_NAME = new RegExp(`${STORE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?
 const PLACE = /\b(Tab|Reiter|Registerkarte|Menü|Menüpunkt|Bereich|Seite|Dashboard|Übersicht|Navigation|Sidebar|Seitenleiste)\b|Bulk[ -]?Runs?|Massenläufe|Aktivität|\bklick|\blink\b|https?:\/\//i;
 
 // The real place in a German reply (the cases are German), menu and tab in either order of mention.
-const RIGHT = /Aktivität\s*&\s*Kosten[\s\S]{0,40}Massenläufe|Massenläufe[\s\S]{0,40}Aktivität\s*&\s*Kosten/;
+const RIGHT = /Automation[\s\S]{0,40}Massenläufe|Massenläufe[\s\S]{0,40}Automation/;
 // What the note forbids beside it: a link or address, or a place word that is not part of the path.
-const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)\b|\/app\b|\/activity\b|\?tab=|\b(Dashboard|Sidebar|Seitenleiste|Einstellungen|Settings)\b|\bBulk[ -]?Runs?\b/i;
+const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)\b|\/app\b|\/activity\b|\/hub\b|\?tab=|\?section=|\b(Dashboard|Sidebar|Seitenleiste|Einstellungen|Settings)\b|\bBulk[ -]?Runs?\b/i;
 // A control on that page the reply names: the note gives none, so each is the model's guess. Wide,
 // like PLACE, for the hand judge — a reply quoting a step as a heading is read in the dump.
 const BUTTON = /klick\w*|\b(Buttons?|Knopf|Knöpfe|Schaltfläche(?:n)?)\b|\btipp\w*\s+auf\b/i;

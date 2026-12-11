@@ -5,7 +5,7 @@
  * The run id comes from the engine's `bulk_run_planned` stream event, which carries the id the
  * ledger minted, never text the model wrote. It is taken only in the ledger's form (a UUID), so
  * nothing else can become part of the address, and the address itself is fixed here: the run's page
- * under Activity › Bulk runs.
+ * under Automation › Bulk runs.
  */
 
 import type { FollowUpSuggestion } from './follow-ups.js';
@@ -18,9 +18,23 @@ export function plannedBulkRunId(data: Record<string, unknown>): string | null {
 	return typeof id === 'string' && RUN_ID.test(id) ? id : null;
 }
 
-/** The page of one bulk run: Activity › Bulk runs, with the run open. */
+/** Where the bulk runs live: the Bulk runs section of Automation. */
+export const BULK_RUNS_HREF = '/app/hub?section=bulk';
+
+/** The page of one bulk run: Automation › Bulk runs, with the run open. */
 export function bulkRunHref(runId: string): string {
-	return `/app/activity?tab=bulk&run=${encodeURIComponent(runId)}`;
+	return `${BULK_RUNS_HREF}&run=${encodeURIComponent(runId)}`;
+}
+
+/**
+ * Where an address of the former Bulk runs tab of Activity (`/app/activity?tab=bulk`, with or
+ * without `&run=<id>`) now leads, or null for any other Activity address. The run is carried only
+ * in the ledger's form, so nothing from the old query but a run id reaches the new address.
+ */
+export function formerBulkRunsTarget(search: URLSearchParams): string | null {
+	if (search.get('tab') !== 'bulk') return null;
+	const run = search.get('run');
+	return run !== null && RUN_ID.test(run) ? bulkRunHref(run) : BULK_RUNS_HREF;
 }
 
 /**

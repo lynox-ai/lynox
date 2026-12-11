@@ -211,6 +211,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'hub.automation.workflows': { de: 'Workflows', en: 'Workflows' },
 	'hub.automation.triggers': { de: 'Trigger', en: 'Triggers' },
 	'hub.automation.tasks': { de: 'Aufgaben', en: 'Tasks' },
+	'hub.automation.bulk': { de: 'Massenläufe', en: 'Bulk runs' },
+	// Shown once per browser tab when the former address of the Bulk runs tab of Activity leads here.
+	'hub.bulk_moved_toast': { de: 'Massenläufe findest du jetzt unter Automation.', en: 'Bulk runs are now under Automation.' },
 	// IA reorg final sweep (P6): `hub.automation.reminders` (reminders folded
 	// into the Triggers tab in P1) and `hub.automation.activity` (Activity tab
 	// stripped from the Hub in P2) retired — both had zero consumers left.
@@ -331,8 +334,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'nav.activity': { de: 'Aktivität & Kosten', en: 'Activity & Cost' },
 	'activity.tab.overview':  { de: 'Übersicht',  en: 'Overview' },
 	'activity.tab.history':   { de: 'Verlauf',    en: 'History' },
-	'activity.tab.workflows': { de: 'Workflows',  en: 'Workflows' },
-	'activity.tab.bulk':      { de: 'Massenläufe', en: 'Bulk runs' },
+	'activity.tab.workflows': { de: 'Workflow-Läufe', en: 'Workflow runs' },
 	// Bulk runs (PRD bulk-changes-reversible §3.9). The unmeasured note and its confirmation are the approved texts, word for word.
 	'bulk.title': { de: 'Massenläufe', en: 'Bulk runs' },
 	'bulk.chat.open_run': { de: 'Massenlauf öffnen', en: 'Open bulk run' },

@@ -128,7 +128,7 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 		i18n.setLocale(lang);
 		await turnThenRender('Plane den Lauf', planned(RUN));
 		expect(links()).toHaveLength(1);
-		expect(links()[0]!.getAttribute('href')).toBe(`/app/activity?tab=bulk&run=${RUN}`);
+		expect(links()[0]!.getAttribute('href')).toBe(`/app/hub?section=bulk&run=${RUN}`);
 		expect(links()[0]!.textContent?.trim()).toBe(label);
 		// Inside the answer it belongs to.
 		expect(links()[0]!.closest('.ai-message-wrap')).not.toBeNull();
@@ -200,7 +200,7 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 		await store.sendMessage('Plane den Lauf', undefined, undefined, { typed: true });
 		await settle();
 		svelte.flushSync();
-		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/activity?tab=bulk&run=${RUN}`]);
+		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/hub?section=bulk&run=${RUN}`]);
 		expect(links()[0]!.closest('.ai-message-wrap')).not.toBeNull();
 	});
 
@@ -215,12 +215,12 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 		await store.resumeThread('t1');
 		await settle();
 		svelte.flushSync();
-		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/activity?tab=bulk&run=${RUN}`]);
+		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/hub?section=bulk&run=${RUN}`]);
 	});
 
 	it('opens the last run when one answer recorded two', async () => {
 		await turnThenRender('Plane zwei Läufe', [...planned(OTHER), ...planned(RUN)]);
-		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/activity?tab=bulk&run=${RUN}`]);
+		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/hub?section=bulk&run=${RUN}`]);
 	});
 
 	it('drops the model\'s chips that name the run\'s id and keeps the others', async () => {
@@ -249,7 +249,7 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 		svelte.flushSync();
 		// The server's list replaced the local one: the answer is the server's row now.
 		expect(store.getMessages().at(-1)).not.toHaveProperty('toolCalls');
-		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/activity?tab=bulk&run=${RUN}`]);
+		expect(links().map((a) => a.getAttribute('href'))).toEqual([`/app/hub?section=bulk&run=${RUN}`]);
 	});
 
 	it('keeps the model\'s chips that name another run\'s id', async () => {

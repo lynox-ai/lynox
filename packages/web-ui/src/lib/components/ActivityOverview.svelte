@@ -6,7 +6,7 @@
 	read from the same SSoT (`/api/usage/summary`); per-run detail keeps
 	`/api/history/*` for the History tab.
 
-	Four tabs, query-param routed (`?tab=overview|history|workflows|bulk`):
+	Three tabs, query-param routed (`?tab=overview|history|workflows`):
 	  - overview  KPI Cards (today / 7d / 30d / MTD) + 14d bar chart + by-model +
 	              by-kind (LLM / voice_tts / voice_stt) + projection-ETA banner.
 	  - history   <HistoryView /> — Run list, filters, CSV, grouped by thread.
@@ -14,8 +14,8 @@
 	              status + "💬 Fixen" for failed runs). Moved here from Automation
 	              in the IA reorg: Activity & Cost owns *runs*, Automation owns the
 	              workflow *definitions* (Library).
-	  - bulk      <BulkRunsView /> — bulk runs (preview, approval, probe, undo) and
-	              merged contacts.
+	Bulk runs moved to Automation (`/app/hub?section=bulk`). Their former address here
+	(`?tab=bulk`, with or without `&run=<id>`) leads there, with a one-time note per session.
 
 	Cost formatters come from `format.ts` (canonical SSoT — never re-implemented
 	locally). CostLimits-Page was deleted in P3-PR-X; AutomationHub Activity-Tab
@@ -30,16 +30,16 @@
 	import { loadFailedText } from '../load-failed.js';
 	import HistoryView from './HistoryView.svelte';
 	import WorkflowsView from './WorkflowsView.svelte';
-	import BulkRunsView from './BulkRunsView.svelte';
+	import { addToast } from '../stores/toast.svelte.js';
+	import { formerBulkRunsTarget } from '../stores/planned-bulk-run.js';
 
-	type Tab = 'overview' | 'history' | 'workflows' | 'bulk';
+	type Tab = 'overview' | 'history' | 'workflows';
 	type Period = 'current' | 'prev' | '7d' | '30d';
 
 	const tabs: Array<{ id: Tab; labelKey: string }> = [
 		{ id: 'overview',  labelKey: 'activity.tab.overview' },
 		{ id: 'history',   labelKey: 'activity.tab.history' },
 		{ id: 'workflows', labelKey: 'activity.tab.workflows' },
-		{ id: 'bulk',      labelKey: 'activity.tab.bulk' },
 	];
 
 	// ── Tab routing via ?tab= ─────────────────────────────────────────────
@@ -47,7 +47,19 @@
 
 	$effect(() => {
 		const p = $page.url.searchParams.get('tab');
-		tab = p === 'history' || p === 'workflows' || p === 'bulk' ? p : 'overview';
+		tab = p === 'history' || p === 'workflows' ? p : 'overview';
+	});
+
+	// The former Bulk runs tab: its address leads to Automation › Bulk runs, the run carried along.
+	// The note shows once per browser tab, like the one for the former /app/automation address.
+	$effect(() => {
+		const target = formerBulkRunsTarget($page.url.searchParams);
+		if (target === null) return;
+		if (typeof sessionStorage !== 'undefined' && !sessionStorage.getItem('moved_bulk_runs_to_automation')) {
+			sessionStorage.setItem('moved_bulk_runs_to_automation', '1');
+			addToast(t('hub.bulk_moved_toast'), 'info', 6000);
+		}
+		void goto(target, { replaceState: true });
 	});
 
 	function selectTab(next: Tab): void {
@@ -428,10 +440,6 @@
 			<!-- Full workflow run-list (per-run cost + status + "💬 Fixen"). Owns its
 				 own load/empty/error states + p-6 padding — no extra wrapper here. -->
 			<WorkflowsView />
-		{:else if tab === 'bulk'}
-			<!-- Bulk runs and merged contacts (PRD bulk-changes-reversible §3.9); a run opens in
-				 place under `&run=<id>`. Owns its own states and padding. -->
-			<BulkRunsView />
 		{/if}
 	</div>
 </div>

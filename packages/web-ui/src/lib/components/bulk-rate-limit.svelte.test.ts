@@ -10,7 +10,7 @@ import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 // (bulk-runs-load-error.svelte.test.ts); an act on a run's page that gets a 429 says it too, not
 // the engine's English.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
