@@ -1041,8 +1041,11 @@
 	// Numbers a target states that nothing the run read carries (U-532): the legend under the list once
 	// a shown, not taken back target is marked; the sentence wherever the run is approved.
 	// Not for a target taken out of the write: nothing of it is approved.
-	const unsourcedMarked = $derived(approving && run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && !bulkAfterTakenBack(run!, x) && x.deselected !== true));
-	const unsourcedCount = $derived(run && approving ? bulkUnsourcedCountText(run.unsourced, view) : null);
+	// A target past the most claims carries no marks (U-638 N4): it does not bring up the legend.
+	const unsourcedMarked = $derived(approving && run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && x.unsourcedOver !== true && !bulkAfterTakenBack(run!, x) && x.deselected !== true));
+	// The counted targets past the most claims, among those loaded: none of them carries a mark.
+	const unsourcedOverTargets = $derived(targets.filter((x) => x.unsourcedOver === true && x.deselected !== true && (x.unsourcedCount ?? 0) > 0 && (x.change === 'update' || x.change === 'create')).length);
+	const unsourcedCount = $derived(run && approving ? bulkUnsourcedCountText(run.unsourced, view, unsourcedOverTargets) : null);
 	// The marks, their chip and their legend only while the run waits for its approval: they say what
 	// to check before approving, and an undo writes back what the run read (U-638).
 	// Past the most claims a list shows, the sentence stands for the list and the marks alike: a mark
@@ -1501,7 +1504,7 @@
 											{#if approving && (target.unsourcedList !== undefined || target.unsourcedOver === true)}
 												<!-- Every claim without a source the target states, in words (U-638): what the approval counts. The marks in the text are a help. -->
 												{#if target.unsourcedOver === true}
-													<p class="mt-1 text-sm" data-testid="bulk-unsourced-over">{t(mandate ? 'bulk.unsourced.over_mandate' : 'bulk.unsourced.over')}</p>
+													<p class="mt-1 text-sm" data-testid="bulk-unsourced-over">{view.t('bulk.unsourced.over')}</p>
 												{:else if target.unsourcedList !== undefined}
 													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ' · ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.excerpt}</span>{/each}</p>
 													{#if target.unsourcedHash !== undefined}<span aria-hidden="true" class="block h-px" data-testid="bulk-unsourced-list-mark" data-seq={target.seq} data-seen-mark="unsourced-list" data-unsourced-hash={target.unsourcedHash} use:seenMark></span>{/if}

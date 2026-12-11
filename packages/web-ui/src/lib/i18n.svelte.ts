@@ -603,6 +603,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.unsourced.legend_data_unread': { de: 'Markiert sind Angaben, die nicht im bisherigen Text stehen. Weitere Daten hat dieser Lauf nicht gelesen. Prüf sie, bevor du freigibst: Sie können stimmen, lynox hat sie aber nirgends gelesen.', en: 'Marked are claims that are not in the current text. This run read no other data. Check them before you approve: they may be right, but lynox did not read them anywhere.' },
 	'bulk.unsourced.legend_data_unread_mandate': { de: 'Markiert sind Angaben, die nicht im bisherigen Text stehen. Weitere Daten hat dieser Lauf nicht gelesen. Sie können stimmen, lynox hat sie aber nirgends gelesen. Der Inhaber sieht sie vor der Freigabe ebenso markiert.', en: 'Marked are claims that are not in the current text. This run read no other data. They may be right, but lynox did not read them anywhere. The owner sees them marked the same way before approving.' },
 	'bulk.unsourced.count_single': { de: 'Das Ziel enthält Angaben ohne Quelle. Sie sind in der Vorschau markiert.', en: 'The target contains claims without a source. They are marked in the preview.' },
+	// Every counted target past the most claims: nothing is marked, the second sentence falls away (U-638 N5).
+	'bulk.unsourced.count_unmarked': { de: '{x} von {y} Zielen enthalten Angaben ohne Quelle.', en: '{x} of {y} targets contain claims without a source.' },
+	'bulk.unsourced.count_one_unmarked': { de: '1 von {y} Zielen enthält Angaben ohne Quelle.', en: '1 of {y} targets contains claims without a source.' },
+	'bulk.unsourced.count_single_unmarked': { de: 'Das Ziel enthält Angaben ohne Quelle.', en: 'The target contains claims without a source.' },
 	'bulk.unsourced.seen': { de: 'Davon im Bild bisher: {n} von {x}.', en: 'On screen so far: {n} of {x}.' },
 	'bulk.unsourced.deselect': { de: 'Die {x} markierten Ziele nicht schreiben', en: "Don't write the {x} marked targets" },
 	'bulk.unsourced.deselect_one': { de: 'Das markierte Ziel nicht schreiben', en: "Don't write the marked target" },

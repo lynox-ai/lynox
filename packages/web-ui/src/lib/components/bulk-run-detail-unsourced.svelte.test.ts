@@ -214,6 +214,26 @@ describe('the counts', () => {
 		expect(bulkUnsourcedChip({ unsourcedCount: 2 }, i18n)).toBe('2 ohne Quelle');
 		expect(bulkUnsourcedCountText({ targets: 1, of: 1, read: true }, i18n)).toBe('Das Ziel enthält Angaben ohne Quelle. Sie sind in der Vorschau markiert.');
 	});
+
+	it('drops "they are marked" when every counted target is past the most claims, in both languages', () => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		setLocale('de');
+		expect(bulkUnsourcedCountText({ targets: 2, of: 5, read: true }, i18n, 2)).toBe('2 von 5 Zielen enthalten Angaben ohne Quelle.');
+		expect(bulkUnsourcedCountText({ targets: 1, of: 5, read: true }, i18n, 1)).toBe('1 von 5 Zielen enthält Angaben ohne Quelle.');
+		expect(bulkUnsourcedCountText({ targets: 1, of: 1, read: true }, i18n, 1)).toBe('Das Ziel enthält Angaben ohne Quelle.');
+		setLocale('en');
+		expect(bulkUnsourcedCountText({ targets: 2, of: 5, read: true }, i18n, 2)).toBe('2 of 5 targets contain claims without a source.');
+		expect(bulkUnsourcedCountText({ targets: 1, of: 5, read: true }, i18n, 1)).toBe('1 of 5 targets contains claims without a source.');
+		expect(bulkUnsourcedCountText({ targets: 1, of: 1, read: true }, i18n, 1)).toBe('The target contains claims without a source.');
+	});
+
+	it('counter: keeps "they are marked" while one counted target is not past the most claims', () => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		setLocale('de');
+		expect(bulkUnsourcedCountText({ targets: 2, of: 5, read: true }, i18n, 1)).toBe('2 von 5 Zielen enthalten Angaben ohne Quelle. Sie sind in der Vorschau markiert.');
+	});
 });
 
 describe('approving a preview with numbers nothing the run read carries', () => {
@@ -599,7 +619,7 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 	});
 
 	it('counter: past the most claims says why in place of the list and the marks, and reports no list', async () => {
-		const { row, posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: [[16, 21]], words: [[0, 5]], claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
+		const { row, posts } = await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: Array.of([16, 21] as [number, number]), words: Array.of([16, 21] as [number, number]), claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')).toBeNull();
 		expect(row.querySelector('[data-testid="bulk-unsourced-over"]')!.textContent).toBe(t('bulk.unsourced.over'));
 		// No place is marked: marks that stop somewhere would make the rest look sourced.
@@ -607,6 +627,13 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		expect(row.querySelector('[data-testid="bulk-after"]')!.textContent).toBe(DESC_AFTER);
 		expect(row.querySelector('[data-testid="bulk-unsourced-list-mark"]')).toBeNull();
 		expect(posts).toEqual([]);
+	});
+
+	it('says nothing is marked and shows no legend when the only marked target is past the most claims', async () => {
+		await shown(DESC_AFTER, { unsourced: [{ field: 'seo_description', spans: Array.of([16, 21] as [number, number]), claims: ['1.5|l'] }], unsourcedCount: 101, unsourcedOver: true });
+		expect(byId('bulk-unsourced-count')!.textContent).toContain(t('bulk.unsourced.count_single_unmarked'));
+		expect(byId('bulk-unsourced-count')!.textContent).not.toContain(t('bulk.unsourced.count_single'));
+		expect(byId('bulk-unsourced-legend')).toBeNull();
 	});
 
 	it('tells a mandate past the most claims why there is no list, not what approving waits for', async () => {

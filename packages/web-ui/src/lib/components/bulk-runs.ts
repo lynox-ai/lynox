@@ -18,7 +18,7 @@ export interface BulkI18n {
  *  set"). Every such act is the owner's alone (the routes refuse a mandate), so a mandate's
  *  session reads each in its `_mandate` form, which names the owner instead (ux U-111). */
 export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
-	'bulk.intro', 'bulk.deselect.taken_out', 'bulk.unsourced.legend', 'bulk.unsourced.legend_unread', 'bulk.unsourced.legend_data', 'bulk.unsourced.legend_data_unread',
+	'bulk.intro', 'bulk.deselect.taken_out', 'bulk.unsourced.over', 'bulk.unsourced.legend', 'bulk.unsourced.legend_unread', 'bulk.unsourced.legend_data', 'bulk.unsourced.legend_data_unread',
 	'bulk.skipped.products', 'bulk.skipped.targets', 'bulk.skipped.both_products', 'bulk.skipped.both_targets', 'bulk.skipped.taken_out',
 	'bulk.halt.probeRequired', 'bulk.halt.shopifyWriteOff', 'bulk.halt.costCap', 'bulk.halt.superseded', 'bulk.halt.discarded',
 	'bulk.halt.mandateEnded', 'bulk.halt.checksum', 'bulk.markup.restores_note', 'bulk.markup.restores_note_active',
@@ -2517,10 +2517,14 @@ export function bulkUnsourcedChip(target: Pick<BulkTarget, 'unsourcedCount'>, i1
 }
 
 /** The approval's sentence: how many of the targets the run writes state such a number. None at zero. */
-export function bulkUnsourcedCountText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
+export function bulkUnsourcedCountText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n, overTargets = 0): string | null {
 	if (counts === null || counts === undefined || counts.targets <= 0) return null;
-	if (counts.of === 1) return i18n.t('bulk.unsourced.count_single');
-	return i18n.tf(bulkOne('bulk.unsourced.count', counts.targets), { x: String(counts.targets), y: String(counts.of) });
+	// Every counted target past the most claims: none carries a mark, so the sentence does not say
+	// they are marked (U-638 N5). `overTargets` counts only loaded ones, so a page not yet loaded
+	// keeps the sentence.
+	const unmarked = overTargets >= counts.targets ? '_unmarked' : '';
+	if (counts.of === 1) return i18n.t(`bulk.unsourced.count_single${unmarked}`);
+	return i18n.tf(`${bulkOne('bulk.unsourced.count', counts.targets)}${unmarked}`, { x: String(counts.targets), y: String(counts.of) });
 }
 
 /** Under the approval's sentence: how many of the marked targets came on screen so far. None where
