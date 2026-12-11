@@ -1412,6 +1412,8 @@ const translations: Record<string, Record<Locale, string>> = {
 
 	// Workflows
 	'workflow.title': { de: 'Workflows', en: 'Workflows' },
+	// The run list under Activity & Cost: named like its tab, so it is not read as the definitions under Automation.
+	'workflow.runs_title': { de: 'Workflow-Läufe', en: 'Workflow runs' },
 	'workflow.empty': { de: 'Noch keine Workflows ausgeführt.', en: 'No workflows executed yet.' },
 	'workflow.empty_hint': { de: 'Starte einen Workflow per Chat.', en: 'Start a workflow via chat.' },
 	'workflow.steps': { de: 'Schritte', en: 'steps' },

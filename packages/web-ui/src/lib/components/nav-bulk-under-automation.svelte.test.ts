@@ -16,13 +16,12 @@ vi.mock('$app/navigation', () => ({ goto }));
 const addToast = vi.hoisted(() => vi.fn());
 vi.mock('../stores/toast.svelte.js', () => ({ addToast }));
 vi.mock('./MarkdownRenderer.svelte', () => ({ default: () => {} }));
-const views = vi.hoisted(() => ({ bulk: vi.fn(), tasks: vi.fn(), triggers: vi.fn(), library: vi.fn(), history: vi.fn(), workflows: vi.fn() }));
+const views = vi.hoisted(() => ({ bulk: vi.fn(), tasks: vi.fn(), triggers: vi.fn(), library: vi.fn(), history: vi.fn() }));
 vi.mock('./BulkRunsView.svelte', () => ({ default: views.bulk }));
 vi.mock('./TasksView.svelte', () => ({ default: views.tasks }));
 vi.mock('./TriggersView.svelte', () => ({ default: views.triggers }));
 vi.mock('./WorkflowLibraryView.svelte', () => ({ default: views.library }));
 vi.mock('./HistoryView.svelte', () => ({ default: views.history }));
-vi.mock('./WorkflowsView.svelte', () => ({ default: views.workflows }));
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -67,6 +66,13 @@ function tabLabels(): string[] {
 }
 
 describe('Activity & Cost', () => {
+	it('heads the workflow run list like its tab', async () => {
+		await render('ActivityOverview', 'http://localhost/app/activity?tab=workflows');
+		const heading = target.querySelector('h1')?.textContent?.trim();
+		expect(heading).toBe(t('activity.tab.workflows'));
+		expect(heading).not.toBe(t('hub.automation.workflows'));
+	});
+
 	it('names the workflow run list as such and has no Bulk runs tab', async () => {
 		await render('ActivityOverview', 'http://localhost/app/activity');
 		const labels = tabLabels();
