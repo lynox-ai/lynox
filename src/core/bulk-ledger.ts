@@ -2387,6 +2387,7 @@ export class BulkLedger {
     const contextNames = judged ? this.judgeRuleOf(run!).context ?? [] : [];
     // An undo's list is what it restores: the HTML fields of the run its family started from.
     const htmlFields = this.htmlFieldsOf(runId);
+    const claimTypes = this.claimTypesOf(run);
     // The fields each target's diff and its sent-unchanged fields compare as HTML, as the run's own classification does
     // (`comparedAsHtml`): a description the store only re-serialised shows as no change.
     const compared = this.comparedAsHtml(runId);
@@ -2447,7 +2448,7 @@ export class BulkLedger {
       // marks whether or not it is written; the approval's sentence counts only those still written.
       // Only for a run that writes the plan: an undo writes back the before-image it read.
       const found = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
-        ? targetUnsourced(prior, this.claimAfter(run, after), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+        ? targetUnsourced(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
       // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
       // the page: the row is stamped seen only with the claim underlined.
       const shownDiff = widenToPlaces(diff, after, found);
@@ -2559,6 +2560,7 @@ export class BulkLedger {
       if (!run) return { ok: false, reason: 'not_found' };
       if (run.phase !== 'previewed' || run.kind !== 'apply') return { ok: false, reason: 'wrong_phase' };
       const htmlFields = this.htmlFieldsOf(runId);
+      const claimTypes = this.claimTypesOf(run);
       const judged = (run.judge_rule ?? null) !== null;
       const read = db.prepare(`SELECT before, after_planned, judged_at, source_numbers FROM bulk_targets WHERE run_id = ? AND seq = ? AND change IN ('update', 'create')`);
       const stamp = db.prepare(`UPDATE bulk_targets SET unsourced_ack = ? WHERE run_id = ? AND seq = ?`);
@@ -2571,7 +2573,7 @@ export class BulkLedger {
         if (r === undefined || r.after_planned === null || (judged && r.judged_at === null)) continue;
         const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
         const prior = before !== null && !before.absent ? before.value : null;
-        const ids = claimIdsOf(targetUnsourced(prior, this.claimAfter(run, JSON.parse(this.engineDb.dec(r.after_planned))), this.sourceNumbersOf(r.source_numbers), htmlFields));
+        const ids = claimIdsOf(targetUnsourced(prior, shopifyClaimAfter(JSON.parse(this.engineDb.dec(r.after_planned)), claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields));
         if (ids.length === 0 || ids.length > UNSOURCED_CLAIMS_MAX || hash !== unsourcedHash(runId, seq, ids)) continue;
         acked += stamp.run(this.engineDb.enc(hash), runId, seq).changes;
       }
@@ -2579,11 +2581,11 @@ export class BulkLedger {
     }).immediate();
   }
 
-  /** What of a target's after-state is checked for claims without a source: on a metafield run, not
-   *  a field whose bound type is a setting ({@link shopifyClaimAfter}). The one place all three readers
-   *  of the claims (the preview, the acknowledgement, the approval) take it from. */
-  private claimAfter(run: RunRow | undefined, after: unknown): unknown {
-    return run === undefined ? after : shopifyClaimAfter(after, this.metafieldTypesOfRow(run));
+  /** The bound metafield types a target's after-state is checked by ({@link shopifyClaimAfter}): read
+   *  once per call, and the one place all three readers of the claims (the preview, the
+   *  acknowledgement, the approval) take them from. */
+  private claimTypesOf(run: RunRow | undefined): Readonly<Record<string, string>> | null {
+    return run === undefined ? null : this.metafieldTypesOfRow(run);
   }
 
   /** {@link unsourcedCounts} with the targets it counts, by `seq`: the marked ones the approval's
@@ -2595,6 +2597,7 @@ export class BulkLedger {
     const judged = (runRow.judge_rule ?? null) !== null;
     let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
     const htmlFields = this.htmlFieldsOf(runId);
+    const claimTypes = this.claimTypesOf(runRow);
     const rows = this.engineDb.getDb().prepare(
       `SELECT seq, target_key, before, after_planned, judged_at, source_numbers, unsourced_ack FROM bulk_targets
        WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create') ORDER BY seq`,
@@ -2613,7 +2616,7 @@ export class BulkLedger {
       const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
       // Every claim the text states that nothing it read carries, the list the page shows in full:
       // never the places a mark is drawn at.
-      const ids = claimIdsOf(targetUnsourced(prior, this.claimAfter(runRow, after), this.sourceNumbersOf(r.source_numbers), htmlFields));
+      const ids = claimIdsOf(targetUnsourced(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields));
       if (ids.length > 0) {
         seqs.push(r.seq);
         if (this.unsourcedAcked(runId, r.seq, ids, r.unsourced_ack)) seen++;

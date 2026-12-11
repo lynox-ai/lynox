@@ -845,7 +845,7 @@ describe('the claims a metafield run states without a source', () => {
     expect(approve(id)).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
   });
 
-  it('takes a number from the fields and the title the read answered, never from a digest', async () => {
+  it('takes a number from the title the read answered, never from a digest', async () => {
     fill();
     // A digest of digits only: read as a number anywhere in the answer, it would carry the one the text states.
     const digits = '7'.repeat(64);
@@ -864,7 +864,7 @@ describe('the claims a metafield run states without a source', () => {
   it('does not check a field whose bound type is a setting: a weight is what the owner wrote into the run', async () => {
     fill();
     s.definitions.set('weight', [definition('weight', 'weight')]);
-    const id = await previewed({ 'metafield:custom.weight': '{"value":0.5,"unit":"KILOGRAMS"}' });
+    const id = await previewed({ 'metafield:custom.weight': '{"value":0.5,"unit":"kilograms"}' });
     expect(ledger.metafieldTypesOf(id)).toEqual({ weight: 'weight' });
     expect(ledger.unsourcedCounts(id)).toMatchObject({ targets: 0, of: 2 });
     expect(ledger.getPreview(id).every((t) => t.unsourced === undefined)).toBe(true);
@@ -874,7 +874,7 @@ describe('the claims a metafield run states without a source', () => {
   it('takes the acknowledgement of a list without the setting beside it: the page, the count and the acknowledgement check the same fields', async () => {
     fill();
     s.definitions.set('weight', [definition('weight', 'weight')]);
-    const id = await previewed({ [MATERIAL]: 'Bio', 'metafield:custom.weight': '{"value":0.5,"unit":"KILOGRAMS"}' });
+    const id = await previewed({ [MATERIAL]: 'Bio', 'metafield:custom.weight': '{"value":0.5,"unit":"kilograms"}' });
     const shown = ledger.getPreview(id);
     expect(shown.map((t) => t.unsourcedList?.flatMap((c) => c.ids))).toEqual([['organic|#w'], ['organic|#w']]);
     expect(ledger.ackUnsourced(id, shown.map((t) => ({ seq: t.seq, hash: t.unsourcedHash! })))).toEqual({ ok: true, acked: 2 });
@@ -886,12 +886,39 @@ describe('the claims a metafield run states without a source', () => {
 describe('shopifyClaimAfter', () => {
   const field = (key: string): string => `metafield:custom.${key}`;
 
-  it('leaves out every type that is a setting, and keeps every other type a run may write', () => {
+  /** A value of each type a run may write, in the shape the store holds it. */
+  const SAMPLE: Readonly<Record<string, string>> = {
+    single_line_text_field: 'Bio', multi_line_text_field: 'Bio\nBaumwolle', number_integer: '-14', number_decimal: '10.4',
+    boolean: 'true', date: '2026-12-24', dimension: '{"value":25,"unit":"centimeters"}',
+    weight: '{"value":2.5,"unit":"kilograms"}', volume: '{"value":20,"unit":"milliliters"}',
+  };
+
+  it('leaves out every type that is a setting when its value has the setting\'s shape, and keeps every other type a run may write', () => {
     for (const type of SHOPIFY_METAFIELD_TYPES) {
-      const kept = shopifyClaimAfter({ [field('x')]: 'v', title: 't' }, { x: type });
-      expect([type, kept]).toEqual([type, SHOPIFY_METAFIELD_TYPES_SETTING.includes(type) ? { title: 't' } : { [field('x')]: 'v', title: 't' }]);
+      const kept = shopifyClaimAfter({ [field('x')]: SAMPLE[type], title: 't' }, { x: type });
+      expect([type, kept]).toEqual([type, SHOPIFY_METAFIELD_TYPES_SETTING.includes(type) ? { title: 't' } : { [field('x')]: SAMPLE[type], title: 't' }]);
     }
     expect(SHOPIFY_METAFIELD_TYPES.filter((t) => !SHOPIFY_METAFIELD_TYPES_SETTING.includes(t))).toEqual(['single_line_text_field', 'multi_line_text_field']);
+  });
+
+  it('takes a measure in any spelling of a one-word unit as a setting', () => {
+    for (const unit of ['kilograms', 'KILOGRAMS', 'cubic_meters', 'kg']) {
+      expect(shopifyClaimAfter({ [field('w')]: `{"value":0.5,"unit":"${unit}"}` }, { w: 'weight' })).toEqual({});
+    }
+  });
+
+  it.each([
+    ['a measure with a key beside value and unit', 'weight', '{"value":0.5,"unit":"kilograms","note":"klinisch bewiesen"}'],
+    ['a measure whose unit is a sentence', 'weight', '{"value":0.5,"unit":"kg, klinisch bewiesen"}'],
+    ['a measure whose value is no number', 'weight', '{"value":"0.5 bio","unit":"kg"}'],
+    ['a measure that is no object', 'dimension', '["value",25]'],
+    ['a measure that is no JSON', 'volume', '20 ml bio'],
+    ['a yes or no that is a word', 'boolean', 'ja, bio'],
+    ['a number with a word', 'number_integer', '14 bio'],
+    ['a decimal with a word', 'number_decimal', '10.4 bio'],
+    ['a date with a word', 'date', '2026-12-24 bio'],
+  ])('checks %s like any text', (_name, type, value) => {
+    expect(shopifyClaimAfter({ [field('x')]: value }, { x: type })).toEqual({ [field('x')]: value });
   });
 
   it('checks a type it does not know, a field whose type is not bound, and a run without bindings', () => {
