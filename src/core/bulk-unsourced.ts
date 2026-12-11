@@ -168,7 +168,9 @@ function wordExcerpt(word: string, id: string): string {
   const from = Math.max(0, a - Math.floor(room / 2));
   const end = Math.min(cs.length, b + (room - (a - from)));
   const start = Math.max(0, Math.min(from, end - (CLAIM_EXCERPT_MAX - 2)));
-  return `${start > 0 ? '…' : ''}${cs.slice(start, end).join('')}${end < cs.length ? '…' : ''}`;
+  // A form whose last letter carries more marks than the bound: cut in the marks, the letters stay.
+  const stop = Math.min(end, start + CLAIM_EXCERPT_MAX - 2);
+  return `${start > 0 ? '…' : ''}${cs.slice(start, stop).join('')}${stop < cs.length ? '…' : ''}`;
 }
 
 /** The keys of a text as a reader of the page meets them ({@link placesOf}). */

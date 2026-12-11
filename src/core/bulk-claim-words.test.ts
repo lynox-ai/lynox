@@ -189,6 +189,14 @@ describe('the words the list shows for a claim word', () => {
     expect([...start].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
   });
 
+  it('counter: a form whose last letter carries more marks than the bound stays within the most', () => {
+    const word = `Patent${'\u0301'.repeat(300)}`;
+    const [e] = claimExcerpts(word, false, ['patented|#w']);
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e!.excerpt.startsWith('Patent')).toBe(true);
+    expect(e!.excerpt.endsWith('…')).toBe(true);
+  });
+
   it('finds the form in a word whose letters are written as a letter and a combining mark', () => {
     // `geprüft` with `u` and U+0308: the word is read as one with `ü`, and so is its form's place.
     const word = `${'x'.repeat(150)}gepru\u0308ft${'y'.repeat(150)}`;
