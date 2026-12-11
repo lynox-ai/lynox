@@ -354,7 +354,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         else {
           const over = beforeOverFields(image.value, target.after);
           if ('invalid' in over) ledger.recordRead(runId, seq, over);
-          else ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title);
+          // What the read holds is the fields' values and the title, never the raw answer: its
+          // digests are hex, and their digits would carry numbers the product states nowhere.
+          else ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title, undefined,
+            sourceTokensOf({ ...image.value, title: image.title }));
         }
       }
       consecutive = 0;

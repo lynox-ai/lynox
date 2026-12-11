@@ -380,6 +380,30 @@ export const SHOPIFY_METAFIELD_TYPES: readonly string[] = Object.freeze([
   'date', 'dimension', 'weight', 'volume',
 ]);
 
+/**
+ * The metafield types whose value is a setting the owner wrote into the run, not a text that states
+ * a claim: a number, a yes or no, a date, a measure. Their fields are not checked for claims without a
+ * source, as a value without a letter is not. A list of what is left out, never "all but text": a
+ * type added above with free text in it is checked until it is named here.
+ */
+export const SHOPIFY_METAFIELD_TYPES_SETTING: readonly string[] = Object.freeze([
+  'number_integer', 'number_decimal', 'boolean', 'date', 'dimension', 'weight', 'volume',
+]);
+
+/** A metafield run's after-state without the fields whose bound type is a setting
+ *  ({@link SHOPIFY_METAFIELD_TYPES_SETTING}): what is checked for claims without a source. Any other
+ *  after-state, a field of another kind or one whose type is not bound, is left as it is. */
+export function shopifyClaimAfter(after: unknown, types: Readonly<Record<string, string>> | null): unknown {
+  if (types === null || after === null || typeof after !== 'object' || Array.isArray(after)) return after;
+  const kept: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(after as Record<string, unknown>)) {
+    const type = field.startsWith(SHOPIFY_METAFIELD_FIELD_PREFIX) && Object.hasOwn(types, field.slice(SHOPIFY_METAFIELD_FIELD_PREFIX.length))
+      ? types[field.slice(SHOPIFY_METAFIELD_FIELD_PREFIX.length)] : undefined;
+    if (type === undefined || !SHOPIFY_METAFIELD_TYPES_SETTING.includes(type)) kept[field] = value;
+  }
+  return kept;
+}
+
 /** A metafield key the engine writes: lower-case letters, digits and `_`, 2 to 64 of them. Narrower than Shopify's own. */
 const METAFIELD_KEY = /^[a-z0-9_]{2,64}$/;
 

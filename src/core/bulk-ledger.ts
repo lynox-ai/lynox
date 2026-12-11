@@ -30,7 +30,7 @@ import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput,
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
-import { SHOPIFY_METAFIELD_NAMESPACE, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -2447,7 +2447,7 @@ export class BulkLedger {
       // marks whether or not it is written; the approval's sentence counts only those still written.
       // Only for a run that writes the plan: an undo writes back the before-image it read.
       const found = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
-        ? targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+        ? targetUnsourced(prior, this.claimAfter(run, after), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
       // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
       // the page: the row is stamped seen only with the claim underlined.
       const shownDiff = widenToPlaces(diff, after, found);
@@ -2571,12 +2571,19 @@ export class BulkLedger {
         if (r === undefined || r.after_planned === null || (judged && r.judged_at === null)) continue;
         const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
         const prior = before !== null && !before.absent ? before.value : null;
-        const ids = claimIdsOf(targetUnsourced(prior, JSON.parse(this.engineDb.dec(r.after_planned)), this.sourceNumbersOf(r.source_numbers), htmlFields));
+        const ids = claimIdsOf(targetUnsourced(prior, this.claimAfter(run, JSON.parse(this.engineDb.dec(r.after_planned))), this.sourceNumbersOf(r.source_numbers), htmlFields));
         if (ids.length === 0 || ids.length > UNSOURCED_CLAIMS_MAX || hash !== unsourcedHash(runId, seq, ids)) continue;
         acked += stamp.run(this.engineDb.enc(hash), runId, seq).changes;
       }
       return { ok: true, acked };
     }).immediate();
+  }
+
+  /** What of a target's after-state is checked for claims without a source: on a metafield run, not
+   *  a field whose bound type is a setting ({@link shopifyClaimAfter}). The one place all three readers
+   *  of the claims (the preview, the acknowledgement, the approval) take it from. */
+  private claimAfter(run: RunRow | undefined, after: unknown): unknown {
+    return run === undefined ? after : shopifyClaimAfter(after, this.metafieldTypesOfRow(run));
   }
 
   /** {@link unsourcedCounts} with the targets it counts, by `seq`: the marked ones the approval's
@@ -2606,7 +2613,7 @@ export class BulkLedger {
       const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
       // Every claim the text states that nothing it read carries, the list the page shows in full:
       // never the places a mark is drawn at.
-      const ids = claimIdsOf(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields));
+      const ids = claimIdsOf(targetUnsourced(prior, this.claimAfter(runRow, after), this.sourceNumbersOf(r.source_numbers), htmlFields));
       if (ids.length > 0) {
         seqs.push(r.seq);
         if (this.unsourcedAcked(runId, r.seq, ids, r.unsourced_ack)) seen++;
