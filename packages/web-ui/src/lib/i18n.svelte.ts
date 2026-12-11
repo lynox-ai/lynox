@@ -717,6 +717,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.approve.rule_from_artifact_untitled': { de: 'Diese Regel wurde beim Planen wörtlich aus einem gespeicherten Artefakt übernommen. Prüf, ob sie sagt, was du willst, bevor du freigibst.', en: 'This rule was taken word for word from a saved artifact when the run was planned. Check that it says what you want before you approve.' },
 	'bulk.start.fields': { de: 'Felder, die das Modell setzt', en: 'Fields the model sets' },
 	'bulk.start.context_fields': { de: 'Felder, die das Modell nur liest', en: 'Fields the model only reads' },
+	'bulk.start.field_literal': { de: 'nur übernommen, wenn der Wert wörtlich in den gelesenen Feldern unten steht; sonst bleibt der alte', en: 'taken only if the value stands word for word in the read fields below; otherwise the old value stays' },
+	'bulk.start.context_formatted': { de: 'formatierter Text: ein Wert, der nur hier steht, wird nicht übernommen', en: 'formatted text: a value found only here is not taken' },
+	'bulk.start.field_free': { de: 'vom Modell bestimmt, nicht nachgeprüft', en: 'decided by the model, not checked' },
+	'bulk.start.field_unchecked': { de: 'vom Modell bestimmt, nicht nachgeprüft', en: 'decided by the model, not checked' },
 	'bulk.start.context_explain': { de: 'Ihre Werte gehen zusammen mit den Feldern oben an {provider}, damit das Modell besser urteilen kann. lynox schreibt sie nie.', en: 'Their values go to {provider} together with the fields above, so the model can judge better. lynox never writes them.' },
 	'bulk.start.cap_prefix': { de: 'Höchstens', en: 'At most' },
 	'bulk.start.cap_suffix': { de: 'USD KI-Kosten für diesen Lauf.', en: 'USD AI cost for this run.' },
@@ -2539,6 +2543,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.note.no-result': { de: 'Ein Ergebnis ist nicht festgehalten.', en: 'No result is recorded.' },
 	'access_trail.decided_by_owner': { de: 'von dir', en: 'by you' },
 	'access_trail.decided_by': { de: 'von {who}', en: 'by {who}' },
+	'access_trail.target_unnamed': { de: 'Ziel nicht von dir genannt', en: 'Target not named by you' },
 	// PRD-LIGHT-MODE (2026-05-19) — Appearance: theme preference
 	'settings.account.appearance': { de: 'Darstellung', en: 'Appearance' },
 	'settings.account.appearance_desc': { de: 'Theme wählen — System, Hell oder Dunkel.', en: 'Choose theme — System, Light or Dark.' },

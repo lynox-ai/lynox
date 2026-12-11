@@ -515,6 +515,7 @@ import { setTenantWorkspace } from './workspace.js';
 import { mkdtempSync as mkdtempForWorkspace, rmSync as rmForWorkspace, writeFileSync as writeFileForWorkspace } from 'node:fs';
 import { tmpdir as tmpdirForWorkspace } from 'node:os';
 import { join as joinForWorkspace } from 'node:path';
+import { WORKER_NOTICES } from './worker-notices.js';
 // === Helper ===
 
 async function createEngineAndSession(config: Record<string, unknown> = {}): Promise<{ engine: Engine; session: Session }> {
@@ -784,6 +785,44 @@ describe('Engine + Session (Orchestrator)', () => {
         vi.unstubAllEnvs();
         rmForWorkspace(dir, { recursive: true, force: true });
       }
+    });
+
+    // A plan whose words its reader may not read is named by a notice in the overview
+    // (`Engine.getTaskBriefing`): the session asks it for its own reader, not for the owner.
+    it('asks the task overview for the session\'s own reader', async () => {
+      const { engine } = await createEngineAndSession();
+      const spy = vi.spyOn(engine, 'getTaskBriefing').mockReturnValue(undefined);
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      engine.createSession({ principal: EVA });
+      expect(spy).toHaveBeenCalledWith(undefined, EVA);
+    });
+
+    it('names the overview\'s plans for the reader it is asked for: another reader gets the notice where the chats cannot be read, the owner every title', async () => {
+      const { engine } = await createEngineAndSession();
+      const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      // A workflow plan whose chats cannot be read here: hidden from a person with access, not from the owner.
+      (engine as unknown as { _toolContext: { runHistory: unknown } })._toolContext.runHistory = null;
+      const plan = { effect: 'run_workflow', pipeline_id: 'wf-1', title: 'Offer for Jane Roe' };
+      tm.getBriefingSummary.mockClear();
+      engine.getTaskBriefing(undefined, EVA);
+      const evaTitle = tm.getBriefingSummary.mock.calls[0]![1] as (t: typeof plan) => string;
+      expect(evaTitle(plan)).toBe(WORKER_NOTICES.en.unsharedChatPlan);
+      engine.getTaskBriefing();
+      // The owner's overview names every plan by its title: no judge is handed over.
+      expect(tm.getBriefingSummary.mock.calls[1]![1]).toBeUndefined();
+    });
+
+    it('leaves the overview out for a reader whose plans cannot be judged', async () => {
+      const { engine } = await createEngineAndSession();
+      const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      tm.getBriefingSummary.mockImplementation((_s: unknown, titleOf?: (t: unknown) => string) => {
+        if (titleOf) throw new Error('database is locked');
+        return 'OVERVIEW';
+      });
+      expect(engine.getTaskBriefing(undefined, EVA)).toBeUndefined();
+      expect(engine.getTaskBriefing()).toBe('OVERVIEW');
     });
 
     it('recomputes the task overview per Session (B2) — not frozen at engine boot', async () => {

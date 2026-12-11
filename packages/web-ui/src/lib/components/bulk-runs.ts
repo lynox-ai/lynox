@@ -204,7 +204,7 @@ export interface BulkRunDetailData extends BulkRun {
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */
-	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined } | null;
+	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined; literal?: string[] | undefined; formattedContext?: string[] | undefined } | null;
 	/** Set when the rule is an artifact's text, taken word for word; `title` is the artifact's title
 	 *  as planned. The owner's only, as the rule is; absent on an older engine. */
 	ruleFromArtifact?: { title?: string | undefined } | null | undefined;
@@ -292,7 +292,7 @@ export function bulkStartKind(run: Pick<BulkRunDetailData, 'phase' | 'haltKey' |
  *  (`bulk.halt.<key>`). The waiting halts (`awaitingStart`, `listed`) are starts, not restarts. */
 const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
-	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
+	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
 	// Turned off by the lynox team: the page opens only once bulk runs are on again, so going on helps.
 	'bulkRunsOff',
@@ -368,7 +368,7 @@ export function bulkHaltText(
 ): { cause: string; before: string | null } | null {
 	const key = run.haltKey;
 	if (run.phase !== 'planned' || key === null || !(BULK_RESTART_AS_IS.has(key) || BULK_RESTART_NONE.has(key))) return null;
-	if (key === 'judgeModel') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+	if (key === 'judgeModel' || key === 'judgeProvider') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
 	// An external run's name is its host, so `{provider}` and `{host}` read the same there.
 	const name = bulkSystemName(run.targetSystem, i18n);
 	const vars = {
@@ -2752,4 +2752,22 @@ export function bulkUncheckedCountText(n: number | null | undefined, shopify: bo
 /** Whether the engine could not check this field of a target for hidden characters. */
 export function bulkHiddenUnchecked(target: Pick<BulkTarget, 'hiddenUnchecked'>, field: string): boolean {
 	return target.hiddenUnchecked?.includes(field) === true;
+}
+
+/**
+ * How a judged field is checked against the product's data, as the start view says it beside the
+ * field: `literal` when its value must stand in the context word for word; `unchecked` for any
+ * other number field, whose value nothing checks against a source; `free` for any other field of a
+ * rule that names literal fields (the judge words it); null otherwise.
+ */
+export function bulkFieldSourceCheck(
+	rule: Pick<NonNullable<BulkRunDetailData['judgeRule']>, 'literal'>,
+	field: string,
+	shape: unknown,
+): 'literal' | 'free' | 'unchecked' | null {
+	const literal = rule.literal ?? [];
+	if (literal.includes(field)) return 'literal';
+	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
+	if (type === 'number' || type === 'integer') return 'unchecked';
+	return literal.length > 0 ? 'free' : null;
 }
