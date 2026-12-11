@@ -539,6 +539,8 @@ export const BULK_HALT_REASONS = {
   spendLimit: 'the daily or monthly spending limit is reached',
   creditRefused: 'the model call was refused: no credit, or the control plane could not be reached',
   judgeModel: 'the provider or endpoint that serves this run has no judge model, or the operator does not allow it',
+  // Since 2026-12-10 `judgeModel` stands for the operator's refusal only; its stored words stay.
+  judgeProvider: 'the provider or endpoint that serves this run has no judge model',
 } as const;
 export type BulkHaltReason = (typeof BULK_HALT_REASONS)[keyof typeof BULK_HALT_REASONS];
 
