@@ -2288,12 +2288,20 @@ const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
 };
 /** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
- *  bexio's entries are bound to its host, and every entry bound to no host is a WooCommerce path.
- *  The page knows the host, not the path: a WooCommerce path on bexio's host, which bexio does not
- *  serve, would read as bexio. */
-export function bulkEffectApp(host: string | null): 'bexio' | 'woocommerce' | null {
+ *  bexio on its host under one of its API versions; WooCommerce where the target's path is one of
+ *  its own (`/wc/`, `/wc-api`) and no WordPress route follows it, since a site may serve its REST
+ *  routes under any prefix; every other target as "the app", which is general but never wrong. */
+export function bulkEffectApp(host: string | null, target?: string): 'bexio' | 'woocommerce' | null {
 	if (host === null || host === '') return null;
-	return host.toLowerCase() === 'api.bexio.com' ? 'bexio' : 'woocommerce';
+	let path: string;
+	try {
+		path = new URL(target ?? '').pathname;
+	} catch {
+		return null;
+	}
+	if (host.toLowerCase() === 'api.bexio.com') return /^\/\d+\.\d+\//.test(path) ? 'bexio' : null;
+	if (/\/(?:wp\/v\d+|batch\/v\d+)(?:\/|$)/i.test(path)) return null;
+	return /\/wc(?:-api)?(?:\/|$)/i.test(path) ? 'woocommerce' : null;
 }
 /** The refusals of taking a target out or putting it back that the owner's page words by
  *  their code (`bulk.deselect.refused.<code>`), not by the engine's English. */
@@ -2314,11 +2322,12 @@ export function bulkInvalidText(
 	 *  `listForm`: the stored list form; `judgesHtml`: the run's rule decides an HTML field;
 	 *  `startDomains`: the run takes allowed link domains at the start of judging ({@link bulkTakesStartDomains});
 	 *  `linkDomain`: with `new_link_domain`, the domain the refused link points to;
-	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText}). */
+	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText});
+	 *  `target`: with `effect_field`, the target's address, which names the program ({@link bulkEffectApp}). */
 	context?: {
 		field: string | undefined; host: string | null; dataStore: boolean; markedDate?: string | null | undefined;
 		listForm?: string | null | undefined; judgesHtml?: boolean | undefined; startDomains?: boolean; linkDomain?: string | undefined;
-		refusal?: BulkRefusalDetail | undefined;
+		refusal?: BulkRefusalDetail | undefined; target?: string | undefined;
 	},
 ): string {
 	// An answer the rule refused names the field and the rule it broke, on every run.
@@ -2354,7 +2363,7 @@ export function bulkInvalidText(
 		return i18n.tf('bulk.invalid.cut_off_html', { where: i18n.t(`bulk.invalid.${where}`) });
 	}
 	if (reason === 'effect_field') {
-		const app = bulkEffectApp(context?.host ?? null);
+		const app = bulkEffectApp(context?.host ?? null, context?.target);
 		return i18n.tf('bulk.invalid.effect_field', { in_app: i18n.t(app === null ? 'bulk.invalid.in_app_unknown' : `bulk.invalid.in_app_${app}`) });
 	}
 	const local = BULK_INVALID_LOCAL[reason];
