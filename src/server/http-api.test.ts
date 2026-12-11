@@ -25909,6 +25909,33 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
     });
 
+    it('a callback under a name whose earlier store connection left data, with no shop bound, names that reason and stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange();
+      store.setContainedNames(() => true);
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      const page = await res.text();
+      expect(page).toContain('lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved.');
+      expect(page).not.toContain('already belongs to another shop');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a callback for a connection whose shop cannot be told names that reason and stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange({ grant: { origin: 'callback', state: 'connected', bound_shop_host: 'unknown:' } });
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      const page = await res.text();
+      expect(page).toContain('lynox can no longer tell which shop this connection belongs to, so nothing was stored.');
+      expect(page).not.toContain('already belongs to another shop');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
     it('a save that would move the bound profile to another shop is refused before any connect', async () => {
       const { store } = await arrange({ grant: boundToAcme });
       const p = store.get(PROFILE)!;

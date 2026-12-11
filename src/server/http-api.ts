@@ -15003,8 +15003,17 @@ export class LynoxHTTPApi {
       // A connection bound to one shop stores no token of another, and an id whose shop cannot be
       // told stores none at all: asked of the store's one binding decision, before the token is
       // written (the save below asks it again).
-      if (storeCallback !== undefined && current !== undefined && !apiStore.shopBinding(signed.profileId, current, 'callback', new URL(storeCallback.origin).hostname).ok) {
-        sendOAuthHtml(res, 409, isProvisionedInstance() ? OAUTH_RESULT_TEXTS.shopRebind : OAUTH_RESULT_TEXTS.shopRebindSelf, 'apis');
+      const binding = storeCallback !== undefined && current !== undefined
+        ? apiStore.shopBinding(signed.profileId, current, 'callback', new URL(storeCallback.origin).hostname)
+        : undefined;
+      if (binding !== undefined && !binding.ok) {
+        // The page names the reason: another shop, data still held under the name, or a shop that
+        // cannot be told.
+        const managed = isProvisionedInstance();
+        const text = binding.kind === 'held' ? (managed ? OAUTH_RESULT_TEXTS.shopIdHeld : OAUTH_RESULT_TEXTS.shopIdHeldSelf)
+          : binding.kind === 'unknown' ? (managed ? OAUTH_RESULT_TEXTS.shopUnknown : OAUTH_RESULT_TEXTS.shopUnknownSelf)
+          : (managed ? OAUTH_RESULT_TEXTS.shopRebind : OAUTH_RESULT_TEXTS.shopRebindSelf);
+        sendOAuthHtml(res, 409, text, 'apis');
         return;
       }
       // A connection being erased stores no token, whatever its kind: the mark may have been set

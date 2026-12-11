@@ -52,7 +52,7 @@ describe('the comparison of two shop hosts', () => {
   });
 
   it('refuses another shop with the text for this kind of instance (kills: comparison removed)', () => {
-    expect(shopBindingRefusal(on(ACME), free, 'callback', shopProfile('acme'), 'other.myshopify.com')).toEqual({ ok: false, reason: shopRebindText() });
+    expect(shopBindingRefusal(on(ACME), free, 'callback', shopProfile('acme'), 'other.myshopify.com')).toEqual({ ok: false, reason: shopRebindText(), kind: 'rebind' });
   });
 
   it('refuses nothing on an id with nothing bound, and the boot nothing at all', () => {
@@ -101,7 +101,7 @@ describe('a profile save', () => {
 
   it('with a base whose host ends in a dot names the same shop (kills: un-normalized comparison)', () => {
     expect(shopBindingRefusal(on(ACME), free, 'save', shopProfile('acme', { base_url: 'https://acme.myshopify.com./admin' }))).toEqual({ ok: true, bound: ACME });
-    expect(shopBindingRefusal(on(ACME), free, 'save', shopProfile('acme', { base_url: 'https://other.myshopify.com./admin' }))).toEqual({ ok: false, reason: shopRebindText() });
+    expect(shopBindingRefusal(on(ACME), free, 'save', shopProfile('acme', { base_url: 'https://other.myshopify.com./admin' }))).toEqual({ ok: false, reason: shopRebindText(), kind: 'rebind' });
   });
 
   it('keeps the engine\'s bound host whatever the saved profile carries (kills: save writes the bound host through)', () => {
@@ -143,7 +143,7 @@ describe('an id whose chats still hold what an earlier store connection under it
     expect(store.save(noShop()).ok).toBe(true);
     const before = JSON.stringify(store.storedProfile(X));
     expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopIdHeldText() });
-    expect(store.shopBinding(X, shopProfile('other'), 'callback', 'other.myshopify.com')).toEqual({ ok: false, reason: shopIdHeldText() });
+    expect(store.shopBinding(X, shopProfile('other'), 'callback', 'other.myshopify.com')).toEqual({ ok: false, reason: shopIdHeldText(), kind: 'held' });
     expect(JSON.stringify(store.storedProfile(X))).toBe(before);
     expect(store.save(shopProfile('acme', { id: 'shop-new' })).ok).toBe(true);
   });
@@ -233,7 +233,7 @@ describe('the boot backfill of the bound shop, for connections made before the c
     expect(store.save(shopProfile('other'))).toEqual({ ok: false, reason: shopRebindText() });
     expect(rowOf(cs, X)).toBe(before);
     // A connect callback does not lift it either: the way out is the erasure.
-    expect(store.shopBinding(X, shopProfile('acme'), 'callback', ACME)).toEqual({ ok: false, reason: shopRebindText() });
+    expect(store.shopBinding(X, shopProfile('acme'), 'callback', ACME)).toEqual({ ok: false, reason: shopRebindText(), kind: 'unknown' });
     expect(store.save(shopProfile('acme'), undefined, { boundShopHost: ACME })).toEqual({ ok: false, reason: shopRebindText() });
     expect(rowOf(cs, X)).toBe(before);
     expect(boundShopHost(store.storedProfile(X))).toBe(SHOP_HOST_UNKNOWN);
@@ -312,5 +312,21 @@ describe('the boot backfill of the bound shop, for connections made before the c
     expect(bound).toBe(0);
     expect(boundShopHost(store.storedProfile(X))).toBeNull();
     expect([X, 'gmail'].map((id) => rowOf(cs, id))).toEqual(before);
+  });
+});
+
+describe('the reason a refusal carries', () => {
+  const legacyStore = (): ApiProfile => shopProfile('acme', { oauth_grant: { origin: 'callback', state: 'connected' } } as Partial<ApiProfile>);
+  const unreadable = (): string | null => { throw new Error('the profile could not be read'); };
+
+  it('a host that cannot be read: unknown, at boot and on a callback', () => {
+    expect(shopBindingRefusal(legacyStore(), free, 'boot', undefined, undefined, unreadable)).toEqual({ ok: false, reason: 'the store host of this connection could not be read', kind: 'unknown' });
+    expect(shopBindingRefusal(legacyStore(), free, 'callback', shopProfile('acme'), ACME, unreadable)).toEqual({ ok: false, reason: shopRebindText(), kind: 'unknown' });
+  });
+
+  it('another shop: rebind; nothing bound while data is held: held', () => {
+    expect(shopBindingRefusal(on(ACME), free, 'save', shopProfile('other'))).toMatchObject({ ok: false, kind: 'rebind' });
+    expect(shopBindingRefusal(on(ACME), free, 'save', noShop())).toMatchObject({ ok: false, kind: 'rebind' });
+    expect(shopBindingRefusal(undefined, () => true, 'callback', shopProfile('acme'), ACME)).toMatchObject({ ok: false, kind: 'held' });
   });
 });

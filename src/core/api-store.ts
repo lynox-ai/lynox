@@ -448,16 +448,24 @@ function sameShops(a: readonly string[], b: readonly string[]): boolean {
  * shop and no other (a save that names none is refused too, or a second save could name another
  * one). Returns the refusal, or the binding the stored profile carries after the step.
  */
+/**
+ * Why {@link shopBindingRefusal} refused, for a surface that names the reason in its own words:
+ * `rebind` — the connection is bound to another shop (or to one the step does not name); `held` —
+ * nothing is bound and chats or runs still hold a store's data under the id; `unknown` — which shop
+ * the connection belongs to cannot be told (the unknown binding, or a host that cannot be read).
+ */
+export type ShopBindingRefusalKind = 'rebind' | 'held' | 'unknown';
+
 export function shopBindingRefusal(
   stored: ApiProfile | undefined, contained: () => boolean, source: ShopBindingSource, next: ApiProfile | undefined,
   signed?: string, readHost: StoreHostReader = storeSpecificHost,
-): { ok: false; reason: string } | { ok: true; bound: string | null } {
+): { ok: false; reason: string; kind: ShopBindingRefusalKind } | { ok: true; bound: string | null } {
   let bound = boundShopHost(stored);
   if (bound === null && stored !== undefined && stored.oauth_grant?.origin === 'callback' && isStoreProfile(stored)) {
     try {
       bound = readHost(stored) ?? SHOP_HOST_UNKNOWN;
     } catch {
-      if (source === 'boot') return { ok: false, reason: 'the store host of this connection could not be read' };
+      if (source === 'boot') return { ok: false, reason: 'the store host of this connection could not be read', kind: 'unknown' };
       bound = SHOP_HOST_UNKNOWN;
     }
   }
@@ -465,18 +473,18 @@ export function shopBindingRefusal(
   const named = next === undefined ? [] : namedShopHosts(next);
   if (bound === SHOP_HOST_UNKNOWN) {
     const same = source === 'save' && stored !== undefined && sameShops(named, namedShopHosts(stored));
-    return same ? { ok: true, bound } : { ok: false, reason: shopRebindText() };
+    return same ? { ok: true, bound } : { ok: false, reason: shopRebindText(), kind: 'unknown' };
   }
   if (bound === null) {
     const namesShop = named.length > 0 || source === 'callback';
-    if (namesShop && holdsData(contained)) return { ok: false, reason: shopIdHeldText() };
+    if (namesShop && holdsData(contained)) return { ok: false, reason: shopIdHeldText(), kind: 'held' };
     if (source !== 'callback' || signed === undefined) return { ok: true, bound: null };
     bound = normalizeHostForMatch(signed);
   }
   const hosts = source === 'callback' ? [...named, signed ?? ''] : named;
-  if (hosts.length === 0) return { ok: false, reason: shopRebindText() };
+  if (hosts.length === 0) return { ok: false, reason: shopRebindText(), kind: 'rebind' };
   for (const host of hosts) {
-    if (normalizeHostForMatch(host) !== normalizeHostForMatch(bound)) return { ok: false, reason: shopRebindText() };
+    if (normalizeHostForMatch(host) !== normalizeHostForMatch(bound)) return { ok: false, reason: shopRebindText(), kind: 'rebind' };
   }
   return { ok: true, bound };
 }

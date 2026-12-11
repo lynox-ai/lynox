@@ -114,6 +114,35 @@ describe('a connection bound to one shop, asked to take another', () => {
   });
 });
 
+describe('the connect page names why a store callback was refused', () => {
+  it('data still held under the name, on an instance lynox runs', () => {
+    expect(OAUTH_RESULT_TEXTS.shopIdHeld.en).toBe('lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved. Use another name, or ask lynox support to erase the store\'s data.');
+    expect(OAUTH_RESULT_TEXTS.shopIdHeld.de).toBe('lynox hat noch Daten, die eine frühere Shop-Verbindung mit diesem Namen gelesen hat, darum wird unter diesem Namen kein Shop verbunden. Es wurde nichts gespeichert. Verwende einen anderen Namen, oder bitte den lynox-Support, die Daten des Shops zu löschen.');
+  });
+  it('data still held under the name, self-hosted', () => {
+    expect(OAUTH_RESULT_TEXTS.shopIdHeldSelf.en).toBe('lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved. Use another name.');
+    expect(OAUTH_RESULT_TEXTS.shopIdHeldSelf.de).toBe('lynox hat noch Daten, die eine frühere Shop-Verbindung mit diesem Namen gelesen hat, darum wird unter diesem Namen kein Shop verbunden. Es wurde nichts gespeichert. Verwende einen anderen Namen.');
+  });
+  it('the English held page says what the refusal of a save says', () => {
+    expect(OAUTH_RESULT_TEXTS.shopIdHeld.en).toBe(shopIdHeldText(true));
+    expect(OAUTH_RESULT_TEXTS.shopIdHeldSelf.en).toBe(shopIdHeldText(false));
+  });
+  it('a shop that cannot be told, on an instance lynox runs', () => {
+    expect(OAUTH_RESULT_TEXTS.shopUnknown.en).toBe('lynox can no longer tell which shop this connection belongs to, so nothing was stored. Ask lynox support to erase the store\'s data, then connect the shop again.');
+    expect(OAUTH_RESULT_TEXTS.shopUnknown.de).toBe('lynox kann nicht mehr erkennen, zu welchem Shop diese Verbindung gehört, darum wurde nichts gespeichert. Bitte den lynox-Support, die Daten des Shops zu löschen, und verbinde den Shop danach neu.');
+  });
+  it('a shop that cannot be told, self-hosted', () => {
+    expect(OAUTH_RESULT_TEXTS.shopUnknownSelf.en).toBe('lynox can no longer tell which shop this connection belongs to, so nothing was stored. Connect the shop under a new name.');
+    expect(OAUTH_RESULT_TEXTS.shopUnknownSelf.de).toBe('lynox kann nicht mehr erkennen, zu welchem Shop diese Verbindung gehört, darum wurde nichts gespeichert. Verbinde den Shop unter einem neuen Namen.');
+  });
+  it('self-hosted, names no lynox support on either page', () => {
+    for (const t of [OAUTH_RESULT_TEXTS.shopIdHeldSelf, OAUTH_RESULT_TEXTS.shopUnknownSelf]) {
+      expect(t.en).not.toMatch(SUPPORT);
+      expect(t.de).not.toMatch(SUPPORT);
+    }
+  });
+});
+
 describe('texts with one version', () => {
   it('the German halt of a bulk run whose store connection is being erased', () => {
     expect(BULK_NOTICES.de.halted('apply', BULK_HALT_REASONS.connectionErasing)).toBe('Die Shop-Verbindung wird gerade gelöscht. Der Lauf kann nicht weitergehen.');
