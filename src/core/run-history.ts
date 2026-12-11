@@ -3568,10 +3568,19 @@ export class RunHistory {
    * A chat id, or a run under no workflow, has no entry. `null` when the run that started it all
    * cannot be found: a parent run that is not recorded, or a chain of parents deeper than
    * {@link PIPELINE_RUN_CHAIN_LIMIT} (a cycle among the rows ends there too). A caller reads `null`
-   * as a run no one but the owner may read. Throws what the read throws.
+   * as a run no one but the owner may read. `null` too for an id the JSON list may not carry byte
+   * for byte (a lone surrogate, which the list reads back as other bytes than the row holds): it
+   * would match no row, and no entry would read as a run under no workflow. A NUL comes through
+   * unchanged. Throws what the read throws.
    */
   getPipelineRunWorkflows(ids: readonly string[]): Map<string, readonly string[] | null> {
-    if (ids.length === 0) return new Map();
+    const out = new Map<string, readonly string[] | null>();
+    const asked = [...new Set(ids)].filter((id) => {
+      if (!/\p{Cs}/u.test(id)) return true;
+      out.set(id, null);
+      return false;
+    });
+    if (asked.length === 0) return out;
     const rows = this.db.prepare(`
       WITH RECURSIVE chain(start_id, parent_id, workflow_id, depth) AS (
         SELECT id, parent_run_id, workflow_id, 0 FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?))
@@ -3581,14 +3590,13 @@ export class RunHistory {
           WHERE chain.parent_id IS NOT NULL AND chain.parent_id != '' AND chain.depth < ?
       )
       SELECT start_id, parent_id, workflow_id, depth FROM chain ORDER BY start_id, depth
-    `).all(JSON.stringify([...new Set(ids)]), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
+    `).all(JSON.stringify(asked), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
     const chains = new Map<string, Array<{ parent_id: string | null; workflow_id: string | null }>>();
     for (const row of rows) {
       const chain = chains.get(row.start_id) ?? [];
       chain.push(row);
       chains.set(row.start_id, chain);
     }
-    const out = new Map<string, readonly string[] | null>();
     for (const [id, chain] of chains) {
       // The last row read is the top of the chain only when it names no parent: otherwise its
       // parent is not recorded, or the limit stopped the walk.
