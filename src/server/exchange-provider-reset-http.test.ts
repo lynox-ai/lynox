@@ -24,12 +24,13 @@ vi.mock('../core/tier-presets.js', async (importOriginal) => {
 
 const { LynoxHTTPApi } = await import('./http-api.js');
 const { reloadConfig } = await import('../core/config.js');
+const { _resetVaultKeySource } = await import('../core/vault-key-source.js');
 
 describe('the Shopify exchange on an instance that picked Mistral (real engine)', () => {
   // Built at runtime, never a literal: this repo is public and the commit scan looks for keys.
   const SECRET = `t-${randomBytes(12).toString('hex')}`;
   const POOL_KEY = `sk-ant-${randomBytes(12).toString('hex')}`;
-  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_SHOPIFY_EXCHANGE', 'ANTHROPIC_API_KEY', 'MISTRAL_API_KEY', 'LYNOX_MANAGED_CONTROL_PLANE_URL', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_DURABLE_MEMORY_ENABLED'];
+  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_VAULT_KEY_SOURCE', 'LYNOX_BILLING_TIER', 'LYNOX_SHOPIFY_EXCHANGE', 'ANTHROPIC_API_KEY', 'MISTRAL_API_KEY', 'LYNOX_MANAGED_CONTROL_PLANE_URL', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_DURABLE_MEMORY_ENABLED'];
   const saved: Record<string, string | undefined> = {};
   let api: InstanceType<typeof LynoxHTTPApi> | undefined;
   let baseUrl: string;
@@ -52,7 +53,10 @@ describe('the Shopify exchange on an instance that picked Mistral (real engine)'
     process.env['LYNOX_DATA_DIR'] = dir;
     process.env['LYNOX_HTTP_SECRET'] = SECRET;
     process.env['LYNOX_ALLOW_PLAIN_HTTP'] = 'true';
-    process.env['LYNOX_VAULT_KEY'] = `v-${randomBytes(12).toString('hex')}`;
+    // A managed tier boots only with a vault key of the delivered form in its environment.
+    process.env['LYNOX_VAULT_KEY'] = randomBytes(48).toString('base64');
+    delete process.env['LYNOX_VAULT_KEY_SOURCE'];
+    _resetVaultKeySource();
     process.env['LYNOX_BILLING_TIER'] = 'managed';
     process.env['LYNOX_SHOPIFY_EXCHANGE'] = '1';
     process.env['ANTHROPIC_API_KEY'] = POOL_KEY;
@@ -81,6 +85,7 @@ describe('the Shopify exchange on an instance that picked Mistral (real engine)'
         else process.env[k] = v;
       }
       rmSync(dir, { recursive: true, force: true });
+      _resetVaultKeySource();
       reloadConfig();
     }
   });
