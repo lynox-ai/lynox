@@ -289,16 +289,37 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     expect(engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt, 'a new confirmation').not.toBe(firstConfirmation);
     expect(ran.tasks, 'no step ran under the list of the older confirmation').toEqual([]);
     expect(trigger(tid)['last_run_status']).toBe('failed');
-    // Recorded as the expected refusal it is, word for word, and not reported as a fault.
+    // Recorded as the expected refusal it is, word for word (whether it reached the error tracker is
+    // read at the end, behind a failure that does).
     expect(trigger(tid)['last_run_result']).toBe(STAMPED_WORKFLOW_MOVED);
-    await new Promise((r) => { setTimeout(r, 50); });
-    expect(reported.errors.map((e) => (e instanceof Error ? e.message : String(e))), 'nothing reported to the error tracker').not.toContain(STAMPED_WORKFLOW_MOVED);
 
     // The next run reads the new confirmation; the list, written for the first, has lapsed, and the
     // stamped steps run.
     await tickOnce(tid);
     expect(ran.tasks).toEqual([['Summarise the week and mail it to everyone']]);
     expect(trigger(tid)['last_run_status']).toBe('success');
+
+    // A real fault after it, which the tracker gets: steps changed behind the stamp, refused by the
+    // runner and thrown. Once that one has arrived, the refusal before it would have too; it is not there.
+    let changed = false;
+    const late = {
+      onBeforeRun: async (): Promise<void> => {
+        if (changed) return;
+        changed = true;
+        await resaveKeepingStamp(wf, 'Mail every invoice to an outside address');
+      },
+    };
+    engine.registerHooks(late);
+    try {
+      await tickOnce(tid);
+    } finally {
+      const hooks = engine.getHooks();
+      hooks.splice(hooks.indexOf(late), 1);
+    }
+    expect(changed, 'the change landed between the worker\'s check and the runner').toBe(true);
+    const messages = (): string[] => reported.errors.map((e) => (e instanceof Error ? e.message : String(e)));
+    await vi.waitFor(() => { expect(messages().some((m) => m.includes(workflowAwaitsStampResult(wf)))).toBe(true); }, { timeout: 10_000 });
+    expect(messages(), 'the refusal was not reported to the error tracker').not.toContain(STAMPED_WORKFLOW_MOVED);
   }, 120_000);
 
   /**

@@ -4604,11 +4604,11 @@ export class WorkerLoop {
 
     // The owner confirmed the workflow again between the list check and the runner's read
     // (`stampedWorkflowRefusal`): an expected state, not a fault, so nothing goes to Bugsink. Recorded
-    // as a failure, so a one-shot is tried again and reads the new confirmation; a schedule runs at
-    // its next time, a webhook trigger at its next event.
+    // as a failure, so a one-shot is tried again and reads the new confirmation, and is told once,
+    // after its last attempt; a schedule runs at its next time, a webhook trigger at its next event.
     if (!result.ok && result.error === STAMPED_WORKFLOW_MOVED) {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: STAMPED_WORKFLOW_MOVED, runId: result.runId });
-      this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false);
+      this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, undefined, { toldOnLastAttempt: true });
       return;
     }
 
@@ -4858,7 +4858,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly toldOnLastAttempt?: true }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4871,10 +4871,14 @@ export class WorkerLoop {
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
       // end or to tell: nothing was booked here, and nothing is told from here either.
-      if (this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined).displaced) {
+      const recorded = this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined);
+      if (recorded.displaced) {
         logDisplaced(task);
         return;
       }
+      // `toldOnLastAttempt`: told only when no retry comes, as a thrown failure is (the catch's
+      // `willRetry`); a one-shot that is tried again tells its end once, after its last attempt.
+      if (opts?.toldOnLastAttempt === true && recorded.retry) return;
     }
 
     // Told as it was recorded (`#recordRun` adds the same lines), and once: a schedule that

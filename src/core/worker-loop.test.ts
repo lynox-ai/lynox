@@ -61,7 +61,7 @@ vi.mock('./config.js', async (importActual) => {
 
 import { WorkerLoop, extractWatchSignal, reservationEstimate, mandateNeedsOwnerStamp, handRunCovers, planRunTrail, PLAN_RUN_UNRECORDED_RESULT, PLAN_OF_ANOTHER_RESULT } from './worker-loop.js';
 import { currentPlanOf, currentPlanStamp } from './plan-run-context.js';
-import { encodeStamp } from './plan-stamp.js';
+import { encodeStamp, STAMPED_WORKFLOW_MOVED } from './plan-stamp.js';
 import { isHandRunOf, type HandRunMarker } from './hand-run-door.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
@@ -4404,6 +4404,56 @@ describe('WorkerLoop', () => {
     await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> }).executePipeline(task, ...NO_STOP());
     expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[0], c[2]])).toEqual([['pipe-task-stamp', 'halted']]);
     expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.title])).toEqual([['owner', `\u23F8 ${task.title}`]]);
+  });
+
+  it('a one-shot with a retry pushes once, after the last attempt, when its workflow was confirmed again after its list was checked', async () => {
+    vi.useRealTimers();
+    const task = makeTask({ id: 'pipe-task-moved', pipeline_id: 'pipeline-moved', effect: 'run_workflow' });
+    const planned = JSON.stringify({
+      id: 'pipeline-moved', name: 'Weekly report', goal: 'report', steps: [{ id: 's1', task: 'fetch' }],
+      reasoning: 'plan', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z',
+      executed: false, executionMode: 'orchestrated', template: true, mode: 'autonomous',
+      confirmedAt: '2026-06-24T00:00:00.000Z', parameters: [],
+    });
+    const tm = makeTaskManager();
+    // The first attempt has a retry left, the second is the last.
+    (tm.recordTaskRun as ReturnType<typeof vi.fn>).mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const engine = {
+      getTaskManager: vi.fn(() => tm),
+      getUserConfig: vi.fn(() => ({})), escalateToUser: vi.fn(() => null), workerRunModelOverride: vi.fn(() => ({})),
+      getSecretStore: vi.fn(() => null),
+      getContext: vi.fn(() => null),
+      getHooks: vi.fn(() => []),
+      getToolContext: vi.fn(() => ({ tools: [] })),
+      getMemory: vi.fn(() => null),
+      getRunHistory: vi.fn(() => ({
+        workflowStampState: STAMPED_IF_CONFIRMED,
+        getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-moved', manifest_json: planned })),
+        insertPipelineRun: vi.fn(),
+        insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
+      })),
+      getEngineDb: () => null,
+      getMandateEnds: () => null,
+      config: { language: 'de' },
+    } as unknown as Engine;
+    const router = makeNotificationRouter(true);
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { _resetPipelineStore } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+    const run = (): Promise<void> => (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> })
+      // The list was checked against an earlier confirmation than the one the workflow carries now.
+      .executePipeline(task, ...NO_STOP(), undefined, '2026-06-23T00:00:00.000Z');
+
+    await expect(run(), 'refused without a throw').resolves.toBeUndefined();
+    expect(tm.recordTaskRun).toHaveBeenLastCalledWith('pipe-task-moved', STAMPED_WORKFLOW_MOVED, 'failed');
+    expect(router.notify, 'no push while a retry comes').not.toHaveBeenCalled();
+
+    await expect(run()).resolves.toBeUndefined();
+    expect(tm.recordTaskRun).toHaveBeenCalledTimes(2);
+    expect(tm.recordTaskRun).toHaveBeenLastCalledWith('pipe-task-moved', STAMPED_WORKFLOW_MOVED, 'failed');
+    expect(router.notify, 'one push, after the last attempt').toHaveBeenCalledTimes(1);
+    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: STAMPED_WORKFLOW_MOVED }));
   });
 
   it('executePipeline records a step with a reserved id as a failure without a retry and tells the owner to rename it', async () => {
