@@ -34,8 +34,10 @@ describe('hidden characters: the web UI marks exactly what the engine refuses', 
 
   it('the bulk pages and the approval card render through the shared module', () => {
     const bulk = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/components/bulk-runs.ts'), 'utf8');
-    expect(bulk).toMatch(/import \{ visibleText \} from '\.\.\/visible-text\.js';/);
+    expect(bulk).toMatch(/import \{ printCodePoint, visibleText \} from '\.\.\/visible-text\.js';/);
     expect(bulk).toMatch(/export const bulkVisibleText: \(text: string\) => string = visibleText;/);
+    // The marked segments print through the same function as the plain value, not a copy of it.
+    expect(bulk).toMatch(/printCodePoint\(c, shown\.has\(at\)\)/);
     const card = readFileSync(resolve(repoRoot, 'packages/web-ui/src/lib/components/ApprovalCard.svelte'), 'utf8');
     expect(card).toMatch(/import \{ visibleText \} from '\.\.\/visible-text\.js';/);
   });
