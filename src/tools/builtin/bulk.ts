@@ -502,7 +502,7 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
   }
   const source = parseListSource(host, listInput, input.write_method ?? 'PATCH', detectSecretInContent);
   const out = ledger.recordExternalListPlan({
-    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, source, readContract: listReadContract(host, source), judge,
+    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, source, readContract: listReadContract(host, source), judge,
   });
   if (!out.ok) {
     throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -617,6 +617,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       'You get back counts only. The user reviews the per-target before/after and approves the run outside this chat — you cannot apply it. ' +
       'atomic: true when the targets only make sense together — the run is then written whole or rolled back, and can only be undone whole. ' +
       'judge: instead of giving each target\'s new values, give a rule and the fields it decides; a model then decides the values per target, after the user started the run with a spend limit. ' +
+      'With judge, the run\'s preview is the only one: do not write new values, sample texts or character counts for the targets into the chat, before or after planning — the judge decides its own values. Say which targets, which fields and which rule the run has, and that the user sees each new value in the run\'s preview. ' +
       'With judge, only each source row\'s target is read (no "after"), and target_system must be "data_store" or "http".',
     input_schema: {
       type: 'object' as const,
@@ -650,11 +651,12 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           type: 'object',
           description: 'A rule a model applies to each target instead of a given "after".',
           properties: {
-            rule: { type: 'string', description: 'What to decide for each target, in plain words (up to 4000 characters). Give rule or rule_artifact.' },
+            rule: { type: 'string', description: 'What to decide for each target, in plain words (up to 4000 characters). Write it in the language the user writes to you in, whatever language the targets\' fields are in: a German request gets a German rule. Give rule or rule_artifact. It assumes nothing about the user\'s business or products that the user did not say: no trade, product kind or audience guessed from a name. For text fields it says to state only facts the target\'s data holds, no quality or environmental words beyond them, and to write shorter where the data is thin.' },
             rule_artifact: { type: 'string', description: 'Instead of rule: the id of a saved markdown or text artifact that holds the rule (artifact_list shows ids). Its text is taken as saved, character for character. Use this whenever the rule is already saved, or must be kept word for word; type rule only for a short rule of your own. Not under an access.' },
             schema: { type: 'object', description: `The fields the model sets, field name → {type: "string", maxLength} or {type: "string", enum: [...]} or {type: "number"|"integer"} or {type: "boolean"}. No pattern, no lists or nested objects; at most 20 fields. Set each text field's maxLength near the longest text the run writes in it: the list form's HTML fields (shopify: descriptionHtml; woocommerce: description, short_description) may take up to ${String(JUDGE_MAX_HTML)} together, and in a list run a larger maxLength makes the run hold fewer targets.` },
             tier: { type: 'string', enum: ['fast', 'balanced', 'deep'], description: 'Which tier places the call (its provider, its limit). The model that judges is set per provider, not by the tier. Default fast.' },
             context: { type: 'array', items: { type: 'string' }, description: 'Optional: other fields of each target the model reads to decide, but never sets — not a field of schema, not the id field; at most 20. The user sees them before starting the run, and they go to the model too.' },
+            literal: { type: 'array', items: { type: 'string' }, description: 'Fields of schema whose value must stand word for word (or as the same number) in the context: name every field that takes a fact from the data, such as a weight, a measure, a material, a colour or a code. A value not found there is not written, and the model may leave such a field out. Needs context, and only plain-text context fields count: a formatted description (HTML) is never a source for it, so name a plain field such as the tags, the title or the product type. Leave literal out for a field the model words itself (a title, a description, a SEO text).' },
           },
           required: ['schema'],
         },
@@ -766,7 +768,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const method = input.write_method ?? 'PATCH';
         if (!(BULK_WRITE_METHODS as readonly string[]).includes(method)) throw new BulkSourceError('write_method must be PATCH, PUT or POST.');
         const out = ledger.recordExternalPlan({
-          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
+          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
         });
         if (!out.ok) {
           throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -789,7 +791,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       }
 
       const status = ledger.recordDryRun({
-        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, targetSystem: input.target_system, scope, targets,
+        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets,
         targetCollection: input.target_system === 'data_store' ? input.target_collection ?? null : null,
         atomic: input.atomic === true,
         judge,
@@ -820,7 +822,8 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;
       if (err instanceof BulkSourceError) throw new BulkPlanRefusal(`Error: ${err.message}${shopifyHostHint(input, agent)}`);
-      // The cap refuses a planner who is not the owner; its text is ux's and names no run.
+      // The cap refuses a planner who is not the owner, or a planning the owner does not watch; its
+      // text is fixed and names no run.
       if (err instanceof BulkPreviewCapError) throw new BulkPlanRefusal(`Error: ${err.message}`);
       // Data-store errors name the collection or filter column the caller passed —
       // the caller's own strings, not a target's content. A failure no branch above foresaw may

@@ -50,6 +50,21 @@ function headerKey(raw: string): string {
 }
 
 /**
+ * The values of every header a server may read as the Content-Type ({@link headerKey}), as sent.
+ * One sent under another spelling (`Content_Type`) only adds readings: a server may take it or the
+ * transport's own Content-Type, so where a reading would be left out for a type, it is left out
+ * only when no such spelling is sent ({@link contentTypeAliased}).
+ */
+function contentTypeValues(headers: Readonly<Record<string, string>> | undefined): string[] {
+  return Object.entries(headers ?? {}).filter(([name]) => headerKey(name) === 'content-type').map(([, value]) => value);
+}
+
+/** Whether a header a server may read as the Content-Type is sent under another spelling than `content-type`. */
+function contentTypeAliased(headers: Readonly<Record<string, string>> | undefined): boolean {
+  return Object.keys(headers ?? {}).some((name) => headerKey(name) === 'content-type' && name.trim().toLowerCase() !== 'content-type');
+}
+
+/**
  * What an override may say: a method name from the registered set (RFC 9110 and the WebDAV
  * family). A shape check is not enough — `my-secret-value` is a valid token — and a value
  * that passes is shown in the question and the refusals. Anything else is refused, never shown.
@@ -89,11 +104,6 @@ function isOverrideFieldName(key: string): boolean {
     const read = reading.replace(/[.\s]/g, '_').toLowerCase();
     return read === '_method' || OVERRIDE_HEADERS.has(read);
   });
-}
-
-/** `text` with its `%XX` escapes read, the way a form or multipart parser reads a name. */
-function percentDecoded(text: string): string {
-  return text.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
 /**
@@ -157,29 +167,109 @@ function foreignCharset(contentType: string): boolean {
 }
 
 /**
- * Whether a multipart body has a part whose name a server may read as `_method`. Folded header
- * lines are joined first. Each `name` parameter counts on its own, plain, quoted (with its
- * backslash escapes read) or in its RFC 2231 form (`name*=utf-8''_%6Dethod`), and so do the
- * numbered pieces of one (`name*0`, `name*1`) put together in their order. `filename` is not a name.
+ * Whether a body declared as multipart has a part a server may name `_method`: one read in the
+ * strict shape ({@link multipartParts}) and named so, or a body that shape does not read.
  */
-function multipartNamesMethod(body: string): boolean {
-  const unfolded = body.replace(/\r?\n[ \t]+/g, ' ');
-  for (const line of unfolded.split(/\r?\n/)) {
-    if (!/^\s*content-disposition\s*:/i.test(line)) continue;
-    const names: string[] = [];
-    const pieces: [number, string][] = [];
-    for (const match of line.matchAll(/;\s*name(\*(\d+)?\*?)?\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/gi)) {
-      let value = match[3]!.trim();
-      if (value.startsWith('"')) value = value.slice(1, -1).replace(/\\(.)/g, '$1');
-      if (match[1]?.endsWith('*')) value = value.replace(/^[^']*'[^']*'/, '');
-      value = percentDecoded(value);
-      if (match[2] === undefined) names.push(value);
-      else pieces.push([Number(match[2]), value]);
-    }
-    if (pieces.length > 0) names.push(pieces.sort(([a], [b]) => a - b).map(([, piece]) => piece).join(''));
-    if (names.some(isOverrideFieldName)) return true;
+function multipartNamesMethod(body: string, types: readonly string[]): boolean {
+  const parts = multipartParts(body, types);
+  return parts.unread || parts.names.some(isOverrideFieldName);
+}
+
+/**
+ * The two forms a line of a part's header block may have to be read here, each spelled one way:
+ * `Content-Disposition: form-data; name="<name>"`, with an optional `; filename="<file>"`, or
+ * `Content-Type: <type>/<subtype>`. One space after the colon and after each `;`, nothing else.
+ * A name is letters, digits, `_` and brackets, the characters WooCommerce's and WordPress's field
+ * names are made of (`meta_data[0][key]`); a file name holds no `;`, `=`, `:`, quote, backslash
+ * or control character. So a reader that cuts the line, or takes the last `name=` in it, reads
+ * the same name. Anything else is not read ({@link multipartParts}).
+ */
+const STRICT_PART_DISPOSITION = /^content-disposition: form-data; name="([a-z0-9_[\]]{1,128})"(?:; filename="[^;=:"\\\x00-\x1f\x7f]{0,255}")?$/i;
+const STRICT_PART_TYPE = /^content-type: [a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i;
+/**
+ * The longest header line read: far below the 5 KB a PHP server reads a line in. The two strict
+ * forms already keep a line under about 440 characters, so this is a second wall that a line
+ * they accept never reaches.
+ */
+const PART_HEADER_LINE_MAX = 1024;
+
+/**
+ * Whether a Content-Type declares a multipart body, of any subtype (`multipart/form-data`,
+ * `multipart/mixed`, …), in any case and with any space before the slash. A server parses such a
+ * body by its boundary whether or not a part names itself with a Content-Disposition.
+ */
+function declaresMultipart(contentType: string): boolean {
+  return /multipart\s*\//i.test(contentType);
+}
+/** A first line `--<boundary>`, the boundary in RFC 2046's characters. */
+const FIRST_BOUNDARY = /^--([0-9a-z'()+_,./:=?-]{1,70})\r\n/i;
+const PART_DISPOSITION_WORD = /content-disposition/i;
+
+/**
+ * The part names of a multipart body. One rule, and no list of the forms servers accept: a body
+ * declared as multipart (`declared` holds its Content-Types, {@link declaresMultipart}), or one with
+ * no Content-Type that mentions a Content-Disposition, is read only when it is a multipart body in
+ * one strict shape, and then every Content-Disposition in it, wherever it stands, is a line of a part's
+ * header block that was read. Otherwise it is `unread`, and the caller counts every field (or the
+ * strongest method) as set. The strict shape:
+ * - the body opens with `--<boundary>` and CRLF, and each part ends at CRLF `--<boundary>`; the
+ *   last delimiter is followed by `--`;
+ * - each header block ends at the first empty line, its lines are split at CRLF only, none is
+ *   longer than {@link PART_HEADER_LINE_MAX}, and each is exactly {@link STRICT_PART_DISPOSITION}
+ *   or {@link STRICT_PART_TYPE}: any other line makes the body unread;
+ * - each part has exactly one Content-Disposition line: a part without one is named by some
+ *   servers from another header (Rack: its Content-ID), so it makes the body unread too.
+ * The boundary is the body's own first line; under a Content-Type each boundary it names must be
+ * that line's, so a server cuts the body where this reads it.
+ */
+function multipartParts(body: string, declared: readonly string[] | null): { names: string[]; unread: boolean } {
+  const unread = { names: [], unread: true };
+  if (body === '' || (declared === null && !PART_DISPOSITION_WORD.test(body))) return { names: [], unread: false };
+  const boundary = FIRST_BOUNDARY.exec(body)?.[1];
+  if (boundary === undefined) return unread;
+  // A server cuts the body at the boundary its Content-Type names. Every boundary parameter of
+  // every Content-Type, read loosely, is the first line's, or the body is not read here.
+  if (declared !== null) {
+    const named = declared.flatMap((type) => [...type.matchAll(/boundary\s*(?:\*\d*)?\*?\s*=\s*"?([^";,\s]*)/gi)].map((m) => m[1]));
+    if (named.length === 0 || named.some((b) => b !== boundary)) return unread;
   }
-  return false;
+  const delimiter = `\r\n--${boundary}`;
+  const names: string[] = [];
+  const readAt = new Set<number>();
+  // Each segment follows a delimiter: a part opens with CRLF, the closing delimiter with `--`.
+  const segments = `\r\n${body}`.split(delimiter).slice(1);
+  let offset = 0;
+  let closed = false;
+  for (const segment of segments) {
+    const start = offset;
+    offset += delimiter.length + segment.length;
+    if (closed) continue;
+    if (segment.startsWith('--')) { closed = true; continue; }
+    if (!segment.startsWith('\r\n')) return unread;
+    const end = segment.indexOf('\r\n\r\n');
+    if (end === -1) return unread;
+    // Where the block's first line stands in `body`: the CRLF put in front of it shifts each
+    // segment by two, and the segment's own CRLF by two back.
+    let lineAt = start + delimiter.length;
+    let dispositions = 0;
+    for (const line of segment.slice(2, end).split('\r\n')) {
+      if (line.length > PART_HEADER_LINE_MAX) return unread;
+      const disposition = STRICT_PART_DISPOSITION.exec(line);
+      if (disposition !== null) {
+        dispositions++;
+        readAt.add(lineAt);
+        names.push(disposition[1]!);
+      } else if (!STRICT_PART_TYPE.test(line)) {
+        return unread;
+      }
+      lineAt += line.length + 2;
+    }
+    // A part a server names some other way (a Content-ID, its type), or names twice.
+    if (dispositions !== 1) return unread;
+  }
+  if (!closed) return unread;
+  for (const m of body.matchAll(new RegExp(PART_DISPOSITION_WORD.source, 'gi'))) if (!readAt.has(m.index)) return unread;
+  return { names, unread: false };
 }
 
 /**
@@ -246,9 +336,8 @@ function bodyOverrides(body: string, headers: Record<string, string>): BodyOverr
 }
 
 function bodyOverridesRead(body: string, headers: Record<string, string>): BodyOverrideReading {
-  const contentType = Object.entries(headers)
-    .filter(([name]) => name.trim().toLowerCase() === 'content-type')
-    .map(([, value]) => value).join(', ').toLowerCase();
+  const types = contentTypeValues(headers);
+  const contentType = types.join(', ').toLowerCase();
   let json: string[] | null;
   // A key JSON names twice: `JSON.parse` keeps the last one, and a parser that keeps the first
   // one reads another method. The parsed value holds fewer `_method` keys than the text writes.
@@ -266,7 +355,8 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
   }
   const jsonDeclared = contentType.includes('json');
   const formDeclared = contentType.includes('application/x-www-form-urlencoded');
-  const form = jsonDeclared && !formDeclared && json !== null
+  // Declared as JSON leaves the form reading out; a Content-Type under another spelling does not.
+  const form = jsonDeclared && !contentTypeAliased(headers) && !formDeclared && json !== null
     ? []
     : [...new URLSearchParams(body)].filter(([name]) => isOverrideFieldName(name)).map(([, value]) => value);
   const looksJson = jsonDeclared || /^\s*[[{"]/.test(body);
@@ -277,7 +367,7 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
     // and a server that takes the first one reads the form: the multipart check is added to the
     // two readings, not put in their place.
     unreadable: (looksJson && json === null && namesMethodKey(body)) || duplicateKey ||
-      (contentType.includes('multipart/') && multipartNamesMethod(body)) ||
+      (declaresMultipart(contentType) && multipartNamesMethod(body, types)) ||
       (body !== '' && (encodedBody(headers) || foreignCharset(contentType))),
   };
 }
@@ -614,8 +704,8 @@ export function jsonObjectNotGraphql(body: unknown): boolean {
 }
 
 export function graphqlWrite(headers: Readonly<Record<string, string>>, body: unknown): { refusal: string } | { mutates: boolean } {
-  const types = Object.entries(headers).filter(([name]) => name.trim().toLowerCase() === 'content-type');
-  if (types.length !== 1 || !GRAPHQL_CONTENT_TYPE.test(types[0]![1])) {
+  const types = contentTypeValues(headers);
+  if (types.length !== 1 || contentTypeAliased(headers) || !GRAPHQL_CONTENT_TYPE.test(types[0]!)) {
     return { refusal: 'a write to a GraphQL endpoint must send one Content-Type header, application/json' };
   }
   if (typeof body !== 'string') return { refusal: 'a write to a GraphQL endpoint must send a JSON object body' };
@@ -741,7 +831,7 @@ export function bodyMayWriteGraphql(body: unknown, headers: Readonly<Record<stri
   if (typeof body !== 'string') return true;
   if (body.length > GATE_READ_MAX_BYTES || sentBytes(body) > GATE_READ_MAX_BYTES) return true;
   try {
-    const contentType = Object.entries(headers ?? {}).filter(([name]) => name.trim().toLowerCase() === 'content-type').map(([, value]) => value).join(',');
+    const contentType = contentTypeValues(headers).join(',');
     if (/multipart/i.test(contentType) && /\boperations\b/i.test(body)) return true;
     for (const params of queryReadings(body)) {
       for (const [key, value] of params) {
@@ -897,6 +987,15 @@ interface OutboundEffectField {
   readonly path: RegExp;
   /** The top-level body fields that set it off, lower-case, or `any` for every write. */
   readonly fields: readonly string[] | 'any';
+  /**
+   * WooCommerce also reads the body's `meta_data` entries, and a key its data store keeps for itself
+   * reaches the object's own setter or is stored as the object's own field (`WC_Data::update_meta_data`,
+   * the order store's `_customer_user`). `reserved`: such a key (a leading `_`), or one that names a
+   * field above, counts; `any`: every entry counts, where the store's own keys carry no mark (a
+   * customer's role and sign-in sessions). An entry or a `meta_data` the check cannot read counts too.
+   * Read only after every entry's fields, so a field of the body names its own effect.
+   */
+  readonly meta?: 'reserved' | 'any';
   readonly effect: OutboundEffectClass;
   /** What it does, in the refusal. A fixed text: it reaches the model. */
   readonly says: string;
@@ -908,7 +1007,12 @@ interface OutboundEffectField {
 // behind a flag) or not (`wc-analytics` inherits the orders controller with its write route).
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
-const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/\\d+$`);
+const WOO = (resource: string, id = '/\\d+'): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}${id}$`);
+/** The route that creates one as well (`POST orders`): a new order, customer or webhook sets off the same effect as a changed one. A new product's stock sends no back-in-stock notice. */
+const WOO_OR_NEW = '(?:/\\d+)?';
+/** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
+const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
+const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
 
 /**
  * Fields whose VALUE sets off an effect at the provider that reaches someone else, moves
@@ -918,11 +1022,26 @@ const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d
  * says so. A bulk run never writes one; there is no one to ask.
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
-  { path: WOO('orders'), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders'), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
-  { path: WOO('orders'), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
-  { path: WOO('customers'), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
-  { path: WOO('webhooks'), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
+  { path: WOO('orders', WOO_OR_NEW), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
+  { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  { path: WOO('orders', WOO_OR_NEW), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
+  { path: WOO('customers', WOO_OR_NEW), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  // The order store keeps the order's customer, key and payment date under `_` keys of its own,
+  // and the customer store keeps a user's role and sign-in sessions under keys with no mark at all.
+  { path: WOO('orders', WOO_OR_NEW), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
+  { path: WOO('customers', WOO_OR_NEW), fields: [], meta: 'any', effect: 'credential', says: 'WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included' },
+  // A batch write saves each object in it as a single write would; a bulk run writes one target
+  // per request, so none is read entry by entry.
+  { path: WOO('(?:products(?:/\\d+/variations)?|orders|customers|webhooks)/batch', ''), fields: 'any', effect: 'third_party_mail', says: 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included' },
+  { path: WOO('webhooks', WOO_OR_NEW), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
+  // On save WooCommerce derives a product's stock status from its quantity, its backorders and
+  // whether it manages stock, and a change of status runs the hook its back-in-stock notices
+  // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
+  // name; `in_stock` sets the status in the older API versions; `type` sets it for external and
+  // grouped products. A variation is saved the same way and runs its own hook; the oldest API also
+  // saves a product's `variations` list, each with its own stock fields.
+  { path: WOO('products'), fields: WOO_STOCK_FIELDS, meta: 'reserved', effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, meta: 'reserved', effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or
@@ -932,25 +1051,249 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { host: 'api.bexio.com', path: /^\/4\.0\/payroll\/employees(?:\/[^/]+)?$/, fields: ['email'], effect: 'data_to_third_party', says: 'bexio payroll reaches this employee at this address' },
 ];
 
+/** What {@link OUTBOUND_EFFECT_FIELDS} says a write sets off: the table's field (null where every
+ *  write to the route counts), the class and the fixed text, never the caller's words. */
+export type OutboundEffectHit = { field: string | null; effect: OutboundEffectClass; says: string };
+
 /**
- * What a write of `body` to `url` would set off ({@link OUTBOUND_EFFECT_FIELDS}), or null.
- * Field names are compared in lower case, and `field` is the table's name for it (null where
- * every write to the path counts), never the caller's text. A path that does not normalize
- * cleanly counts as a hit for the entries bound to its host, as in {@link isOutboundEffectWrite}.
+ * What a write of `body` to `url` would set off ({@link OUTBOUND_EFFECT_FIELDS}), or null. The
+ * bulk run's reading of a planned after-state: the same reading the http tool takes
+ * ({@link readWriteRequest}), of the body as the run sends it, so the two never judge a request
+ * apart.
  */
-export function outboundEffectField(url: string, body: unknown): { field: string | null; effect: OutboundEffectClass; says: string } | null {
+export function outboundEffectField(url: string, body: unknown): OutboundEffectHit | null {
+  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS));
+}
+
+/** The headers a bulk run sends a write's body with (`bulk-external.ts`). */
+export const BULK_SENT_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'content-type': 'application/json' });
+
+/**
+ * Whether a write of `body` to `url` with `method` sets a field of {@link OUTBOUND_EFFECT_FIELDS},
+ * on a host with or without a connected account. The http tool and a bulk run's send both ask
+ * this, on the body as it goes out. A read never does.
+ */
+export function isOutboundEffectFieldWrite(
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+): boolean {
+  if (isReadMethod(method.toUpperCase())) return false;
+  return effectOfReading(readWriteRequest(url, body, headers)) !== null;
+}
+
+/**
+ * Whether the headers declare the body as JSON and nothing else: at least one Content-Type, and
+ * each is `application/json`, with at most a UTF-8 charset. PHP fills its form fields only for a
+ * form or multipart type, and reads a Content-Type given twice (sent joined by a comma) up to its
+ * first comma, so such a body that parses as JSON is read as JSON alone. A form or multipart type
+ * beside it, a list in one header, any other parameter or no header at all: read every way.
+ * The http tool rewrites a connected account's headers to one of these two values or refuses
+ * the call, so the headers as written and as rewritten are judged alike here.
+ */
+function declaredJsonAlone(headers: Readonly<Record<string, string>> | undefined): boolean {
+  if (headers === undefined) return false;
+  const types = contentTypeValues(headers);
+  return !contentTypeAliased(headers) && types.length > 0 && types.every((t) => /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(t));
+}
+
+/** A write request as the servers that may receive it read it ({@link readWriteRequest}). */
+interface WriteRequestReading {
+  readonly host: string;
+  /** The routes it may reach: its path, normalized, and each `rest_route` it carries. */
+  readonly routes: readonly string[];
+  /** The path does not normalize cleanly ({@link normalizeWritePath}). */
+  readonly ambiguous: boolean;
+  /**
+   * Its route cannot be named here, and the request may reach WordPress: a path a server decodes
+   * once more or hands to a query parser, or a `rest_route` whose value is not read.
+   */
+  readonly unclear: boolean;
+  /** The field names it may set, lower case. */
+  readonly fields: ReadonlySet<string>;
+  /** A part of it was not read (too large, or too costly): every field of the table counts. */
+  readonly everyField: boolean;
+  /**
+   * Each `meta_data` value it may carry, as WooCommerce reads it ({@link OutboundEffectField.meta}):
+   * a JSON body's value as it is; a form, query or multipart name that may be one as `null`, which
+   * reads as an entry that cannot be read.
+   */
+  readonly metaValues: readonly unknown[];
+}
+
+/** WordPress's own path segments, or a WooCommerce namespace: a path a WordPress site serves. */
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)?(?:\/|$)/i;
+
+/**
+ * Read a write request the way a server that receives it may: one reading, shared by every
+ * caller of {@link OUTBOUND_EFFECT_FIELDS}, so the http tool and a bulk run cannot read the same
+ * request two ways. Over-reads on purpose, never under-reads:
+ * - routes: the path, and the value of every `rest_route` parameter in the query, a form body or
+ *   a JSON body (WordPress dispatches by that parameter over the path, `?rest_route=/wc/v3/…`);
+ * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
+ *   each body reading as JSON (its own keys), as a
+ *   form and as multipart; a form, query or part name as PHP names it ({@link phpFieldNames});
+ * - unclear: a path that does not normalize cleanly, or holds a character a query parser splits
+ *   on once WordPress rewrites the path into `rest_route=` (`&`, `=`, `+`, `;`, a line break),
+ *   and a `rest_route` whose value is not read (a multipart part, a query or body not read).
+ */
+export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return null; }
-  const host = normalizeApprovalHost(parsed.hostname);
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, fields: new Set(), everyField: true, metaValues: [] }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
-  const keys = body !== null && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
-  for (const entry of OUTBOUND_EFFECT_FIELDS) {
-    if (entry.host !== undefined && entry.host !== host) continue;
-    if (!entry.path.test(path) && !(ambiguous && entry.host !== undefined)) continue;
+  let decoded: string;
+  try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
+  let unclear = ambiguous || /[&=+;\r\n]/.test(decoded);
+  let everyField = false;
+  // A part not read may name a `rest_route`; it counts where the request may reach WordPress.
+  let routeUnread = false;
+  const routes = [path];
+  const fields = new Set<string>();
+  const jsonBodies: unknown[] = [];
+  const metaValues: unknown[] = [];
+  const addRoute = (value: string): void => {
+    const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
+    routes.push(route.path);
+    if (route.ambiguous || /[&=+;\r\n]/.test(value)) unclear = true;
+  };
+  const readNamed = (params: URLSearchParams): void => {
+    for (const [key, value] of params) {
+      const names = phpFieldNames(key);
+      for (const name of names) fields.add(name);
+      if (names.includes('rest_route')) addRoute(value);
+      // A form or query `meta_data` is not read entry by entry: PHP builds its entries from bracket
+      // names in more ways than a reading here can follow (an appended `[]`, a key in another case,
+      // a name past its input limit), so any name that may be one counts as an entry not read.
+      if (names.some((n) => n.startsWith('meta_data'))) metaValues.push(null);
+    }
+  };
+  for (const search of urlQueryStrings(url)) {
+    if (search === UNREAD_QUERY) { everyField = true; routeUnread = true; continue; }
+    for (const params of queryReadings(search)) readNamed(params);
+  }
+  const jsonAlone = declaredJsonAlone(headers);
+  // A server parses a body as multipart only under a multipart type, and then always in the strict
+  // shape here; without a Content-Type it may guess, so a body that mentions a part header is read
+  // as one then too.
+  const types = contentTypeValues(headers);
+  const declaredMultipart = types.some(declaresMultipart);
+  const mayBeMultipart = types.length === 0 || declaredMultipart || contentTypeAliased(headers);
+  for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
+    // The form and multipart readings cost time in the size of the body; a body over the bound is
+    // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
+    const large = text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES;
+    let parses = false;
+    if (!large || jsonAlone) {
+      try { jsonBodies.push(JSON.parse(text) as unknown); parses = true; } catch { /* not JSON: read as a form below */ }
+    }
+    // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
+    if (jsonAlone && parses) continue;
+    if (large) { everyField = true; routeUnread = true; continue; }
+    for (const params of queryReadings(text)) readNamed(params);
+    const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
+    if (parts.unread) { everyField = true; routeUnread = true; }
+    for (const name of parts.names) {
+      const names = phpFieldNames(name);
+      for (const n of names) fields.add(n);
+      if (names.includes('rest_route')) routeUnread = true;
+      if (names.some((n) => n.startsWith('meta_data'))) metaValues.push(null);
+    }
+  }
+  for (const json of jsonBodies) {
+    if (!isObjectValue(json)) continue;
+    for (const [key, value] of Object.entries(json)) {
+      if (key.toLowerCase() === 'rest_route' && typeof value === 'string') addRoute(value);
+    }
+  }
+  for (const json of jsonBodies) for (const name of jsonFieldNames(json)) fields.add(name);
+  for (const json of jsonBodies) metaValues.push(...jsonMetaValues(json));
+  // Only a request that may reach WordPress is unclear for these reasons: elsewhere a `+` or `;`
+  // in a path is plain data, and a write there keeps its grant.
+  // A path that does not normalize cleanly is read every way a server may decode it: WordPress
+  // decodes its path once more when its rewrite does not match the path as sent.
+  const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') ||
+    routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
+    (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
+  unclear = (unclear || routeUnread) && wordpress;
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField, metaValues };
+}
+
+const isObjectValue = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** The `meta_data` values of a parsed JSON body, under any case of the name. */
+function jsonMetaValues(body: unknown): unknown[] {
+  if (!isObjectValue(body)) return [];
+  return Object.keys(body).filter((k) => k.toLowerCase() === 'meta_data').map((k) => body[k]);
+}
+
+/** The field names a parsed JSON body sets, lower case: its own keys. */
+function jsonFieldNames(body: unknown): string[] {
+  return isObjectValue(body) ? Object.keys(body).map((n) => n.toLowerCase()) : [];
+}
+
+/**
+ * The field names a form, query or multipart name sets, lower case, as PHP reads it into a request:
+ * the name ends at a NUL and drops leading whitespace; in the top-level name `.`, whitespace and a
+ * `[` that is never closed read as `_` (`set.paid`, `set paid` and `set[paid` are `set_paid`); and
+ * each name inside brackets counts as well (`update[0][status]` sets `status`). The name as written
+ * and {@link queryKeyName}'s reading count too: more names than PHP reads, never fewer.
+ */
+function phpFieldNames(key: string): string[] {
+  const name = key.split('\0', 1)[0]!.replace(/^\s+/, '');
+  const open = name.indexOf('[');
+  const closed = open !== -1 && name.indexOf(']', open) !== -1;
+  const top = closed ? name.slice(0, open) : name;
+  const names = [top, top.replace(/[.\s[]/g, '_'), queryKeyName(key)];
+  if (closed) for (const m of name.slice(open).matchAll(/\[([^\]]*)\]/g)) names.push(m[1]!);
+  return names.map((n) => n.trim().toLowerCase());
+}
+
+/** The text a request whose route cannot be named gets: fixed, it reaches the model. */
+const UNCLEAR_ROUTE_SAYS = 'WordPress may route this request to another resource than its address names';
+
+/** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
+function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
+  // A path that does not normalize cleanly counts for the entries bound to its host, as in
+  // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
+  const onPath = OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
+    && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+  for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
-    const field = fields.find((f) => keys.some((k) => k.toLowerCase() === f));
+    const field = reading.everyField ? fields[0] : fields.find((f) => reading.fields.has(f));
     if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
+  }
+  for (const entry of onPath) {
+    const meta = entry.meta;
+    if (meta === undefined || entry.fields === 'any') continue;
+    const fields = entry.fields;
+    // A part not read may carry an entry too.
+    const metaField = reading.everyField ? 'meta_data' : reading.metaValues.map((v) => metaDataField(v, fields, meta)).find((f) => f !== null);
+    if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
+  }
+  if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_ROUTE_SAYS };
+  return null;
+}
+
+/**
+ * The field a WooCommerce `meta_data` value sets, as {@link OutboundEffectField.meta} reads it, or
+ * null. A key with a leading `_` is one the data store may keep for itself (the order store reads
+ * `_customer_user` as the order's customer, and `_stock` is the product's quantity), so every such
+ * key counts, as `meta_data`; a key that names one of `fields` counts as that field. What the check
+ * cannot read counts as `meta_data` too: a value that is not a list, an entry that is not an
+ * object, a key that is not text.
+ */
+function metaDataField(value: unknown, fields: readonly string[], meta: 'reserved' | 'any'): string | null {
+  if (!Array.isArray(value)) return 'meta_data';
+  if (meta === 'any' && value.length > 0) return 'meta_data';
+  for (const item of value as unknown[]) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return 'meta_data';
+    const key = (item as Record<string, unknown>)['key'];
+    if (typeof key !== 'string') return 'meta_data';
+    const name = key.trim().toLowerCase();
+    const bare = name.replace(/^_+/, '');
+    // The table's own name where the key names one of its fields, never the caller's text.
+    const named = fields.find((f) => f === bare);
+    if (named !== undefined) return named;
+    if (bare !== name) return 'meta_data';
   }
   return null;
 }

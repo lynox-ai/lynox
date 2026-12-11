@@ -70,6 +70,11 @@ export interface AuditEntry {
    * a chat, `currentWorkflowRun`), if any.
    */
   readonly planRun?: string | undefined;
+  /**
+   * For a mandate's write to a Google file, folder or calendar: whether the owner had named every
+   * one of them when the write was tried. Absent where the call names no such target.
+   */
+  readonly targetNamed?: boolean | undefined;
 }
 
 /**
@@ -107,8 +112,8 @@ export class AuditLog {
 
   constructor(private readonly db: Database.Database) {
     this.insert = db.prepare(
-      `INSERT INTO audit_log (ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, request_id, recorded_at, plan_run, trail_form)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO audit_log (ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, request_id, recorded_at, plan_run, trail_form, target_named)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -158,6 +163,7 @@ export class AuditLog {
       recordedAt,
       entry.planRun ?? currentPlanRun(p) ?? currentWorkflowRun(p) ?? null,
       TRAIL_FORM,
+      entry.targetNamed === undefined ? null : entry.targetNamed ? 1 : 0,
     );
   }
 }

@@ -573,7 +573,7 @@ describe('Google epochs', () => {
 
   it('api records written by the unchanged writers read NULL in principal, epoch, named grant and closed_it', () => {
     writeConnectionRecord(raw, 'shop', 'closing', new Date());
-    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false });
+    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false, trustedEndpoint: true });
     const rows = raw.prepare('SELECT cause, connection_kind, principal, epoch_id, named_grant, closed_it FROM connection_records ORDER BY id').all();
     expect(rows).toEqual([
       { cause: 'owner_delete', connection_kind: 'api', principal: null, epoch_id: null, named_grant: null, closed_it: null },
@@ -730,6 +730,28 @@ describe('Google epochs', () => {
   });
 
   describe('the migration', () => {
+    // Back to before v85: the later migrations go too, so the next open runs v85 and every one after it.
+    // v85's own tables go as well (they are empty here), so that finding them again shows v85 ran.
+    const rewindTo84 = (): void => {
+      expect(raw.prepare('SELECT (SELECT COUNT(*) FROM connection_epochs) + (SELECT COUNT(*) FROM connection_epoch_grants) AS n').get()).toEqual({ n: 0 });
+      raw.exec(`ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
+        ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values;
+        ALTER TABLE bulk_host_probes DROP COLUMN target_measured;
+        ALTER TABLE audit_log DROP COLUMN target_named;
+        ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at;
+        ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at;
+        DROP TABLE content_chats; ALTER TABLE triggers DROP COLUMN text_by;
+        DROP TABLE connection_epoch_grants; DROP TABLE connection_epochs;
+        DELETE FROM schema_version WHERE version >= 85;`);
+      expect(raw.prepare('SELECT MAX(version) AS v FROM schema_version').get()).toEqual({ v: 84 });
+    };
+    // After the reopen: v85 to v91 are recorded again, and v85's tables are back.
+    const expectRanAgain = (): void => {
+      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }, { version: 92 }]);
+      expect(raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connection_epochs', 'connection_epoch_grants') ORDER BY name`).all())
+        .toEqual([{ name: 'connection_epoch_grants' }, { name: 'connection_epochs' }]);
+    };
+
     it('keeps the api provider index and its conflict target, and checks kind, principal and cause', () => {
       const index = raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'idx_connection_records_provider_erasure'").get() as { sql: string };
       expect(index.sql.replace(/\s+/g, ' ')).toBe("CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant) WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled'");
@@ -763,10 +785,11 @@ describe('Google epochs', () => {
       };
       const cols = Object.keys(old);
       raw.prepare(`INSERT INTO connection_records (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...Object.values(old));
-      raw.exec('ALTER TABLE bulk_runs DROP COLUMN metafield_types; DELETE FROM schema_version WHERE version >= 85;');
+      rewindTo84();
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();
+      expectRanAgain();
       expect(raw.prepare('SELECT * FROM connection_records').all()).toEqual([
         { ...old, connection_kind: 'api', principal: null, epoch_id: null, named_grant: null, closed_it: null },
       ]);
@@ -775,10 +798,11 @@ describe('Google epochs', () => {
     it('carries every record over and allows one open epoch per connection', () => {
       raw.prepare(`INSERT INTO connection_records (id, kind, connection_id, history_state, created_at, deadline, cause, hold_until, revoked_grant)
         VALUES (7, 'erasure', 'shop', 'pending', 'c', 'd', 'provider_revoked', 'h', 'g')`).run();
-      raw.exec('ALTER TABLE bulk_runs DROP COLUMN metafield_types; DELETE FROM schema_version WHERE version >= 85;');
+      rewindTo84();
       db.close();
       db = new EngineDb(join(dir, 'engine.db'));
       raw = db.getDb();
+      expectRanAgain();
       expect(raw.prepare('SELECT id, kind, cause, hold_until, revoked_grant, connection_kind, principal FROM connection_records').all())
         .toEqual([{ id: 7, kind: 'erasure', cause: 'provider_revoked', hold_until: 'h', revoked_grant: 'g', connection_kind: 'api', principal: null }]);
       ledger = new GrantLedger(raw);

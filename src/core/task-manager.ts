@@ -10,7 +10,7 @@ import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
 import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
 import { isHandRunOf } from './hand-run-door.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
+import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
 import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
@@ -19,6 +19,7 @@ import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
+import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
 
 /**
  * The start of the title the engine gave a workflow scheduled without one, before it stored the
@@ -240,6 +241,16 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
+  /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
+   *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
+  contentChat?: string | undefined;
+  /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
+   *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
+   *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
+  textBy?: string | undefined;
+  /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). A trigger
+   *  keeps it as `text_by_mandate_id`; a to-do does not record it. */
+  textMandateId?: string | undefined;
 }
 
 export interface TaskUpdateParams {
@@ -264,6 +275,13 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
+  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
+   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
+  contentChat?: string | undefined;
+  /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
+   *  with a title or description change on a trigger; a change without it leaves the writer
+   *  unknown. */
+  textBy?: string | undefined;
 }
 
 /** Whether a trigger with this effect starts an agent session, the only kind of run a
@@ -438,6 +456,9 @@ export class TaskManager {
         createdBy: params.createdBy,
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
+        contentChat: params.contentChat,
+        textBy: params.textBy,
+        textMandateId: params.textMandateId,
       });
 
       return this.history.getTrigger(id)!;
@@ -671,8 +692,12 @@ export class TaskManager {
         scheduleCron?: string | null | undefined;
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
+        contentChat?: string | undefined;
+        textBy?: string | undefined;
+        textMandateId?: string | undefined;
       } = {};
       if (params.title !== undefined) triggerUpdate.title = params.title;
+      if (params.contentChat !== undefined) triggerUpdate.contentChat = params.contentChat;
       if (params.untrusted !== undefined && params.untrusted !== 'none') triggerUpdate.editedUntrusted = params.untrusted;
       if (params.modelTier !== undefined) {
         // Clearing is allowed on any trigger; setting only where a run would read it.
@@ -682,6 +707,14 @@ export class TaskManager {
       if (params.description !== undefined) triggerUpdate.description = params.description;
       if (params.status !== undefined) triggerUpdate.status = params.status;
       if (params.assignee !== undefined) triggerUpdate.assignee = params.assignee;
+      // The writer goes with the text only: a change that leaves both alone keeps the one recorded.
+      if ((params.title !== undefined || params.description !== undefined) && params.textBy !== undefined) {
+        triggerUpdate.textBy = params.textBy;
+        // The writer's grant comes from the request's own principal, never from the parameters:
+        // only the principal that is the writer names it.
+        const grant = by !== undefined && principalTag(by) === params.textBy ? mandateIdOf(by) : undefined;
+        if (grant !== undefined) triggerUpdate.textMandateId = grant;
+      }
 
       // Schedule fields move as a pair: both nextRunAt and scheduleCron
       // are kept consistent so the worker-loop ("next_run_at <= now") and
@@ -841,7 +874,12 @@ export class TaskManager {
     return { overdue, dueToday: todayTasks, dueThisWeek: weekTasks, inProgress };
   }
 
-  getBriefingSummary(scopes?: MemoryScopeRef[]): string {
+  /**
+   * The first-turn task overview. `titleOf` names a plan for the session's reader: a plan whose
+   * words that reader may not read is named by the notice its caller gives instead of its title
+   * (`Engine.getTaskBriefing`). Absent, every plan is named by its title, as the owner reads it.
+   */
+  getBriefingSummary(scopes?: MemoryScopeRef[], titleOf?: (t: TriggerRecord) => string): string {
     const summary = this.getWeekSummary(scopes);
     const lynoxTasks = this.getAssignedToLynox(scopes);
     const parts: string[] = [];
@@ -876,7 +914,7 @@ export class TaskManager {
         // scheduled fire instead when present.
         // A paused plan says so instead of a next run that will not come (`plan-pause.ts`).
         const next = isPaused(t) ? `, ${PAUSED_MODEL_TEXT}` : t.next_run_at ? `, next run ${t.next_run_at}` : '';
-        parts.push(`  - "${stripHidden(t.title)}" [${t.status}]${next}`);
+        parts.push(`  - "${stripHidden(titleOf ? titleOf(t) : t.title)}" [${t.status}]${next}`);
       }
     }
 
@@ -1376,11 +1414,11 @@ export class TaskManager {
 const MAX_RUN_RESULT_CHARS = 10_000;
 
 /**
- * Why a trigger's last run failed, as a cause lynox knows: stored with the run (`last_run_cause`)
- * and never read from its result, which can carry a model's reply or a page's text. Carries no
- * string of its own.
+ * Why a trigger's last run failed or never started, as a cause lynox knows: stored with the run
+ * (`last_run_cause`) and never read from its result, which can carry a model's reply or a page's
+ * text. Carries no string of its own.
  */
-export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause };
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause;
 
 /**
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
@@ -1390,22 +1428,33 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause };
  */
 export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
 
-/** The run statuses a stored cause explains; after any other the cause is not shown. */
-const CAUSE_SHOWN_AFTER: ReadonlySet<string> = new Set(['failed']);
+/** The run status each kind of stored cause explains; after any other it is not shown. */
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run' };
 
 /**
- * The stored cause of a trigger's last run, or null: none stored, the last run did not fail, or
- * the column holds anything but a cause lynox writes (`parseWatchFetchCause`).
+ * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
+ * status than the cause explains, or the column holds anything but a cause lynox writes
+ * (`parseWatchFetchCause`, `parseStoredNotRunCause`).
  */
 export function storedRunCause(trigger: { readonly last_run_status?: string | undefined; readonly last_run_cause?: string | undefined }): RunCause | null {
-  if (trigger.last_run_cause === undefined || !CAUSE_SHOWN_AFTER.has(trigger.last_run_status ?? '')) return null;
+  if (trigger.last_run_cause === undefined) return null;
   let value: unknown;
   try { value = JSON.parse(trigger.last_run_cause); } catch { return null; }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const keys = Object.keys(value);
-  if (keys.length !== 2 || (value as { kind?: unknown }).kind !== 'watch_fetch' || !Object.hasOwn(value, 'cause')) return null;
-  const cause = parseWatchFetchCause((value as { cause?: unknown }).cause);
-  return cause === null ? null : { kind: 'watch_fetch', cause };
+  const v = value as Record<string, unknown>;
+  if (v['kind'] === 'watch_fetch') {
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.watch_fetch || Object.keys(v).length !== 2 || !Object.hasOwn(v, 'cause')) return null;
+    const cause = parseWatchFetchCause(v['cause']);
+    return cause === null ? null : { kind: 'watch_fetch', cause };
+  }
+  if (v['kind'] === 'not_run') {
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    // A self-hosted instance has no control plane, so none supplies its model key.
+    if (v['managed'] && v['selfHosted']) return null;
+    const cause = parseStoredNotRunCause(v['cause']);
+    return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
+  }
+  return null;
 }
 
 const DENY_ALL_REFUSAL = 'Blocked: network access denied for this tool (network_policy=deny-all)';

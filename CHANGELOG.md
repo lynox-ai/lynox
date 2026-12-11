@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.21.1 — 2026-12-09
+
+This release ships the changes of 2.21.0: the 2.21.0 release build stopped
+before its images and npm package were published.
+
+### Fixed
+
+- The release build gives its test run more time. (#3200)
+
 ## 2.21.0 — 2026-12-09
 
 This release lets the owner set their own spending limits per session, day and

@@ -1468,6 +1468,29 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     // per-model and set here.
     thinkingOnly: { emptyAtOrBelow: 256 },
   },
+  'accounts/fireworks/models/nemotron-3-ultra-nvfp4': {
+    id: 'accounts/fireworks/models/nemotron-3-ultra-nvfp4',
+    provider: 'openai',
+    tier: null,
+    contextWindow: 262_144,
+    defaultMaxOutput: 16_000,
+    maxContinuations: 10,
+    betaHeaders: [],
+    features: FIREWORKS_TEXT_FEATURES,
+    // Read off the provider's public pricing page 2026-12-10, row "NVIDIA Nemotron 3 Ultra
+    // (Preview)", standard serverless: $0.60/M input, $0.12/M cached, $2.40/M output. Context
+    // 262k from the model page. The provider marks it Preview: it can change or go away.
+    pricing: { input: 0.60, output: 2.40, cacheWrite: 0.60, cacheRead: 0.12 },
+    uiLabel: 'Nemotron 3 Ultra',
+    provenance: 'US',
+    // The judge on Fireworks (JUDGE_MODELS), not offered in the per-tier picker. It reasons
+    // before it answers unless told not to. Measured 2026-12-10 on a hard extraction prompt,
+    // three runs per budget: empty (all reasoning, `finish_reason: length`) at 64, 256 and 512,
+    // an answer at 1024; with `reasoning_effort: 'none'` it answers at 256 without reasoning.
+    // So small utility calls get `'none'` and are served; the judge, called above the
+    // suppression bound, keeps its reasoning and gets its room in bulk-judge.ts.
+    defaultReasoningEffort: 'none',
+  },
   'accounts/fireworks/models/kimi-k2p6': {
     id: 'accounts/fireworks/models/kimi-k2p6',
     provider: 'openai',

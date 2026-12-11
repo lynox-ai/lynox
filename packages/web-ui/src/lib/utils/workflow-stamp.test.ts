@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  contractOffState,
   awaitsLineKey, awaitsStampRefusal, confirmOutcome, modeKey, offersStamp, onFailureKey, stampChanges, stillOffLine, parseStampPreview, templateText, timeoutText, visible,
 } from './workflow-stamp.js';
 
@@ -109,6 +110,23 @@ describe('parseStampPreview — a field that decides what runs is read whole or 
     expect(parseStampPreview(preview({ parameters: 'month' }))).toBeNull();
     expect(parseStampPreview(preview({ mode: 1 }))).toBeNull();
     expect(parseStampPreview(preview({ onFailure: false }))).toBeNull();
+  });
+
+  it('refuses fixed targets or switch states it cannot read whole, so a fault never reads as granting nothing', () => {
+    for (const targets of ['unreadable', 'Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij']]) {
+      expect(parseStampPreview(preview({ targets })), JSON.stringify(targets)).toBeNull();
+    }
+    for (const contractOn of [true, { requests: 'yes', targets: true }, { requests: true }]) {
+      expect(parseStampPreview(preview({ contractOn })), JSON.stringify(contractOn)).toBeNull();
+    }
+  });
+
+  it('reads fixed targets and the switch states, and two empty lists as no targets', () => {
+    const p = parseStampPreview(preview({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } }))!;
+    expect([p.targets, p.contractOn]).toEqual([{ documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, { requests: false, targets: true }]);
+    expect(parseStampPreview(preview({ targets: { documents: [], calendars: [] } }))!.targets).toBeNull();
+    const none = parseStampPreview(preview({}))!;
+    expect([none.targets, none.contractOn]).toEqual([null, null]);
   });
 
   it('reads absent or null as none (twin of the refusals)', () => {
@@ -289,6 +307,15 @@ describe('stampChanges — what moved between the version shown and the one load
     }
   });
 
+  it('a change of the fixed targets alone marks the settings; the same targets, or a switch turned off, mark nothing', () => {
+    const named = (documents: string[]) => p({ targets: { documents, calendars: [] }, contractOn: { requests: true, targets: true } });
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), named(['Other_0123456789abcdefghij'])).settings).toBe(true);
+    expect(stampChanges(p(), named(['Sheet_0123456789abcdefghij'])).settings).toBe(true);
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), named(['Sheet_0123456789abcdefghij'])).settings).toBe(false);
+    const off = p({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: true, targets: false } });
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), off).settings).toBe(false);
+  });
+
   it('a change between two values with one name (continue, notify) marks nothing', () => {
     expect(stampChanges(p({ onFailure: 'continue' }), p({ onFailure: 'notify' })).settings).toBe(false);
     // An unknown value is compared as it came.
@@ -354,5 +381,23 @@ describe('awaitsStampRefusal — a refused schedule whose way out is this stamp'
     expect(awaitsStampRefusal(409, { ...body, code: 'changed' }, 'wf-1')).toBe(false);
     expect(awaitsStampRefusal(400, body, 'wf-1')).toBe(false);
     expect(awaitsStampRefusal(409, null, 'wf-1')).toBe(false);
+  });
+});
+
+describe('contractOffState — what a listed contract says while switches are off', () => {
+  const both = { requests: true, targets: true };
+  it('both listed parts off: one sentence for all, and the list is only what is saved', () => {
+    expect(contractOffState(both, { requests: false, targets: false })).toEqual({ off: 'all', allOff: true });
+  });
+  it('one listed part off: that part, and the list still says what may run', () => {
+    expect(contractOffState(both, { requests: true, targets: false })).toEqual({ off: 'targets', allOff: false });
+    expect(contractOffState(both, { requests: false, targets: true })).toEqual({ off: 'requests', allOff: false });
+  });
+  it('the only listed part off: that part, and the list is only what is saved', () => {
+    expect(contractOffState({ requests: false, targets: true }, { requests: true, targets: false })).toEqual({ off: 'targets', allOff: true });
+  });
+  it('CONTROL: a part that is not listed is never said to be off', () => {
+    expect(contractOffState({ requests: false, targets: true }, { requests: false, targets: true })).toEqual({ off: null, allOff: false });
+    expect(contractOffState({ requests: false, targets: false }, { requests: false, targets: false })).toEqual({ off: null, allOff: false });
   });
 });

@@ -153,6 +153,21 @@ describe('person erasure', () => {
     expect(subjectExists(f, f.anna)).toBe(true);
   });
 
+  it('refuses while the access of the person who wrote a plan\'s text is live, though another person\'s edit took every other mark of the plan', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    // Anna wrote the text; the owner set the plan up, and another person with access changed it last.
+    db.prepare("INSERT INTO triggers (id, title, created_by, mandate_editor, mandate_editor_id, text_by, text_by_mandate_id) VALUES ('t1', 'T', 'owner', 'mandate:other@wiesental.invalid', 'g9', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const live = { ...f.deps, isLive: (id: string) => id === 'g1' };
+    expect(previewPersonErasure(live, f.anna)).toEqual({ refused: 'access_live' });
+    const plan = preview(f, f.anna).plan;
+    expect(erasePerson(live, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] })).toEqual({ refused: 'access_live' });
+    expect((db.prepare("SELECT text_by FROM triggers WHERE id = 't1'").get() as { text_by: string }).text_by).toBe('mandate:anna@wiesental.invalid');
+    // Positive control: with the other person's grant live instead, Anna's erasure is not refused.
+    const otherLive = { ...f.deps, isLive: (id: string) => id === 'g9' };
+    expect('refused' in previewPersonErasure(otherLive, f.anna)).toBe(false);
+  });
+
   /** The fixture's deps over a store of ends that also answers liveness, and whose revokes are heard. */
   function withEnds(f: Awaited<ReturnType<typeof seed>>): { deps: PersonErasureDeps; ends: MandateEnds; heard: string[] } {
     const ends = new MandateEnds(f.engine.getDb());

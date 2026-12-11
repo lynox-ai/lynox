@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { TRAIL_FORM } from '../core/audit-log.js';
+import { AuditLog, TRAIL_FORM, namedTarget } from '../core/audit-log.js';
 import { NAMED_READ_ACTIONS } from '../core/audit-trail-view.js';
 
 /**
@@ -37,7 +37,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     _dispatchRoute: WeakMap<object, { method: string; routePath: string; pathname: string }>;
     _recordMandateRefusal: (req: object, principal: unknown) => void;
   };
-  type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null; name?: string; status?: string | null; action?: string };
+  type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null; name?: string; status?: string | null; action?: string; unnamed?: true };
   type Page = { entries: Entry[]; before: number | null; complete: boolean };
   const inner = (): Inner => api as unknown as Inner;
 
@@ -463,5 +463,25 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       expect(route?.scope, action).toBe('user');
       expect(route?.stance?.kind, action).not.toBe('owner-only');
     }
+  });
+  it('marks a mandate\'s write to a Google document the owner had not named, also for a real-length ID', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const log = new AuditLog(db);
+    const principal = { kind: 'mandate' as const, email: 'ida@example.invalid', display: 'IDA', mandateId: 'TEST-MANDATE-VIEW' };
+    const write = (c: string, id: string, targetNamed: boolean): string => {
+      const target = namedTarget([['document', id]]);
+      log.record({ principal, correlationId: c, action: 'google_docs:replace', target, phase: 'attempt', targetNamed });
+      log.record({ principal, correlationId: c, action: 'google_docs:replace', target, phase: 'returned' });
+      return target;
+    };
+    // A real Docs ID has 44 characters, like these; the row masks it, and the mark must not depend on it.
+    const unnamed = write('c-doc-unnamed', '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-unnmd', false);
+    const named = write('c-doc-named', '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-named', true);
+    expect(unnamed).not.toContain('1AbCdEfGhIjKlMnOp');
+    const page = await (await ask('/api/access-trail', ownerCookie)).json() as Page;
+    const marks = new Map(page.entries.filter((e) => e.action === 'google_docs:replace').map((e) => [e.target, e.unnamed]));
+    expect(marks.get(unnamed)).toBe(true);
+    expect(marks.has(named)).toBe(true);
+    expect(marks.get(named)).toBeUndefined();
   });
 });
