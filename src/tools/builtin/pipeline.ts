@@ -1352,9 +1352,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   // later from the UI), the Session setter forwards it to `agent.promptUser`, and
   // `run_workflow` builds `parentPrompt` from exactly that. So a `run_agent`
   // trigger calling `run_workflow` on an interactive workflow lands HERE, with
-  // `autonomy === 'autonomous'`. That is why the message branches on mode rather
-  // than relying on an ordering: a guard of the form `a && b` never establishes
-  // `a` for whatever comes after it. run_workflow is
+  // `autonomy === 'autonomous'`, and the mode check below refuses it before the
+  // stamp is read: a guard of the form `a && b` never establishes `a` for whatever
+  // comes after it, so the refusal names both conditions itself. run_workflow is
   // reachable from an AUTONOMOUS worker session (the run_agent trigger builds a
   // session with the full tool registry), so without this an autonomous caller
   // could run an UNCONFIRMED imported workflow — attacker-authored steps — with no
