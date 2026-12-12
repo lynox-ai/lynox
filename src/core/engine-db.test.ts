@@ -1006,6 +1006,50 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
     again.close();
   });
 
+  it('v94 migration, from a v93 database, adds two empty columns to every target, keeps the targets and the erasures as they were, and a second start changes nothing', () => {
+    // A v93 database: the current schema with v94's columns and version taken back out; v93's
+    // erasure table, with a row in it, stays.
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-mig94-'));
+    tmpDirs.push(dir);
+    const dbPath = join(dir, 'engine.db');
+    new EngineDb(dbPath, '').close();
+    const raw = new Database(dbPath);
+    raw.exec(`
+      DELETE FROM schema_version WHERE version >= 94;
+      ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers;
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase) VALUES ('r', 't', 'h', 'http:acme.myshopify.com', 'restorable', 'previewed');
+      INSERT INTO bulk_targets (run_id, seq, target_key, change) VALUES ('r', 0, 'a', 'update'), ('r', 1, 'b', 'create');
+      INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+        VALUES ('e', 'shop', 'c', 'owner_remove', 'marked', 1, 'running', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z');
+    `);
+    expect(raw.prepare(`SELECT name FROM pragma_table_info('bulk_targets') WHERE name IN ('source_numbers', 'unsourced_ack')`).all()).toEqual([]);
+    expect((raw.prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number }).v).toBe(93);
+    const targetsBefore = raw.prepare(`SELECT * FROM bulk_targets ORDER BY seq`).all() as object[];
+    const erasuresBefore = raw.prepare(`SELECT * FROM containment_erasures`).all();
+    raw.close();
+
+    const shape = (db: Database.Database): unknown => ({
+      columns: db.prepare(`SELECT name, type FROM pragma_table_info('bulk_targets') WHERE name IN ('source_numbers', 'unsourced_ack') ORDER BY name`).all(),
+      targets: db.prepare(`SELECT * FROM bulk_targets ORDER BY seq`).all(),
+      erasures: db.prepare(`SELECT * FROM containment_erasures`).all(),
+      version: (db.prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number }).v,
+      versions: (db.prepare('SELECT COUNT(*) as n FROM schema_version WHERE version = 94').get() as { n: number }).n,
+    });
+    const e = new EngineDb(dbPath, '');
+    const first = shape(e.getDb());
+    expect(first).toEqual({
+      columns: [{ name: 'source_numbers', type: 'TEXT' }, { name: 'unsourced_ack', type: 'TEXT' }],
+      targets: targetsBefore.map((t) => ({ ...t, source_numbers: null, unsourced_ack: null })),
+      erasures: erasuresBefore,
+      version: 94,
+      versions: 1,
+    });
+    e.close();
+    const again = new EngineDb(dbPath, '');
+    expect(shape(again.getDb())).toEqual(first);
+    again.close();
+  });
+
   it('v76 migration and those after it, from a v75 database, add an empty refusal detail to a target that already has a title', () => {
     // A v75 database: every column and version from v76 on taken back out, `target_title` (v75) kept.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig76-'));
