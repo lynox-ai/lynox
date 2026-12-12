@@ -815,21 +815,8 @@ function containedFields(states: { contained: Set<string>; unknown: Set<string> 
  * into a failure that names the durable store.
  */
 async function durableStoreForRemoval(engine: Engine): Promise<import('../core/knowledge-store.js').KnowledgeStore | null> {
-  const open = engine.getKnowledgeStore();
-  if (open) return open;
-  const engineDb = engine.getEngineDb();
-  if (!engineDb) {
-    if (existsSync(join(getLynoxDir(), 'engine.db'))) throw new Error('engine.db did not open at boot, so its entries could not be reached');
-    return null;
-  }
-  const { SubjectStore } = await import('../core/subject-store.js');
-  const { KnowledgeStore } = await import('../core/knowledge-store.js');
-  const { makeSubjectExternalRefs } = await import('../core/subject-store.js');
-  const store = new KnowledgeStore(engineDb, engine.getSubjectStore() ?? new SubjectStore(engineDb), engine.getSecretStore() ?? null);
-  // The same two questions the engine's own store asks before private mode removes a subject the
-  // chat created (does a thread or a table row still link it?), or the removal leaves it.
-  store.setSubjectRefs(makeSubjectExternalRefs(engine.getThreadStore(), engine.getDataStore()));
-  return store;
+  const { durableStoreForRemoval: open } = await import('../core/thread-erasure.js');
+  return open(engine);
 }
 
 /** What a chat opened from a contained one may promise for a store change, as this instance runs
@@ -7973,75 +7960,41 @@ export class LynoxHTTPApi {
       // ever reclaim this thread's own run.
       this.reclaimRunSlot(params['id']!, 'thread_deleted');
       this.sessionStore.reset(params['id']!);
-      // What was learned in this chat stays; its source is marked as a deleted chat instead
-      // of pointing at a transcript that is gone. Marked before the delete. Each store is
-      // marked on its own, and a failure in either answers 500 with the chat still there;
-      // deleting again marks what is left and deletes it, and a row marked the first time
-      // keeps that stamp. Private mode is the switch that removes what a chat stored.
+      // The chat's content goes through the same sinks a store connection's erasure uses
+      // (`thread-erasure.ts`): what was learned in it is marked as coming from a deleted chat
+      // first, and a failure there answers 500 with the chat still there; deleting again marks
+      // what is left and deletes it. Then, in one history.db transaction, the content of its
+      // runs is blanked (the runs stay: they are the cost ledger), the chat and the question
+      // chats of the workflows it started are deleted, and the captured wire snapshots go; a
+      // failure leaves all of it as it was. After the commit its questions are withdrawn, the
+      // workflows' step outputs forgotten and the debug capture's files unlinked. A run or
+      // workflow still going is not stopped here; what it writes later is blanked as it lands.
+      // A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
-      const failed: string[] = [];
-      const knowledgeLayer = engine.getKnowledgeLayer();
-      if (knowledgeLayer) {
-        try { knowledgeLayer.markThreadDeleted(id); } catch (err: unknown) {
-          failed.push(`memories: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      // Also while durable memory is off: entries the chat seeded while it was on are still held.
-      try {
-        const knowledgeStore = await durableStoreForRemoval(engine);
-        if (knowledgeStore) knowledgeStore.markThreadDeleted(id);
-      } catch (err: unknown) {
-        failed.push(`durable knowledge: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (failed.length > 0) {
-        process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${failed.join('; ')}\n`);
+      const runHistory = engine.getRunHistory();
+      if (!requireService(res, runHistory, 'Run history')) return;
+      const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
+      const erased = await eraseThreads(
+        engine.getContainedSinks(),
+        { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
+        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
+      );
+      if (!erased.ok && erased.stage === 'own') {
+        process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
         jsonResponse(res, 500, {
           error: 'The chat was not deleted: marking what was learned in it as coming from a deleted chat ran into an error.',
-          failed: failed.map(f => maskForClient(f)),
+          failed: erased.failed.map(f => maskForClient(f)),
         });
         return;
       }
-      // The chat's runs stay as rows, because they are the cost ledger, but the content they hold
-      // when the chat is deleted goes with it: prompts, answers, tool inputs and outputs, step
-      // results, the questions asked in it, and what the runs it spawned and the workflows it
-      // started wrote. What a run or workflow still going writes afterwards is blanked as it lands
-      // (`deleted-chat-guard.ts`); a workflow still going is not stopped here. The blanking, the
-      // delete and the captured wire_snapshots share one transaction in history.db, so a failure
-      // leaves the chat and its runs as they were, and deleting again does all of it.
-      const runHistory = engine.getRunHistory();
-      let workflows: readonly string[] = [];
-      let workflowIds: readonly string[] = [];
-      // Loaded before the delete, so nothing after its commit awaits (see below).
-      const { forgetExecutedStatesOfChat } = await import('../tools/builtin/pipeline.js');
-      try {
-        if (runHistory) {
-          const { blankRunHistoryRows } = await import('../core/connection-erasure.js');
-          runHistory.getDb().transaction(() => {
-            ({ pipelineIds: workflows, workflowIds } = blankRunHistoryRows(runHistory.getDb(), { threadIds: [id], deletedChat: true }));
-            threadStore.deleteThread(id);
-            runHistory.deleteWireSnapshotsForThread(id);
-          })();
-        } else {
-          threadStore.deleteThread(id);
-        }
-      } catch (err: unknown) {
-        process.stderr.write(`[lynox:thread-delete] Not deleted, removing the chat and the content of its runs failed for thread ${id.slice(0, 8)}: ${errorText(err, errorTextReduced(engine.getToolContext().containment, { threadId: id }))}\n`);
+      if (!erased.ok) {
+        process.stderr.write(`[lynox:thread-delete] Not deleted, removing the chat and the content of its runs failed for thread ${id.slice(0, 8)}: ${errorText(erased.error, errorTextReduced(engine.getToolContext().containment, { threadId: id }))}\n`);
         jsonResponse(res, 500, { error: 'The chat was not deleted: removing it and the content of its runs ran into an error.' });
         return;
       }
-      // A run still waiting on a question in this chat could only be answered here. Its question
-      // is withdrawn now, so the run ends with that reason instead of waiting out the TTL. After
-      // the delete: a delete that answered 500 above leaves the chat, and its questions with it.
-      // A step of a workflow the chat started asks under the workflow's id; its question was just
-      // blanked, so it is withdrawn too, before anything can read it: no await since the commit.
-      const promptStore = engine.getPromptStore();
-      for (const session of [id, ...workflows]) {
-        try { promptStore?.withdrawForDeletedThread(session, runHistory !== null); } catch (err: unknown) {
-          process.stderr.write(`[lynox:thread-delete] withdrawing the questions of deleted thread ${id.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}\n`);
-        }
+      for (const sink of erased.sinks) {
+        if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed: ${(sink.failed ?? []).join('; ')}\n`);
       }
-      // A retry reads a workflow's step outputs from memory, not from the file: those go as well.
-      forgetExecutedStatesOfChat(id, workflowIds);
       jsonResponse(res, 200, { ok: true });
     }, OWN));
 
