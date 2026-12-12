@@ -506,7 +506,12 @@ function measureStaticPrefixTokens(): number {
 // only prefix file that differs) — `api_setup`'s description says that an update keeps an `auth`
 // field it leaves out while auth.type stays the same, and that null removes it. It is the only
 // place the model learns how to remove a field now that leaving it out keeps it.
-const STATIC_PREFIX_BUDGET = 24188;
+// 2026-12-12: +28 (24188 → 24216, measured on main 9772a65100 with this change, data-store.ts the
+// only prefix file that differs) — `data_store_create`'s `unique_key` says that a bulk run needs a
+// one-column key that is not a subject column, and that rows carrying their own id get it. A table
+// made in chat without one cannot be changed by a bulk run, and the model learns that only here,
+// before it creates the table.
+const STATIC_PREFIX_BUDGET = 24216;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a
