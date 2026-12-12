@@ -16,7 +16,7 @@ import { CONTAINED_TOOLS } from './containment.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
 import { ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedSink, type ContainedSinkCtx } from './contained-sinks.js';
 import {
-  ContainedSinkError, ErasureReachError, THREAD_CONTENT_SINKS, eraseThreads, registerThreadContentSinks, threadErasureIds,
+  ContainedSinkError, ErasureReachError, GROWTH_PASSES, THREAD_CONTENT_SINKS, eraseThreads, registerThreadContentSinks, threadErasureIds,
   type ThreadContentStores,
 } from './thread-erasure.js';
 import { recordExecutedState, getExecutedResult } from '../tools/builtin/pipeline.js';
@@ -410,6 +410,8 @@ describe('question chats', () => {
     registerThreadContentSinks(r, stores());
     const result = await deleteChat('chat-a', r);
     expect(result).toMatchObject({ ok: false, stage: 'reach' });
+    // The memory stores ran once per read that grew, up to the bound.
+    expect(n).toBe(GROWTH_PASSES);
     expect(threads.getThread('chat-a')).toBeDefined();
     expect(threads.getThread('wfrun-busy-1')).toBeDefined();
   });
