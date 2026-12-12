@@ -1,7 +1,7 @@
 <!--
 	BulkRunsView — the owner's surface for bulk runs (PRD bulk-changes-reversible §3.9):
-	the run list and the merged contacts, as the fourth tab of Activity (`?tab=bulk`). A run
-	opens on its own page in the same tab (`?tab=bulk&run=<id>`, <BulkRunDetail />), so a link
+	the run list and the merged contacts, as the Bulk runs section of Automation (`/app/hub?section=bulk`). A run
+	opens on its own page in the same section (`?section=bulk&run=<id>`, <BulkRunDetail />), so a link
 	to a run survives a reload.
 
 	Every action here is an owner's act on the engine's routes (`/api/bulk/runs…`,

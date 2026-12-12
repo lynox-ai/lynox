@@ -547,8 +547,8 @@ const JUDGE_COLUMN_TYPES: Record<string, readonly string[]> = {
 // a run without the way the page has.
 // tests/online/bulk-plan-run-place-eval.test.ts counts the places a reply names, right and wrong.
 export const BULK_RUNS_PLACE = {
-  en: { menu: 'Activity & Cost', tab: 'Bulk runs' },
-  de: { menu: 'Aktivität & Kosten', tab: 'Massenläufe' },
+  en: { menu: 'Automation', tab: 'Bulk runs' },
+  de: { menu: 'Automation', tab: 'Massenläufe' },
 } as const;
 
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
