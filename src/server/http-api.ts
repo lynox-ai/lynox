@@ -10412,7 +10412,7 @@ export class LynoxHTTPApi {
         // tool `task_create` puts any id on a cron without checking either — it
         // fails at fire time instead — so the honest claim is "cannot be
         // scheduled through the surface a person uses", not "cannot be
-        // scheduled".) `executePipeline` in pipeline.ts needs no such branch: it
+        // scheduled".) `executePipelineById` in pipeline.ts needs no such branch: it
         // refuses every interactive workflow to an autonomous caller before this
         // check, and `WorkerLoop.executePipeline` throws on its mode on its own.
         // On `mode` being present: every producer sets it and the SQLite read
