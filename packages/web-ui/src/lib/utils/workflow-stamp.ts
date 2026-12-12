@@ -270,8 +270,27 @@ export function parseStampPreview(body: unknown): StampPreview | null {
 // the control characters other than tab, line feed and carriage return, which a multi-line task
 // text keeps as written. Whole code points (`u`), so the astral ranges match.
 const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}\p{Zl}\p{Zp}\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2800]/gu;
+// A `<` that starts what reads as a printed code point is printed as its own (`<U+003C>`), so the
+// text `<U+202E>` and the character U+202E never print the same. Read on the text as written: a
+// printed code point starts with `<`, which no code point's digits can hold, so no two printed
+// pieces can join into a third.
+const PRINTED_START = /<(?=U\+[0-9A-Fa-f]{4,6}>)/u;
+const SHOWN_AS_CODE_POINT = new RegExp(`${HIDDEN.source}|${PRINTED_START.source}`, 'gu');
 export function visible(text: string): string {
-  return text.replace(HIDDEN, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
+  return text.replace(SHOWN_AS_CODE_POINT, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
+}
+
+const PRINTED_ALONE = new RegExp(`^${HIDDEN.source}$`, 'u');
+/**
+ * Each run of whitespace as one space, and none at either end, for a value shown on one line.
+ * Whitespace that `visible` prints (a vertical tab, a form feed, the line and paragraph separators,
+ * U+FEFF) stays as written, so the value still shows it: folded into a space first, a value with
+ * it and one without would read alike.
+ */
+export function foldSpace(text: string): string {
+  return text
+    .replace(/\s+/gu, (run) => Array.from(run, (c) => (PRINTED_ALONE.test(c) ? c : ' ')).join('').replace(/ {2,}/g, ' '))
+    .replace(/^ | $/g, '');
 }
 
 // The name of each mode and failure strategy the engine knows. A mode is named as the setting is

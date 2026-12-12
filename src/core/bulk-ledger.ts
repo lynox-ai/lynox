@@ -3690,11 +3690,20 @@ export class BulkLedger {
     } catch {
       return { ok: false, reason: 'not_a_probe' };
     }
-    this.engineDb.getDb().prepare(
-      `INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (host, method, kind) DO UPDATE SET run_id = excluded.run_id, confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at,
-         target_measured = NULL`,
-    ).run(host, method, kind, runId, params.confirmedBy ?? null, new Date(params.now ?? Date.now()).toISOString());
+    const db = this.engineDb.getDb();
+    // IMMEDIATE, and checked again under its lock: another process may have emptied the run since
+    // the check above, after its key was read. Filed then, the probe would hold a kind taken from
+    // that key's path under a run the sweep no longer visits.
+    const filed = db.transaction((): boolean => {
+      if (this.isPurged(runId)) return false;
+      db.prepare(
+        `INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (host, method, kind) DO UPDATE SET run_id = excluded.run_id, confirmed_by = excluded.confirmed_by, confirmed_at = excluded.confirmed_at,
+           target_measured = NULL`,
+      ).run(host, method, kind, runId, params.confirmedBy ?? null, new Date(params.now ?? Date.now()).toISOString());
+      return true;
+    }).immediate();
+    if (!filed) return { ok: false, reason: 'purged' };
     return { ok: true };
   }
 
@@ -3985,16 +3994,20 @@ export class BulkLedger {
     // The first judged run checked again under the write lock: an undo of the earlier run that
     // finished since the check above leaves it no proof (it is undone, its confirmation cleared).
     let lateFirstRun: string[] = [];
-    const moved = db.transaction((): UndoRefusal | boolean => {
+    const moved = db.transaction((): UndoRefusal | 'purged' | boolean => {
       // In the same transaction as the arming, and an IMMEDIATE one: it takes the write lock
       // before the check, so an approve or resume of another run of the family in another
       // process waits for this one and then sees it, instead of checking a state this one is
       // about to change. (A deferred transaction would let both check, and fail the one that
       // checked first and writes last with SQLITE_BUSY_SNAPSHOT instead of a refusal.)
+      const fresh = this.runRow(runId);
+      // Emptied by another process since the check above: refused as emptied, before anything
+      // else, so the run is not armed again with nothing left to approve.
+      if (fresh !== undefined && fresh.purged_at !== null) return 'purged';
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
       // A run moved on meanwhile is refused for that (`wrong_phase`), before the first judged run.
-      if (this.runRow(runId)?.phase !== 'previewed') return false;
+      if (fresh?.phase !== 'previewed') return false;
       lateFirstRun = this.firstJudgedRunMissing(run, maxTargets);
       if (lateFirstRun.length > 0) return false;
       const res = db.prepare(
@@ -4076,11 +4089,14 @@ export class BulkLedger {
     let triggerId = '';
     // Checked again under the write lock, as in the approval.
     let lateFirstRun: string[] = [];
-    const moved = db.transaction((): UndoRefusal | boolean => {
+    const moved = db.transaction((): UndoRefusal | 'purged' | boolean => {
+      const fresh = this.runRow(runId);
+      // As in the approval: emptied by another process since the check above is refused as such.
+      if (fresh !== undefined && fresh.purged_at !== null) return 'purged';
       const blocked = this.writeBlocked(run);
       if (blocked !== null) return blocked;
       // As in the approval: a run moved on meanwhile is refused for that first.
-      const phaseNow = this.runRow(runId)?.phase;
+      const phaseNow = fresh?.phase;
       if (phaseNow !== 'approved' && phaseNow !== 'writing') return false;
       lateFirstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
       if (lateFirstRun.length > 0) return false;
@@ -4299,7 +4315,12 @@ export class BulkLedger {
     const insertInvalid = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, source_seq, error, target_title) VALUES (?, ?, ?, 'invalid', ?, ?, ?)`,
     );
-    db.transaction(() => {
+    // IMMEDIATE, and the source checked again under its lock: another process may have emptied the
+    // source since the check above, after this one read its keys and before-images. An undo written
+    // from them would hold them again, under a root the sweep no longer visits, and could still be
+    // approved and written: an undo of a run whose page says it can no longer be undone.
+    const inserted = db.transaction((): boolean => {
+      if (this.isPurged(sourceRunId)) return false;
       // An undo reads and writes what its source did: it is contained wherever its source is,
       // before its row, in the same transaction (`containment.ts`).
       containRunFromRun(db, sourceRunId, id);
@@ -4340,7 +4361,9 @@ export class BulkLedger {
         const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;
         this.pruneUnapproved(OWNER_PRINCIPAL, Math.max(0, total - BULK_MAX_PREVIEWED_RUNS), null, true);
       }
-    })();
+      return true;
+    }).immediate();
+    if (!inserted) return { ok: false, reason: 'purged' };
     return { ok: true, status: this.getStatus(id)! };
   }
 
@@ -4933,7 +4956,10 @@ export class BulkLedger {
     const db = this.engineDb.getDb();
     let triggerId = '';
     let supersedable: { id: string; costUsd: number } | null = null;
-    const moved = db.transaction((): 'moved' | 'busy' | 'gone' | 'supersede' | 'frozen' => {
+    const moved = db.transaction((): 'moved' | 'busy' | 'gone' | 'supersede' | 'frozen' | 'purged' => {
+      // Emptied by another process since the check above: refused as emptied, before anything here
+      // is written, so the emptied run does not start reading again or get its start list back.
+      if (this.isPurged(runId)) return 'purged';
       // Frozen from the judge's first start or the first target read: decided before anything
       // here is written, so a refused list ends no other run.
       let frozen = false;
@@ -4991,6 +5017,7 @@ export class BulkLedger {
     if (moved === 'busy') return { ok: false, reason: 'external_in_progress' };
     if (moved === 'supersede') return { ok: false, reason: 'supersede_required', supersedable: supersedable! };
     if (moved === 'frozen') return { ok: false, reason: 'start_domains_frozen' };
+    if (moved === 'purged') return { ok: false, reason: 'purged' };
     if (moved !== 'moved') return { ok: false, reason: 'wrong_phase' };
     return { ok: true, status: this.getStatus(runId)!, triggerId };
   }
