@@ -70,6 +70,28 @@ describe('DataStore tools', () => {
       expect(result).toContain('Unique key: [date, campaign]');
     });
 
+    it('says that a bulk run cannot change a table without a single-column key or keyed on a subject, and is silent when it has one', async () => {
+      const note = 'a bulk run cannot change its rows';
+      const none = await dataStoreCreateTool.handler({
+        name: 'bulk_none', columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }],
+      }, mockAgent);
+      const composite = await dataStoreCreateTool.handler({
+        name: 'bulk_composite', columns: [{ name: 'date', type: 'date' }, { name: 'sku', type: 'string' }], unique_key: ['date', 'sku'],
+      }, mockAgent);
+      const single = await dataStoreCreateTool.handler({
+        name: 'bulk_single', columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }], unique_key: ['sku'],
+      }, mockAgent);
+      const onSubject = await dataStoreCreateTool.handler({
+        name: 'bulk_subject', columns: [{ name: 'client', type: 'subject', subjectKind: 'organization' }, { name: 'fee', type: 'number' }], unique_key: ['client'],
+      }, mockAgent);
+      expect(none).toContain(note);
+      expect(composite).toContain(note);
+      expect(onSubject).toContain('Created collection "bulk_subject"');
+      expect(onSubject).toContain(note);
+      expect(single).toContain('Created collection "bulk_single"');
+      expect(single).not.toContain(note);
+    });
+
     it('creates collection with scope', async () => {
       const result = await dataStoreCreateTool.handler({
         name: 'client_kpis',
