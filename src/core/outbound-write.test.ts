@@ -416,13 +416,15 @@ describe('a header name read the way a CGI-style server reads it', () => {
     }
   });
 
-  it.each(['X.Forwarded.Host', 'X Forwarded Host', 'XForwardedHost', 'x-forwarded_host', 'X~Original~URL', 'x.rewrite.url', 'H.O.S.T', 'X.Host', 'For_Warded', 'x-forwarded.proto', 'X.Forwarded'])(
+  it.each(['X.Forwarded.Host', 'X Forwarded Host', 'XForwardedHost', 'x-forwarded_host', 'X~Original~URL', 'x.rewrite.url', 'H.O.S.T', 'X.Host', 'For_Warded', 'x-forwarded.proto', 'X.Forwarded', 'X-HTTP-Host-Override', 'x_http.host_override'])(
     'reads %s as a header that re-targets the request', (name) => {
       expect(retargetingHeader({ accept: 'x', [name]: 'y' })).toBe(name);
       expect(isRequestShapingHeaderName(name)).toBe(true);
     });
 
-  it.each(['X.Forwarded.For', 'XForwardedFor', 'x_forwarded-for', 'X.RapidAPI.Host', 'XRapidAPIHost', 'x_rapidapi_host'])(
+  // `X-Forwarded.For` and `X-Forwarded-For.` were read as a routing family member before; by their
+  // letters they are the client address, which is all a bridge that maps them can make of them.
+  it.each(['X.Forwarded.For', 'XForwardedFor', 'x_forwarded-for', 'X-Forwarded.For', 'X-Forwarded-For.', 'X.RapidAPI.Host', 'XRapidAPIHost', 'x_rapidapi_host'])(
     'keeps the flow of the client address and of the gateway host header, spelt %s', (name) => {
       expect(retargetingHeader({ accept: 'x', [name]: 'y' })).toBeUndefined();
       expect(isRequestShapingHeaderName(name)).toBe(false);

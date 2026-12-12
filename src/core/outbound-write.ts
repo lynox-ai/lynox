@@ -501,7 +501,7 @@ export function gateReading(method: string, headers: Record<string, string>, url
 }
 
 /** Headers a server or a proxy in front of it may route on instead of the URL, by name. */
-const RETARGETING_HEADERS = new Set(['host', 'x-host', 'forwarded']);
+const RETARGETING_HEADERS = new Set(['host', 'x-host', 'x-http-host-override', 'forwarded']);
 
 /**
  * …and by family: a proxy fills the `X-Forwarded-*` set (host, server, prefix, proto, port)
