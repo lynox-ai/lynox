@@ -882,13 +882,10 @@ describe('isOutboundEffectFieldWrite', () => {
     ['the query string split on a semicolon', `${ORDER}?x=1;status=completed`, undefined],
     ['the query string with a key in brackets', `${ORDER}?STATUS[]=completed`, undefined],
     ['a form body', ORDER, 'note=x&set_paid=1'],
-    ['a form body with a field in brackets', ORDER, 'x[0][id]=5&x[0][status]=completed'],
     ['a JSON batch body, held as a whole', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
     ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
-    // PHP names a form or query field with `.`, whitespace or an unclosed `[` in it with `_`.
+    // A query name that is not plain makes every field count: PHP renames `.`, whitespace and `[`.
     ['a query name with a dot', `${ORDER}?set.paid=1`, undefined],
-    ['a form name with a space', ORDER, 'set+paid=1'],
-    ['a form name with an unclosed bracket', 'https://shop.example.com/wp-json/wc/v3/products/5', 'manage[stock=1'],
     ['a multipart part', ORDER, '--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a multipart part named in pieces', ORDER, '--x\r\nContent-Disposition: form-data; name*0="sta"; name*1="tus"\r\n\r\ncompleted\r\n--x--'],
     // Only `form-data; name="…"` is read; any other part header makes every field count.
@@ -942,9 +939,25 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a path with a line break', `${ORDER}%0A`, '{"note":"x"}'],
     ['a rest_route a query parser splits', 'https://shop.example.com/?rest_route=/wc/v3/orders/5%26x', '{"note":"x"}'],
   ] as const)('holds a field set in %s', (_how, url, body) => {
-    expect(isOutboundEffectFieldWrite(url, 'PUT', body)).toBe(true);
+    // A multipart body is sent under its declared type and boundary, so that the strict part
+    // reading decides it: without a type it is also read as a form, whose first name is not plain.
+    const boundary = typeof body === 'string' ? /^(?:note\r\n)?--([^\r\n]+)\r\n/.exec(body)?.[1] : undefined;
+    const type = boundary === undefined ? undefined : { 'Content-Type': `multipart/form-data; boundary=${boundary}` };
+    expect(isOutboundEffectFieldWrite(url, 'PUT', body, type)).toBe(true);
   });
 
+  // PHP fills its form fields from a body only under a form or multipart type; there a name that is
+  // not plain makes every field count, however PHP would rename it.
+  it.each([
+    ['a form body with a field in brackets', ORDER, 'x[0][id]=5&x[0][status]=completed'],
+    ['a form name with a space', ORDER, 'set+paid=1'],
+    ['a form name with an unclosed bracket', 'https://shop.example.com/wp-json/wc/v3/products/5', 'manage[stock=1'],
+  ] as const)('holds a field set in %s under a form type', (_how, url, body) => {
+    expect(isOutboundEffectFieldWrite(url, 'PUT', body, { 'Content-Type': 'application/x-www-form-urlencoded' })).toBe(true);
+  });
+
+  // A body is sent with its type here: WordPress parses a body without one as a form, where a
+  // name that is not plain makes every field count (outbound-effect-failclosed.test.ts).
   it.each([
     ['an ordinary field', ORDER, 'PUT', '{"customer_note":"x"}'],
     ['a read', `${ORDER}?status=completed`, 'GET', undefined],
@@ -958,7 +971,8 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a path with a plus on another API', 'https://api.example.com/v1/tags/a+b', 'PUT', '{"status":"x"}'],
     ['a path with a semicolon on another API', 'https://api.example.com/v1/items;v=2/5', 'PUT', '{"status":"x"}'],
   ] as const)('holds nothing for %s', (_how, url, method, body) => {
-    expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+    const type = body === undefined ? {} : { 'Content-Type': body.startsWith('{') ? 'application/json' : 'text/plain' };
+    expect(isOutboundEffectFieldWrite(url, method, body, type)).toBe(false);
   });
 
   // Routes next to the table's that set off the same effects: a refund, an order email, a note
@@ -1064,9 +1078,9 @@ describe('isOutboundEffectFieldWrite', () => {
   });
 
   it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {
-    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--')).toBe(false);
-    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);
-    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x--\r\n')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--', { 'Content-Type': 'multipart/form-data; boundary=x' })).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--', { 'Content-Type': 'multipart/form-data; boundary=x' })).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x--\r\n', { 'Content-Type': 'multipart/form-data; boundary=x' })).toBe(false);
     expect(isOutboundEffectFieldWrite('https://api.example.com/v1/files', 'POST', "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\nx\r\n--x--")).toBe(false);
   });
 
@@ -1484,7 +1498,7 @@ describe('a part too costly to read every way', () => {
     const order = `${slowPrefix}/wp-json/wc/v3/orders/5`;
     expect(urlQueryStrings(order)).toContain('(unread)');
     expect(isOutboundEffectFieldWrite(order, 'PUT', '{"customer_note":"x"}')).toBe(true);
-    expect(isOutboundEffectFieldWrite('https://h.example/wp-json/wc/v3/orders/5', 'PUT', '{"customer_note":"x"}')).toBe(false);
+    expect(isOutboundEffectFieldWrite('https://h.example/wp-json/wc/v3/orders/5', 'PUT', '{"customer_note":"x"}', { 'Content-Type': 'application/json' })).toBe(false);
     expect(overrideUnreadInPath('nope', hidden)).toBe(false);
     expect(overrideUnreadInPath('GET', 'https://h.example/x%3F_method=DELETE')).toBe(false);
     // The same override behind a short path is read and gated as the DELETE it names.

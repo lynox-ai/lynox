@@ -1163,11 +1163,13 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  *   a JSON body (WordPress dispatches by that parameter over the path, `?rest_route=/wc/v3/…`);
  * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
  *   each body reading as JSON (its own keys), as a
- *   form and as multipart; a form, query or part name as PHP names it ({@link phpFieldNames});
+ *   form and as multipart; a form, query or part name only where it is plain, and every field
+ *   where one is not ({@link fieldNameRead}): how PHP renames a name is not rebuilt here;
  * - unclear, with its reason: where the request may reach WordPress, a path that does not
  *   normalize cleanly, or holds a character a query parser splits on once WordPress rewrites the
- *   path into `rest_route=` (`&`, `=`, `+`, `;`, a line break), and a `rest_route` whose value is
- *   not read (a multipart part, a query or body not read); on any path, the name of WooCommerce's
+ *   path into `rest_route=` (`&`, `=`, `+`, `;`, a line break), a `rest_route` whose value is not a
+ *   plain route ({@link PLAIN_ROUTE}), and one whose value is not read (a multipart part, a query
+ *   or body not read, a name that is not plain and may be `rest_route`); on any path, the name of WooCommerce's
  *   legacy API ({@link namesLegacyApi}), and a body declared as multipart not read in full.
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
@@ -1183,6 +1185,9 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   // A body declared as multipart, which a server parses as such, that was not read in full (too
   // large, or a part not read) may name any field, on any path.
   let partUnread = false;
+  // A name that is not plain may be read as `rest_route` (`fieldNameRead`): the request may reach
+  // WordPress, wherever it is sent.
+  let routeNamed = false;
   const routes = [path];
   const fields = new Set<string>();
   const jsonBodies: unknown[] = [];
@@ -1190,18 +1195,29 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
-    if (route.ambiguous || /[&=+;\r\n]/.test(value)) unclear = true;
+    if (route.ambiguous || !PLAIN_ROUTE.test(value)) unclear = true;
   };
-  const readNamed = (params: URLSearchParams): void => {
-    for (const [key, value] of params) {
-      const names = phpFieldNames(key);
-      for (const name of names) fields.add(name);
-      if (names.includes('rest_route')) addRoute(value);
-      // A form or query `meta_data` is not read entry by entry: PHP builds its entries from bracket
-      // names in more ways than a reading here can follow (an appended `[]`, a key in another case,
-      // a name past its input limit), so any name that may be one counts as an entry not read.
-      if (names.some((n) => n.startsWith('meta_data'))) metaValues.push(null);
+  /**
+   * A form, query or part name: what it sets, or, for a name that is not plain, every field. Only
+   * PHP renames a name, and PHP reads a body as a form or as parts only under a type that says so
+   * (`phpParses` false): there a name that is not plain names nothing, and a plain one itself.
+   */
+  const readName = (key: string, phpParses = true): 'rest_route' | 'other' => {
+    const read = fieldNameRead(key);
+    if (read === 'none') return 'other';
+    if (read === 'unread' || read === 'unread_route') {
+      if (!phpParses) return 'other';
+      everyField = true;
+      if (read === 'unread_route') { routeUnread = true; routeNamed = true; }
+      return 'other';
     }
+    fields.add(key);
+    // A form or query `meta_data` is not read entry by entry; its value counts as an entry not read.
+    if (key === 'meta_data') metaValues.push(null);
+    return key === 'rest_route' ? 'rest_route' : 'other';
+  };
+  const readNamed = (params: URLSearchParams, phpParses = true): void => {
+    for (const [key, value] of params) if (readName(key, phpParses) === 'rest_route') addRoute(value);
   };
   for (const search of urlQueryStrings(url)) {
     if (search === UNREAD_QUERY) { everyField = true; routeUnread = true; continue; }
@@ -1214,6 +1230,17 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const types = contentTypeValues(headers);
   const declaredMultipart = types.some(declaresMultipart);
   const mayBeMultipart = types.length === 0 || declaredMultipart || contentTypeAliased(headers);
+  // The types under which PHP fills its form fields from the body: a form, or parts. WordPress's
+  // REST API parses a body whose type it does not know as a form too, with PHP's `parse_str`.
+  // Read the other way round, so that what is not known counts: a body is not read as a form only
+  // where every type is one WordPress knows ({@link wordpressContentType}) and none is the form
+  // type. A Content-Type sent under another spelling may be any of them.
+  const aliased = contentTypeAliased(headers);
+  const phpReadsForm = aliased || types.length === 0 || types.some((t) => {
+    const known = wordpressContentType(t);
+    return known === null || known.includes('application/x-www-form-urlencoded');
+  });
+  const phpReadsParts = aliased || declaredMultipart;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
     // The form and multipart readings cost time in the size of the body; a body over the bound is
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
@@ -1225,15 +1252,11 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
     if (jsonAlone && parses) continue;
     if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
-    for (const params of queryReadings(text)) readNamed(params);
+    for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
     if (parts.unread) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; }
-    for (const name of parts.names) {
-      const names = phpFieldNames(name);
-      for (const n of names) fields.add(n);
-      if (names.includes('rest_route')) routeUnread = true;
-      if (names.some((n) => n.startsWith('meta_data'))) metaValues.push(null);
-    }
+    // A part's value is not read: a part named `rest_route` names a route not read.
+    for (const name of parts.names) if (readName(name, phpReadsParts) === 'rest_route') routeUnread = true;
   }
   for (const json of jsonBodies) {
     if (!isObjectValue(json)) continue;
@@ -1247,7 +1270,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   // in a path is plain data, and a write there keeps its grant.
   // A path that does not normalize cleanly is read every way a server may decode it: WordPress
   // decodes its path once more when its rewrite does not match the path as sent.
-  const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') ||
+  const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') || routeNamed ||
     routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
     (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
   const legacyApi = namesLegacyApi(url, parsed, body);
@@ -1291,20 +1314,31 @@ function jsonFieldNames(body: unknown): string[] {
 }
 
 /**
- * The field names a form, query or multipart name sets, lower case, as PHP reads it into a request:
- * the name ends at a NUL and drops leading whitespace; in the top-level name `.`, whitespace and a
- * `[` that is never closed read as `_` (`set.paid`, `set paid` and `set[paid` are `set_paid`); and
- * each name inside brackets counts as well (`update[0][status]` sets `status`). The name as written
- * and {@link queryKeyName}'s reading count too: more names than PHP reads, never fewer.
+ * A Content-Type value as WordPress's REST API reads it (`WP_REST_Request::get_content_type`): the
+ * part before its first `;`, trimmed, in lower case; null where that is empty, `0` or holds no
+ * `/`, a type WordPress does not know, so it parses the body as a form.
  */
-function phpFieldNames(key: string): string[] {
-  const name = key.split('\0', 1)[0]!.replace(/^\s+/, '');
-  const open = name.indexOf('[');
-  const closed = open !== -1 && name.indexOf(']', open) !== -1;
-  const top = closed ? name.slice(0, open) : name;
-  const names = [top, top.replace(/[.\s[]/g, '_'), queryKeyName(key)];
-  if (closed) for (const m of name.slice(open).matchAll(/\[([^\]]*)\]/g)) names.push(m[1]!);
-  return names.map((n) => n.trim().toLowerCase());
+function wordpressContentType(value: string): string | null {
+  const type = value.split(';', 1)[0]!.trim().toLowerCase();
+  return type === '' || type === '0' || !type.includes('/') ? null : type;
+}
+
+/** A plain field name: lower-case letters, digits and `_`, which every server reads as written. */
+const PLAIN_NAME = /^[a-z0-9_]+$/;
+/** A plain route: `/`, then lower-case letters, digits, `_`, `/`, `.` and `-`. */
+const PLAIN_ROUTE = /^\/[a-z0-9_/.-]*$/;
+
+/**
+ * How a form, query or multipart name is read, without rebuilding how PHP renames one (`.`,
+ * whitespace, brackets, a NUL): a plain name ({@link PLAIN_NAME}) as itself; an empty name as
+ * none, which PHP drops; any other name as one whose field is not known, so every field counts,
+ * and as one that may be `rest_route` where its letters and digits, in any case, spell
+ * `restroute` anywhere in it.
+ */
+function fieldNameRead(key: string): 'plain' | 'none' | 'unread' | 'unread_route' {
+  if (key === '') return 'none';
+  if (PLAIN_NAME.test(key)) return 'plain';
+  return key.toLowerCase().replace(/[^a-z0-9]/g, '').includes('restroute') ? 'unread_route' : 'unread';
 }
 
 /** Why a reading is unclear ({@link WriteRequestReading}). */

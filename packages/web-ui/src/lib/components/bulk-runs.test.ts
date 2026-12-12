@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -249,6 +249,48 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'constructor')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'title')).toBeNull();
 		expect(bulkFieldLabelKey(null, 'title')).toBeNull();
+	});
+
+	it('names a WooCommerce run\'s fields by the shop\'s admin, and never another host\'s or a Shopify store\'s by them', () => {
+		expect(bulkFieldLabelKey('shop.example.com', 'regular_price', true)).toBe('bulk.field.woocommerce.regular_price');
+		expect(bulkFieldLabelKey('shop.example.com', 'short_description', true)).toBe('bulk.field.woocommerce.short_description');
+		expect(bulkFieldLabelKey('shop.example.com', 'categories', true)).toBe('bulk.field.woocommerce.categories');
+		// The stock fields are not written by a run: they keep their own name.
+		expect(bulkFieldLabelKey('shop.example.com', 'stock_quantity', true)).toBeNull();
+		expect(bulkFieldLabelKey('shop.example.com', 'constructor', true)).toBeNull();
+		expect(bulkFieldLabelKey('shop.example.com', 'regular_price')).toBeNull();
+		// A Shopify store's field is named as Shopify names it, whatever else the page thinks.
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags', true)).toBe('bulk.field.shopify.tags');
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'regular_price', true)).toBeNull();
+		const label = (key: string): string => `<${key}>`;
+		expect(bulkFieldNamesText('shop.example.com', ['name', 'meta_data'], label, true)).toBe('<bulk.field.woocommerce.name>, meta_data');
+	});
+
+	it('knows a WooCommerce product by its own address, a list without one by the list form, not by its host', () => {
+		const P = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
+		expect(bulkIsWooRun('woocommerce', undefined)).toBe(true);
+		// With an address, the address alone decides: a list run stored before its form read products only can hold an order.
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/orders/7')).toBe(false);
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		expect(bulkIsWooRun(null, P(11))).toBe(true);
+		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
+		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		expect(bulkIsWooRun(null, P(11) + '/variations/3')).toBe(false);
+		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
+		expect(bulkIsWooRun(null, undefined)).toBe(false);
+		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
+	});
+
+	it('keeps a field name\'s part whole up to the cap in monospace columns, a wide character counted twice', () => {
+		expect(bulkFieldPartWhole('a'.repeat(BULK_FIELD_PART_WHOLE_MAX))).toBe(true);
+		expect(bulkFieldPartWhole('a'.repeat(BULK_FIELD_PART_WHOLE_MAX + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2))).toBe(true);
+		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\uFF21'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		// Emoji outside the faces block, and the symbols around them, count twice as well.
+		expect(bulkFieldPartWhole('\u{1F680}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u{1FA70}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u2705'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
 	});
 
 	it('names a metafield of the store\'s own by the word for it and the name the Shopify admin shows', () => {
@@ -2563,6 +2605,16 @@ describe('bulkHiddenSegments', () => {
 		const v = { note: 'Ke\u200ctab' };
 		const s = bulkHiddenSegments(bulkRawText(v), [0x200c], i18n);
 		expect(s.filter((p) => 'mark' in p)).toHaveLength(1);
+		expect(textOf(s)).toBe(bulkValueText(v));
+	});
+
+	it('prints the typed text of a printed code point apart, as the value shows it, also beside a mark', () => {
+		const open = String.fromCodePoint(0x27E8);
+		const close = String.fromCodePoint(0x27E9);
+		const v = `Wa\u00adsser ${open}U+202E${close}rof`;
+		const s = bulkHiddenSegments(v, [0x00ad], i18n);
+		expect(s.filter((p) => 'mark' in p)).toHaveLength(1);
+		expect(textOf(s)).toBe(`Wa\u00adsser ${open}U+27E8${close}U+202E${close}rof`);
 		expect(textOf(s)).toBe(bulkValueText(v));
 	});
 
