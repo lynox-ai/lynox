@@ -4478,8 +4478,8 @@ describe('WorkerLoop', () => {
     expect(WORKER_NOTICES.en.workflowConfirmedAgainScheduled).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next scheduled run uses the new confirmation. You don\'t need to do anything.');
     expect(WORKER_NOTICES.de.workflowConfirmedAgainOnce).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Soll er noch laufen, bitte lynox im Chat, ihn neu einzuplanen.');
     expect(WORKER_NOTICES.en.workflowConfirmedAgainOnce).toBe('This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. If it should still run, ask lynox in a chat to schedule it again.');
-    expect(WORKER_NOTICES.de.workflowConfirmedAgainEvent).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung, und von Hand kannst du ihn jetzt wieder starten.');
-    expect(WORKER_NOTICES.en.workflowConfirmedAgainEvent).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation, and you can start it by hand again now.');
+    expect(WORKER_NOTICES.de.workflowConfirmedAgainEvent).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung.');
+    expect(WORKER_NOTICES.en.workflowConfirmedAgainEvent).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation.');
   });
 
   it('executePipeline records a step with a reserved id as a failure without a retry and tells the owner to rename it', async () => {

@@ -565,7 +565,7 @@ const EN: WorkerNotices = Object.freeze({
   workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
   workflowConfirmedAgainScheduled: 'This workflow was confirmed again while a run was starting, so that run did not start. The next scheduled run uses the new confirmation. You don\'t need to do anything.',
   workflowConfirmedAgainOnce: 'This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. If it should still run, ask lynox in a chat to schedule it again.',
-  workflowConfirmedAgainEvent: 'This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation, and you can start it by hand again now.',
+  workflowConfirmedAgainEvent: 'This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation.',
   stoppedWith: (message: string) => `Stopped on your instruction: ${message}`,
   stopped: 'Stopped on your instruction.',
   memberEndForMandates: (end: MemberEnd) => `${({
@@ -774,7 +774,7 @@ const DE: WorkerNotices = Object.freeze({
   workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
   workflowConfirmedAgainScheduled: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Der nächste geplante Lauf nutzt die neue Bestätigung. Du musst nichts tun.',
   workflowConfirmedAgainOnce: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Soll er noch laufen, bitte lynox im Chat, ihn neu einzuplanen.',
-  workflowConfirmedAgainEvent: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung, und von Hand kannst du ihn jetzt wieder starten.',
+  workflowConfirmedAgainEvent: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung.',
   stoppedWith: (message: string) => `Auf deine Anweisung gestoppt: ${message}`,
   stopped: 'Auf deine Anweisung gestoppt.',
   memberEndForMandates: (end: MemberEnd) => `${({
