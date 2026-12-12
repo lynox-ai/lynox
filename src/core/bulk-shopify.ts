@@ -337,7 +337,8 @@ export function shopifyNoneLeftSentence(
  * (PRD shopify-preset §20.2 item 7): each of `fields` flat, as {@link SHOPIFY_CONTEXT_FIELDS} names
  * them (`seo.title` → `seo_title`), `null` where the answer holds none, and `tags` only as a list
  * of texts. Read only, for the judge: never part of the before-image, so never compared or written.
- * Call it only on an answer {@link shopifyBeforeImage} took as the target.
+ * Call it only on an answer {@link shopifyBeforeImage} took as the target, or, for a metafield run,
+ * one {@link shopifyMetafieldBeforeImage} took (the same product, its id checked against the target).
  */
 export function shopifyContextOf(data: unknown, fields: readonly string[]): Record<string, unknown> {
   const product = isPlainObject(data) && isPlainObject(data['product']) ? data['product'] : {};
@@ -471,7 +472,10 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       const at = byKey.get(key);
       if (at === undefined) return { kind: 'not_granted' };
       const planned = { ...(at.removal?.after ?? {}), ...(at.set?.after ?? {}) };
-      const sent = Object.keys(value);
+      // A field a judge did not find, on a product that has none, stays empty: its null is in the
+      // target's after-state but in no write of it (`shopifyMetafieldApplyOf`), so it is not sent.
+      // Every other field must be one the grant holds, with the very value it holds.
+      const sent = Object.keys(value).filter((f) => !(value[f] === null && !Object.hasOwn(planned, f)));
       if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
       // A retry of this write (after a 429) does not send a removal that went through again.
       if (at.removal !== undefined && !removedBy.has(key)) {

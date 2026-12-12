@@ -84,7 +84,7 @@ const WORDS: ReadonlyArray<[string, string, string]> = [
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
 	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
 	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
-	[`POST ${GQL} shopify_metafield_read gid://shopify/Product/7`, 'Metafelder eines Produkts: Titel, Schlüssel, Wert und seine Prüfsumme', 'Metafields of a product: title, key, value and its checksum'],
+	[`POST ${GQL} shopify_metafield_read gid://shopify/Product/7`, 'Angaben eines Produkts und seine Metafelder: Titel, Beschreibung, Produkttyp, Anbieter, Tags, SEO-Texte, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', "Details of a product and its metafields: title, description, product type, vendor, tags, SEO texts, and for each metafield its key, its value and the value's checksum"],
 	[`POST ${GQL} shopify_metafield_definition custom.material`, 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', 'Definition of a metafield: namespace, key, type and what it applies to'],
 ];
 
@@ -257,7 +257,7 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	namespace: { de: /Namespace/, en: /namespace/ },
 	key: { de: /Schlüssel/, en: /key/ },
 	ownerType: { de: /wofür es gilt/, en: /what it applies to/ },
-	metafield: { de: /Metafelder/, en: /Metafields/ },
+	metafield: { de: /Metafelder/, en: /\b[Mm]etafields\b/ },
 	'metafield.key': { de: /Schlüssel/, en: /key/ },
 	'metafield.value': { de: /\bWert\b/, en: /\bvalue\b/ },
 	'metafield.compareDigest': { de: /Prüfsumme/, en: /checksum/ },
