@@ -7,7 +7,9 @@ import { SecretVault, getVaultDbPath } from './secret-vault.js';
 import { getLynoxDir } from './config.js';
 import { resolveProviderApiKey } from './llm/provider-keys.js';
 import { SecretStore } from './secret-store.js';
+import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
 import type { LynoxUserConfig } from '../types/index.js';
+import { _resetVaultKeySource } from './vault-key-source.js';
 
 /**
  * The boot move of config secrets into the vault stores `api_key` under the Anthropic key's
@@ -18,8 +20,10 @@ import type { LynoxUserConfig } from '../types/index.js';
  * the secret store or the config.
  */
 describe('initSecrets — a config key moves into the vault only under its own provider', () => {
-  const VAULT_KEY = 'vault-key-slot-0000000000000000000000';
-  const KEY = 'plain-config-key';
+  /** In the delivered key's form, so the pool-tier case boots as a managed instance does. */
+  const VAULT_KEY = 'vaultkeyslot0000000000000000000000000000';
+  /** A placeholder in the Anthropic key form: the CONTROL cases send it to api.anthropic.com. */
+  const KEY = `${ANTHROPIC_KEY_PREFIX}${'k'.repeat(30)}`;
   let dir: string;
 
   const configPath = (): string => join(getLynoxDir(), 'config.json');
@@ -62,6 +66,8 @@ describe('initSecrets — a config key moves into the vault only under its own p
     dir = mkdtempSync(join(tmpdir(), 'lynox-config-key-slot-'));
     vi.stubEnv('LYNOX_DATA_DIR', dir);
     vi.stubEnv('LYNOX_VAULT_KEY', VAULT_KEY);
+    vi.stubEnv('LYNOX_VAULT_KEY_SOURCE', undefined);
+    _resetVaultKeySource();
     vi.stubEnv('LYNOX_BILLING_TIER', '');
     vi.stubEnv('LYNOX_MANAGED_MODE', '');
     vi.stubEnv('ANTHROPIC_API_KEY', '');
@@ -73,6 +79,7 @@ describe('initSecrets — a config key moves into the vault only under its own p
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    _resetVaultKeySource();
     rmSync(dir, { recursive: true, force: true });
   });
 

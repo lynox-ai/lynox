@@ -10,7 +10,10 @@ import type { NotificationRouter } from './notification-router.js';
 
 const hold = vi.hoisted(() => ({
   attachStores: [] as unknown[],
-  clientOpts: null as null | { attach: (url: string, headers: Record<string, string>, method: string, out: object) => Promise<unknown> },
+  clientOpts: null as null | {
+    attach: (url: string, headers: Record<string, string>, method: string, out: object) => Promise<unknown>;
+    rateLimitFreesInMs: (hostname: string) => number | null;
+  },
 }));
 
 vi.mock('./bulk-external.js', async (orig) => ({
@@ -48,6 +51,21 @@ describe('the client a bulk run sends through', () => {
     expect(hostPolicy.allowedHosts).toBe(policy.allowedHosts);
     expect(hostPolicy.allowedWildcards).toEqual(['*.w.example']);
     expect(hostPolicy.enforceHttps).toBe(true);
+    loop.stop();
+  });
+
+  it('asks the API store how long a spent profile limit takes to refill', async () => {
+    const engine = {
+      getApiStore: () => ({ checkRateLimit: () => null, rateLimitFreesInMs: (hostname: string) => (hostname === 'acme.myshopify.com' ? 12_345 : null) }),
+      getSecretStore: () => ({ resolve: () => null }),
+      getToolContext: () => ({ networkPolicy: 'allow-all', containment: null }),
+      getAuditLog: () => null,
+    } as unknown as Engine;
+    const loop = new WorkerLoop(engine, { hasChannels: () => false, notify: async () => undefined } as unknown as NotificationRouter, 60_000);
+    const factory = await (loop as unknown as { bulkClientFactory(): Promise<(run: object) => unknown> }).bulkClientFactory();
+    expect(factory({ id: 'run-2', targetSystem: 'http:acme.myshopify.com', contractJson: '{}', delegatedPlanner: null })).not.toBeNull();
+    expect(hold.clientOpts!.rateLimitFreesInMs('acme.myshopify.com')).toBe(12_345);
+    expect(hold.clientOpts!.rateLimitFreesInMs('other.example')).toBeNull();
     loop.stop();
   });
 });

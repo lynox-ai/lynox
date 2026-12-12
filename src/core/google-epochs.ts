@@ -12,7 +12,7 @@ import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
 import { GrantLedger } from './grant-ledger.js';
 import { processErrorText } from './error-egress.js';
 import {
-  closeGoogleEndedUnseen, closeGoogleOnProviderRefusal, closeGoogleRemoval, googleEpochOpen, mintGoogleGrant,
+  closeGoogleEndedUnseen, closeGoogleOnProviderRefusal, closeGoogleRemoval, googleEpochOpen, googleRefusalOfLiveEpoch, mintGoogleGrant,
   type GoogleCloseResult, type GoogleRemovalCause,
 } from './connection-erasure.js';
 
@@ -46,12 +46,17 @@ export function googleMintHandler(db: () => Database.Database | null): (request:
 
 /**
  * The engine's answer to `GoogleAuth`'s `onProviderRevoked`: the `provider_revoked` record, by the
- * grant of the refused token. Throws without engine.db; the boot closes the epoch then.
+ * grant of the refused token, unless the newer token's grant goes on in the same open epoch
+ * (`googleRefusalOfLiveEpoch`). Throws without engine.db; the boot closes the epoch then.
  */
-export function googleProviderRevokedHandler(db: () => Database.Database | null): (grantId: string | undefined) => void {
-  return (grantId) => {
+export function googleProviderRevokedHandler(db: () => Database.Database | null): (grantId: string | undefined, liveGrantId: string | undefined) => void {
+  return (grantId, liveGrantId) => {
     const engineDb = db();
     if (engineDb === null) throw new Error(`${NO_ENGINE_DB}; the refusal is not recorded`);
+    if (googleRefusalOfLiveEpoch(engineDb, grantId, liveGrantId)) {
+      process.stderr.write('[lynox:google] Google refused an outdated copy of a grant whose epoch goes on under the stored token; nothing is recorded.\n');
+      return;
+    }
     closeGoogleOnProviderRefusal(engineDb, grantId, new Date());
   };
 }

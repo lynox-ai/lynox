@@ -16,13 +16,13 @@ import { pollBatch, submitBatch } from './batch.js';
 import { reportMistralAccountHealth } from './mistral-health-check.js';
 import { hasSpeakProvider, getActiveSpeakProvider } from './speak/index.js';
 import { hasTranscribeProvider, getActiveTranscribeProvider, hasWhisperCpp } from './transcribe/index.js';
-import { judgeModelId, JUDGE_MODELS } from './bulk-judge.js';
+import { judgeModelId, JUDGE_MODELS, NO_JUDGE_FOR_PROVIDER, resolveJudgeModel } from './bulk-judge.js';
 import { setTierSetResolver } from './tier-resolver.js';
 import type { TierSet } from '../types/index.js';
 
 const POOL_ANTHROPIC = ['sk', 'ant', 'pool', 'value'].join('-');
 const POOL_FIREWORKS = ['fw', 'pool', 'value'].join('-');
-const USER_KEY = ['sk', 'ant', 'user', 'value'].join('-');
+const USER_KEY = ['sk', 'ant', 'user', 'v'.repeat(24)].join('-');
 
 /** A managed instance connected to a Shopify store: pool keys from the control plane, the switch on. */
 function managedShopInstance(): void {
@@ -209,6 +209,8 @@ describe('profiles and the judge', () => {
   it('gives a run whose tier runs at Mistral no judge, and an Anthropic run its judge', () => {
     const uc = { api_base_url: MISTRAL_API_BASE } as Parameters<typeof judgeModelId>[0];
     expect(judgeModelId(uc, 'fast', 'openai')).toBeNull();
+    // The list's refusal is the provider's, not the operator's: the run halts as `judgeProvider`.
+    expect(resolveJudgeModel(uc, 'fast', {} as Anthropic, 'openai')).toBe(NO_JUDGE_FOR_PROVIDER);
     expect(judgeModelId({} as Parameters<typeof judgeModelId>[0], 'fast', 'anthropic')).toBe(JUDGE_MODELS.anthropic);
     vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', undefined);
     expect(judgeModelId(uc, 'fast', 'openai')).toBe(JUDGE_MODELS.mistral);

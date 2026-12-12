@@ -98,6 +98,7 @@ function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; rateLimit
       return opts.connection?.() ?? { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => opts.rateLimit ?? null,
+    rateLimitFreesInMs: () => null,
     scan: detectSecretInContent,
     connectedAccount: () => false,
     recordRead: opts.recordRead ?? null,
@@ -462,6 +463,20 @@ describe('the preview effect', () => {
     }
   });
 
+  it('halts on a 403 to a read as a refused read, not as a refused credential', async () => {
+    const s = shop();
+    s.special.set('/products/1', { status: 403 });
+    const restore = serve(s);
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1' } })));
+      expect((await runBulkPreview(runId, previewDeps(client()))).status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.forbiddenRead);
+      expect(s.requests).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it('halts on a refused credential and on a host that keeps failing, not on one bad target', async () => {
     const s = shop();
     s.special.set('/products/1', { status: 401 });
@@ -748,6 +763,53 @@ describe('the preview effect', () => {
     }
   });
 
+  it('closes nothing when the tick is stopped while its last target is read, and the next pass closes the run', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = planRun([0, 1].map((i) => ({ target: url(i), after: { price: '1' } })));
+      const controller = new AbortController();
+      const c = client();
+      const stopping: ExternalClient = {
+        get sent() { return c.sent; },
+        track: () => c.track(),
+        write: (...a) => c.write(...a),
+        graphqlRead: (...a) => c.graphqlRead(...a),
+        graphqlWrite: (...a) => c.graphqlWrite(...a),
+        async get(u, signal) {
+          const r = await c.get(u, signal);
+          if (u === url(1)) controller.abort();
+          return r;
+        },
+      };
+      const first = await runBulkPreview(runId, previewDeps(stopping, { signal: controller.signal }));
+      expect(first.status).toBe('pending');
+      expect(ledger.listUnread(runId)).toEqual([]);
+      expect(ledger.getStatus(runId)!.phase).toBe('planned');
+      const next = await runBulkPreview(runId, previewDeps(c));
+      expect(next.status).toBe('done');
+      expect(s.requests).toHaveLength(2);
+      expect(ledger.getStatus(runId)!.phase).toBe('previewed');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a stopped tick that finds every target read already (by another loop) reads nothing and closes nothing', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = planRun([0, 1].map((i) => ({ target: url(i), after: { price: '1' } })));
+      for (const seq of ledger.listUnread(runId)) expect(ledger.recordRead(runId, seq, { before: { price: '12.00' } })).toBe(true);
+      const out = await runBulkPreview(runId, previewDeps(client(), { signal: AbortSignal.abort() }));
+      expect(out.status).toBe('pending');
+      expect(s.requests).toHaveLength(0);
+      expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: null });
+    } finally {
+      restore();
+    }
+  });
+
   it('states what the calls cost on a per-call profile, counting only requests that went out', async () => {
     const s = shop();
     const restore = serve(s);
@@ -809,7 +871,7 @@ describe('the preview effect', () => {
         async get(u, signal) {
           const r = await c.get(u, signal);
           for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) {
-            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
+            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, ownerWatching: true, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
           }
           return r;
         },
@@ -820,6 +882,63 @@ describe('the preview effect', () => {
       expect(new TriggerStore(engineDb).getById(bulkPreviewTriggerId(runId))).toBeUndefined();
       expect(s.requests).toHaveLength(1);
     } finally {
+      restore();
+    }
+  });
+});
+
+// ── A halt under the trigger's run lease ─────────────────────────────────────
+
+describe('a preview halt under the trigger\'s run lease', () => {
+  /** A run whose host the loop cannot reach: the preview halts it as unavailable. */
+  const unreachable = (extra: Partial<BulkPreviewDeps>): BulkPreviewDeps =>
+    ({ ledger, clientFor: () => null, budget: new BulkHostBudget(10_000, 0), sleep: noSleep, ...extra });
+
+  it('a loop that no longer holds the lease writes no halt and says it was displaced', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const out = await runBulkPreview(runId, unreachable({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(runId)!.haltReason).toBeNull();
+  });
+
+  it('a loop that holds the lease halts the run, with the halt written inside the lease', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(runId, unreachable({
+      underLease: (write) => { seen.push(ledger.getStatus(runId)!.haltReason); write(); seen.push(ledger.getStatus(runId)!.haltReason); return true; },
+    }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    // Not halted before the lease was asked, halted by the write it was handed.
+    expect(seen).toEqual([null, BULK_HALT_REASONS.unavailable]);
+  });
+});
+
+describe('an owner\'s stop another engine process wrote while this one reads', () => {
+  it('ends the read before its next request', async () => {
+    const s = shop();
+    const restore = serve(s);
+    const other = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1.00' } })));
+      const real = client();
+      let gets = 0;
+      const stopping: ExternalClient = {
+        get sent() { return real.sent; },
+        track: real.track.bind(real),
+        async get(u, sig) {
+          gets++;
+          // The loop that lost the lease, in the other process, writes the owner's stop as it is told it.
+          new BulkLedger(other, null).haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
+          return real.get(u, sig);
+        },
+      } as ExternalClient;
+      const out = await runBulkPreview(runId, previewDeps(stopping));
+      expect(gets).toBe(1);
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    } finally {
+      other.close();
       restore();
     }
   });
@@ -886,6 +1005,8 @@ function workerFor(opts: { ack?: boolean; token?: string | null; costUsd?: numbe
     getRunHistory: () => ({
       updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p, o); },
       underTriggerLease: triggers.underLease.bind(triggers),
+      // No chat wrote a bulk run's trigger (`planChatUnreadable`).
+      getContentChats: (): string[] => [],
     }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
@@ -969,6 +1090,7 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         getRunHistory: () => ({
           updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => triggers.updateFields(id, p, o),
           underTriggerLease: triggers.underLease.bind(triggers),
+          getContentChats: (): string[] => [],
         }),
         getUserConfig: () => ({}),
         getEngineDb: () => null,

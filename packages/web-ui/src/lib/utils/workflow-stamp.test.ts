@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  awaitsLineKey, awaitsStampRefusal, confirmOutcome, modeKey, offersStamp, onFailureKey, stampChanges, stillOffLine, parseStampPreview, templateText, timeoutText, visible,
+  contractOffState,
+  awaitsLineKey, awaitsStampRefusal, confirmOutcome, modeKey, offersStamp, onFailureKey, stampChanges, stillOffLine, parseStampPreview, templateText, timeoutText, visible, foldSpace,
 } from './workflow-stamp.js';
 
 /** An answer of `GET /api/workflows/:id/stamp-preview` as the contract (242 r1) describes it. */
@@ -111,6 +112,23 @@ describe('parseStampPreview — a field that decides what runs is read whole or 
     expect(parseStampPreview(preview({ onFailure: false }))).toBeNull();
   });
 
+  it('refuses fixed targets or switch states it cannot read whole, so a fault never reads as granting nothing', () => {
+    for (const targets of ['unreadable', 'Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij']]) {
+      expect(parseStampPreview(preview({ targets })), JSON.stringify(targets)).toBeNull();
+    }
+    for (const contractOn of [true, { requests: 'yes', targets: true }, { requests: true }]) {
+      expect(parseStampPreview(preview({ contractOn })), JSON.stringify(contractOn)).toBeNull();
+    }
+  });
+
+  it('reads fixed targets and the switch states, and two empty lists as no targets', () => {
+    const p = parseStampPreview(preview({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } }))!;
+    expect([p.targets, p.contractOn]).toEqual([{ documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, { requests: false, targets: true }]);
+    expect(parseStampPreview(preview({ targets: { documents: [], calendars: [] } }))!.targets).toBeNull();
+    const none = parseStampPreview(preview({}))!;
+    expect([none.targets, none.contractOn]).toEqual([null, null]);
+  });
+
   it('reads absent or null as none (twin of the refusals)', () => {
     const p = parseStampPreview(preview({ parameters: undefined, contract: null, mode: null, onFailure: undefined, steps: [{ id: 'a', task: 't' }] }))!;
     expect(p).not.toBeNull();
@@ -207,6 +225,43 @@ describe('visible — what changes how text reads is printed, not applied', () =
     expect(templateText({ url: 'https://a\u202Eb/' })).toContain('<U+202E>');
   });
 
+  it('prints the typed text of a printed code point apart from the character it names', () => {
+    expect(visible('a\u202Eb')).toBe('a<U+202E>b');
+    expect(visible('a<U+202E>b')).toBe('a<U+003C>U+202E>b');
+    expect(visible('a<U+202E>b')).not.toBe(visible('a\u202Eb'));
+    // Lower-case digits and an astral code point read the same, so they are printed apart too.
+    expect(visible('<U+202e>')).toBe('<U+003C>U+202e>');
+    expect(visible('<U+E0049>')).not.toBe(visible('\u{E0049}'));
+    // A `<` that starts nothing of the kind stays as written.
+    expect(visible('a < b, <b>, <U+20, <U+20G0>')).toBe('a < b, <b>, <U+20, <U+20G0>');
+    // A typed piece next to a real character prints as two pieces, never as a third.
+    expect(visible('<U+00\u200B41>')).toBe('<U+00<U+200B>41>');
+  });
+
+  it('folds whitespace into one space but keeps every whitespace character visible prints, so it is still printed', () => {
+    // Every code point JS counts as whitespace, read off the engine rather than listed here.
+    const spaces: string[] = [];
+    for (let point = 0; point <= 0xffff; point++) {
+      const c = String.fromCodePoint(point);
+      if (/\s/u.test(c)) spaces.push(c);
+    }
+    let printed = 0;
+    for (const c of spaces) {
+      const name = `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+      if (visible(c) !== c) {
+        printed++;
+        expect(visible(foldSpace(`a ${c} b`)), name).toBe(`a <${name}> b`);
+      } else {
+        expect(visible(foldSpace(`a ${c} b`)), name).toBe('a b');
+      }
+    }
+    // The vertical tab, the form feed, the line and paragraph separators and U+FEFF.
+    expect(printed).toBe(5);
+    expect(foldSpace(' \t a \n\n b \r ')).toBe('a b');
+    // Printed whitespace at either end stays too, with the plain space beside it dropped.
+    expect(visible(foldSpace(' \uFEFF a \u2028 '))).toBe('<U+FEFF> a <U+2028>');
+  });
+
   it('prints every format character and the blanks that render as empty space, one real character of each kind', () => {
     // Built from code points, so the source holds no raw invisible character.
     const c = (cp: number): string => String.fromCodePoint(cp);
@@ -289,6 +344,15 @@ describe('stampChanges — what moved between the version shown and the one load
     }
   });
 
+  it('a change of the fixed targets alone marks the settings; the same targets, or a switch turned off, mark nothing', () => {
+    const named = (documents: string[]) => p({ targets: { documents, calendars: [] }, contractOn: { requests: true, targets: true } });
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), named(['Other_0123456789abcdefghij'])).settings).toBe(true);
+    expect(stampChanges(p(), named(['Sheet_0123456789abcdefghij'])).settings).toBe(true);
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), named(['Sheet_0123456789abcdefghij'])).settings).toBe(false);
+    const off = p({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: true, targets: false } });
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), off).settings).toBe(false);
+  });
+
   it('a change between two values with one name (continue, notify) marks nothing', () => {
     expect(stampChanges(p({ onFailure: 'continue' }), p({ onFailure: 'notify' })).settings).toBe(false);
     // An unknown value is compared as it came.
@@ -354,5 +418,23 @@ describe('awaitsStampRefusal — a refused schedule whose way out is this stamp'
     expect(awaitsStampRefusal(409, { ...body, code: 'changed' }, 'wf-1')).toBe(false);
     expect(awaitsStampRefusal(400, body, 'wf-1')).toBe(false);
     expect(awaitsStampRefusal(409, null, 'wf-1')).toBe(false);
+  });
+});
+
+describe('contractOffState — what a listed contract says while switches are off', () => {
+  const both = { requests: true, targets: true };
+  it('both listed parts off: one sentence for all, and the list is only what is saved', () => {
+    expect(contractOffState(both, { requests: false, targets: false })).toEqual({ off: 'all', allOff: true });
+  });
+  it('one listed part off: that part, and the list still says what may run', () => {
+    expect(contractOffState(both, { requests: true, targets: false })).toEqual({ off: 'targets', allOff: false });
+    expect(contractOffState(both, { requests: false, targets: true })).toEqual({ off: 'requests', allOff: false });
+  });
+  it('the only listed part off: that part, and the list is only what is saved', () => {
+    expect(contractOffState({ requests: false, targets: true }, { requests: true, targets: false })).toEqual({ off: 'targets', allOff: true });
+  });
+  it('CONTROL: a part that is not listed is never said to be off', () => {
+    expect(contractOffState({ requests: false, targets: true }, { requests: false, targets: true })).toEqual({ off: null, allOff: false });
+    expect(contractOffState({ requests: false, targets: false }, { requests: false, targets: false })).toEqual({ off: null, allOff: false });
   });
 });

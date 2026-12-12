@@ -9,7 +9,7 @@ import type { BulkMerge, BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 // The host an external run writes to is the planner's: it stands boxed as code wherever it meets
 // the page's own words, in the list and on the run's page, and the words around it stay the page's.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

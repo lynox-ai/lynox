@@ -88,7 +88,7 @@ describe('the API page says who connected a profile and with which account', () 
 });
 
 describe('a profile\'s values in boxes of pieces, for a narrow screen (U-391)', () => {
-	const W = (x: string): string => `<span class="inline-block max-w-full break-all">${x}</span>`;
+	const W = (x: string): string => `<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]">${x}</span>`;
 	const html = (id: string): string[] => [...target.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].map((e) => e.innerHTML.replace(/<!---->/g, ''));
 
 	it('the base URL has `<wbr>` only after a dot or a slash, none at a hyphen; the account is set apart in its own box, broken the same way', async () => {
@@ -100,7 +100,9 @@ describe('a profile\'s values in boxes of pieces, for a narrow screen (U-391)', 
 			await tick();
 			flushSync();
 		}
-		expect(html('api-base-url')).toEqual([['https://', 'acme-store.', 'myshopify.', 'com/', 'admin/', 'api/', '2025-10'].map(W).join('<wbr>')]);
+		// Inside a piece each hyphen stands with its neighbours in an element that does not wrap.
+		const G = (x: string): string => `<span data-hyphen-glued="" class="whitespace-nowrap">${x}</span>`;
+		expect(html('api-base-url')).toEqual([['https://', `acme${G('-s')}tore.`, 'myshopify.', 'com/', 'admin/', 'api/', `2025${G('-1')}0`].map(W).join('<wbr>')]);
 		// The account is someone else's value: set apart as one value, its box moving to the next line whole.
 		const account = target.querySelector<HTMLElement>('[data-testid="api-connection-account"]')!;
 		expect([...account.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['acme-store.myshopify.com']);

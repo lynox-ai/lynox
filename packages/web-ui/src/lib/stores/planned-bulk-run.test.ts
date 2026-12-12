@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bulkRunHref, carryPlannedBulkRuns, followUpsWithoutRun, plannedBulkRunId } from './planned-bulk-run.js';
+import { BULK_RUNS_HREF, bulkRunHref, carryPlannedBulkRuns, followUpsWithoutRun, formerBulkRunsTarget, plannedBulkRunId } from './planned-bulk-run.js';
 
 const RUN = '3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b';
 const OTHER = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
@@ -23,8 +23,34 @@ describe('plannedBulkRunId', () => {
 });
 
 describe('bulkRunHref', () => {
-	it('is the run\'s page under Activity › Bulk runs', () => {
-		expect(bulkRunHref(RUN)).toBe(`/app/activity?tab=bulk&run=${RUN}`);
+	it('is the run\'s page under Automation › Bulk runs', () => {
+		expect(BULK_RUNS_HREF).toBe('/app/hub?section=bulk');
+		expect(bulkRunHref(RUN)).toBe(`/app/hub?section=bulk&run=${RUN}`);
+	});
+});
+
+describe('formerBulkRunsTarget', () => {
+	const at = (query: string): string | null => formerBulkRunsTarget(new URLSearchParams(query));
+
+	it('leads the former Bulk runs tab of Activity to Automation › Bulk runs', () => {
+		expect(at('tab=bulk')).toBe('/app/hub?section=bulk');
+	});
+
+	it('carries a run in the ledger\'s form along', () => {
+		expect(at(`tab=bulk&run=${RUN}`)).toBe(`/app/hub?section=bulk&run=${RUN}`);
+	});
+
+	it.each([
+		['a path', '/app/settings'],
+		['an address', 'https://example.com'],
+		['a second parameter', `${RUN}&section=tasks`],
+		['an empty run', ''],
+	])('drops a run that is not in the ledger\'s form (%s)', (_kind, run) => {
+		expect(at(`tab=bulk&run=${encodeURIComponent(run)}`)).toBe('/app/hub?section=bulk');
+	});
+
+	it.each(['', 'tab=overview', 'tab=history', 'tab=workflows', `run=${RUN}`])('leaves any other Activity address alone (%s)', (query) => {
+		expect(at(query)).toBeNull();
 	});
 });
 

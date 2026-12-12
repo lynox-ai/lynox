@@ -388,6 +388,15 @@ export interface HealthBody {
      * engine without engine.db.
      */
     audit_retention?: AuditRetentionState | undefined;
+    /**
+     * Whether web search still returns useful results, from a fixed query the engine runs itself
+     * every few hours: `ok`; `degraded` when it came back empty, with a link that names no host,
+     * with no hit on the expected site, or when fewer than two web engines of the search sidecar
+     * answered;
+     * `pending` before the first run; `unconfigured` without a search backend of its own. One word,
+     * no provider and no counts: this route answers without auth. Absent from older engines.
+     */
+    search?: SearchProbeState | undefined;
   };
   /**
    * What a migration into this instance may hold in memory. A source reads it before it
@@ -414,6 +423,9 @@ export type DurableMemoryState = 'on' | 'off' | 'not_loaded';
 
 /** The `engine.audit_retention` word of {@link HealthBody}. */
 export type AuditRetentionState = 'ok' | 'stalled';
+
+/** The `engine.search` word of {@link HealthBody}. */
+export type SearchProbeState = 'ok' | 'degraded' | 'unconfigured' | 'pending';
 
 // === Magic-link verify — POST /internal/auth/verify-magic (engine → CP) ===
 

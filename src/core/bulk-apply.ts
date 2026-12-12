@@ -29,7 +29,7 @@ import { BULK_MAX_TARGET_BYTES, BulkForeignFile, BulkLinkOnTheWay, bulkKeyRel, h
 import { processUmask } from './workspace-rel.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, withinReadingBounds } from './html-tree.js';
-import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
+import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
 import { shopifyConsentBlock, shopifyProductWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
@@ -85,6 +85,20 @@ export class BulkWriterHalt extends Error {
   }
 }
 
+/**
+ * Thrown by a writer that met the owner's stop while it waited between two requests of one target
+ * (a rate limit's pause): it sends nothing more to that target. Where it reaches the loop, the
+ * request before the pause was refused or never left, so the target is given back unwritten, not
+ * failed, and the run ends on the stop as it does between targets. In the pause before a
+ * read-back the write has landed: the writer keeps the target written, as on a failed read-back.
+ */
+export class BulkWriterStopped extends Error {
+  constructor() {
+    super('stopped');
+    this.name = 'BulkWriterStopped';
+  }
+}
+
 /** Thrown at a send by a loop whose claim on the target another loop holds now: nothing is sent. */
 class BulkClaimLost extends Error {
   constructor() {
@@ -98,6 +112,28 @@ export class BulkRedirectError extends Error {
   constructor() {
     super('redirect');
     this.name = 'BulkRedirectError';
+  }
+}
+
+/** Thrown by a writer for a target the host refused with a 403 after a write of the same pass
+ *  was accepted: the access may write, so the refusal is about this target. It fails the target,
+ *  which counts toward the run's failure rules like any other. */
+export class BulkForbiddenError extends Error {
+  constructor() {
+    super('forbidden');
+    this.name = 'BulkForbiddenError';
+  }
+}
+
+/**
+ * Thrown by a writer whose host refused a write because the target is no longer what the run
+ * read: a value someone else changed since, or a type that no longer fits it. The host wrote
+ * nothing, so the target is a conflict, as one found changed before the send is.
+ */
+export class BulkWriteConflict extends Error {
+  constructor() {
+    super('conflict');
+    this.name = 'BulkWriteConflict';
   }
 }
 
@@ -203,6 +239,12 @@ export interface BulkEffectDeps {
   /** A stop given in this process whose mark the ledger refused: read beside the mark. */
   stopMarkFailed?: () => boolean;
   /**
+   * Who the stop the run ends on came from: the owner (their stop, or their config turning bulk
+   * runs off), or the lynox team (`operator`: the control plane turned bulk runs off for a pool
+   * instance). Only the stored reason differs; the run ends the same way. The owner without one.
+   */
+  stopCause?: 'owner' | 'operator' | undefined;
+  /**
    * The run lease this loop works under: the trigger it executes and its holder id. Every record
    * the loop makes holds it in the same statement, and a loop that lost it ends as `displaced`
    * at once. Without one (a caller outside the worker), the records are not fenced.
@@ -281,6 +323,7 @@ async function applyRunEffect(
   const now = deps.now ?? Date.now;
   const heartbeatMs = deps.claimHeartbeatMs ?? BULK_CLAIM_HEARTBEAT_MS;
   const lease = deps.lease ?? null;
+  const byOperator = deps.stopCause === 'operator';
   // A refusal read off the run before any record: a loop that lost the lease meanwhile reads
   // what the loop holding it did, so it ends displaced like every record of it would.
   const refusedUnlessDisplaced = (out: BulkEffectOutcome): BulkEffectOutcome =>
@@ -340,8 +383,9 @@ async function applyRunEffect(
   if (!restoresOnly) {
     const grant = host === null ? undefined : deps.shopifyGrantOf?.(host);
     // The product form writes only through a connection that asked for `write_products` and was
-    // granted it (`shopifyProductWriteAccess`), read on every call like the grant below.
-    if (apply !== null && apply.form === 'shopify_product') {
+    // granted it (`shopifyProductWriteAccess`), read on every call like the grant below. A
+    // product's metafields are written under the same scope.
+    if (apply !== null && (apply.form === 'shopify_product' || apply.form === 'shopify_product_metafields')) {
       const access = shopifyProductWriteAccess(grant);
       if (access !== 'writable') {
         if (ledger.halt(runId, BULK_HALT_REASONS.productWriteNotAsked, lease) === 'lease') return displaced();
@@ -504,9 +548,24 @@ async function applyRunEffect(
     const via = carried?.() ?? null;
     if (outcome.kind === 'halt') {
       // The target is released unwritten, while it is still this loop's; a resume takes it again.
-      const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
+      // A write the host refused with a 403 marks its target instead: the halt's sentence points at
+      // it, and the refused send was answered, so it failed. A resume clears the mark and tries it again.
+      const released = lost ? 'claim' : asFenced(outcome.reason === BULK_HALT_REASONS.forbiddenWrite
+        ? ledger.recordFailed(runId, seq, 'forbidden', via, held.since, lease)
+        : ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
       if (released === 'lease') return displaced();
       return haltRun(outcome.reason, released !== true);
+    }
+    if (outcome.kind === 'stopped') {
+      // Stopped in a pause: given back unwritten while it is still this loop's, as on a halt, so
+      // a resume takes it again; then the run ends on the stop as it does between two targets.
+      // A target another loop took in the pause is that loop's: this one goes on, and the checks
+      // before the next target read what the run is now before ending it on the stop. Where no
+      // target follows, the end after the loop decides, as for a stop during a lost last write.
+      const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
+      if (released === 'lease') return displaced();
+      if (released !== true) continue;
+      return endStopped();
     }
     if (outcome.kind === 'applied') {
       const recorded = asFenced(ledger.recordApplied(run, seq, outcome.result, now(), outcome.actual, via, outcome.hostAddedMarkup === true, outcome.hostRewrote === true, held.since, lease), 'claim');
@@ -601,17 +660,19 @@ async function applyRunEffect(
    *  on that resume, as planned, and counted then. */
   async function endStopped(): Promise<BulkEffectOutcome> {
     if (run!.atomic && ledger.listAppliedDesc(runId).length > 0) {
-      const rolled = await rollBack(ledger, writer!, run!, now, say, 'stopped', lease);
+      const rolled = await rollBack(ledger, writer!, run!, now, say, byOperator ? 'operator' : 'stopped', lease);
       if (rolled.status === 'displaced') return rolled;
       return { ...rolled, status: 'stopped' };
     }
     return haltStopped();
   }
 
-  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. */
+  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. A stop
+   *  that came from the lynox team turning bulk runs off is stored under its own reason. */
   function haltStopped(): BulkEffectOutcome {
-    if (ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner, lease) === 'lease') return displaced();
-    return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.stoppedByOwner), say) };
+    const reason = byOperator ? BULK_HALT_REASONS.bulkRunsOff : BULK_HALT_REASONS.stoppedByOwner;
+    if (ledger.halt(runId, reason, lease) === 'lease') return displaced();
+    return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', reason), say) };
   }
 
   /** One claimed target: what to record for it. */
@@ -619,7 +680,7 @@ async function applyRunEffect(
     w: TargetWriter, t: ApplyTarget, carried: (() => AttachedConnection | null) | null,
     /** This loop's claim on the target: renewed at each send, and lost once another loop holds it. */
     held: { since: number; lost: boolean; displaced: boolean },
-  ): Promise<{ kind: 'applied'; result: string; actual: ActualImage | null; hostAddedMarkup?: true; hostRewrote?: true } | { kind: BulkTargetError } | { kind: 'halt'; reason: BulkHaltReason } | { kind: 'lost' }> {
+  ): Promise<{ kind: 'applied'; result: string; actual: ActualImage | null; hostAddedMarkup?: true; hostRewrote?: true } | { kind: BulkTargetError } | { kind: 'halt'; reason: BulkHaltReason } | { kind: 'stopped' } | { kind: 'lost' }> {
     let localSent = false;
     try {
       const cur = await w.read(t.key, fieldsOf(t));
@@ -633,7 +694,9 @@ async function applyRunEffect(
         // Found only under the HTML comparison is not counted as a rewrite: the comparison explains
         // the store's form of the planned description, as for a read-back.
         return {
-          kind: 'applied', result: 'already', actual: w.readsBack === true && !cur.absent ? { value: cur.value, estimated: false } : null,
+          kind: 'applied', result: 'already',
+          // The digests a metafield read answered go along: an undo writes against them.
+          actual: w.readsBack === true && !cur.absent ? (cur.digests === undefined ? { value: cur.value, estimated: false } : { value: cur.value, estimated: false, digests: cur.digests }) : null,
         };
       }
       if (cur === 'foreign' || !sameImage(cur, t.expected, htmlFields)) return { kind: 'conflict' };
@@ -687,8 +750,11 @@ async function applyRunEffect(
       if (localSent) ledger.markRefused(runId, t.seq, lease);
       if (err instanceof BulkClaimLost) return { kind: 'lost' };
       if (err instanceof BulkWriterHalt) return { kind: 'halt', reason: err.reason };
+      if (err instanceof BulkWriterStopped) return { kind: 'stopped' };
       if (err instanceof BulkRedirectError) return { kind: 'redirect' };
+      if (err instanceof BulkForbiddenError) return { kind: 'forbidden' };
       if (err instanceof BulkSecretError) return { kind: 'secret' };
+      if (err instanceof BulkWriteConflict) return { kind: 'conflict' };
       return { kind: 'write_failed' };
     }
   }
@@ -702,7 +768,7 @@ async function applyRunEffect(
  */
 async function rollBack(
   ledger: BulkLedger, writer: TargetWriter, run: BulkRunForApply, now: () => number, say: BulkNotices,
-  cause: 'failed' | 'stopped' | 'time' = 'failed',
+  cause: BulkAtomicCause = 'failed',
   /** The loop's run lease: a rollback record that finds it gone ends the rollback as `displaced`. */
   lease: BulkLease | null = null,
 ): Promise<BulkEffectOutcome> {
@@ -749,13 +815,15 @@ async function rollBack(
   }
   // The reason names the cause: a stopped or timed-out run that read "could not be written"
   // would tell the owner a target failed when none did.
-  const reason = cause === 'stopped'
+  const reason = cause === 'operator'
+    ? (complete ? BULK_HALT_REASONS.atomicOffRolledBack : BULK_HALT_REASONS.atomicOffRollbackIncomplete)
+    : cause === 'stopped'
     ? (complete ? BULK_HALT_REASONS.atomicStoppedRolledBack : BULK_HALT_REASONS.atomicStoppedRollbackIncomplete)
     : cause === 'time'
       ? (complete ? BULK_HALT_REASONS.atomicTimeRolledBack : BULK_HALT_REASONS.atomicTimeRollbackIncomplete)
       : (complete ? BULK_HALT_REASONS.atomicRolledBack : BULK_HALT_REASONS.atomicRollbackIncomplete);
   if (ledger.setPhase(run.id, ['writing'], 'aborted', reason, lease) === 'lease') return displaced;
-  return { status: 'aborted', summary: summarize(ledger, run.id, say.atomicEnded(cause, complete), say) };
+  return { status: 'aborted', summary: summarize(ledger, run.id, say.atomicEnded(cause, complete, run.kind === 'undo'), say) };
 }
 
 // ── Target systems ────────────────────────────────────────────────────────────

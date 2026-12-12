@@ -65,7 +65,7 @@ function restName(key: unknown): string | undefined {
 }
 
 /** `form` is `shopify` or `shopify_media`; the other arguments as the planner gave them. */
-export function shopifyPlanNames(form: 'shopify' | 'shopify_media', writeMethod: unknown, list: Record<string, unknown>, judge: unknown): ShopifyPlanNames {
+export function shopifyPlanNames(form: 'shopify' | 'shopify_media' | 'shopify_metafields', writeMethod: unknown, list: Record<string, unknown>, judge: unknown): ShopifyPlanNames {
   const changes: string[] = [];
   let method = writeMethod as string | undefined;
   if (writeMethod === 'PATCH' || writeMethod === 'PUT') {
