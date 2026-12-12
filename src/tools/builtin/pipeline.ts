@@ -36,6 +36,7 @@ import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
+import { WORKFLOW_NOT_SHARED_REFUSAL, planHiddenFromReader } from '../../core/plan-chat-words.js';
 import type { WorkflowAuthorship } from '../../core/workflow-store.js';
 import { currentPlanRun, runAsPlanOf, runAsWorkflowRun } from '../../core/plan-run-context.js';
 import { AllowedTargets, runTargetSink } from '../../core/allowed-targets.js';
@@ -113,14 +114,23 @@ function backfillPlannedPipelineDefaults(planned: PlannedPipeline): PlannedPipel
   return planned;
 }
 
-/** Get a pipeline by ID (supports prefix matching, falls back to SQLite) */
-export function getPipeline(id: string, runHistory?: RunHistory | null): PlannedPipeline | undefined {
+/**
+ * Get a pipeline by ID (supports prefix matching, falls back to SQLite).
+ *
+ * `reader`: who asks. Only the owner finds one by the start of its id. Anyone else names it
+ * exactly: the cache and the store hold every chat's workflows, and a start a few characters long
+ * would hand over another person's, its steps' text included. Without a reader (lynox's own
+ * lookups, which pass full ids) the start finds one as before.
+ */
+export function getPipeline(id: string, runHistory?: RunHistory | null, reader?: RequestPrincipal): PlannedPipeline | undefined {
+  const exactOnly = reader !== undefined && !isOwnerPrincipal(reader);
   const direct = pipelineStore.get(id);
   if (direct) return direct;
   // A saved workflow with exactly this id answers before any longer id that starts with it: a
   // schedule checked and bound to the answer would otherwise target another workflow.
-  const row = runHistory?.getPlannedPipeline(id);
-  if (row?.id !== id) {
+  const found = runHistory?.getPlannedPipeline(id);
+  const row = exactOnly && found?.id !== id ? undefined : found;
+  if (row?.id !== id && !exactOnly) {
     // Prefix match in memory
     for (const [key, val] of pipelineStore) {
       if (key.startsWith(id)) return val;
@@ -701,8 +711,8 @@ export interface RunSavedWorkflowResult {
   /** A2: per-step failure detail (stepId + message + that step's cost), so the
    *  caller (POST /run → run UI) can show WHICH step failed and why where the
    *  run was triggered — not just a terminal status. Empty when all steps
-   *  succeeded; present for every step that recorded an error (incl. on_failure
-   *  = 'continue'/'notify' runs that finished 'completed' with errored steps). */
+   *  succeeded; present for every step that recorded an error (incl. runs under
+   *  on_failure 'continue', or 'notify', which runs as 'continue', that finished 'completed' with errored steps). */
   stepErrors?: Array<{ stepId: string; error?: string | undefined; costUsd: number; reported?: true | undefined }> | undefined;
   /** The sends its steps refused because a target was not one the owner named, for the run's
    *  result: a run with no calling conversation has nobody else to tell. */
@@ -1134,8 +1144,9 @@ export async function runSavedWorkflow(
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
-      // The decision's note, or the runner's when it had to drop the contract (an unrecorded run).
-      ...(grant.note !== null ? { grantNote: grant.note } : state.grantNote !== undefined ? { grantNote: state.grantNote } : {}),
+      // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
+      // the decision's, which may name only a withheld part; otherwise the decision's.
+      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
     };
@@ -1272,11 +1283,29 @@ function authorshipReadOnce(runHistory: RunHistory | null | undefined, id: strin
   };
 }
 
+/** Whether the caller of `run_workflow` may not read `planned`'s words; the owner reads every workflow. */
+function workflowHiddenFrom(deps: PipelineDeps, planned: PlannedPipeline): boolean {
+  const reader = deps.parentAgent.principal;
+  // A saved workflow is the tenant's and reads whole for everyone with access. Which one is saved
+  // the rule reads from the stored row itself, not from the copy loaded here, so both agree.
+  if (isOwnerPrincipal(reader)) return false;
+  try {
+    return planHiddenFromReader(reader, { history: deps.runHistory, containment: deps.toolContext?.containment ?? null, threads: deps.toolContext?.threadStore }, { effect: 'run_workflow', pipeline_id: planned.id });
+  } catch {
+    return true;
+  }
+}
+
 async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps): Promise<string> {
-  const planned = getPipeline(input.workflow_id!, deps.runHistory);
+  const planned = getPipeline(input.workflow_id!, deps.runHistory, deps.parentAgent.principal);
   if (!planned) {
     return `Error: Workflow "${input.workflow_id}" not found.`;
   }
+  // A person with access does not run a workflow that is not saved and was written in or ran from a
+  // chat they may not read, or one whose writing chat is gone (`planHiddenFromReader`): its steps are
+  // that chat's words, and its results would carry them back. Before anything runs, is echoed or
+  // marks it executed; a retry too. Fail-closed.
+  if (workflowHiddenFrom(deps, planned)) return `Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`;
 
   // Whom the run is for (1100): the workflow decides, as the library's Run does, and the caller
   // only where it is narrower (`callerWorkflowRunAs`). The owner's chat or worker session running a
@@ -1528,6 +1557,12 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   if (deps.autonomy === 'autonomous' && input.modifications?.length) {
     return `Error: Workflow "${planned.id}" runs unattended only as its owner stamped it, so its steps cannot be changed for this run. Run it from an interactive chat to try a change.`;
   }
+  // What the run does after a failed step is stamped with the steps, and the headless run takes the
+  // stored value: so does this one, and an unattended caller cannot change it for a run either.
+  const storedOnFailure = planned.on_failure ?? 'stop';
+  if (deps.autonomy === 'autonomous' && input.on_failure !== undefined && input.on_failure !== storedOnFailure) {
+    return `Error: Workflow "${planned.id}" runs unattended only as its owner stamped it, so what it does after a failed step cannot be changed for this run. Run it from an interactive chat to try a change.`;
+  }
   if (input.modifications?.length) {
     // One run's changes: drop a step or change its task. Ids and the step list change only in the
     // stored workflow (`update_workflow_steps`), where they are saved and checked.
@@ -1561,7 +1596,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     const manifest = buildManifest(
       planned.name,
       runSteps,
-      input.on_failure ?? 'stop',
+      input.on_failure ?? storedOnFailure,
       { params: bound.params },
     );
 
@@ -1646,6 +1681,7 @@ interface RunPipelineInput {
   name?: string | undefined;
   steps?: InlinePipelineStep[] | undefined;
   workflow_id?: string | undefined;
+  // The schema offers stop and continue; 'notify' from an older caller is still accepted and runs as 'continue'.
   on_failure?: 'stop' | 'continue' | 'notify' | undefined;
   context?: Record<string, unknown> | undefined;
   retry?: boolean | undefined;
@@ -1698,8 +1734,8 @@ export const runWorkflowTool: ToolEntry<RunPipelineInput> = {
         },
         on_failure: {
           type: 'string',
-          enum: ['stop', 'continue', 'notify'],
-          description: 'Failure strategy (default: stop)',
+          enum: ['stop', 'continue'],
+          description: 'Omit: stop; saved workflow: its own',
         },
         context: {
           type: 'object',

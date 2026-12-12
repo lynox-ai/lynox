@@ -33,9 +33,10 @@ import {
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
 import { shownLinkDomain, verdictTextRefusalOf } from './bulk-judge.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
-import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
+import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyStoreHostName, shopifyGraphqlEndpoint } from './shopify-graphql.js';
+import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
+import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
   isWooProductKey, type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
@@ -183,13 +184,17 @@ function invalidFor(read: ExternalRead): BulkInvalidReason | null {
   }
 }
 
+/** The answers to a metafield definition read after which the run may go on once the store answers. */
+const DEFINITION_READ_PASSES: ReadonlySet<ExternalRead['kind']> = new Set(['graphql_error', 'not_found', 'not_json']);
+
 /** The halt a read forces on the whole run, or null. Nothing past it would be sent
  *  any differently, so the first one stops the run instead of collecting N of them. */
 function haltFor(read: ExternalRead): BulkHaltReason | null {
   switch (read.kind) {
     case 'no_credential': return BULK_HALT_REASONS.credential;
     case 'store_refused': return BULK_HALT_REASONS[read.reason];
-    case 'unauthorized': return BULK_HALT_REASONS.unauthorized;
+    // A 403 does not say whether the access may not read or this target may not be read.
+    case 'unauthorized': return read.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized;
     case 'reconnect': return read.why === 'ended' ? BULK_HALT_REASONS.storeAccessEnded : BULK_HALT_REASONS.storeClientMisnamed;
     case 'blocked': return BULK_HALT_REASONS.blocked;
     case 'store_request_refused': return BULK_HALT_REASONS.storeRequestRefused;
@@ -257,9 +262,18 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // No endpoint: for a store's host the preset pins no API version, a setting of lynox's which
   // resuming does not change; for any other host the store cannot be reached as one.
   if (shopify && endpoint === null) return halt(isShopifyStoreHostName(host) ? BULK_HALT_REASONS.shopifyNoApiVersion : BULK_HALT_REASONS.unavailable);
+  // The metafield form writes each field as the store's own definition types it: read before
+  // the list's first page, so a field without one sends no list read either.
+  const metafieldFields = list !== null && shopifyForm === 'shopify_product_metafields' ? Object.keys(list.source.after).sort() : null;
+  if (metafieldFields !== null && ledger.metafieldTypesOf(runId) === null) {
+    const unbound = await bindMetafieldDefinitions(metafieldFields);
+    if (unbound !== null) return unbound;
+  }
   if (shopify && list.state === 'pending') return await readShopifyList(list);
   client = shopify
-    ? deps.clientFor(run, undefined, { phase: 'read', targets: ledger.externalTargetKeys(runId) })
+    ? deps.clientFor(run, undefined, metafieldFields !== null
+      ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
+      : { phase: 'read', targets: ledger.externalTargetKeys(runId) })
     : deps.clientFor(run, list?.state === 'pending' ? listQueryParams(list.source) : undefined);
   if (!client) return halt(BULK_HALT_REASONS.unavailable);
   const targetClient = client;
@@ -301,9 +315,11 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         continue;
       }
       const got = endpoint !== null
-        ? await targetClient.graphqlRead(endpoint, shopifyForm === 'shopify_media_alt'
-          ? { form: 'shopify_media_read', gid: target.key }
-          : { form: 'shopify_product_read', gid: target.key }, deps.signal)
+        ? await targetClient.graphqlRead(endpoint, metafieldFields !== null
+          ? { form: 'shopify_metafield_read', gid: target.key, fields: metafieldFields }
+          : shopifyForm === 'shopify_media_alt'
+            ? { form: 'shopify_media_read', gid: target.key }
+            : { form: 'shopify_product_read', gid: target.key }, deps.signal)
         : await targetClient.get(target.key, deps.signal);
       if (got.kind === 'rate_limited') return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview waiting for the API rate limit.');
       if (got.kind === 'retry_after') {
@@ -320,6 +336,24 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
 
     const stop = haltFor(read);
     if (stop !== null) return halt(stop);
+    if (read.kind === 'ok' && endpoint !== null && metafieldFields !== null) {
+      // A product's metafields, each with the digest a write of it must still find, and the
+      // product's title to name it by in the preview.
+      const image = shopifyMetafieldBeforeImage(read.value, target.key, metafieldFields);
+      if ('invalid' in image) {
+        ledger.recordRead(runId, seq, image);
+      } else {
+        const markup = planMarkupRefusal(target.after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
+        if (markup !== null) ledger.recordRead(runId, seq, markup);
+        else {
+          const over = beforeOverFields(image.value, target.after);
+          if ('invalid' in over) ledger.recordRead(runId, seq, over);
+          else ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title);
+        }
+      }
+      consecutive = 0;
+      continue;
+    }
     if (read.kind === 'ok' && endpoint !== null) {
       // A product or an image is read under its GID, and must answer as that target; its fields made flat.
       const image = shopifyTargetBeforeImage(shopifyForm ?? 'shopify_product', read.value, target.key);
@@ -588,6 +622,56 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     };
   }
 
+  /**
+   * Read the store's definition of each metafield the run writes and bind the type each is
+   * written as to the run, or halt: a field without exactly one definition of products in
+   * `custom` of a type lynox writes stops the run for good (`metafieldDefinitionRefused`).
+   * Null once bound; otherwise the outcome to return.
+   */
+  async function bindMetafieldDefinitions(fields: readonly string[]): Promise<BulkPreviewOutcome | null> {
+    if (endpoint === null) return halt(BULK_HALT_REASONS.unavailable);
+    const defClient = deps.clientFor(run!, undefined, { phase: 'definitions', fields });
+    if (!defClient) return halt(BULK_HALT_REASONS.unavailable);
+    const bindings: BulkMetafieldBinding[] = [];
+    try {
+      for (const field of fields) {
+        const key = shopifyMetafieldKeyOf(field);
+        if (key === null) return halt(BULK_HALT_REASONS.contract);
+        let read: ExternalRead | null = null;
+        while (read === null) {
+          const wait = budget.take(host!, now());
+          if (wait > 0) {
+            if (wait > SLEEP_MAX_MS) return pending(now() + wait, 'Bulk preview waiting for the host budget.');
+            await sleep(wait, deps.signal);
+            if (deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
+            continue;
+          }
+          const got = await defClient.graphqlRead(endpoint, { form: 'shopify_metafield_definition', key }, deps.signal);
+          if (got.kind === 'rate_limited') return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview waiting for the API rate limit.');
+          if (got.kind === 'retry_after') return pending(now() + got.ms, 'Bulk preview waiting: the host asked to slow down.');
+          read = got;
+        }
+        if (read.kind === 'failed') {
+          if (deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
+          return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview could not read a metafield definition yet.');
+        }
+        const stop = haltFor(read);
+        if (stop !== null) return halt(stop);
+        // Only a clear answer without a fitting definition is final as such. An error the store may
+        // answer otherwise next time halts until it does; an answer no read of a definition may take
+        // (a redirect, a refusal, a value like a key, one too large) is outside the run's contract.
+        if (read.kind !== 'ok') return halt(DEFINITION_READ_PASSES.has(read.kind) ? BULK_HALT_REASONS.unavailable : BULK_HALT_REASONS.contract);
+        const binding = shopifyMetafieldDefinitionOf(read.value, key);
+        if (binding === null) return halt(BULK_HALT_REASONS.metafieldDefinitionRefused);
+        bindings.push(binding);
+      }
+    } finally {
+      sentBefore += defClient.sent;
+    }
+    let bound = false;
+    if (!leased(() => { bound = ledger.bindMetafieldTypes(runId, bindings); })) return displaced();
+    return bound ? null : halt(BULK_HALT_REASONS.contract);
+  }
   function halt(reason: BulkHaltReason): BulkPreviewOutcome {
     if (!leased(() => { ledger.halt(runId, reason); })) return displaced();
     const held = storedHalt(reason);

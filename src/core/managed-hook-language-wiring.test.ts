@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
 import type { LynoxConfig } from '../types/index.js';
+import { _resetVaultKeySource } from './vault-key-source.js';
 
 /**
  * The managed hook words its refusals in the instance's language, but only if the engine hands
@@ -24,7 +25,7 @@ describe('Engine boot — the managed hook gets the instance\'s language', () =>
   const dirs: string[] = [];
   const engines: Engine[] = [];
   const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_MANAGED_INSTANCE_ID',
-    'LYNOX_LANGUAGE', 'ANTHROPIC_API_KEY', 'LYNOX_EMBEDDING_PROVIDER'] as const;
+    'LYNOX_LANGUAGE', 'ANTHROPIC_API_KEY', 'LYNOX_EMBEDDING_PROVIDER', 'LYNOX_VAULT_KEY', 'LYNOX_VAULT_KEY_SOURCE'] as const;
   const saved = new Map<string, string | undefined>();
   function setEnv(key: string, value: string | undefined): void {
     if (!saved.has(key)) saved.set(key, process.env[key]);
@@ -39,6 +40,7 @@ describe('Engine boot — the managed hook gets the instance\'s language', () =>
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
     dirs.length = 0;
     captured.opts.length = 0;
+    _resetVaultKeySource();
     reloadConfig();
   });
 
@@ -48,6 +50,9 @@ describe('Engine boot — the managed hook gets the instance\'s language', () =>
     for (const k of ENV_KEYS) setEnv(k, undefined);
     setEnv('LYNOX_DATA_DIR', dir);
     setEnv('LYNOX_BILLING_TIER', 'managed');
+    // A managed tier boots only with the vault key delivered in its environment.
+    setEnv('LYNOX_VAULT_KEY', 'A'.repeat(64));
+    _resetVaultKeySource();
     setEnv('ANTHROPIC_API_KEY', 'test-key-not-real');
     setEnv('LYNOX_EMBEDDING_PROVIDER', 'local');
     reloadConfig();

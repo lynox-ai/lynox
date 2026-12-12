@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
@@ -31,6 +31,14 @@ async function settle(): Promise<void> {
 		flushSync();
 	}
 }
+
+// One fixed day for the whole file. The tables below build their rows when the tests are collected,
+// and the bar reads the date when it renders; a run that crosses midnight would put the rows on
+// yesterday. Only Date is faked: the timers `settle` waits on stay real.
+vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 15, 12, 0, 0) });
+afterAll(() => {
+	vi.useRealTimers();
+});
 
 const today = (): string => {
 	const d = new Date();

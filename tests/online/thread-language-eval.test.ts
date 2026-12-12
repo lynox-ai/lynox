@@ -113,7 +113,8 @@ function stamped(message: string): string {
 /**
  * The request the agent's recovery call sends for a turn without the chip call
  * (`Agent._recoverFollowUps`): `buildFollowUpRequest` with the stamped question and the answer,
- * forced `tool_choice`, to the preset's fast model. Mistral's main model never calls the chip tool
+ * in the new arm with the language the marker names (old arm: none), forced `tool_choice`, to the
+ * preset's fast model. Mistral's main model never calls the chip tool
  * on its own (see follow-up-fallback.ts), so its chips come only from here, and its dump rows say
  * so (`recovered`). Not reproduced: the agent recovers only after a turn that ended normally and
  * not after an empty chip call, it drops chips `normalizeFollowUpSuggestions` rejects, and it gives
@@ -121,11 +122,11 @@ function stamped(message: string): string {
  * the raw chips are graded. A failed recovery leaves the run without chips, as the agent does.
  */
 interface Recovery { model: string; client: () => Client }
-async function recoverChips(recovery: Recovery, question: string, answer: string): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
+async function recoverChips(recovery: Recovery, question: string, answer: string, writtenIn: MessageLanguage | null): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
   const stream = recovery.client().beta.messages.stream({
     model: recovery.model,
     max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
-    ...buildFollowUpRequest(question, answer, suggestFollowUpsTool.definition),
+    ...buildFollowUpRequest(question, answer, suggestFollowUpsTool.definition, writtenIn),
     tool_choice: { type: 'tool', name: FOLLOW_UP_TOOL_NAME },
   });
   const response = await stream.finalMessage();
@@ -159,7 +160,7 @@ async function runTurn(model: string, client: Client, want: MessageLanguage, run
   let recovered = false;
   if (chips === null && recovery !== undefined && text !== '') {
     try {
-      chips = await recoverChips(recovery, userTurn, text);
+      chips = await recoverChips(recovery, userTurn, text, ARM === 'new' ? messageLanguage(message) : null);
       recovered = chips !== null;
     } catch (err) {
       record({ model, arm: ARM, case: `${name}-recovery`, run, ok: null, why: `recovery failed: ${String(err).slice(0, 120)}`, out: null });

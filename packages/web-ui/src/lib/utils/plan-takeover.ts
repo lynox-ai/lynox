@@ -1,5 +1,5 @@
 import { t, tf } from '../i18n.svelte.js';
-import { visible } from './workflow-stamp.js';
+import { foldSpace, visible } from './workflow-stamp.js';
 import { CLOSING_MARKS as CLOSING } from './value-breaks.js';
 
 /** How many characters of a value someone else wrote a sentence shows, the cut one included. */
@@ -25,7 +25,7 @@ const VALUE_MARK = /[\uE000-\uE003]/g;
  * it says, it cannot read as lynox's own words.
  */
 export function shownValue(text: string): string {
-	const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+	const chars = Array.from(foldSpace(text));
 	const cut = chars.length > SHOWN_VALUE_MAX ? `${chars.slice(0, SHOWN_VALUE_MAX - 1).join('')}…` : chars.join('');
 	return setApart(visible(cut));
 }
@@ -47,7 +47,7 @@ export function setApart(text: string): string {
  * folded, joined by commas. Empty when the list names no one.
  */
 export function pausedWhoText(names: readonly string[] | undefined): string {
-	return (names ?? []).map((name) => (name === '' ? t('mandate.deleted') : visible(name.replace(/\s+/g, ' ').trim()))).filter((name) => name !== '').join(', ');
+	return (names ?? []).map((name) => (name === '' ? t('mandate.deleted') : visible(foldSpace(name)))).filter((name) => name !== '').join(', ');
 }
 
 /**
@@ -251,7 +251,7 @@ export function planList(titles: readonly string[]): string {
  * same.
  */
 export function wholeValue(text: string): string {
-	return setApart(visible(text.replace(/\s+/g, ' ').trim()));
+	return setApart(visible(foldSpace(text)));
 }
 
 /** How a sentence shows the values in it: cut, with a list folded past five; or whole and unfolded. */
@@ -382,7 +382,7 @@ export function takeoverLines(p: TakeoverPreview, formatDate: (iso: string) => s
 	// also under their other access. A person is who the owner reads, uncut: two names that differ
 	// only in whitespace read alike, so they are one person here too, and a hidden character is
 	// printed, so a name that carries one is a person of its own.
-	const person = (name: string): string => visible(name.replace(/\s+/g, ' ').trim());
+	const person = (name: string): string => visible(foldSpace(name));
 	const workflowRoles = new Map<string, Set<WorkflowRole>>();
 	for (const m of p.members) {
 		const roles = workflowRoles.get(person(m.name)) ?? new Set<WorkflowRole>();

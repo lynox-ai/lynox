@@ -59,6 +59,27 @@ export const THINKING_ONLY_CONTINUATION_PROMPT =
   'Your previous turn spent its whole output limit on thinking and produced no answer and no tool call. That thinking is not kept, so do not start it over. Act now: call a tool, or answer with what you have.';
 
 /**
+ * The user turn a thread the engine starts opens with, in each language the notices speak: a
+ * scheduled run's question (`workflow-questions.ts`) and a report on a run or a watch
+ * (`escalation.ts`). A resumable conversation starts with a user turn, so the engine writes one;
+ * the owner never wrote it, and the first line below it already says where it comes from, so
+ * `projectMessages` suppresses it in the chat's view (the debug export's raw view keeps it).
+ * Matched by exact content: if the wording ever changes, keep today's strings as a legacy match,
+ * or stored threads show it again in the owner's bubble.
+ */
+export const RUN_QUESTION_OPENER = {
+  en: 'My scheduled workflow has a question.',
+  de: 'Mein geplanter Workflow hat eine Frage.',
+} as const;
+export const RUN_REPORT_OPENER = {
+  en: 'What happened with my automation?',
+  de: 'Was ist mit meiner Automation passiert?',
+} as const;
+
+/** The engine's openers that never render in the chat. */
+const ENGINE_OPENERS: ReadonlySet<string> = new Set<string>([...Object.values(RUN_QUESTION_OPENER), ...Object.values(RUN_REPORT_OPENER)]);
+
+/**
  * UI-ready projection of stored thread messages.
  *
  * The storage layer keeps raw Anthropic `BetaMessageParam` shape (role + content
@@ -409,7 +430,8 @@ function mergeAssistantInto(into: RenderedMessage, add: RenderedMessage): void {
  * @param opts.mergeTurns — collapse a turn's consecutive assistant iterations
  *   into one message (the UI-ready default). Pass `false` for a raw,
  *   per-iteration view — the debug export wants the granular row-by-row truth,
- *   not the merged bubble the chat renders (#4).
+ *   not the merged bubble the chat renders (#4). It also keeps the engine's
+ *   opener of a thread it starts, which the chat's view leaves out.
  * @param opts.unsuccessfulToolUseIds — tool calls the ledger records as failed. The stored
  *   tool_result of a soft failure carries no `is_error` (the model must read it as a plain
  *   answer), so the ledger is the only place that knows; a `done` call in this set is marked
@@ -424,6 +446,9 @@ export function projectMessages(
   // Carries tool_use id → its RenderedToolCall, so later tool_result
   // carriers (possibly many messages later) can attach results by id.
   const toolCallById = new Map<string, RenderedToolCall>();
+  // Where a suppressed engine opener stood: the answer after it starts a turn of its own, though
+  // no user bubble separates it from the one before (two reports in one thread stay two).
+  const turnStartsAt = new Set<number>();
 
   for (const r of records) {
     const content = parseContent(r.content_json);
@@ -459,6 +484,12 @@ export function projectMessages(
       // The agent's own "please continue" turn: the model reads it, the user
       // never wrote it. The answer before and after it renders as one turn.
       if (text === MAX_TOKENS_CONTINUATION_PROMPT || text === THINKING_ONLY_CONTINUATION_PROMPT) continue;
+      // The engine's opener of a thread it starts, in the chat's view only: the raw view
+      // (`mergeTurns: false`, the debug export) keeps the row the model reads. A message the owner
+      // sent from a chat carries its key, so the same words typed there still render; one sent with
+      // no key (an API call without one, a row from before keys) and exactly these words does not,
+      // and loses nothing, since the four sentences are fixed and say nothing of their own.
+      if (mergeTurns && typeof r.client_key !== 'string' && ENGINE_OPENERS.has(text)) { turnStartsAt.add(out.length); continue; }
       out.push({
         seq: r.seq,
         role: 'user',
@@ -559,15 +590,16 @@ export function projectMessages(
   // (#4). The main loop emits one entry per stored assistant ROW, but a
   // multi-step turn is many rows; a real USER message (which pushes an entry)
   // separates turns, while tool-result carriers between iterations were
-  // suppressed above — so adjacent assistant entries here belong to ONE turn.
+  // suppressed above — so adjacent assistant entries here belong to ONE turn, unless a suppressed
+  // engine opener stood between them (`turnStartsAt`).
   // A B-full failure note (`note`) is a distinct localized element and never
   // merges. The shared RenderedToolCall refs mean a carrier's later result
   // update still reaches the merged message's tool call.
   if (!mergeTurns) return out;
   const merged: RenderedMessage[] = [];
-  for (const m of out) {
+  for (const [i, m] of out.entries()) {
     const last = merged[merged.length - 1];
-    if (m.role === 'assistant' && m.note === undefined
+    if (m.role === 'assistant' && m.note === undefined && !turnStartsAt.has(i)
       && last !== undefined && last.role === 'assistant' && last.note === undefined) {
       mergeAssistantInto(last, m);
     } else {
