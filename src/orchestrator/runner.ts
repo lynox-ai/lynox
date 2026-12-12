@@ -584,6 +584,13 @@ async function runManifestInGroup(
   if (depth > MAX_PIPELINE_DEPTH) {
     throw new Error(`Pipeline nesting exceeds max depth (${MAX_PIPELINE_DEPTH})`);
   }
+  // A run that asks its owner in a question chat (`questionWait`, whose chat takes the run's id)
+  // is a top-level run no chat started: deleting a chat erases what it reached by its origin and
+  // by its parent runs, and would reach the question chat too, leaving the owner's chat behind
+  // with everything said there blanked. So the two never meet in one run.
+  if (options.questionWait !== undefined && (options.chatOrigin !== undefined || options.parentRunId !== undefined || depth > 0)) {
+    throw new Error('runManifest: a run that asks its owner must be a top-level run that no chat started.');
+  }
 
   if (!Array.isArray(manifest.agents) || manifest.agents.length === 0) {
     throw new Error(

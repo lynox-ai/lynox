@@ -1292,7 +1292,7 @@ const MIGRATIONS: string[] = [
   // it is redacted-but-personal owner data. `system_prompt_hash` points into
   // prompt_snapshots (the big system text is not duplicated per turn). Written ONLY
   // when the owner-consent `debug_wire_capture` setting is on. Pruned when the thread
-  // is deleted (DELETE /api/threads/:id → deleteWireSnapshotsForThread), when a run
+  // is deleted (DELETE /api/threads/:id → the `wire-snapshots` sink, thread-erasure.ts), when a run
   // is explicitly removed (deleteRun cascade), and by age: rows older than
   // WIRE_CAPTURE_RETENTION_MS go at engine boot and on the hourly sweep
   // (pruneExpiredWireSnapshots). (This comment said "there is no time-based prune" until

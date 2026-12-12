@@ -35,6 +35,8 @@ import { createApprovalNotifier } from './approval-notice.js';
 import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
 import { Containment } from './containment.js';
 import { ContainmentErasure } from './containment-erasure.js';
+import { ContainedSinkRegistry } from './contained-sinks.js';
+import { durableStoreForRemoval, registerThreadContentSinks } from './thread-erasure.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -563,6 +565,7 @@ export class Engine {
   /** Durable Knowledge Substrate (DK.1) — the user-owned Know store. Null unless
    *  `durable_memory_enabled` is on (+ engine.db present). */
   private _knowledgeStore: import('./knowledge-store.js').KnowledgeStore | null = null;
+  private _containedSinks: ContainedSinkRegistry | null = null;
   /** Read by the mandate lock; until the tools are registered it refuses, as `dk_off` would. */
   private _legacyMemory: LegacyMemoryReason | null = 'dk_off';
   /** Onboarding Wave 1 — the server-side onboarding-flag store. Present whenever
@@ -1552,6 +1555,8 @@ export class Engine {
         containment: () => containment,
         secretStore: () => this.secretStore,
         runs: () => this._runExecutor,
+        historyDb: () => this.runHistory?.getDb() ?? null,
+        sinks: () => this.getContainedSinks(),
       });
       if (exactHeldAtBoot(isExactHeld(marker), exactMirror)) refuseDebug();
     } else {
@@ -3273,6 +3278,28 @@ export class Engine {
   getUserId(): string | null { return this.userId; }
   getEmbeddingProvider(): EmbeddingProvider | null { return this.embeddingProvider; }
   getKnowledgeLayer(): KnowledgeLayer | null { return this.knowledgeLayer; }
+  /**
+   * The places a chat's content is erased from: the user's delete of a chat and the erasure of a
+   * store connection's data both run through these (`thread-erasure.ts`). A store added later
+   * registers its own sink here.
+   */
+  getContainedSinks(): ContainedSinkRegistry {
+    if (this._containedSinks === null) {
+      this._containedSinks = new ContainedSinkRegistry();
+      registerThreadContentSinks(this._containedSinks, {
+        knowledgeLayer: () => this.knowledgeLayer,
+        durableStore: () => this.durableStoreForRemoval(),
+        threadStore: () => this._threadStore,
+        promptStore: () => this._promptStore,
+      });
+    }
+    return this._containedSinks;
+  }
+
+  /** See {@link durableStoreForRemoval}. */
+  durableStoreForRemoval(): Promise<import('./knowledge-store.js').KnowledgeStore | null> {
+    return durableStoreForRemoval(this);
+  }
   /** Durable Knowledge Substrate (DK.1) store, or null when `durable_memory_enabled` is off. */
   getKnowledgeStore(): import('./knowledge-store.js').KnowledgeStore | null { return this._knowledgeStore; }
   /** Why the legacy memory tools are registered, or `null` for the durable ones; set where they are registered. */

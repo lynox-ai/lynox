@@ -2034,6 +2034,10 @@ describe('runSavedWorkflow', () => {
       const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
       expect(ctx['parentPrompt']).toEqual({ parentAskUserPrompt: channel.parentAskUserPrompt });
       expect(ctx['questionWait']).toBe(wait);
+      // A run that asks in a chat of its own is reached from no other chat: no origin, no parent.
+      expect(ctx['chatOrigin']).toBeUndefined();
+      expect(ctx['parentRunId']).toBeUndefined();
+      expect(ctx['depth'] ?? 0).toBe(0);
     });
 
     it.each([
