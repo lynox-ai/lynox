@@ -85,6 +85,7 @@ const PERSISTED_ADDRESS_REFUSAL = 'the address asks for a persisted query';
 const PERSISTED_BODY_REFUSAL = 'the body asks for a persisted query';
 const ENCODED_REFUSAL = 'the body is sent encoded (Content-Encoding)';
 const CONTENT_TYPE_REFUSAL = 'a request under a store pass sends one Content-Type, application/json';
+const CONTENT_TYPE_SPELLING_REFUSAL = 'a request under a store pass sends its Content-Type under that exact name, Content-Type, and no other spelling of it';
 const NOT_JSON_REFUSAL = 'a request under a store pass sends its body as JSON';
 
 /**
@@ -93,7 +94,8 @@ const NOT_JSON_REFUSAL = 'a request under a store pass sends its body as JSON';
  * ones included, so telling the model how to send it opens nothing.
  */
 const FORMAT_REFUSALS: ReadonlySet<string> = new Set([
-  PERSISTED_ADDRESS_REFUSAL, PERSISTED_BODY_REFUSAL, ENCODED_REFUSAL, CONTENT_TYPE_REFUSAL, NOT_JSON_REFUSAL,
+  PERSISTED_ADDRESS_REFUSAL, PERSISTED_BODY_REFUSAL, ENCODED_REFUSAL, CONTENT_TYPE_REFUSAL,
+  CONTENT_TYPE_SPELLING_REFUSAL, NOT_JSON_REFUSAL,
 ]);
 
 /**
@@ -183,7 +185,7 @@ function credentialRequestRefusal(url: URL, headers: Record<string, string>): st
     if (readsAsContentEncoding(name) && value.trim().toLowerCase() !== 'identity') return ENCODED_REFUSAL;
     // A name a proxy or a CGI bridge may map onto Content-Type, spelled otherwise: the store may
     // read it, or a request with no Content-Type at all, which Rack reads as a form.
-    if (readsAsContentType(name) && name.trim().toLowerCase() !== 'content-type') return CONTENT_TYPE_REFUSAL;
+    if (readsAsContentType(name) && name.trim().toLowerCase() !== 'content-type') return CONTENT_TYPE_SPELLING_REFUSAL;
   }
   const types = contentTypesOf(headers);
   // Two of them are refused with a body ({@link storePassBodyRefusal}); without one they say nothing.
