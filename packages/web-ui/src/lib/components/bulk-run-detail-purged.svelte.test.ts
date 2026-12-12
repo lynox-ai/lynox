@@ -94,6 +94,12 @@ describe('an emptied run’s page', () => {
 		expect(target.querySelector('[data-testid="bulk-counts"]')).not.toBeNull();
 	});
 
+	it('reads as a run that is still there, never as one that is gone', async () => {
+		await render();
+		expect(purgedBox()).not.toBeNull();
+		expect(target.textContent).not.toContain(t('bulk.run_gone'));
+	});
+
 	it('reads in English as approved', async () => {
 		setLocale('en');
 		await render();
