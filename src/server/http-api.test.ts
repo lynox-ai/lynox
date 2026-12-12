@@ -16746,6 +16746,34 @@ describe('LynoxHTTPApi', () => {
         expect(((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly']).toBe(false);
       });
 
+      it('names the verdicts that differ and says the targets are WooCommerce products in the same answer, read again', async () => {
+        const host = 'shop.example.com';
+        const keys = [11, 12].map((n) => `https://${host}/wp-json/wc/v3/products/${String(n)}`);
+        bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+        const planned = bulkLedger.recordExternalPlan({
+          createdBy: 't', principal: OWNER_PRINCIPAL, host, contract: mintBulkContract(host, keys),
+          targets: keys.map((key) => ({ key, after: judgeTemplate(RULE) })), judge: RULE,
+        });
+        if (!planned.ok) throw new Error(planned.reason);
+        const id = planned.status.id;
+        bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+        const outliers = { decided: 2, measured: true, flagged: [{ seq: 2, reasons: ['new_link' as const] }], spread: [] };
+        const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(outliers);
+        const woo = vi.spyOn(bulkLedger, 'wooProductsOnly');
+        try {
+          for (const read of [1, 2]) {
+            const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+            expect(shown, `read ${String(read)}`).toMatchObject({ phase: 'previewed', judgeOutliers: outliers, wooProductsOnly: true });
+          }
+          expect(computed).toHaveBeenCalledTimes(2);
+          expect(woo).toHaveBeenCalledTimes(2);
+          expect(woo.mock.results.map((r) => r.value)).toEqual([true, true]);
+        } finally {
+          computed.mockRestore();
+          woo.mockRestore();
+        }
+      });
+
       describe('the hosts behind a spread line, a page at a time', () => {
         const hosts = Array.from({ length: 450 }, (_, i) => `h${String(i).padStart(3, '0')}.example.biz`);
         const others = ['known-a.example.org', 'known-b.example.org', 'known-c.example.org'];
