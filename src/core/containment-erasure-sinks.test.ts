@@ -234,7 +234,10 @@ describe('a run that stops part way is finished from its record', () => {
     const step = history.insertRun({ sessionId: pipeline, spawnParentId: pipeline, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
     snapshot(step);
     marked = [];
+    // The chats and their workflow runs are as the first attempt left them: the prompts are not withdrawn again.
+    const withdraw = vi.spyOn(prompts, 'withdrawForDeletedThread');
     await erasureWith(registry).runOnce(id);
+    expect(withdraw).not.toHaveBeenCalled();
     expect(marked).toEqual([]);
     expect(calls).toHaveLength(2);
     expect(calls[1]!.split(',')).toContain(step);
