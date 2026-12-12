@@ -219,6 +219,8 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
   it.each([
     ['deflate', { ...JSON_CT, 'Content-Encoding': 'deflate' }, '{"a":1}', 'DELETE'],
     ['gzip, any case and spelling', { ...JSON_CT, content_encoding: ' GZip ' }, 'x', 'DELETE'],
+    ['gzip under a name read by its letters', { ...JSON_CT, 'Content.Encoding': 'gzip' }, 'x', 'DELETE'],
+    ['deflate under a name read by its letters', { ...JSON_CT, ContentEncoding: 'deflate' }, '{"a":1}', 'DELETE'],
     ['identity listed before a coding', { ...JSON_CT, 'content-encoding': 'identity, br' }, '{"a":1}', 'DELETE'],
     ['identity alone', { ...JSON_CT, 'Content-Encoding': 'identity' }, '{"a":1}', 'POST'],
     ['identity in capitals', { ...JSON_CT, 'Content-Encoding': ' IDENTITY ' }, '{"a":1}', 'POST'],
@@ -415,10 +417,10 @@ describe('a header name read the way a CGI-style server reads it', () => {
   });
 
   it('names a credential slot that would shape the request, in any spelling, and no ordinary one', () => {
-    for (const name of ['X-HTTP-Method-Override', 'x_http_method', ' X-Method-Override ', 'Host', 'X_Forwarded_Host', 'X-Original-URL', 'Content-Type', 'content_type', 'Content-Encoding', 'content_encoding', ' CONTENT-ENCODING ']) {
+    for (const name of ['X-HTTP-Method-Override', 'x_http_method', ' X-Method-Override ', 'Host', 'X_Forwarded_Host', 'X-Original-URL', 'Content-Type', 'content_type', 'Content-Encoding', 'content_encoding', ' CONTENT-ENCODING ', 'Content.Encoding', 'ContentEncoding']) {
       expect(isRequestShapingHeaderName(name), name).toBe(true);
     }
-    for (const name of ['X-Api-Key', 'X_Api_Key', 'Authorization', 'X-Shopify-Access-Token', 'X-Forwarded-For', 'X-RapidAPI-Host', 'Content-Length']) {
+    for (const name of ['X-Api-Key', 'X_Api_Key', 'Authorization', 'X-Shopify-Access-Token', 'X-Forwarded-For', 'X-RapidAPI-Host', 'Content-Length', 'Content-Encodings', 'Accept-Encoding']) {
       expect(isRequestShapingHeaderName(name), name).toBe(false);
     }
   });

@@ -1311,6 +1311,10 @@ describe('httpRequestTool', () => {
           await visible({ ...post, url: 'https://example.com/v1/report?key=canary123', body: '{}' }, withMask());
           expect(promptUser).toHaveBeenCalledTimes(2);
           expect(flattenPrompt(promptUser.mock.calls[1]![0])).toContain('key = ***y123');
+          // A Content-Type sent in another spelling is a header the question does not show: refused, not asked.
+          expect(await visible({ ...post, headers: { 'Content.Type': 'application/x-www-form-urlencoded' }, body: 'key=canary123' }, withMask()))
+            .toContain('sets headers the approval question does not show (content.type)');
+          expect(promptUser).toHaveBeenCalledTimes(2);
           expect(fetchMock).not.toHaveBeenCalled();
         });
 

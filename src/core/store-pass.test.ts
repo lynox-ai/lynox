@@ -253,6 +253,9 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     await expect(post(GRAPHQL, '{"extensions":{"persisted\\u0051uery":{"version":1,"sha256Hash":"ab"}}}')).rejects.toThrow(/persisted query/);
     await expect(post(GRAPHQL, '{/**/"query":"{ shop { storefrontAccessTokens { nodes { id } } } }"}')).rejects.toThrow(/sends its body as JSON/);
     await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, 'Content-Encoding': 'gzip' })).rejects.toThrow(/sent encoded/);
+    for (const name of ['Content_Encoding', 'Content.Encoding', 'ContentEncoding']) {
+      await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, [name]: 'gzip' }), name).rejects.toThrow(/sent encoded/);
+    }
     expect(sent).toHaveLength(0);
   });
 
@@ -271,6 +274,9 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       { 'Content-Type': 'application/json', Content_Type: 'application/x-www-form-urlencoded' },
       { 'Content-Type': 'application/json', 'Content.Type': 'application/x-www-form-urlencoded' },
       { 'Content-Type': 'application/json', ContentType: 'application/json' },
+      // A Content-Type sent only in another spelling: the store may see no Content-Type at all.
+      { Content_Type: 'application/json' },
+      { 'Content.Type': 'application/json' },
     ]) {
       await expect(post(GRAPHQL, document, headers), JSON.stringify(headers)).rejects.toThrow(ONE_JSON);
     }

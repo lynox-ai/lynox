@@ -38,7 +38,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { normalizeHostForMatch } from './shopify-host.js';
-import { isRetargetingHeaderName, readsAsContentType } from './outbound-write.js';
+import { isRetargetingHeaderName, readsAsContentEncoding, readsAsContentType } from './outbound-write.js';
 
 /** Headers that carry a credential, any of which a pass must account for. */
 export const STORE_CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
@@ -180,7 +180,10 @@ function credentialRequestRefusal(url: URL, headers: Record<string, string>): st
     if (pieces.some(asksPersisted)) return PERSISTED_ADDRESS_REFUSAL;
   }
   for (const [name, value] of Object.entries(headers)) {
-    if (name.trim().toLowerCase() === 'content-encoding' && value.trim().toLowerCase() !== 'identity') return ENCODED_REFUSAL;
+    if (readsAsContentEncoding(name) && value.trim().toLowerCase() !== 'identity') return ENCODED_REFUSAL;
+    // A name a proxy or a CGI bridge may map onto Content-Type, spelled otherwise: the store may
+    // read it, or a request with no Content-Type at all, which Rack reads as a form.
+    if (readsAsContentType(name) && name.trim().toLowerCase() !== 'content-type') return CONTENT_TYPE_REFUSAL;
   }
   const types = contentTypesOf(headers);
   // Two of them are refused with a body ({@link storePassBodyRefusal}); without one they say nothing.

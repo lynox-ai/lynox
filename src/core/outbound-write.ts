@@ -67,6 +67,11 @@ export function readsAsContentType(raw: string): boolean {
   return headerLetters(raw) === 'contenttype';
 }
 
+/** Whether a server may read a header of this name as the request's Content-Encoding, any spelling. */
+export function readsAsContentEncoding(raw: string): boolean {
+  return headerLetters(raw) === 'contentencoding';
+}
+
 /** Whether a server may read a header of this name as a method override, any spelling. */
 function readsAsOverride(raw: string): boolean {
   return OVERRIDE_HEADER_LETTERS.has(headerLetters(raw));
@@ -163,7 +168,7 @@ function methodKeysParsed(value: unknown): number {
  */
 function encodedBody(headers: Record<string, string>): boolean {
   return Object.entries(headers)
-    .filter(([name]) => headerKey(name) === 'content-encoding')
+    .filter(([name]) => readsAsContentEncoding(name))
     .some(([, value]) => value.split(',').some((coding) => !['', 'identity'].includes(coding.trim().toLowerCase())));
 }
 
@@ -530,7 +535,7 @@ export function isRetargetingHeaderName(raw: string): boolean {
  */
 export function isRequestShapingHeaderName(raw: string): boolean {
   const name = headerKey(raw);
-  return readsAsOverride(raw) || isRetargetingHeaderName(name) || readsAsContentType(raw) || name === 'content-encoding';
+  return readsAsOverride(raw) || isRetargetingHeaderName(name) || readsAsContentType(raw) || readsAsContentEncoding(raw);
 }
 
 /** The first header the request sets that re-targets it away from its URL, by its name. */
