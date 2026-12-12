@@ -3,7 +3,7 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { BULK_RUNS_PLACE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
+import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -474,6 +474,19 @@ describe('where the user finds a planned run', () => {
     return m[1]!;
   };
 
+  it('names the approving button exactly as the web UI labels it, in each language', () => {
+    for (const lang of ['de', 'en'] as const) {
+      expect(BULK_APPROVE_LABEL[lang]).toBe(label('bulk.approve.approve', lang));
+    }
+    expect(APPROVE_LABEL_NOTE).toContain(`labelled ${BULK_APPROVE_LABEL.en} (in a German interface: ${BULK_APPROVE_LABEL.de})`);
+    expect(APPROVE_LABEL_NOTE).toContain('Call that step by this word and no other.');
+  });
+
+  it('asks for a reply in plain words, without the run id, phase, undo value or tool names', () => {
+    expect(REPLY_FOR_USER_NOTE).toContain('give no run id, no phase, no undo value and no tool or field name as they appear here.');
+    expect(REPLY_FOR_USER_NOTE).toContain('nothing is written yet, that the run waits for approval, and whether it can be undone.');
+  });
+
   it('names the menu and the tab exactly as the web UI shows them, in each language', () => {
     for (const lang of ['de', 'en'] as const) {
       expect(BULK_RUNS_PLACE[lang].menu).toBe(label('nav.automation', lang));
@@ -583,7 +596,7 @@ describe('the id the chat gets for the button that opens a planned run', () => {
 // 1223 (ux, 1130 eval run 4): with every target refused, the model told the owner that approving
 // would write. The status says in one line that there is nothing to approve, and only then.
 describe('a previewed run in which nothing can be written', () => {
-  const APPROVE = 'Only the owner can approve and apply it';
+  const APPROVE = 'Only the owner can approve it, outside this chat. Once approved, lynox writes it.';
   const plan = async (entries: { target: string; after: string }[]): Promise<{ result: string; runId: string }> => {
     writeFileSync(join(ws, 'plan.json'), JSON.stringify(entries));
     const result = await bulkPlanAnswer({ target_system: 'workspace', source_file: 'plan.json' }, agent());
@@ -596,6 +609,8 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).toContain('invalid 1 (path_outside_workspace 1)');
     expect(result).toContain(NOTHING_TO_APPROVE_NOTE);
     expect(result).not.toContain(APPROVE);
+    expect(result).not.toContain(APPROVE_LABEL_NOTE);
+    expect(result).not.toContain(REPLY_FOR_USER_NOTE);
     expect(await bulkStatusTool.handler({ run_id: runId }, agent())).toContain(NOTHING_TO_APPROVE_NOTE);
     // The line states what the ledger does: such a run cannot be approved.
     expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: false, reason: 'nothing_to_apply' });
@@ -615,6 +630,9 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).toContain('create 1');
     expect(result).not.toContain(NOTHING_TO_APPROVE_NOTE);
     expect(result).toContain(APPROVE);
+    expect(result).not.toMatch(/approve and apply/);
+    expect(result).toContain(APPROVE_LABEL_NOTE);
+    expect(result).toContain(REPLY_FOR_USER_NOTE);
     expect(await bulkStatusTool.handler({ run_id: runId }, agent())).not.toContain(NOTHING_TO_APPROVE_NOTE);
   });
 
@@ -745,5 +763,15 @@ describe('a plan bulk_plan refuses is a failed call', () => {
       .toBe('Error: Give exactly one of source_file, source_collection or source_list.');
     const broken = { get toolContext(): never { throw new TypeError('no context'); } } as unknown as IAgent;
     await expect(bulkPlanAnswer({ target_system: 'workspace' }, broken)).rejects.toThrow(TypeError);
+  });
+});
+
+// A local engine run: models wrote the source file under /tmp first and were refused once.
+describe('bulk_plan source_file description', () => {
+  it('names a relative workspace path and says that /tmp is refused', () => {
+    const props = bulkPlanTool.definition.input_schema.properties as Record<string, { description?: string }>;
+    const text = props['source_file']?.description ?? '';
+    expect(text).toContain('relative, e.g. data/prices.json');
+    expect(text).toContain('not under /tmp, which is refused');
   });
 });

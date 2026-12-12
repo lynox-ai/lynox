@@ -551,6 +551,19 @@ export const BULK_RUNS_PLACE = {
   de: { menu: 'Automation', tab: 'Massenläufe' },
 } as const;
 
+// The label of the button that approves a run with no shop host (bulk.approve.approve in the web UI;
+// a shop run writes one target first under another label, so the note goes only where there is none).
+// Measured on a local engine: replies called the step "Anwenden", a word the page does not show.
+export const BULK_APPROVE_LABEL = { en: 'Approve', de: 'Freigeben' } as const;
+
+export const APPROVE_LABEL_NOTE = `The button that approves it is labelled ${BULK_APPROVE_LABEL.en} (in a German interface: ${BULK_APPROVE_LABEL.de}). Call that step by this word and no other.`;
+
+// Measured on a local engine: replies quoted the run id, the phase ("previewed"), the undo value
+// ("restorable") and tool or field names to the user. The run's page is opened from a button under
+// the answer, so the id is not needed in the text.
+export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run id, no phase, no undo value and no tool or field name as they appear here. ' +
+  'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
+
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
   `(in a German interface: ${BULK_RUNS_PLACE.de.menu} › ${BULK_RUNS_PLACE.de.tab}). There they follow it: once its targets are read, they see each target's before and after, can take single targets out of the run and approve the rest. ` +
   'Until it is approved, they can also discard it there. They cannot change a value on that page. ' +
@@ -631,7 +644,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         target_host: { type: 'string', description: 'For target_system "http": the API host name, e.g. api.example.com — every target URL must be on it.' },
         write_method: { type: 'string', enum: ['PATCH', 'PUT', 'POST'], description: 'For target_system "http": the verb the API edits an existing resource with at its own URL. Default PATCH. Some APIs edit with PUT, or with POST to the resource URL — use what the API documents for an edit, never a create endpoint.' },
         target_collection: { type: 'string', description: 'For target_system "data_store": the collection whose rows change. It needs a single-column unique key.' },
-        source_file: { type: 'string', description: 'Workspace path of the JSON or CSV source. Give exactly one of source_file, source_collection or source_list.' },
+        source_file: { type: 'string', description: 'Workspace path of the JSON or CSV source, relative, e.g. data/prices.json: write the file there, not under /tmp, which is refused. Give exactly one of source_file, source_collection or source_list.' },
         source_format: { type: 'string', enum: ['json', 'csv'], description: 'Format of source_file. Default: csv for a .csv path, json otherwise.' },
         source_collection: { type: 'string', description: 'Data-store collection holding the source rows. Give exactly one of source_file, source_collection or source_list.' },
         source_filter: { type: 'object', description: 'Optional filter for source_collection, same syntax as data_store_query.' },
@@ -825,8 +838,8 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         nothingToApprove(status)
           ? 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you.'
           : 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you. ' +
-            'Only the owner can approve and apply it, outside this chat; bulk_status shows how far it got.',
-        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE]),
+            'Only the owner can approve it, outside this chat. Once approved, lynox writes it. bulk_status shows how far it got.',
+        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE, APPROVE_LABEL_NOTE, REPLY_FOR_USER_NOTE]),
       ].join('\n');
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;

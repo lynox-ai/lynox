@@ -519,3 +519,15 @@ describe('DataStore tools', () => {
     });
   });
 });
+
+// A local engine run: asked to raise the prices of a category by 5 %, one model wrote the rows itself
+// in 5 of 7 runs, with no preview and no approval. The description sends a change of several
+// existing rows to bulk_plan.
+describe('data_store_insert description', () => {
+  it('sends a change of several existing rows to bulk_plan, also without a preview wish', () => {
+    const text = dataStoreInsertTool.definition.description;
+    expect(text).toContain('values in rows that already exist and more than one row changes, plan it with bulk_plan instead');
+    expect(text).toContain('even if they did not ask for a preview');
+    expect(text).toContain('approve it outside this chat');
+  });
+});

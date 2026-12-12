@@ -141,7 +141,8 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
   undo: 'restorable',
   definition: {
     name: 'data_store_insert',
-    description: 'Add or update rows in a data table. Cleans up duplicates automatically when a unique key is set. Max 1000 rows per call.',
+    description: 'Add or update rows in a data table. Cleans up duplicates automatically when a unique key is set. Max 1000 rows per call. ' +
+      'When the user asks you to change values in rows that already exist and more than one row changes, plan it with bulk_plan instead, even if they did not ask for a preview: they see each row\'s before and after and approve it outside this chat.',
     eager_input_streaming: true,
     input_schema: {
       type: 'object' as const,
