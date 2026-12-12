@@ -182,7 +182,7 @@ describe('a run the engine works on', () => {
 	it('says lynox reads the targets, with their number in the head and the title but no written count that reads as done', async () => {
 		run = makeRun({ total: 4, changes: UPDATES(4) });
 		await render();
-		expect(line()).toBe(`lynox liest die Ziele bei ${HOST} …`);
+		expect(line()).toBe(`lynox liest die Ziele bei ${HOST}\u00a0…`);
 		expect(counts()).toBe('4 Ziele');
 		expect(title()).toMatch(/^4 Ziele · /);
 		expect(shown()).not.toContain('geschrieben 0');
