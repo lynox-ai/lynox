@@ -9,8 +9,10 @@
 # branch's history, the same rule as scripts/canary-version.sh, never from package.json. With B the
 # highest published release reachable from HEAD:
 #   - B below X.Y.Z: the branch prepares X.Y.Z, which must be B's next patch, minor or major step.
-#   - B on the same line X.Y and at least X.Y.Z: the line has shipped already and the branch carries
-#     a hotfix (patches stay on release/X.Y.0): the rc is B's next patch.
+#   - the branch is exactly release/X.Y.0 and B is on its line X.Y: the line has shipped already and
+#     the branch carries a hotfix (patches stay on release/X.Y.0): the rc is B's
+#     next patch. Only X.Y.0 maps this way, so no two branches get the same rc version: two runs
+#     on different branches are not serialized and would race for the same rc number.
 #   - anything else (B on another line above X.Y.Z, no B) is refused.
 # And no published release may lie above B and at or below the rc's version: an rc sorts above
 # every floor below it, so it has to contain them. A patch released from another branch after this
@@ -67,7 +69,7 @@ next_patch="${ma}.${mi}.$((pa + 1))"
 next_minor="${ma}.$((mi + 1)).0"
 next_major="$((ma + 1)).0.0"
 
-if [ "$ma.$mi" = "$wma.$wmi" ] && le "$want" "${best#v}"; then
+if [ "$wpa" = 0 ] && [ "$ma.$mi" = "$wma.$wmi" ]; then
   version="$next_patch"          # the line has shipped: a hotfix on it
 else
   case "$want" in

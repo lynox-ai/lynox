@@ -110,7 +110,12 @@ describe('scripts/rc-version.sh', () => {
     // patches stay on release/X.Y.0: v2.21.1 was cut there.
     const { dir } = releaseRepo('release/2.21.0');
     expect(rcVersion(dir, PUBLISHED, 'release/2.21.0')).toMatchObject({ status: 0, out: '2.21.2' });
-    expect(rcVersion(dir, PUBLISHED, 'release/2.21.1')).toMatchObject({ status: 0, out: '2.21.2' });
+    // only X.Y.0 maps to the hotfix: release/2.21.1 would compute the same rc version as release/2.21.0,
+    // and two branches are not serialized, so it is refused
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.1')).toMatchObject({ status: 1, out: '' });
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.1').err).toMatch(/does not follow v2\.21\.1/);
+    // the branch for the next patch itself still prepares it
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.2')).toMatchObject({ status: 0, out: '2.21.2' });
     // before the line's first release, the branch prepares its own version
     expect(rcVersion(dir, ['v2.21.0'], 'release/2.21.1')).toMatchObject({ status: 0, out: '2.21.1' });
     // package.json does not count: a hand bump on the branch changes nothing
@@ -329,6 +334,43 @@ describe('release-rc.yml', () => {
     expect(r.status).toBe(0);
     expect(r.outputs['rc_version']).toBe('2.22.0-rc.1');
     expect(r.outputs['sha_ref']).toBe('');
+  });
+
+  it('a hotfix on a shipped release/X.Y.0 line gets the next patch through the real run block', () => {
+    const { dir } = releaseRepo('release/2.21.0');
+    const r = runMeta(dir, ghReleases(API), dockerRegistry([]).script, 'release/2.21.0');
+    expect(r.status).toBe(0);
+    expect(r.outputs['rc_version']).toBe('2.21.2-rc.1');
+  });
+
+  it('a decoy ref whose name ends like the branch neither hides the head nor stands in for it', () => {
+    // `git ls-remote origin refs/heads/X` also lists `refs/heads/x/refs/heads/X`.
+    const { dir, head } = releaseRepo();
+    git(dir, 'branch', 'x/refs/heads/release/2.22.0', 'main');
+    git(dir, 'tag', 'refs/heads/release/2.22.0', 'main');
+    const r = runMeta(dir, ghReleases(API), dockerRegistry([]).script);
+    expect(r.status).toBe(0);
+    expect(r.outputs['rc_version']).toBe('2.22.0-rc.1');
+    expect(r.outputs['sha_tag']).toBe(`sha-${head.slice(0, 7)}`);
+    // and with the real branch gone, the decoys do not make an old commit the head
+    const old = git(dir, 'rev-parse', 'main');
+    git(dir, 'checkout', '-q', '--detach');
+    git(dir, 'branch', '-D', 'release/2.22.0');
+    const gone = runMeta(dir, ghReleases(API), dockerRegistry([]).script, 'release/2.22.0', old);
+    expect(gone.status).not.toBe(0);
+    expect(gone.outputs['rc_version']).toBeUndefined();
+    expect(gone.stdout).toMatch(/::error::could not read the head of release\/2\.22\.0/);
+  });
+
+  it('a stale run ends with the notice before anything else is asked, even when the rest would fail', () => {
+    const { dir, head } = releaseRepo();
+    commit(dir, 'a newer pick');
+    const reg = dockerRegistry([]);
+    // the release list cannot be read: a run that got that far would end red
+    const r = runMeta(dir, 'exit 1', reg.script, 'release/2.22.0', head);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/is no longer the head/);
+    expect(readFileSync(reg.log, 'utf8')).toBe('');
   });
 
   it('a commit that is no longer the branch head builds nothing and asks the registry nothing', () => {

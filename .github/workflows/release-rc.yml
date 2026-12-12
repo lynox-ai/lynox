@@ -75,18 +75,26 @@ jobs:
           IMAGE: ghcr.io/lynox-ai/lynox
         run: |
           set -euo pipefail
+          # A commit that is no longer the branch head gets no rc: its number would sort above the
+          # head's. Checked first, so a stale run always ends the same way. ls-remote matches a ref by
+          # its tail (a branch `x/refs/heads/release/…` would be listed too), so the ref is compared
+          # exactly, and exactly one line must match.
+          HEAD_NOW=$(git ls-remote --heads origin "refs/heads/${REF_NAME}" \
+            | awk -v r="refs/heads/${REF_NAME}" '$2 == r { print $1 }')
+          if [ -z "$HEAD_NOW" ] || [ "$(printf '%s\n' "$HEAD_NOW" | wc -l)" -ne 1 ]; then
+            echo "::error::could not read the head of ${REF_NAME} from origin; no rc image"
+            exit 1
+          fi
+          if [ "$HEAD_NOW" != "$GITHUB_SHA" ]; then
+            echo "::notice::${GITHUB_SHA} is no longer the head of ${REF_NAME}; no rc image"
+            exit 0
+          fi
           # Only a published release counts (scripts/rc-version.sh). Unlike a canary, an rc
           # without a version is no rc at all, so an unreadable list fails the job.
           RELEASED="${RUNNER_TEMP}/released-tags"
           gh api "repos/${REPO}/releases" --paginate \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RELEASED"
           BASE=$(bash scripts/rc-version.sh "$RELEASED" "$REF_NAME")
-          # A commit that is no longer the branch head gets no rc: its number would sort above the head's.
-          HEAD_NOW=$(git ls-remote origin "refs/heads/${REF_NAME}" | cut -f1)
-          if [ "$HEAD_NOW" != "$GITHUB_SHA" ]; then
-            echo "::notice::${GITHUB_SHA} is no longer the head of ${REF_NAME}; no rc image"
-            exit 0
-          fi
           # Does the registry hold this ref? 0 yes, 1 no. Only the registry's own "not found" for this
           # ref counts as no; any other answer (auth, network, rate limit, a missing command) stops
           # the job rather than risk overwriting a tag.
