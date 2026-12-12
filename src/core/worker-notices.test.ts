@@ -596,7 +596,8 @@ const SITE = /recordAndNotify\(task|#sayEvent\([^)]|#refuseBeforeDispatch\(task|
 /** A constant handed to a site that pushes what it is given (the old `INTERRUPTED_RESULT` form). */
 const CONSTANT_ARG = /(?:recordAndNotify\(task|#sayEvent\([^,]+,[^,]+|#refuseBeforeDispatch\(task, entry), ([A-Z][A-Z0-9_]{3,})\b/;
 /** A stored constant recorded as it is, with what is pushed in its place from the table (`recordAndNotify`'s `said`). */
-const SAID_FROM_TABLE = /^\s*this\.recordAndNotify\(task, [A-Z][A-Z0-9_]{3,}, [^,]+, this\.#notices\(\)\.\w+\);$/;
+/** The options object (`toldOnLastAttempt`) may only follow a table sentence, never a constant. */
+const SAID_FROM_TABLE = /^\s*this\.recordAndNotify\(task, [A-Z][A-Z0-9_]{3,}, [^,]+, this\.#notices\(\)\.\w+(?:, \{ [^{}]* \})?\);$/;
 
 function fixedNotices(file: string, source: string): string[] {
   const found: string[] = [];
@@ -663,6 +664,21 @@ describe('the fixed-notice detector', () => {
       "            this.recordAndNotify(task, PLAN_ENDED_RESULT, 'stopped', this.#notices().planEnded);",
       '    // body: \'A comment is not a notice.\'',
     ].join('\n'))).toEqual([]);
+  });
+
+  it('lets options follow a table sentence, and still finds a constant pushed with options', () => {
+    // Options after the table's sentence: the constant is recorded, the table's sentence is pushed.
+    expect(fixedNotices('src/core/worker-loop.ts',
+      '        this.recordAndNotify(task, NEW_FIXED_RESULT, false, this.#notices().planEnded, { toldOnLastAttempt: true });',
+    )).toEqual([]);
+    // Options never excuse a constant, a fixed string or a sentence outside the table in the said place.
+    expect(fixedNotices('src/core/worker-loop.ts', [
+      '        this.recordAndNotify(task, NEW_FIXED_RESULT, false, NEW_FIXED_RESULT, { toldOnLastAttempt: true });',
+      '        this.recordAndNotify(task, NEW_FIXED_RESULT, false, undefined, { toldOnLastAttempt: true });',
+      '        this.recordAndNotify(task, NEW_FIXED_RESULT, false, told, { toldOnLastAttempt: true });',
+      '        this.recordAndNotify(task, NEW_FIXED_RESULT, false, this.#notices().planEnded, { toldOnLastAttempt: true }, NEW_FIXED_RESULT);',
+      '        this.recordAndNotify(task, NEW_FIXED_RESULT, false, this.#notices().planEnded, { said: OTHER }, { noRetry: true });',
+    ].join('\n'))).toEqual(Array(5).fill('src/core/worker-loop.ts: NEW_FIXED_RESULT'));
   });
 
   it('finds in the sources exactly the notices still listed as English', () => {

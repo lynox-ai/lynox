@@ -190,6 +190,14 @@ export interface WorkerNotices {
   /** A saved workflow that did not run because step `step` (1-based) has an id a run already uses
    *  (`params`; `step-id.ts`). The owner reads it, so no tool name and no stored text. */
   workflowStepIdReserved(step: number): string;
+  /** A saved workflow run that did not start because the owner confirmed the workflow again while it
+   *  was starting (`STAMPED_WORKFLOW_MOVED`, `plan-stamp.ts`), told once no retry comes: for a
+   *  trigger with a schedule or a watch (its next run reads the new confirmation), … */
+  workflowConfirmedAgainScheduled: string;
+  /** … for a one-shot, told after its last attempt (it is not tried again), … */
+  workflowConfirmedAgainOnce: string;
+  /** … and for a webhook trigger started by hand (a run of an event is told by the drain). */
+  workflowConfirmedAgainEvent: string;
   stoppedWith(message: string): string;
   /** The first line of a run the owner ended; the run's own text follows after a blank line. */
   readonly stopped: string;
@@ -555,6 +563,9 @@ const EN: WorkerNotices = Object.freeze({
   failed: (message: string) => `Task failed: ${message}`,
   workflowRefUnresolved: (step: number) => `Step ${String(step)} of this workflow uses the result of a step it does not read, so the workflow did not run. Ask lynox in a chat to fix that step.`,
   workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
+  workflowConfirmedAgainScheduled: 'This workflow was confirmed again while a run was starting, so that run did not start. The next scheduled run uses the new confirmation. You don\'t need to do anything.',
+  workflowConfirmedAgainOnce: 'This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. If it should still run, ask lynox in a chat to schedule it again.',
+  workflowConfirmedAgainEvent: 'This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation, and you can start it by hand again now.',
   stoppedWith: (message: string) => `Stopped on your instruction: ${message}`,
   stopped: 'Stopped on your instruction.',
   memberEndForMandates: (end: MemberEnd) => `${({
@@ -761,6 +772,9 @@ const DE: WorkerNotices = Object.freeze({
   failed: (message: string) => `Aufgabe fehlgeschlagen: ${message}`,
   workflowRefUnresolved: (step: number) => `Schritt ${String(step)} dieses Workflows nutzt das Ergebnis eines Schritts, den er nicht liest. Darum lief der Workflow nicht. Bitte lynox im Chat, diesen Schritt zu reparieren.`,
   workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
+  workflowConfirmedAgainScheduled: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Der nächste geplante Lauf nutzt die neue Bestätigung. Du musst nichts tun.',
+  workflowConfirmedAgainOnce: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Soll er noch laufen, bitte lynox im Chat, ihn neu einzuplanen.',
+  workflowConfirmedAgainEvent: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung, und von Hand kannst du ihn jetzt wieder starten.',
   stoppedWith: (message: string) => `Auf deine Anweisung gestoppt: ${message}`,
   stopped: 'Auf deine Anweisung gestoppt.',
   memberEndForMandates: (end: MemberEnd) => `${({

@@ -4606,9 +4606,18 @@ export class WorkerLoop {
     // (`stampedWorkflowRefusal`): an expected state, not a fault, so nothing goes to Bugsink. Recorded
     // as a failure, so a one-shot is tried again and reads the new confirmation, and is told once,
     // after its last attempt; a schedule runs at its next time, a webhook trigger at its next event.
+    // The record keeps the sentence above; the owner is told the table's, in their language, for
+    // the trigger's kind (a schedule or a watch runs again by itself, the way `recordTaskRun` tells
+    // them apart; a webhook trigger at its next event; a one-shot is not tried again).
     if (!result.ok && result.error === STAMPED_WORKFLOW_MOVED) {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: STAMPED_WORKFLOW_MOVED, runId: result.runId });
-      this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, undefined, { toldOnLastAttempt: true });
+      if (task.schedule_cron || task.watch_config) {
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainScheduled, { toldOnLastAttempt: true });
+      } else if (task.source === 'webhook') {
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainEvent, { toldOnLastAttempt: true });
+      } else {
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainOnce, { toldOnLastAttempt: true });
+      }
       return;
     }
 

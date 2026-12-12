@@ -4408,7 +4408,8 @@ describe('WorkerLoop', () => {
 
   it('a one-shot with a retry pushes once, after the last attempt, when its workflow was confirmed again after its list was checked', async () => {
     vi.useRealTimers();
-    const task = makeTask({ id: 'pipe-task-moved', pipeline_id: 'pipeline-moved', effect: 'run_workflow' });
+    // A one-shot: no schedule, no watch.
+    const task = makeTask({ id: 'pipe-task-moved', pipeline_id: 'pipeline-moved', effect: 'run_workflow', source: 'manual', schedule_cron: undefined });
     const planned = JSON.stringify({
       id: 'pipeline-moved', name: 'Weekly report', goal: 'report', steps: [{ id: 's1', task: 'fetch' }],
       reasoning: 'plan', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z',
@@ -4453,7 +4454,32 @@ describe('WorkerLoop', () => {
     expect(tm.recordTaskRun).toHaveBeenCalledTimes(2);
     expect(tm.recordTaskRun).toHaveBeenLastCalledWith('pipe-task-moved', STAMPED_WORKFLOW_MOVED, 'failed');
     expect(router.notify, 'one push, after the last attempt').toHaveBeenCalledTimes(1);
-    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: STAMPED_WORKFLOW_MOVED }));
+    // Told from the table in the owner's language, the one-shot's sentence; the record keeps the constant.
+    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.workflowConfirmedAgainOnce }));
+
+    // A schedule and a webhook trigger started by hand get their own sentence.
+    for (const [kind, over, said] of [
+      ['schedule', { source: 'cron', schedule_cron: '0 9 * * *' }, WORKER_NOTICES.de.workflowConfirmedAgainScheduled],
+      ['watch', { source: 'watch', schedule_cron: undefined, watch_config: '{"url":"https://example.com"}' }, WORKER_NOTICES.de.workflowConfirmedAgainScheduled],
+      ['webhook', { source: 'webhook', schedule_cron: undefined }, WORKER_NOTICES.de.workflowConfirmedAgainEvent],
+    ] as const) {
+      (router.notify as ReturnType<typeof vi.fn>).mockClear();
+      (tm.recordTaskRun as ReturnType<typeof vi.fn>).mockReturnValueOnce(false);
+      await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> })
+        .executePipeline({ ...task, ...over } as TriggerRecord, ...NO_STOP(), undefined, '2026-06-23T00:00:00.000Z');
+      expect(tm.recordTaskRun, kind).toHaveBeenLastCalledWith('pipe-task-moved', STAMPED_WORKFLOW_MOVED, 'failed');
+      expect(router.notify, kind).toHaveBeenCalledTimes(1);
+      expect(router.notify, kind).toHaveBeenCalledWith(expect.objectContaining({ body: said }));
+    }
+  });
+
+  it('tells a run refused for a confirmation that moved in the words the owner reads, per kind and language', () => {
+    expect(WORKER_NOTICES.de.workflowConfirmedAgainScheduled).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Der nächste geplante Lauf nutzt die neue Bestätigung. Du musst nichts tun.');
+    expect(WORKER_NOTICES.en.workflowConfirmedAgainScheduled).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next scheduled run uses the new confirmation. You don\'t need to do anything.');
+    expect(WORKER_NOTICES.de.workflowConfirmedAgainOnce).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Soll er noch laufen, bitte lynox im Chat, ihn neu einzuplanen.');
+    expect(WORKER_NOTICES.en.workflowConfirmedAgainOnce).toBe('This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. If it should still run, ask lynox in a chat to schedule it again.');
+    expect(WORKER_NOTICES.de.workflowConfirmedAgainEvent).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung, und von Hand kannst du ihn jetzt wieder starten.');
+    expect(WORKER_NOTICES.en.workflowConfirmedAgainEvent).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation, and you can start it by hand again now.');
   });
 
   it('executePipeline records a step with a reserved id as a failure without a retry and tells the owner to rename it', async () => {
