@@ -3,7 +3,7 @@
 // The translator comes in as an argument: i18n is a Svelte module, and these stay testable
 // without the Svelte plugin.
 
-import { visibleText } from '../visible-text.js';
+import { printCodePoint, visibleText } from '../visible-text.js';
 import { hiddenCharIndexes, inPlaceReferences } from '../hidden-chars.js';
 import { startDomainOf } from './bulk-start-domains.js';
 import { fillTemplate } from '../i18n-fill.js';
@@ -29,7 +29,7 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.halt.productWriteNotAsked', 'bulk.halt.productWriteNotAsked_more',
 	'bulk.halt.consentOutdated_undo', 'bulk.halt.consentOutdated_more_undo', 'bulk.halt.discarded_undo',
 	// Only the owner starts an undo again: a mandate reads that the owner does it, and where.
-	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo',
+	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo', 'bulk.halt.metafieldDefinitionRefused_undo',
 	// Only the owner plans an undo: a mandate reads that the owner starts a rolled-back one again.
 	'bulk.halt.atomicRolledBack_undo', 'bulk.halt.atomicTimeRolledBack_undo',
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
@@ -59,7 +59,7 @@ const BULK_UNDO_HALT_WORDS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more', 'bulk.halt.contract', 'bulk.halt.markupAddedByShop',
 	'bulk.halt.markupAddedByShop_before', 'bulk.halt.atomicRolledBack', 'bulk.halt.atomicTimeRolledBack', 'bulk.halt.discarded', 'bulk.halt.runUnrecorded',
 	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept', 'bulk.halt.bulkRunsOff',
-	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step',
+	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused',
 ]);
 
 /** A halt sentence's key in the words of the run's kind: an undo's `_undo` form where it has one. */
@@ -99,6 +99,9 @@ export interface BulkRun {
 	shopAddedMarkup?: number | undefined;
 	/** Written targets whose store kept a description otherwise than sent, without outside markup: counted, not halted. */
 	hostRewrote?: number | undefined;
+	/** Its contents were emptied after 90 days without activity: counts stand, no undo, no resume.
+	 *  Absent on an older engine, which reads as not emptied. */
+	purged?: boolean | undefined;
 	undone: number;
 	/** Every target in exactly one class; the classes sum to `total`. Absent on an older engine. */
 	heads?: BulkHeads | undefined;
@@ -121,6 +124,9 @@ export interface BulkRun {
 	listForm?: string | null | undefined;
 	/** A judged run whose rule decides an HTML field (detail only). */
 	judgesHtml?: boolean | undefined;
+	/** A run given its targets one by one, every one of which, as the engine stores them, is a
+	 *  WooCommerce product (detail only; absent on an older engine). */
+	wooProductsOnly?: boolean | undefined;
 	/** The most different targets the approval lets the write reach; null before an approval. */
 	maxTargets: number | null;
 	/** Targets that failed in any pass; null for a run approved before this was counted. */
@@ -156,6 +162,17 @@ export interface BulkRunDetailData extends BulkRun {
 	/** A judged run's verdicts that differ from the rest of it, where the preview can be approved;
 	 *  null elsewhere. A reading order, never a check. */
 	judgeOutliers?: BulkJudgeOutliers | null | undefined;
+	/** How many of a judged run's verdict rows came on screen on the owner's page, of how many; `capped`
+	 *  where the approval goes to at most `firstRunMax` targets until an earlier judged run on the host
+	 *  and form was confirmed; `confirmed`: the owner confirmed having looked through this run's
+	 *  verdicts; `confirmable`: that confirmation can count, so the page offers it. Null for a run
+	 *  without a judge. */
+	/** `counts`: the run was first approved within `firstRunMax`, so its confirmation lifts its own cap. */
+	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean; counts?: boolean; confirmed?: boolean; confirmable?: boolean } | null | undefined;
+	/** The verdicts the page must show before a later judged run on its host is approved: the sample
+	 *  the engine drew and the ones it marked as different, with how many the page showed. Null where
+	 *  the run needs none, and on an engine without it. */
+	judgeSample?: BulkSampleBlock | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
@@ -190,10 +207,15 @@ export interface BulkRunDetailData extends BulkRun {
 	listStartChecksum: string | null;
 	/** An undone run: the undo that took it back and when its last target was taken back. Absent on an older engine. */
 	undoneBy?: { runId: string; at: string } | null | undefined;
+	/** Until when what the run wrote can be taken back (its last activity plus 90 days). Null or
+	 *  absent where nothing empties it, nothing is to undo, or it was emptied. */
+	undoUntil?: string | null | undefined;
+	/** Emptying idle runs is on and has no effect on this instance (no vault key). Absent on an older engine. */
+	retentionBlocked?: 'no_vault_key' | null | undefined;
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */
-	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined } | null;
+	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined; literal?: string[] | undefined; formattedContext?: string[] | undefined } | null;
 	/** Set when the rule is an artifact's text, taken word for word; `title` is the artifact's title
 	 *  as planned. The owner's only, as the rule is; absent on an older engine. */
 	ruleFromArtifact?: { title?: string | undefined } | null | undefined;
@@ -281,7 +303,8 @@ export function bulkStartKind(run: Pick<BulkRunDetailData, 'phase' | 'haltKey' |
  *  (`bulk.halt.<key>`). The waiting halts (`awaitingStart`, `listed`) are starts, not restarts. */
 const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
-	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
+	'forbiddenRead',
+	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
 	// Turned off by the lynox team: the page opens only once bulk runs are on again, so going on helps.
 	'bulkRunsOff',
@@ -289,7 +312,9 @@ const BULK_RESTART_AS_IS = new Set([
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
 ]);
 /** Halts a restart would meet again on the same targets: the run has to be planned again. */
-const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
+const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
+	// The store connection is being erased: nothing more goes out through it.
+	'connectionErasing',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -298,7 +323,7 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
  *  own sentence already says that going on does not help (U-232). */
 export function bulkRestartNoneNote(haltKey: string | null): 'bulk.restart.none' | 'bulk.restart.none_self_hosted' | null {
 	if (haltKey === 'shopifySelfHosted') return 'bulk.restart.none_self_hosted';
-	if (haltKey === 'shopifyNoApiVersion') return null;
+	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing') return null;
 	return 'bulk.restart.none';
 }
 
@@ -326,6 +351,7 @@ const BULK_NO_RESTART_BUTTON: ReadonlySet<BulkRestartKind> = new Set(['none', 'n
 /** A planned run's steps that tell the owner to go on, or that they can: shown only with a button to do so. */
 const BULK_BEFORE_PROMISES_GOING_ON: ReadonlySet<string> = new Set([
 	'bulk.halt.unavailable_before', 'bulk.halt.unavailable_judge_before', 'bulk.halt.unauthorized_before',
+	'bulk.halt.forbiddenRead_before',
 	'bulk.halt.blocked_before_managed', 'bulk.halt.blocked_before_selfhost', 'bulk.halt.creditRefused_before',
 	'bulk.halt.spendLimit_before_managed', 'bulk.halt.spendLimit_before_selfhost', 'bulk.halt.consecutiveFailures_before',
 	'bulk.halt.storeAccessEnded_before', 'bulk.halt.storeClientMisnamed_before',
@@ -341,7 +367,28 @@ const BULK_STORE_CAUSES_GOING_ON: ReadonlySet<string> = new Set([
 ]);
 /** A store's own causes no going on gets past: the page says the cause in every phase and offers
  *  nothing to go on with. */
-const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion']);
+const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing']);
+/** Halts a run meets in planning and again while writing, with one sentence for both that offers
+ *  nothing to go on with: in every phase the page says it, never the engine's reason. A metafield's
+ *  definition is checked when the run is planned and again before each pass writes. */
+const BULK_CAUSES_EVERY_PHASE: ReadonlySet<string> = new Set(['metafieldDefinitionRefused', 'metafieldJudgeType']);
+
+/** The namespace of the metafields a Shopify run writes; a halt's sentence boxes it as a name. */
+export const BULK_METAFIELD_NAMESPACE = 'custom';
+
+/** The sentence of a halt in {@link BULK_CAUSES_EVERY_PHASE}, in an undo's own words where it has
+ *  them (it is started again from the run it undoes, not planned again): as text, and as parts with
+ *  the namespace and the link to that run as slots, for the page to box and link. Null for any
+ *  other halt. */
+export function bulkEveryPhaseCause(
+	run: { haltKey: string | null; kind?: 'apply' | 'undo' | undefined },
+	i18n: BulkI18n,
+): { text: string; parts: BulkTemplatePart[] } | null {
+	if (run.haltKey === null || !BULK_CAUSES_EVERY_PHASE.has(run.haltKey)) return null;
+	const key = bulkHaltKeyOf(run, `bulk.halt.${run.haltKey}`);
+	const vars = { namespace: BULK_METAFIELD_NAMESPACE, link: i18n.t('bulk.resume.none_undo_link') };
+	return { text: i18n.tf(key, vars), parts: bulkTemplateParts(i18n.t(key), ['namespace', 'link'], {}) };
+}
 
 /** The page's own sentences for a planned run's halt: why it halted, and what the owner can do
  *  first. `managed`: whether this instance is a managed one; unknown reads as managed, the
@@ -357,7 +404,7 @@ export function bulkHaltText(
 ): { cause: string; before: string | null } | null {
 	const key = run.haltKey;
 	if (run.phase !== 'planned' || key === null || !(BULK_RESTART_AS_IS.has(key) || BULK_RESTART_NONE.has(key))) return null;
-	if (key === 'judgeModel') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+	if (key === 'judgeModel' || key === 'judgeProvider') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
 	// An external run's name is its host, so `{provider}` and `{host}` read the same there.
 	const name = bulkSystemName(run.targetSystem, i18n);
 	const vars = {
@@ -365,6 +412,7 @@ export function bulkHaltText(
 		host: name,
 		cap: bulkUsd(run.costCapUsd ?? 0),
 		spent: bulkUsd(run.costUsd),
+		namespace: BULK_METAFIELD_NAMESPACE,
 	};
 	const tier = managed === false ? 'selfhost' : 'managed';
 	// A judged run's `unavailable` may also be its model; a run without a judge has none to blame.
@@ -388,13 +436,14 @@ export function bulkHaltText(
 /** A write run's halts that writing on moves on from, each with its own sentence on the page. */
 const BULK_RESUME_WRITE = new Set([
 	'runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked',
+	'forbiddenWrite', 'forbiddenRead',
 	'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'markupAddedByShop',
 	'storeAccessEnded', 'storeClientMisnamed',
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable', 'bulkRunsOff',
 ]);
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged']);
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */
@@ -534,7 +583,7 @@ export function bulkResumeText(
 	// "Check the targets with an error below" only where the preview marks one.
 	const beforeKey = failures ? (failureMarked ? `bulk.halt.failures_before_${verb}` : null)
 		: key === 'credential' ? 'bulk.halt.credential_before'
-		: key === 'unauthorized' || key === 'unavailable' ? `bulk.halt.${key}_before`
+		: key === 'unauthorized' || key === 'unavailable' || key === 'forbiddenWrite' || key === 'forbiddenRead' ? `bulk.halt.${key}_before`
 		: key === 'blocked' || key === 'shopifyWriteOff' ? `bulk.halt.${key}_before_${tier}`
 		: key === 'markupAddedByShop' ? bulkHaltKeyOf(run, 'bulk.halt.markupAddedByShop_before')
 		// Writing on meets the same refusal until the store is connected again or its profile fixed.
@@ -566,6 +615,9 @@ export function bulkResumeText(
 		const check = run.sentUnknown === 1 ? i18n.tf('bulk.resume.check_before', vars)
 			: i18n.tf('bulk.resume.check_before_many', { ...vars, n: String(run.sentUnknown) });
 		const first = key === 'unauthorized' ? 'bulk.halt.unauthorized_before_check'
+			// The check reads too: an access that may not read cannot check either (U-551 N2). A refused
+			// write needs no step before it, since checking sends nothing.
+			: key === 'forbiddenRead' ? 'bulk.halt.forbiddenRead_before_check'
 			: key === 'blocked' || key === 'shopifyWriteOff' ? `bulk.halt.${key}_before_check_${tier}`
 			: key === 'credential' ? 'bulk.halt.credential_before'
 			// A store whose access ended or whose profile names its app wrongly cannot be read either.
@@ -622,7 +674,7 @@ export function bulkShowsFailure(target: Pick<BulkTarget, 'error' | 'change' | '
 /** The error codes a target still to write can carry, each with its own sentence under
  *  `bulk.target_error.`: a read in planning that failed once, and every write failure. */
 const BULK_TARGET_ERROR_CODES: ReadonlySet<string> = new Set([
-	'read_failed', 'write_failed', 'path_changed', 'redirect', 'secret', 'conflict', 'sent_unknown',
+	'read_failed', 'write_failed', 'forbidden', 'path_changed', 'redirect', 'secret', 'conflict', 'sent_unknown',
 ]);
 /** The codes that come before or after a send: their sentence says whether the change may have
  *  arrived, by whether a send to the target has no clear answer ({@link BulkTarget.sendUnclear}). */
@@ -851,6 +903,24 @@ export function bulkVisibleName(name: string): string {
 /** Above this length a key is not cut: a part per separator would cost a node each, without bound. */
 export const BULK_KEY_PARTS_MAX = 256;
 
+/** The widest part of a field's own name, in columns of the monospace font, that stays whole in its
+ *  box (U-597): a column is at least as wide as such a part, so it never breaks inside. A wider part
+ *  breaks where the line ends; held whole it would push the table past the screen. About the width a
+ *  390 px screen leaves the value column when the target's column gives up its room. */
+export const BULK_FIELD_PART_WHOLE_MAX = 24;
+
+/** Characters a monospace font may draw two columns wide: East Asian wide and fullwidth forms, emoji and
+ *  the symbol blocks around them. Counting a narrow one twice only lets its part break a little sooner. */
+const WIDE_CHAR = /[\u1100-\u115F\u2600-\u27BF\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F000}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u;
+
+/** Whether a part of a field's own name stays whole in its box: its width in monospace columns, a wide
+ *  character counted twice, is at most {@link BULK_FIELD_PART_WHOLE_MAX}. */
+export function bulkFieldPartWhole(part: string): boolean {
+	let width = 0;
+	for (const ch of part) width += WIDE_CHAR.test(ch) ? 2 : 1;
+	return width <= BULK_FIELD_PART_WHOLE_MAX;
+}
+
 /** A target key cut after each hyphen, dot and underscore, where it may break (U-341). A key longer
  *  than {@link BULK_KEY_PARTS_MAX} stays whole: in the table its column grows, in the list of what an
  *  undo deletes it wraps where it would leave its box. */
@@ -874,6 +944,46 @@ export function bulkFieldNameParts(name: string): string[] {
 	}
 	if (part !== '' || parts.length === 0) parts.push(part);
 	return parts;
+}
+
+/** How a target's name or key fits its column (U-387). On a narrow screen a piece longer than the line
+ *  breaks inside it (`anywhere`, which also lets the table shrink to the screen). From `sm` the name
+ *  column is capped (at most 20rem and 30% of the viewport, about 40% of the table) so the values the
+ *  owner checks keep their room; a piece longer than the cap breaks inside it, one that fits never does
+ *  (`break-word` keeps the column at least as wide as such a piece). */
+export const BULK_NAME_FIT = '[overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]';
+
+/** A target's name (a product's title) cut where it may break inside its box (U-387): after a space,
+ *  a slash, a dot or an underscore, never at a hyphen. Each piece keeps what ends it: the spaces after
+ *  it, and a run of separators whole. No cut after a dot or a slash between two digits (`1.5 kg`, `3/4`
+ *  read as one number), and none after separators that open a word (`.NET`, a loose dot). A name above
+ *  {@link BULK_KEY_PARTS_MAX} characters stays one piece. */
+export function bulkNameParts(name: string): string[] {
+	if (name.length > BULK_KEY_PARTS_MAX) return [name];
+	// Each tests a reader's character by its first code point: the marks after it do not change it.
+	const sep = /^[./_]/;
+	const space = /^\s/;
+	const digit = /^\p{Nd}/u;
+	// Cut between the characters a reader sees, so a mark that follows a space or a separator (an
+	// accent) stays with it rather than opening the next piece on its own.
+	const g = graphemes(name);
+	const pieces: string[] = [];
+	let start = 0;
+	for (let i = 0; i < g.length - 1; i++) {
+		const c = g[i] ?? '';
+		const next = g[i + 1] ?? '';
+		const cut = space.test(c)
+			? !space.test(next)
+			: sep.test(c) && !sep.test(next) && !space.test(next)
+				&& !(c !== '_' && digit.test(g[i - 1] ?? '') && digit.test(next))
+				&& g.slice(start, i + 1).some((ch) => !sep.test(ch));
+		if (cut) {
+			pieces.push(g.slice(start, i + 1).join(''));
+			start = i + 1;
+		}
+	}
+	if (start < g.length) pieces.push(g.slice(start).join(''));
+	return pieces;
 }
 
 /** At most this many characters of a refused link's domain on the page (U-311). */
@@ -1092,11 +1202,12 @@ export interface BulkFieldMarkupChange {
 /** An element or comment as code text, every attribute with its whole value (sec-core M3: a
  *  rewrite must not hide what a link points to). Never markup: the page sets it as text. Hidden
  *  characters show as their marks (`bulkVisibleText`). A `"` in a value shows as `&quot;`, so a
- *  value cannot close its quote and seem to set a second attribute; an element outside HTML
+ *  value cannot close its quote and seem to set a second attribute, and a `&` as `&amp;`, so a
+ *  typed `&quot;` does not read as a quote; an element outside HTML
  *  carries its namespace (`svg:a`), so an SVG link does not read as an HTML one. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
 	if (item.kind === 'comment') return bulkVisibleText(`<!--${item.text ?? ''}-->`);
-	const attrs = item.attributes.map(([name, value]) => ` ${name}="${value.replaceAll('"', '&quot;')}"`).join('');
+	const attrs = item.attributes.map(([name, value]) => ` ${name}="${value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"`).join('');
 	const name = item.namespace === 'html' ? item.element : `${item.namespace}:${item.element}`;
 	const open = `<${name}${attrs}>`;
 	return bulkVisibleText(item.text === null ? open : `${open}${item.text}</${name}>`);
@@ -1196,7 +1307,7 @@ export function bulkTargetLabel(targetSystem: string, target: { key: string }, i
 /** A WooCommerce product's id, read from its address only when the address is exactly a product
  *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed); null for anything else. */
 const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
-function bulkWooProductId(key: string): string | null {
+export function bulkWooProductId(key: string): string | null {
 	let path: string;
 	try { path = new URL(key).pathname; } catch { return null; }
 	// Leading zeros are not part of the id WooCommerce shows and writes (`products/0011` is product 11).
@@ -1246,15 +1357,68 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	tags: 'bulk.field.shopify.tags',
 };
 
-/** The i18n key of a field's readable name on this host, or null: the field is then shown by its own name. */
-export function bulkFieldLabelKey(host: string | null, field: string): string | null {
-	return bulkIsShopifyHost(host) && Object.hasOwn(SHOPIFY_FIELD_KEYS, field) ? SHOPIFY_FIELD_KEYS[field]! : null;
+/** The WooCommerce product fields a run can write or its judge reads (U-597), each with the i18n key
+ *  of the name the shop's own German admin gives it. The stock fields are not among them: a bulk
+ *  write does not set them. */
+const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
+	name: 'bulk.field.woocommerce.name',
+	description: 'bulk.field.woocommerce.description',
+	short_description: 'bulk.field.woocommerce.short_description',
+	regular_price: 'bulk.field.woocommerce.regular_price',
+	sale_price: 'bulk.field.woocommerce.sale_price',
+	sku: 'bulk.field.woocommerce.sku',
+	status: 'bulk.field.woocommerce.status',
+	slug: 'bulk.field.woocommerce.slug',
+	tags: 'bulk.field.woocommerce.tags',
+	categories: 'bulk.field.woocommerce.categories',
+};
+
+/** Whether a field belongs to a WooCommerce product, decided for each address on its own: the address
+ *  is exactly a product's. A run that writes a product and a category labels the product's fields and
+ *  keeps the category's raw, and nothing the page has loaded changes how a field already shown reads.
+ *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) the
+ *  run's list form says so, or for a run given its targets one by one the engine's word that every
+ *  target it stores is a product (`productsOnly`), all or none. Never the targets a page has loaded:
+ *  no list without an address may depend on them. WooCommerce runs on the shop's own host, so the
+ *  host cannot tell. */
+export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined, productsOnly: boolean | undefined = false): boolean {
+	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce' || productsOnly === true;
 }
 
-/** Field names as the owner reads them, joined: a readable name where the host has one, else the
- *  field's own name, shown through {@link bulkVisibleText} — a field name is the planner's text. */
-export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
-	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
+/** The WooCommerce fields that hold a price: the shop keeps them as text, and the owner reads an amount. */
+const WOOCOMMERCE_AMOUNT_FIELDS: ReadonlySet<string> = new Set(['regular_price', 'sale_price']);
+
+/** Whether a field's shape reads as an amount: a price of a WooCommerce product, decided as its label
+ *  is ({@link bulkIsWooRun}), never by the field's name alone on another host. */
+export function bulkFieldIsAmount(host: string | null, field: string, woo: boolean): boolean {
+	return woo && !bulkIsShopifyHost(host) && WOOCOMMERCE_AMOUNT_FIELDS.has(field);
+}
+
+/** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
+ *  name. `woo`: the run writes WooCommerce products ({@link bulkIsWooRun}). */
+export function bulkFieldLabelKey(host: string | null, field: string, woo = false): string | null {
+	const keys = bulkIsShopifyHost(host) ? SHOPIFY_FIELD_KEYS : woo ? WOOCOMMERCE_FIELD_KEYS : null;
+	return keys !== null && Object.hasOwn(keys, field) ? keys[field]! : null;
+}
+
+/** A metafield of the store's own a Shopify run writes, by the name the Shopify admin shows for
+ *  it (`custom.material` for `metafield:custom.material`); null for any other field or host. The key
+ *  is the engine's: two to 64 of a-z, 0-9 and `_`. */
+export function bulkMetafieldName(host: string | null, field: string): string | null {
+	const m = /^metafield:(custom\.[a-z0-9_]{2,64})$/.exec(field);
+	return bulkIsShopifyHost(host) && m !== null ? m[1]! : null;
+}
+
+/** Field names as the owner reads them, joined: a readable name where the host has one, a metafield
+ *  as the word for it and its name, else the field's own name, shown through {@link bulkVisibleText}
+ *  — a field name is the planner's text. */
+export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string, woo = false): string {
+	return fields.map((f) => {
+		const key = bulkFieldLabelKey(host, f, woo);
+		if (key !== null) return label(key);
+		const meta = bulkMetafieldName(host, f);
+		return meta === null ? bulkVisibleText(f) : `${label('bulk.field.shopify.metafield')} ${meta}`;
+	}).join(', ');
 }
 
 /** One piece of a sentence split at a field-name slot: plain text, or the place where the field
@@ -1288,7 +1452,7 @@ export function bulkSecretInContextKey(shopify: boolean, dataStore: boolean): st
  *  "one of:" here: its values are the planner's text and are shown one by one by
  *  {@link bulkFieldChoices}, each in its own box, so a quote inside a value cannot end it. A shape
  *  the page does not know says nothing rather than showing the schema as JSON. */
-export function bulkFieldShapeText(shape: unknown, i18n: BulkI18n, locale = 'en-GB'): string | null {
+export function bulkFieldShapeText(shape: unknown, i18n: BulkI18n, locale = 'en-GB', amount = false): string | null {
 	if (typeof shape !== 'object' || shape === null) return null;
 	const s = shape as Record<string, unknown>;
 	// Numbers as the UI language writes them (32’000, 0.0000001), never as JavaScript prints them (1e-7).
@@ -1303,11 +1467,13 @@ export function bulkFieldShapeText(shape: unknown, i18n: BulkI18n, locale = 'en-
 	switch (s['type']) {
 		case 'string': {
 			if (bulkFieldChoices(s) !== null) return i18n.t('bulk.shape.choice');
+			// A price kept as text ({@link bulkFieldIsAmount}) reads as an amount, its bounds as the text's.
+			const kind = amount ? 'amount' : 'text';
 			const max = num(s['maxLength']);
-			if (max === null) return i18n.t('bulk.shape.text');
+			if (max === null) return i18n.t(`bulk.shape.${kind}`);
 			const min = num(s['minLength']);
-			if (min === null || s['minLength'] === 0) return i18n.tf('bulk.shape.text_max', { max });
-			return min === max ? i18n.tf('bulk.shape.text_exact', { n: max }) : i18n.tf('bulk.shape.text_range', { min, max });
+			if (min === null || s['minLength'] === 0) return i18n.tf(`bulk.shape.${kind}_max`, { max });
+			return min === max ? i18n.tf(`bulk.shape.${kind}_exact`, { n: max }) : i18n.tf(`bulk.shape.${kind}_range`, { min, max });
 		}
 		case 'number':
 		case 'integer': {
@@ -1567,6 +1733,13 @@ export function bulkWriting(run: Pick<BulkRun, 'changes'>): number {
 	return run.changes.update + run.changes.create + run.changes.delete;
 }
 
+/** The most this approval may let the run write: all its targets, or the first judged run's
+ *  size where the engine holds it there ({@link BulkRunDetailData} `judgeSeen.capped`). */
+export function bulkApproveMost(run: Pick<BulkRunDetailData, 'changes' | 'judgeSeen'>): number {
+	const all = bulkWriting(run);
+	return run.judgeSeen?.capped === true ? Math.min(all, run.judgeSeen.firstRunMax) : all;
+}
+
 /** Whether the run stands at its probe: an external run that wrote one target and halted.
  *  The server names a probe only where confirming it can succeed. A run that finished is not
  *  at its probe: it has nothing left to write. */
@@ -1734,10 +1907,18 @@ export function bulkLoadErrorKey(failed: readonly (number | null)[]): 'common.ra
 	return failed.length > 0 && failed.every((s) => s === 429) ? 'common.rate_limited' : 'common.load_failed';
 }
 
+/** The sentence for a load of one run's page that failed. A run the engine no longer holds
+ *  answers 404 with `not_found`: a later plan removed it over the limit, or an unapproved judged
+ *  run expired. That is not an engine out of reach, so it has a sentence of its own. A 404 without
+ *  the code (bulk runs switched off) keeps the load sentence. */
+export function bulkRunLoadErrorKey(status: number | null, code?: string | null): 'bulk.run_gone' | 'common.rate_limited' | 'common.load_failed' {
+	return status === 404 && code === 'not_found' ? 'bulk.run_gone' : bulkLoadErrorKey([status]);
+}
+
 /** A load of a run's page that failed on an answer, with the answer's status. A thrown error
  *  of another kind (no answer at all) carries none. */
 export class BulkLoadFailed extends Error {
-	constructor(readonly status: number | null) {
+	constructor(readonly status: number | null, readonly code: string | null = null) {
 		super('bulk load failed');
 	}
 }
@@ -1884,7 +2065,8 @@ export function bulkHaltCause(
 	}
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n, mandate)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
-		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined);
+		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined)
+		?? (run.haltKey !== null && BULK_CAUSES_EVERY_PHASE.has(run.haltKey) ? bulkEveryPhaseCause(run, i18n)!.text : undefined);
 	if (own !== undefined) {
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;
@@ -2128,6 +2310,16 @@ export function bulkWhen(value: string, locale: string, withYear: boolean): stri
 	});
 }
 
+/** The line under an undo offer: until which day the run can still be taken back, in the
+ *  viewer's date format. Null where the engine names no such day, or a value that is no time. */
+export function bulkUndoUntilText(run: Pick<BulkRunDetailData, 'undoUntil'>, locale: string, i18n: BulkI18n): string | null {
+	if (!run.undoUntil) return null;
+	const d = bulkTime(run.undoUntil);
+	if (d === null) return null;
+	const date = d.toLocaleDateString(locale === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' });
+	return i18n.tf('bulk.undo.until', { date });
+}
+
 /** The sentence over an undone run: when it was taken back and how many targets have their value
  *  back. Null for a run that is not undone, or an engine that does not name its undo. */
 export function bulkUndoneText(
@@ -2190,7 +2382,9 @@ export function bulkRefusalSentence(
 	return { template: i18n.t(shopify ? 'bulk.invalid.verdict_refused' : 'bulk.invalid.verdict_refused_target'), rule };
 }
 
-/** {@link bulkRefusalSentence} as text: the field by its readable name, or the rule's own name. */
+/** {@link bulkRefusalSentence} as text: the field by its readable name, or the rule's own name. It
+ *  knows a Shopify store's names only; the run page names a WooCommerce run's fields through its own
+ *  field-name box. */
 export function bulkRefusalText(
 	detail: BulkRefusalDetail | undefined, shopify: boolean, host: string | null, i18n: BulkI18n,
 ): string | null {
@@ -2207,6 +2401,10 @@ const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	shortcode_changed: 'shortcode_changed',
 	new_link_domain: 'new_link_domain', url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };
+/** The HTML check's refusals whose Shopify sentence holds on a WooCommerce run as well. */
+const BULK_INVALID_HTML: Readonly<Record<string, string>> = {
+	element_not_allowed: 'markup_not_allowed', attribute_not_allowed: 'markup_not_allowed', content_changed: 'content_changed', new_img: 'new_img',
+};
 /** Reasons a workspace or data-store run records: a sentence of their own on every run (U-273).
  *  `target_too_large` is recorded by an external run and by any judged run too, a Shopify one included. */
 const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
@@ -2215,12 +2413,20 @@ const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
 };
 /** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
- *  bexio's entries are bound to its host, and every entry bound to no host is a WooCommerce path.
- *  The page knows the host, not the path: a WooCommerce path on bexio's host, which bexio does not
- *  serve, would read as bexio. */
-export function bulkEffectApp(host: string | null): 'bexio' | 'woocommerce' | null {
+ *  bexio on its host under one of its API versions; WooCommerce where the target's path is one of
+ *  its own (`/wc/`, `/wc-api`) and no WordPress route follows it, since a site may serve its REST
+ *  routes under any prefix; every other target as "the app", which is general but never wrong. */
+export function bulkEffectApp(host: string | null, target?: string): 'bexio' | 'woocommerce' | null {
 	if (host === null || host === '') return null;
-	return host.toLowerCase() === 'api.bexio.com' ? 'bexio' : 'woocommerce';
+	let path: string;
+	try {
+		path = new URL(target ?? '').pathname;
+	} catch {
+		return null;
+	}
+	if (host.toLowerCase() === 'api.bexio.com') return /^\/\d+\.\d+\//.test(path) ? 'bexio' : null;
+	if (/\/(?:wp\/v\d+|batch\/v\d+)(?:\/|$)/i.test(path)) return null;
+	return /\/wc(?:-api)?(?:\/|$)/i.test(path) ? 'woocommerce' : null;
 }
 /** The refusals of taking a target out or putting it back that the owner's page words by
  *  their code (`bulk.deselect.refused.<code>`), not by the engine's English. */
@@ -2233,7 +2439,8 @@ const BULK_INVALID_SUPPORT: Readonly<Record<string, string>> = {
 /** What the owner reads under a target lynox leaves out: on a Shopify run what is wrong, that
  *  lynox does not change it, and the next step; elsewhere a reason without a sentence of its own
  *  by its code and the step every run has. Unknown (not yet loaded) reads as managed, as the halt
- *  sentences do. */
+ *  sentences do. It knows a Shopify store's field names only; the run page names a WooCommerce
+ *  run's fields through its own field-name box. */
 export function bulkInvalidText(
 	reason: string, shopify: boolean, managed: boolean | null, i18n: BulkI18n,
 	/** With `secret_in_context`: the field that held it, and whether the run is a data-store run's.
@@ -2241,11 +2448,12 @@ export function bulkInvalidText(
 	 *  `listForm`: the stored list form; `judgesHtml`: the run's rule decides an HTML field;
 	 *  `startDomains`: the run takes allowed link domains at the start of judging ({@link bulkTakesStartDomains});
 	 *  `linkDomain`: with `new_link_domain`, the domain the refused link points to;
-	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText}). */
+	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText});
+	 *  `target`: with `effect_field`, the target's address, which names the program ({@link bulkEffectApp}). */
 	context?: {
 		field: string | undefined; host: string | null; dataStore: boolean; markedDate?: string | null | undefined;
 		listForm?: string | null | undefined; judgesHtml?: boolean | undefined; startDomains?: boolean; linkDomain?: string | undefined;
-		refusal?: BulkRefusalDetail | undefined;
+		refusal?: BulkRefusalDetail | undefined; target?: string | undefined;
 	},
 ): string {
 	// An answer the rule refused names the field and the rule it broke, on every run.
@@ -2275,13 +2483,17 @@ export function bulkInvalidText(
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
 	if (reason === 'comment_added' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.comment_added_woocommerce');
+	// The HTML check's other refusals read as on Shopify: their sentences name a product and its
+	// description, which a WooCommerce product has too (U-539).
+	const wooHtml = context?.listForm === 'woocommerce' ? BULK_INVALID_HTML[reason] : undefined;
+	if (wooHtml !== undefined) return i18n.t(`bulk.invalid.${wooHtml}`);
 	// A description cut off is one the owner may keep by hand, where the products are managed (U-101).
 	if (reason === 'cut_off' && context?.judgesHtml === true) {
 		const where = shopify ? 'where_shopify' : context.listForm === 'woocommerce' ? 'where_woocommerce' : 'where_other';
 		return i18n.tf('bulk.invalid.cut_off_html', { where: i18n.t(`bulk.invalid.${where}`) });
 	}
 	if (reason === 'effect_field') {
-		const app = bulkEffectApp(context?.host ?? null);
+		const app = bulkEffectApp(context?.host ?? null, context?.target);
 		return i18n.tf('bulk.invalid.effect_field', { in_app: i18n.t(app === null ? 'bulk.invalid.in_app_unknown' : `bulk.invalid.in_app_${app}`) });
 	}
 	const local = BULK_INVALID_LOCAL[reason];
@@ -2392,7 +2604,8 @@ export function bulkHiddenSegments(text: string, codePoints: readonly number[], 
 		const kinds: number[] = [];
 		for (const c of segment) {
 			const cp = c.codePointAt(0)!;
-			if (shown.has(at)) pending += `⟨${codePointName(cp)}⟩`;
+			const printed = printCodePoint(c, shown.has(at));
+			if (printed !== c) pending += printed;
 			else {
 				pending += c;
 				if (marked.has(cp) && !kinds.includes(cp)) kinds.push(cp);
@@ -2440,15 +2653,103 @@ export interface BulkJudgeOutliers {
 	/** `marked`: how many of `hosts`, at its start, mark a row; absent counts as none. `seqs`: the
 	 *  verdicts that add the kind, in plan order; absent, the line offers no way to show them.
 	 *  `hostCounts`: how many verdicts add each of `hosts`, in its order; absent, the view offers no list
-	 *  of all hosts, since without the counts the one a single verdict adds does not stand out. */
-	spread: { kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[] }[];
+	 *  of all hosts, since without the counts the one a single verdict adds does not stand out.
+	 *  `markedTotal`, `othersTotal`: how many hosts each group holds, where `hosts` carries only the first
+	 *  of them; `othersFirst`: the others' first page in the list's order. The rest of a group comes a page
+	 *  at a time ({@link BulkSpreadPage}), bound to `digest`. */
+	spread: {
+		kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[];
+		markedTotal?: number; othersTotal?: number; othersFirst?: BulkSpreadPage;
+	}[];
+	/** What every page of hosts the view fetches is bound to: a page with another is not shown. */
+	digest?: string;
 }
+
+/** The two groups of a line's hosts: those that mark a row, then the others. */
+export type BulkSpreadGroup = 'marked' | 'others';
+/** A part of a group's hosts in the list's order, with how many verdicts add each. */
+export interface BulkSpreadPage { hosts: string[]; counts: number[] }
 
 /** How many flagged verdicts the view lists first; the count line names the rest (U-387). */
 export const BULK_OUTLIERS_FIRST = 50;
 
 /** The targets in the order the approval view lists them: the first {@link BULK_OUTLIERS_FIRST}
  *  flagged ones in their own order, then every other in its own order (U-387). */
+/** A judged run's sample as the engine serves it ({@link BulkRunDetailData} `judgeSample`). */
+export interface BulkSampleBlock { seqs: number[]; seen: number; total: number }
+
+/** The sample block of an engine answer, where it is one; anything else is none. */
+export function bulkSampleOf(raw: unknown): BulkSampleBlock | null {
+	if (typeof raw !== 'object' || raw === null) return null;
+	const { seqs, seen, total } = raw as { seqs?: unknown; seen?: unknown; total?: unknown };
+	if (!Array.isArray(seqs) || !seqs.every((x) => Number.isSafeInteger(x)) || !Number.isSafeInteger(seen) || !Number.isSafeInteger(total)) return null;
+	return { seqs: seqs as number[], seen: seen as number, total: total as number };
+}
+
+/** The verdicts the approval waits for first, in the order the list had them, then the rest. */
+export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[], sample: BulkSampleBlock | null | undefined): T[] {
+	if (!sample || sample.seqs.length === 0) return [...targets];
+	const due = new Set(sample.seqs);
+	return [...targets.filter((t) => due.has(t.seq)), ...targets.filter((t) => !due.has(t.seq))];
+}
+
+/**
+ * The line over the list while a sample is due (U-591): how many of the first rows differ and how many
+ * lynox drew, and that they are read before the approval. Once the run is approved it is read before
+ * the run writes on, at a probe or any other halt; the marks' reasons are not served then, so the line
+ * does not split them. Null without a sample: the line on the marks alone stands.
+ */
+export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, phase: string, i18n: BulkI18n): string | null {
+	if (!sample || sample.total === 0) return null;
+	const m = String(sample.total);
+	const due = new Set(sample.seqs);
+	const k = (outliers?.flagged ?? []).filter((f) => due.has(f.seq)).length;
+	// One verdict alone: named in the singular, marked or drawn.
+	if (sample.total === 1) return phase !== 'previewed' ? i18n.t('bulk.sample.lead_probe_single') : i18n.t(k === 1 ? 'bulk.sample.lead_single_marked' : 'bulk.sample.lead_single_drawn');
+	if (phase !== 'previewed') return i18n.tf('bulk.sample.lead_probe', { m });
+	const s = sample.total - k;
+	if (k === 0) return i18n.tf('bulk.sample.lead_none', { m });
+	if (s === 0) return i18n.tf('bulk.sample.lead_all_marked', { m });
+	if (k === 1) return i18n.tf(s === 1 ? 'bulk.sample.lead_one_one' : 'bulk.sample.lead_one', { m, s: String(s) });
+	if (s === 1) return i18n.tf('bulk.sample.lead_one_drawn', { m, k: String(k) });
+	return i18n.tf('bulk.sample.lead', { m, k: String(k), s: String(s) });
+}
+
+/**
+ * The block over the button that holds for the sample, with the count seen so far: before the
+ * approval, or before the run writes on (at the probe and at a resume past the approval). One
+ * verdict alone is named in the singular.
+ */
+export function bulkSampleBlockText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	const n = String(sample.seen);
+	return sample.total === 1 ? i18n.tf(`bulk.${at}.sample_single`, { n }) : i18n.tf(`bulk.${at}.sample`, { n, m: String(sample.total) });
+}
+
+/** The hint under the button the sample holds: what frees it. One verdict alone in the singular. */
+export function bulkSampleFirstText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	return sample.total === 1 ? i18n.t(`bulk.${at}.sample_first_single`) : i18n.tf(`bulk.${at}.sample_first`, { m: String(sample.total) });
+}
+
+/** The refusal of an act for its sample, with the engine's count; one verdict alone in the singular, without a count. */
+export function bulkSampleRefusedText(sample: BulkSampleBlock | null, i18n: BulkI18n): string {
+	const n = String(sample?.seen ?? 0);
+	// One verdict alone is unseen whenever this is refused: no count to give.
+	return sample?.total === 1 ? i18n.t('bulk.approve.refused.sample_unseen_single') : i18n.tf('bulk.approve.refused.sample_unseen', { n, m: String(sample?.total ?? 0) });
+}
+
+/** The thin row after the sample: how many verdicts follow it. Null when none do. */
+export function bulkSampleRestText(rest: number, i18n: BulkI18n): string | null {
+	if (rest <= 0) return null;
+	return rest === 1 ? i18n.t('bulk.sample.rest_one') : i18n.tf('bulk.sample.rest', { r: String(rest) });
+}
+
+/** Whether the approval still waits for the page to show verdicts of the sample. */
+export function bulkSampleOpen(sample: BulkSampleBlock | null | undefined): boolean {
+	return sample !== null && sample !== undefined && sample.seen < sample.total;
+}
+
 export function bulkOutlierOrder<T extends { seq: number }>(targets: readonly T[], outliers: BulkJudgeOutliers | null | undefined): T[] {
 	if (!outliers || outliers.flagged.length === 0) return [...targets];
 	const first = new Set(outliers.flagged.slice(0, BULK_OUTLIERS_FIRST).map((f) => f.seq));
@@ -2499,10 +2800,12 @@ export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | unde
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
 		const others = s.hosts.slice(marked);
 		const shownMarked = Math.min(marked, BULK_SPREAD_MARKED_SHOWN);
-		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, BULK_SPREAD_UNMARKED_SHOWN)].map((h) => visibleText(h, { inPlace: false }));
+		const shownOthers = Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
+		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, shownOthers)].map((h) => visibleText(h, { inPlace: false }));
 		const listed = shown.map((_, i) => SPREAD_HOST(i));
-		const rest = others.length - Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
-		const markedRest = marked - shownMarked;
+		// The engine sends the first hosts of each group only; the counts are of the whole group.
+		const rest = Math.max(s.othersTotal ?? others.length, others.length) - shownOthers;
+		const markedRest = Math.max(s.markedTotal ?? marked, marked) - shownMarked;
 		const hosts = s.kind === 'link' || s.kind === 'email'
 			? (rest > 0
 				? i18n.tf(`bulk.outliers.spread.${s.kind}_hosts_more`, { hosts: listed.join(', '), k: String(rest) })
@@ -2533,41 +2836,62 @@ export interface BulkSpreadHost { host: string; count: string }
 export interface BulkSpreadAll {
 	show: string;
 	hide: string;
-	/** `more`: the button under the first {@link BULK_SPREAD_ALL_FIRST} hosts of a longer group, which
-	 *  shows the whole rest of it; null for a group no longer than that. */
-	groups: { title: string; hosts: BulkSpreadHost[]; more: string | null }[];
+	/** `more`: the button under the hosts of a group shown so far, which fetches the next
+	 *  {@link BULK_SPREAD_ALL_FIRST} of it from `offset` on; null once the group is shown whole. */
+	groups: { group: BulkSpreadGroup; title: string; hosts: BulkSpreadHost[]; more: string | null; offset: number }[];
 }
 
-/** How many hosts a group of {@link bulkOutlierSpreadAll} shows before its button for the rest: a run can
- *  carry tens of thousands, and the page stays usable. The button names how many and shows them all. */
+/** How many hosts of a group the engine sends at once, and the view shows before its button for the
+ *  next ones: a run can carry tens of thousands, and the answer and the page stay bounded. */
 export const BULK_SPREAD_ALL_FIRST = 200;
 
 /** The list of all hosts for each line of {@link bulkOutlierSpreadParts}, in the same order, or null for a
  *  line that names every host it has already, has no hosts, or comes without the count of each. The
  *  groups are built only for the kinds in `open`: a run may carry many hosts, and a line nobody opened
- *  costs the page nothing but its button. */
-export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = []): (BulkSpreadAll | null)[] {
+ *  costs the page nothing but its button. `fetched`: the pages fetched since, by `kind:group`, shown
+ *  after the hosts the engine sent. */
+export function bulkOutlierSpreadAll(
+	outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = [],
+	fetched: Readonly<Record<string, BulkSpreadPage>> = {},
+): (BulkSpreadAll | null)[] {
 	if (!outliers) return [];
 	return outliers.spread.map((s) => {
 		if (s.kind !== 'link' && s.kind !== 'email') return null;
 		const counts = s.hostCounts;
 		if (counts === undefined || counts.length !== s.hosts.length) return null;
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
-		const others = s.hosts.length - marked;
+		// What the engine sent of each group, in the list's order, and how many the group holds.
+		const sent: Record<BulkSpreadGroup, { page: BulkSpreadPage; total: number }> = {
+			marked: { page: { hosts: s.hosts.slice(0, marked), counts: counts.slice(0, marked) }, total: Math.max(s.markedTotal ?? marked, marked) },
+			others: s.othersFirst !== undefined
+				? { page: s.othersFirst, total: Math.max(s.othersTotal ?? 0, s.othersFirst.hosts.length) }
+				: { page: { hosts: s.hosts.slice(marked), counts: counts.slice(marked) }, total: s.hosts.length - marked },
+		};
 		// The same test as the line: it names up to so many of each, and counts the rest.
-		if (marked <= BULK_SPREAD_MARKED_SHOWN && others <= BULK_SPREAD_UNMARKED_SHOWN) return null;
-		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(s.hosts.length) });
+		if (sent.marked.total <= BULK_SPREAD_MARKED_SHOWN && sent.others.total <= BULK_SPREAD_UNMARKED_SHOWN) return null;
+		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(sent.marked.total + sent.others.total) });
 		const hide = i18n.t(`bulk.outliers.spread.all_hide_${s.kind}`);
 		if (!open.includes(s.kind)) return { show, hide, groups: [] };
-		const entries = s.hosts.map((host, i) => ({ host: visibleText(host, { inPlace: false }), n: counts[i] ?? 0, i }));
-		// The rarest first in each group; hosts added as often keep the engine's order.
-		const rarest = (list: typeof entries): BulkSpreadHost[] => [...list].sort((a, b) => a.n - b.n || a.i - b.i)
-			.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
-		const more = (n: number): string | null => n <= BULK_SPREAD_ALL_FIRST ? null
-			: i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, n - BULK_SPREAD_ALL_FIRST), { n: String(n - BULK_SPREAD_ALL_FIRST) });
 		const groups: BulkSpreadAll['groups'] = [];
-		if (marked > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_marked', { m: String(marked) }), hosts: rarest(entries.slice(0, marked)), more: more(marked) });
-		if (others > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_others', { k: String(others) }), hosts: rarest(entries.slice(marked)), more: more(others) });
+		for (const group of ['marked', 'others'] as const) {
+			const { page, total } = sent[group];
+			if (total === 0) continue;
+			const more = fetched[`${s.kind}:${group}`];
+			const entries = [...page.hosts, ...(more?.hosts ?? [])].map((host, i) => ({
+				host: visibleText(host, { inPlace: false }), n: (i < page.hosts.length ? page.counts[i] : more?.counts[i - page.hosts.length]) ?? 0, i,
+			}));
+			// The rarest first; hosts added as often keep the engine's order.
+			const hosts = entries.sort((a, b) => a.n - b.n || a.i - b.i)
+				.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
+			const next = Math.min(total - hosts.length, BULK_SPREAD_ALL_FIRST);
+			groups.push({
+				group,
+				title: group === 'marked' ? i18n.tf('bulk.outliers.spread.all_marked', { m: String(total) }) : i18n.tf('bulk.outliers.spread.all_others', { k: String(total) }),
+				hosts,
+				more: next > 0 ? i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, next), { n: String(next) }) : null,
+				offset: hosts.length,
+			});
+		}
 		return { show, hide, groups };
 	});
 }
@@ -2614,4 +2938,22 @@ export function bulkUncheckedCountText(n: number | null | undefined, shopify: bo
 /** Whether the engine could not check this field of a target for hidden characters. */
 export function bulkHiddenUnchecked(target: Pick<BulkTarget, 'hiddenUnchecked'>, field: string): boolean {
 	return target.hiddenUnchecked?.includes(field) === true;
+}
+
+/**
+ * How a judged field is checked against the product's data, as the start view says it beside the
+ * field: `literal` when its value must stand in the context word for word; `unchecked` for any
+ * other number field, whose value nothing checks against a source; `free` for any other field of a
+ * rule that names literal fields (the judge words it); null otherwise.
+ */
+export function bulkFieldSourceCheck(
+	rule: Pick<NonNullable<BulkRunDetailData['judgeRule']>, 'literal'>,
+	field: string,
+	shape: unknown,
+): 'literal' | 'free' | 'unchecked' | null {
+	const literal = rule.literal ?? [];
+	if (literal.includes(field)) return 'literal';
+	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
+	if (type === 'number' || type === 'integer') return 'unchecked';
+	return literal.length > 0 ? 'free' : null;
 }

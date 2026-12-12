@@ -149,6 +149,8 @@ describe('a run whose trigger will still fire is left reading', () => {
       ledger.listRuns();
       expect(tx).not.toHaveBeenCalled();
       triggers.remove(bulkPreviewTriggerId(reading));
+      // Removing the trigger writes in its own transaction; only the status read's writes count here.
+      tx.mockClear();
       expect(ledger.getStatus(reading)!.haltReason).toBe(BULK_HALT_REASONS.unavailable);
       expect(tx).toHaveBeenCalledTimes(1);
     } finally {

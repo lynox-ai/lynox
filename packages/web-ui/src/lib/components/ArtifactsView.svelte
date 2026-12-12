@@ -368,7 +368,7 @@
 				</div>
 			{:else if selected.type === 'markdown'}
 				<div class="p-6 overflow-auto h-full bg-bg">
-					<article class="prose prose-invert max-w-3xl mx-auto">
+					<article class="max-w-3xl mx-auto">
 						{#await linkPolicyOfArtifact(selected)}
 							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={selected.content} />
 						{:then policy}

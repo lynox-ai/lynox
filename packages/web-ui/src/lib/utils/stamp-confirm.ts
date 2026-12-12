@@ -9,7 +9,7 @@
 import { t } from '../i18n.svelte.js';
 import { fillTemplate } from '../i18n-fill.js';
 import { markHidden, marksHidden, watchOf } from './trigger-consent.js';
-import { setApart } from './plan-takeover.js';
+import { setApartMarked } from './plan-takeover.js';
 
 /** `GET /api/tasks/:id/stamp-preview` (owner only). */
 export interface StampPreview {
@@ -31,6 +31,11 @@ export interface StampPreview {
 	};
 	/** The address of the mandate the plan acts for; null when it acts for none. */
 	by: string | null;
+	/**
+	 * Who wrote the title and description (`lynox`, `owner` or `mandate:<address>`), for the heading
+	 * above them (`planTextHeading`). Not part of `expect`. Null when nothing names a writer.
+	 */
+	text_by?: string | null | undefined;
 	/**
 	 * For a workflow schedule: its name, whether it is confirmed, and whether the person it runs for
 	 * lost access (absent from an older engine: not ended). Null for any other.
@@ -71,6 +76,8 @@ export function readPreview(raw: unknown): StampPreview | null {
 	// a person a person erasure took the address of: the view names them "deleted person".
 	const a = raw['asks'];
 	if (a !== undefined && a !== null && typeof a !== 'string') return null;
+	// `text_by` is not checked here: it only picks the heading (`planTextHeading`), which reads an
+	// absent value or one of another shape (an older engine) as no known writer, not as a fault.
 	return raw as unknown as StampPreview;
 }
 
@@ -113,11 +120,12 @@ export function usesConnections(row: StampRow): boolean {
  * A value someone else wrote (a person's name, a provider read from a host, an account's label) as
  * the stamp's sentences show it: marked by `markHidden` and by nothing else, the set {@link hiddenIn}
  * checks, so every mark has its "marked above" note and a name with an emoji or a joiner reads as
- * written; then set apart (`setApart`), so a label cannot read as lynox's words. Not cut: a host is
- * read from its end. The view draws it with `MarkedLine`.
+ * written; then set apart (`setApartMarked`), so a label cannot read as lynox's words. A mark of
+ * the box inside the value prints in the same form, without a note: it hides nothing, the box is
+ * drawn by it. Not cut: a host is read from its end. The view draws it with `MarkedLine`.
  */
 function foreignValue(text: string): string {
-	return setApart(markHidden(text));
+	return setApartMarked(markHidden(text));
 }
 
 /**

@@ -665,3 +665,30 @@ describe('a search records the addresses it listed', () => {
     expect(mandate.has('https://news.example/a')).toBe(true);
   });
 });
+
+describe('web_research on Brave results', () => {
+  it('fetches the full page for the top results, extra snippets notwithstanding', async () => {
+    const { BraveSearchProvider } = await import('./search-provider.js');
+    const extractMod = await import('./content-extractor.js');
+    const spy = vi.spyOn(extractMod, 'extractContent').mockImplementation(async (url: string) => (
+      { title: 'T', url, content: `full page of ${url}`, wordCount: 3, truncated: false }
+    ));
+    spy.mockClear();
+    const rerankSpy = vi.spyOn(reranker, 'rerankSearchResults').mockImplementation(async (_q, results) => ({ results, droppedCount: 0, meanScore: null, durationMs: 1 }));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ web: { results: [
+      { url: 'https://a.example/', title: 'A', description: 'a', extra_snippets: ['more a'] },
+      { url: 'https://b.example/', title: 'B', description: 'b', extra_snippets: ['more b'] },
+    ] } }), { status: 200 })));
+    try {
+      const tool = createWebSearchTool(new BraveSearchProvider('BSA-test-secret-xyz'));
+      const out = await tool.handler({ action: 'search', query: 'q' }, { principal: OWNER_PRINCIPAL } as never);
+      expect(spy.mock.calls.map((c) => c[0]).sort()).toEqual(['https://a.example/', 'https://b.example/']);
+      expect(out).toContain('full page of https://a.example/');
+      expect(out).toContain('a | more a');
+    } finally {
+      spy.mockRestore();
+      rerankSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});

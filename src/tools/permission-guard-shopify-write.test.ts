@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { contractGrants, withShopifyApply, withShopifyRead } from './permission-guard.js';
-import { SHOPIFY_WRITABLE_FIELDS, SHOPIFY_WRITE_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from '../core/shopify-graphql.js';
+import { SHOPIFY_WRITABLE_FIELDS, SHOPIFY_WRITE_DOCUMENTS, shopifyMetafieldDefinitionReadBody, shopifyMetafieldDeleteBody, shopifyMetafieldField, shopifyMetafieldReadBody, shopifyMetafieldSetBody, shopifyProductReadBody, shopifyProductWriteBody } from '../core/shopify-graphql.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 
 // What an approved Shopify run's apply may send: each target's read, and each target's one write
@@ -137,5 +137,72 @@ describe('the write documents', () => {
     expect(SHOPIFY_WRITABLE_FIELDS).toEqual(['title', 'descriptionHtml', 'seo_title', 'seo_description']);
     expect(SHOPIFY_WRITE_DOCUMENTS.shopify_product).toContain('productUpdate(product: {id: $id, title: $title, descriptionHtml: $descriptionHtml, seo: {title: $seoTitle, description: $seoDescription}})');
     expect(SHOPIFY_WRITE_DOCUMENTS.shopify_media_alt).not.toMatch(/descriptionHtml/i);
+  });
+});
+
+// The metafield form: each target read by its bound metafields, each field's definition read again
+// before the first write, and the set (with the bound type and the digest) or the delete of the
+// fields the ledger holds — nothing of another field, type, digest or namespace.
+describe('withShopifyApply — the metafield form', () => {
+  const M = shopifyMetafieldField('material');
+  const N = shopifyMetafieldField('weight_note');
+  const DIGEST = 'b'.repeat(64);
+  const TYPES = { material: 'single_line_text_field', weight_note: 'multi_line_text_field' };
+  const SET = { form: 'shopify_product_metafields', op: 'set', gid: P1, after: { [M]: 'Oak' }, types: TYPES, digests: { [M]: DIGEST } } as const;
+  const DEL = { form: 'shopify_product_metafields', op: 'delete', gid: P2, after: { [N]: null } } as const;
+  const fields = [M, N];
+  const mf = withShopifyApply(base, HOST, { reads: [P1, P2], writes: [SET, DEL], metafields: { fields } });
+
+  it('grants each target\'s metafield read, each field\'s definition read, and the bound set and delete', () => {
+    expect(post(mf, shopifyMetafieldReadBody(P1, fields))).toBe(true);
+    expect(post(mf, shopifyMetafieldReadBody(P2, fields))).toBe(true);
+    expect(post(mf, shopifyMetafieldDefinitionReadBody('material'))).toBe(true);
+    expect(post(mf, shopifyMetafieldDefinitionReadBody('weight_note'))).toBe(true);
+    expect(post(mf, shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, TYPES, { [M]: DIGEST }))).toBe(true);
+    expect(post(mf, shopifyMetafieldDeleteBody(P2, { [N]: null }))).toBe(true);
+  });
+
+  it('refuses another value, type, digest, target, or a delete the ledger does not hold', () => {
+    expect(post(mf, shopifyMetafieldSetBody(P1, { [M]: 'Pine' }, TYPES, { [M]: DIGEST }))).toBe(false);
+    expect(post(mf, shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, { material: 'multi_line_text_field' }, { [M]: DIGEST }))).toBe(false);
+    expect(post(mf, shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, TYPES, { [M]: null }))).toBe(false);
+    expect(post(mf, shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, TYPES, { [M]: 'c'.repeat(64) }))).toBe(false);
+    expect(post(mf, shopifyMetafieldSetBody(P2, { [M]: 'Oak' }, TYPES, { [M]: DIGEST }))).toBe(false);
+    expect(post(mf, shopifyMetafieldDeleteBody(P1, { [M]: null }))).toBe(false);
+    expect(post(mf, shopifyMetafieldDeleteBody(P2, { [N]: null, [M]: null }))).toBe(false);
+    // The type dropped from the set: Shopify would then take the definition's own (measured).
+    const sent = JSON.parse(shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, TYPES, { [M]: DIGEST })!) as { query: string; variables: Record<string, unknown> };
+    expect(post(mf, JSON.stringify({ query: sent.query.replace(', type: $t0', '').replace(', $t0: String!', ''), variables: { ...sent.variables, t0: undefined } }))).toBe(false);
+  });
+
+  it('reads no product\'s own fields and no other metafield under it', () => {
+    expect(post(mf, shopifyProductReadBody(P1))).toBe(false);
+    expect(post(mf, shopifyMetafieldReadBody(P1, [M]))).toBe(false);
+    expect(post(mf, shopifyMetafieldDefinitionReadBody('other_key'))).toBe(false);
+  });
+
+  it('is never minted for a metafield write without its fields, nor for named fields with another form', () => {
+    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [SET] })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER_P1 }], metafields: { fields } })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [SET], metafields: { fields: ['title'] } })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [{ ...SET, types: {} }], metafields: { fields } })).toThrow(/can write/);
+  });
+});
+
+describe('withShopifyRead — the metafield phases', () => {
+  const M = shopifyMetafieldField('material');
+
+  it('grants a target\'s metafield read and a field\'s definition read, and no write', () => {
+    const read = withShopifyRead(base, HOST, { phase: 'metafields', targets: [P1], fields: [M] });
+    expect(post(read, shopifyMetafieldReadBody(P1, [M]))).toBe(true);
+    expect(post(read, shopifyProductReadBody(P1))).toBe(false);
+    const defs = withShopifyRead(base, HOST, { phase: 'definitions', fields: [M] });
+    expect(post(defs, shopifyMetafieldDefinitionReadBody('material'))).toBe(true);
+    expect(post(defs, shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, { material: 'single_line_text_field' }, { [M]: null }))).toBe(false);
+  });
+
+  it('is never minted for a field outside custom or a target that is not a product', () => {
+    expect(() => withShopifyRead(base, HOST, { phase: 'definitions', fields: ['metafield:global.title_tag'] })).toThrow(/metafields of custom/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'metafields', targets: ['gid://shopify/MediaImage/1'], fields: [M] })).toThrow(/metafields of custom/);
   });
 });

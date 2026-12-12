@@ -115,6 +115,28 @@ export class BulkRedirectError extends Error {
   }
 }
 
+/** Thrown by a writer for a target the host refused with a 403 after a write of the same pass
+ *  was accepted: the access may write, so the refusal is about this target. It fails the target,
+ *  which counts toward the run's failure rules like any other. */
+export class BulkForbiddenError extends Error {
+  constructor() {
+    super('forbidden');
+    this.name = 'BulkForbiddenError';
+  }
+}
+
+/**
+ * Thrown by a writer whose host refused a write because the target is no longer what the run
+ * read: a value someone else changed since, or a type that no longer fits it. The host wrote
+ * nothing, so the target is a conflict, as one found changed before the send is.
+ */
+export class BulkWriteConflict extends Error {
+  constructor() {
+    super('conflict');
+    this.name = 'BulkWriteConflict';
+  }
+}
+
 /**
  * Thrown by a writer for a target whose request would carry what looks like a secret. It
  * belongs to the target, not the run: the same target fails the same way on every attempt,
@@ -368,8 +390,9 @@ async function applyRunEffect(
   if (!restoresOnly) {
     const grant = host === null ? undefined : deps.shopifyGrantOf?.(host);
     // The product form writes only through a connection that asked for `write_products` and was
-    // granted it (`shopifyProductWriteAccess`), read on every call like the grant below.
-    if (apply !== null && apply.form === 'shopify_product') {
+    // granted it (`shopifyProductWriteAccess`), read on every call like the grant below. A
+    // product's metafields are written under the same scope.
+    if (apply !== null && (apply.form === 'shopify_product' || apply.form === 'shopify_product_metafields')) {
       const access = shopifyProductWriteAccess(grant);
       if (access !== 'writable') {
         if (ledger.halt(runId, BULK_HALT_REASONS.productWriteNotAsked, lease) === 'lease') return displaced();
@@ -538,7 +561,11 @@ async function applyRunEffect(
     const via = carried?.() ?? null;
     if (outcome.kind === 'halt') {
       // The target is released unwritten, while it is still this loop's; a resume takes it again.
-      const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
+      // A write the host refused with a 403 marks its target instead: the halt's sentence points at
+      // it, and the refused send was answered, so it failed. A resume clears the mark and tries it again.
+      const released = lost ? 'claim' : asFenced(outcome.reason === BULK_HALT_REASONS.forbiddenWrite
+        ? ledger.recordFailed(runId, seq, 'forbidden', via, held.since, lease)
+        : ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
       if (released === 'lease') return displaced();
       return haltRun(outcome.reason, released !== true);
     }
@@ -680,7 +707,9 @@ async function applyRunEffect(
         // Found only under the HTML comparison is not counted as a rewrite: the comparison explains
         // the store's form of the planned description, as for a read-back.
         return {
-          kind: 'applied', result: 'already', actual: w.readsBack === true && !cur.absent ? { value: cur.value, estimated: false } : null,
+          kind: 'applied', result: 'already',
+          // The digests a metafield read answered go along: an undo writes against them.
+          actual: w.readsBack === true && !cur.absent ? (cur.digests === undefined ? { value: cur.value, estimated: false } : { value: cur.value, estimated: false, digests: cur.digests }) : null,
         };
       }
       if (cur === 'foreign' || !sameImage(cur, t.expected, htmlFields)) return { kind: 'conflict' };
@@ -736,7 +765,9 @@ async function applyRunEffect(
       if (err instanceof BulkWriterHalt) return { kind: 'halt', reason: err.reason };
       if (err instanceof BulkWriterStopped) return { kind: 'stopped' };
       if (err instanceof BulkRedirectError) return { kind: 'redirect' };
+      if (err instanceof BulkForbiddenError) return { kind: 'forbidden' };
       if (err instanceof BulkSecretError) return { kind: 'secret' };
+      if (err instanceof BulkWriteConflict) return { kind: 'conflict' };
       return { kind: 'write_failed' };
     }
   }

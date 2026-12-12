@@ -279,6 +279,7 @@ export const RULE_LABELS_DE: Readonly<Record<string, string>> = {
   'stage all files (review before committing)': 'alle Dateien vormerken (vor dem Commit prüfen)',
   'system control': 'Systemsteuerung',
   'terraform/tofu (infrastructure)': 'terraform/tofu (Infrastruktur)',
+  'this conversation read outside content': 'dieses Gespräch hat Inhalte von aussen gelesen',
   'webhook notification': 'Webhook-Benachrichtigung',
   'write file via bash (use write_file instead)': 'Datei per bash schreiben (nutze stattdessen write_file)',
   'write into the lynox data dir': 'in den Datenordner von lynox schreiben',
@@ -519,9 +520,13 @@ export interface ApiSetupDialog {
   readonly outsideSubProcessors: (oauth: boolean, hosts: readonly string[], disclosures: string) => string;
   readonly deleteUnreadable: (word: PromptText, id: string, source: string) => PromptText;
   readonly deleteProfile: (word: PromptText, name: string, id: string, host: string | undefined, loses: PromptText) => PromptText;
+  /** A store connection with no stored settings whose chats and runs still hold what it read: removing it erases them. */
+  readonly eraseHeldOnly: (word: PromptText, id: string) => PromptText;
   readonly losesTokens: (tokens: number) => PromptText;
   readonly losesSettings: PromptText;
   /**
+   * `name`: the vault name, bare and already shaped by the caller (`VAULT_NAME_SHAPE`): the
+   * question sets it in the quotation marks of its language and escapes only quote marks.
    * `trailId`: the profile's opaque id; `more`: the settings that are part of the release but not
    * printed; `viewed`: when the owner last read the settings in a chat (`clock`) and whether they are
    * unchanged since, absent when never read; `version`: the short settings version; `slots`: what the
@@ -580,17 +585,20 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
     deleteProfile: (word, name, id, host, loses) => pv`⚠ ${word}: delete the API connection ${name} (id ${id}${host ? pv`, host ${host}` : pv``})?${loses} Delete it?`,
     losesTokens: (tokens) => pv` The ${tokens} token(s) its sign-in stored are removed from the vault with it, also where another connection reads them, which then has to be authorized again.`,
     losesSettings: pv` Its settings (endpoints, guidelines, sign-in method) are removed.`,
+    // owner text: removing a store connection that has no stored settings any more, only chats and runs that hold what it read.
+    eraseHeldOnly: (word, id) => pv`⚠ ${word}: remove the store connection ${id}? No settings are stored for it any more, but chats and runs still hold what it read from the store. Those chats and runs are erased. Remove it?`,
     release: (word, p) => {
+      const name = escapeQuoted(p.name);
       const moreSentence = p.more === 0 ? ''
         : p.more === 1
-          ? pv` 1 more setting of this connection (such as its auth type, scopes, path or query) is part of the release too; a change to it ends it. To see it first, deny, ask here to view API connection ${p.trailId}, then ask to release ${p.name} again.`
-          : pv` ${String(p.more)} more settings of this connection (such as its auth type, scopes, path or query) are part of the release too; a change to any of them ends it. To see them first, deny, ask here to view API connection ${p.trailId}, then ask to release ${p.name} again.`;
+          ? pv` 1 more setting of this connection (such as its auth type, scopes, path or query) is part of the release too; a change to it ends it. To see it first, deny, ask here to view API connection ${p.trailId}, then ask to release “${name}” again.`
+          : pv` ${String(p.more)} more settings of this connection (such as its auth type, scopes, path or query) are part of the release too; a change to any of them ends it. To see them first, deny, ask here to view API connection ${p.trailId}, then ask to release “${name}” again.`;
       const versionSentence = p.viewed === undefined ? ''
         : p.viewed.unchanged
           ? pv` These settings were last read in one of your chats at ${p.viewed.clock} and have not changed since (version ${p.version}).`
           : pv` These settings changed after they were last read in one of your chats at ${p.viewed.clock}; deny and view the connection again before you allow it (version ${p.version}).`;
       const clientIdSentence = p.clientId ? pv` A client ID also goes into the sign-in link, to the browser of whoever opens it.` : '';
-      return pv`⚠ ${word}: release the vault key ${p.name} to API connection ${p.trailId}? It was set up in the session of ${p.author}. If you allow it, lynox sends the value of ${p.name}, as ${roleText('en', p.slots)}, to ${p.hosts.length > 0 ? p.hosts.join(', ') : 'no host it can name'}, with every request and run through this connection, your own and bulk runs included, until that mandate ends or you withdraw the release.${moreSentence}${versionSentence}${clientIdSentence} The vault ${p.held ? 'holds a value' : 'holds no value yet'} under this name. Any change to where the value goes ends the release. Release it?`;
+      return pv`⚠ ${word}: release the vault key “${name}” to API connection ${p.trailId}? It was set up in the session of ${p.author}. If you allow it, lynox sends the value of “${name}”, as ${roleText('en', p.slots)}, to ${p.hosts.length > 0 ? p.hosts.join(', ') : 'no host it can name'}, with every request and run through this connection, your own and bulk runs included, until that mandate ends or you withdraw the release.${moreSentence}${versionSentence}${clientIdSentence} The vault ${p.held ? 'holds a value' : 'holds no value yet'} under this name. Any change to where the value goes ends the release. Release it?`;
     },
     adopt: (word, p) => {
       const shown = p.names.slice(0, ADOPT_NAMES_SHOWN).join(', ') + (p.names.length > ADOPT_NAMES_SHOWN ? ` and ${String(p.names.length - ADOPT_NAMES_SHOWN)} more` : '');
@@ -614,17 +622,20 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
       ? pv` Das Token, das ihre Anmeldung gespeichert hat, wird mit ihr aus dem Vault entfernt, auch dort, wo eine andere Verbindung es liest; diese muss dann neu autorisiert werden.`
       : pv` Die ${tokens} Tokens, die ihre Anmeldung gespeichert hat, werden mit ihr aus dem Vault entfernt, auch dort, wo eine andere Verbindung sie liest; diese muss dann neu autorisiert werden.`,
     losesSettings: pv` Die Einstellungen der Verbindung (Endpunkte, Richtlinien, Anmeldeart) werden entfernt.`,
+    // owner text: removing a store connection that has no stored settings any more, only chats and runs that hold what it read.
+    eraseHeldOnly: (word, id) => pv`⚠ ${word}: die Shop-Verbindung ${id} entfernen? Für sie sind keine Einstellungen mehr gespeichert, aber Chats und Läufe enthalten noch, was sie aus dem Shop gelesen hat. Diese Chats und Läufe werden gelöscht. Entfernen?`,
     release: (word, p) => {
+      const name = escapeQuoted(p.name);
       const moreSentence = p.more === 0 ? ''
         : p.more === 1
-          ? pv` 1 weitere Einstellung dieser Verbindung (etwa Anmeldeart, Scopes, Pfad oder Query) gehört ebenfalls zur Freigabe; eine Änderung daran beendet sie. Um sie zuerst anzusehen, lehne ab, bitte hier darum, die API-Verbindung ${p.trailId} anzuzeigen, und bitte dann erneut darum, ${p.name} freizugeben.`
-          : pv` ${String(p.more)} weitere Einstellungen dieser Verbindung (etwa Anmeldeart, Scopes, Pfad oder Query) gehören ebenfalls zur Freigabe; eine Änderung an einer davon beendet sie. Um sie zuerst anzusehen, lehne ab, bitte hier darum, die API-Verbindung ${p.trailId} anzuzeigen, und bitte dann erneut darum, ${p.name} freizugeben.`;
+          ? pv` 1 weitere Einstellung dieser Verbindung (etwa Anmeldeart, Scopes, Pfad oder Query) gehört ebenfalls zur Freigabe; eine Änderung daran beendet sie. Um sie zuerst anzusehen, lehne ab, bitte hier darum, die API-Verbindung ${p.trailId} anzuzeigen, und bitte dann erneut darum, „${name}“ freizugeben.`
+          : pv` ${String(p.more)} weitere Einstellungen dieser Verbindung (etwa Anmeldeart, Scopes, Pfad oder Query) gehören ebenfalls zur Freigabe; eine Änderung an einer davon beendet sie. Um sie zuerst anzusehen, lehne ab, bitte hier darum, die API-Verbindung ${p.trailId} anzuzeigen, und bitte dann erneut darum, „${name}“ freizugeben.`;
       const versionSentence = p.viewed === undefined ? ''
         : p.viewed.unchanged
           ? pv` Diese Einstellungen wurden zuletzt um ${p.viewed.clock} in einem deiner Chats gelesen und haben sich seither nicht geändert (Version ${p.version}).`
           : pv` Diese Einstellungen haben sich geändert, nachdem sie zuletzt um ${p.viewed.clock} in einem deiner Chats gelesen wurden; lehne ab und sieh dir die Verbindung erneut an, bevor du zustimmst (Version ${p.version}).`;
       const clientIdSentence = p.clientId ? pv` Eine Client-ID steht ausserdem im Anmeldelink und geht an den Browser dessen, der ihn öffnet.` : '';
-      return pv`⚠ ${word}: Den Vault-Schlüssel ${p.name} für die API-Verbindung ${p.trailId} freigeben? Sie wurde in der Sitzung von ${p.author} eingerichtet. Wenn du zustimmst, sendet lynox den Wert von ${p.name} als ${roleText('de', p.slots)} an ${p.hosts.length > 0 ? p.hosts.join(', ') : 'keinen Host, den lynox benennen kann'}, bei jeder Anfrage und jedem Lauf über diese Verbindung, auch bei deinen eigenen Läufen und bei Massenläufen, bis dieser Zugang endet oder du die Freigabe zurückziehst.${moreSentence}${versionSentence}${clientIdSentence} Unter diesem Namen ${p.held ? 'liegt im Vault ein Wert' : 'liegt im Vault noch kein Wert'}. Jede Änderung daran, wohin der Wert geht, beendet die Freigabe. Freigeben?`;
+      return pv`⚠ ${word}: Den Vault-Schlüssel „${name}“ für die API-Verbindung ${p.trailId} freigeben? Sie wurde in der Sitzung von ${p.author} eingerichtet. Wenn du zustimmst, sendet lynox den Wert von „${name}“ als ${roleText('de', p.slots)} an ${p.hosts.length > 0 ? p.hosts.join(', ') : 'keinen Host, den lynox benennen kann'}, bei jeder Anfrage und jedem Lauf über diese Verbindung, auch bei deinen eigenen Läufen und bei Massenläufen, bis dieser Zugang endet oder du die Freigabe zurückziehst.${moreSentence}${versionSentence}${clientIdSentence} Unter diesem Namen ${p.held ? 'liegt im Vault ein Wert' : 'liegt im Vault noch kein Wert'}. Jede Änderung daran, wohin der Wert geht, beendet die Freigabe. Freigeben?`;
     },
     adopt: (word, p) => {
       const shown = p.names.slice(0, ADOPT_NAMES_SHOWN).join(', ') + (p.names.length > ADOPT_NAMES_SHOWN ? ` und ${String(p.names.length - ADOPT_NAMES_SHOWN)} weitere` : '');
@@ -787,14 +798,17 @@ export const CONSENT_ACTION_LABELS: Readonly<Record<DialogLanguage, Readonly<Rec
 /**
  * The confirmation before a mail goes out (`mail_send`, `mail_reply`). Every `${…}` is a value,
  * as in any `pv`: addresses, subject, body and persona are shown as they are, never translated.
+ * The sending line (`account`, `from`) comes built (`previewSendingAccount`): the address, then
+ * the display name in brackets and the marks of the language, which are frame.
  */
 export interface MailDialog {
-  readonly massSend: (count: string, account: string, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
-  readonly send: (to: string, copies: PromptText, subject: string, from: string, persona: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: string, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
+  readonly massSend: (count: string, account: PromptText, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
+  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, persona: PromptText, body: PromptText) => PromptText;
+  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
   readonly persona: (persona: string) => PromptText;
   readonly cc: (list: string) => PromptText;
   readonly bcc: (list: string) => PromptText;
+  /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
   readonly replyPersona: (persona: string) => PromptText;
   readonly emptyBody: PromptText;
@@ -832,7 +846,7 @@ ${body}`,
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
-    smartReplyFrom: (account) => pv` _(smart reply-from, read via ${account})_`,
+    smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
     replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
@@ -867,7 +881,7 @@ ${body}`,
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
-    smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über ${account})_`,
+    smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
     replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,

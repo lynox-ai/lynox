@@ -253,6 +253,9 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     await expect(post(GRAPHQL, '{"extensions":{"persisted\\u0051uery":{"version":1,"sha256Hash":"ab"}}}')).rejects.toThrow(/persisted query/);
     await expect(post(GRAPHQL, '{/**/"query":"{ shop { storefrontAccessTokens { nodes { id } } } }"}')).rejects.toThrow(/sends its body as JSON/);
     await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, 'Content-Encoding': 'gzip' })).rejects.toThrow(/sent encoded/);
+    for (const name of ['Content_Encoding', 'Content.Encoding', 'ContentEncoding']) {
+      await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, [name]: 'gzip' }), name).rejects.toThrow(/sent encoded/);
+    }
     expect(sent).toHaveLength(0);
   });
 
@@ -269,6 +272,22 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       { 'Content-Type': ' application/json' },
     ]) {
       await expect(post(GRAPHQL, document, headers), JSON.stringify(headers)).rejects.toThrow(ONE_JSON);
+    }
+    // Another spelling a proxy or a CGI bridge may map onto Content-Type is refused for its name,
+    // beside a plain one or alone (the store may then see no Content-Type at all), and the refusal
+    // names the spelling, so a model does not send the same request again.
+    const EXACT_NAME = /sends its Content-Type under that exact name, Content-Type, and no other spelling of it/;
+    for (const headers of [
+      { 'Content-Type': 'application/json', Content_Type: 'application/x-www-form-urlencoded' },
+      { 'Content-Type': 'application/json', 'Content.Type': 'application/x-www-form-urlencoded' },
+      { 'Content-Type': 'application/json', ContentType: 'application/json' },
+      { Content_Type: 'application/json' },
+      { 'Content.Type': 'application/json' },
+      { ContentType: 'application/json' },
+    ]) {
+      const refused = post(GRAPHQL, document, headers);
+      await expect(refused, JSON.stringify(headers)).rejects.toThrow(EXACT_NAME);
+      await expect(refused, JSON.stringify(headers)).rejects.not.toThrow(ONE_JSON);
     }
     // A JSON body that a form type would read as a query naming the token.
     await expect(post(GRAPHQL, '{"x":"&query=%7Bshop%7Bstorefront%41ccessTokens%7D%7D&y="}', { 'Content-Type': 'application/x-www-form-urlencoded' }))
@@ -305,6 +324,7 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     await expect(send(`${GRAPHQL}?query=${encodeURIComponent('{ shop { storefrontAccessTokens { nodes { id } } } }')}`, { [H]: TOKEN }, pass())).rejects.toThrow(STOP);
     await expect(post(GRAPHQL, query('{ shop { name } }'), {})).rejects.toThrow(AGAIN);
     await expect(post(GRAPHQL, query('{ shop { name } }'), { ...JSON_TYPE, 'Content-Encoding': 'gzip' })).rejects.toThrow(AGAIN);
+    await expect(post(GRAPHQL, query('{ shop { name } }'), { ContentType: 'application/json' })).rejects.toThrow(AGAIN);
     await expect(post(GRAPHQL, '{ shop { name } }')).rejects.toThrow(AGAIN);
     await expect(post(GRAPHQL, '{"extensions":{"persistedQuery":{"version":1}}}')).rejects.toThrow(AGAIN);
     await expect(send(`${GRAPHQL}?extensions=%7B%22persistedQuery%22%3A1%7D`, { [H]: TOKEN }, pass())).rejects.toThrow(AGAIN);

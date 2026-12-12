@@ -1,6 +1,7 @@
 import { t, tf } from '../i18n.svelte.js';
-import { visible } from './workflow-stamp.js';
+import { foldSpace, visible } from './workflow-stamp.js';
 import { CLOSING_MARKS as CLOSING } from './value-breaks.js';
+import { printCodePoint } from '../visible-text.js';
 
 /** How many characters of a value someone else wrote a sentence shows, the cut one included. */
 export const SHOWN_VALUE_MAX = 80;
@@ -25,7 +26,7 @@ const VALUE_MARK = /[\uE000-\uE003]/g;
  * it says, it cannot read as lynox's own words.
  */
 export function shownValue(text: string): string {
-	const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+	const chars = Array.from(foldSpace(text));
 	const cut = chars.length > SHOWN_VALUE_MAX ? `${chars.slice(0, SHOWN_VALUE_MAX - 1).join('')}…` : chars.join('');
 	return setApart(visible(cut));
 }
@@ -33,12 +34,25 @@ export function shownValue(text: string): string {
 /**
  * A value between the two marks the view draws as a value set apart, on one line and not cut, with
  * a mark inside it printed as its code point: the box alone, with no character marking of its own.
- * For a sentence that marks characters its own way (the stamp's, by `markHidden`, which its
- * "marked above" note points at), and where a host is read from its end, which a cut would take.
+ * For text marked by `visible`, which prints a typed `<` that starts such a piece, so the typed
+ * text never reads as a mark; text marked by `markHidden` takes {@link setApartMarked}.
  */
 export function setApart(text: string): string {
-	const flat = text.replace(/\s+/g, ' ').trim().replace(VALUE_MARK, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>`);
-	return `${VALUE_OPEN}${flat}${VALUE_CLOSE}`;
+	return apart(text, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>`);
+}
+
+/**
+ * {@link setApart} for text marked by `markHidden`, which prints its marks as `printCodePoint`
+ * does and prints every opening bracket of that form as well. A mark inside the value is printed
+ * the same way, so typed text that spells one never reads as one; printed in `setApart`'s form,
+ * the typed text and the mark would read alike, as nothing in `markHidden` prints a `<`.
+ */
+export function setApartMarked(text: string): string {
+	return apart(text, (c) => printCodePoint(c, true));
+}
+
+function apart(text: string, print: (c: string) => string): string {
+	return `${VALUE_OPEN}${text.replace(/\s+/g, ' ').trim().replace(VALUE_MARK, print)}${VALUE_CLOSE}`;
 }
 
 /**
@@ -47,7 +61,7 @@ export function setApart(text: string): string {
  * folded, joined by commas. Empty when the list names no one.
  */
 export function pausedWhoText(names: readonly string[] | undefined): string {
-	return (names ?? []).map((name) => (name === '' ? t('mandate.deleted') : visible(name.replace(/\s+/g, ' ').trim()))).filter((name) => name !== '').join(', ');
+	return (names ?? []).map((name) => (name === '' ? t('mandate.deleted') : visible(foldSpace(name)))).filter((name) => name !== '').join(', ');
 }
 
 /**
@@ -251,7 +265,7 @@ export function planList(titles: readonly string[]): string {
  * same.
  */
 export function wholeValue(text: string): string {
-	return setApart(visible(text.replace(/\s+/g, ' ').trim()));
+	return setApart(visible(foldSpace(text)));
 }
 
 /** How a sentence shows the values in it: cut, with a list folded past five; or whole and unfolded. */
@@ -382,7 +396,7 @@ export function takeoverLines(p: TakeoverPreview, formatDate: (iso: string) => s
 	// also under their other access. A person is who the owner reads, uncut: two names that differ
 	// only in whitespace read alike, so they are one person here too, and a hidden character is
 	// printed, so a name that carries one is a person of its own.
-	const person = (name: string): string => visible(name.replace(/\s+/g, ' ').trim());
+	const person = (name: string): string => visible(foldSpace(name));
 	const workflowRoles = new Map<string, Set<WorkflowRole>>();
 	for (const m of p.members) {
 		const roles = workflowRoles.get(person(m.name)) ?? new Set<WorkflowRole>();
