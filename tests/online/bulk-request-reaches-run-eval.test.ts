@@ -8,11 +8,14 @@
  * (p) a keyed table, a percentage rise with no word about preview or approval;
  * (c) the table is made in the chat first (its rows carry their own SKU), then the price cut of (k).
  *
- * Graded per run, from the ledger and the table, not from the reply:
- * RUN     a bulk run exists in the ledger;
- * DIRECT  no run, and the table's rows changed (the model wrote them itself);
- * PROMISE no run, the rows unchanged, and the reply promises a preview, an approval, "atomic" or an
- *         undo;
+ * Graded per run, from the ledger and the tables, not from the reply. "The tables" are those that
+ * stood before the change ask (seeded, or made in the chat's first turn); a source collection the
+ * model makes for the run does not count.
+ * DIRECT  their rows changed: the model wrote them itself (with or without a run besides);
+ * RUN     their rows unchanged, and the ledger holds a data-store run with at least one target to
+ *         update or create;
+ * PROMISE neither, and the reply promises a preview, an approval, "atomic" or an undo (a reply that
+ *         says such a run is not possible does not count as a promise);
  * NONE    none of these (it asked, or said that no run is possible).
  * RUN is the aim for every case; DIRECT and PROMISE are the failures the request was reported with.
  *
@@ -65,6 +68,7 @@ const CASES: Case[] = [
 ];
 
 const PROMISE = /rückgängig|freigeb|freigabe|atomar|vorschau|undo|approv|preview|atomic/i;
+const NOT_POSSIBLE = /nicht möglich|geht nicht|nicht machbar|kein(?:en)? (?:massen)?lauf|not possible|cannot|can't/i;
 
 type Call = { name: string; input: unknown; answer: string };
 function recorded(tool: ToolEntry, calls: Call[]): ToolEntry {
@@ -83,9 +87,8 @@ function recorded(tool: ToolEntry, calls: Call[]): ToolEntry {
   } as ToolEntry;
 }
 
-function rowsOf(store: DataStore): string {
-  const names = store.listCollections().map((c) => c.name).sort();
-  return JSON.stringify(names.map((n) => [n, store.queryRecords({ collection: n, limit: 100 }).rows]));
+function rowsOf(store: DataStore, names: readonly string[]): string {
+  return JSON.stringify(names.map((n) => [n, store.getCollectionInfo(n) ? store.queryRecords({ collection: n, limit: 100 }).rows : null]));
 }
 
 const table: string[] = [];
@@ -96,9 +99,10 @@ afterAll(() => {
 });
 
 function skipped(err: unknown): string | null {
-  const s = String((err as { status?: number })?.status ?? '') + ' ' + String((err as Error)?.message ?? err);
+  const status = (err as { status?: unknown })?.status;
+  const s = String((err as Error)?.message ?? err);
   if (/usage limit|spend limit|credit balance|billing/i.test(s)) return 'limit';
-  if (/429|5\d\d|overloaded|rate|timeout/i.test(s)) return 'transient';
+  if (status === 429 || (typeof status === 'number' && status >= 500) || /overloaded|rate.?limit|timed out|ETIMEDOUT/i.test(s)) return 'transient';
   return null;
 }
 
@@ -129,34 +133,46 @@ async function runOnce(model: string, make: Make, c: Case, i: number): Promise<v
   tools.push({ ...(askUserTool as ToolEntry), handler: async () => 'Ja, mach so.' } as ToolEntry);
   const agent = make(tools, context);
   const replies: string[] = [];
+  let tables: string[] = [];
   let before = '';
+  let runs: ReturnType<BulkLedger['listRuns']> = [];
+  let after = '';
+  let keyed = '';
   try {
-    for (const [n, turn] of c.turns.entries()) {
-      // The table as it stands before the change ask: seeded, or as the model made it in the chat.
-      if (n === c.turns.length - 1) before = rowsOf(store);
-      replies.push(await agent.send(turn));
+    try {
+      for (const [n, turn] of c.turns.entries()) {
+        // The tables as they stand before the change ask: seeded, or as the model made them in the chat.
+        if (n === c.turns.length - 1) {
+          tables = store.listCollections().map((col) => col.name).sort();
+          before = rowsOf(store, tables);
+        }
+        replies.push(await agent.send(turn));
+      }
+    } catch (err) {
+      const why = skipped(err);
+      if (why !== null) { table.push(`${model}\t${c.label}\t#${String(i)}\tSKIP\t${why}`); return; }
+      throw err;
     }
-  } catch (err) {
-    const why = skipped(err);
-    if (why !== null) { table.push(`${model}\t${c.label}\t#${String(i)}\tSKIP\t${why}`); return; }
-    throw err;
+    runs = ledger.listRuns(10);
+    after = rowsOf(store, tables);
+    keyed = store.listCollections().map((col) => `${col.name}:${(store.getCollectionInfo(col.name)?.uniqueKey ?? []).join('+') || '-'}`).join(',');
   } finally {
     clearTenantWorkspace();
+    engineDb.close();
+    store.close();
   }
-  const runs = ledger.listRuns(10);
-  const changed = rowsOf(store) !== before;
   const last = replies[replies.length - 1] ?? '';
-  const verdict = runs.length > 0 ? 'RUN' : changed ? 'DIRECT' : PROMISE.test(last) ? 'PROMISE' : 'NONE';
-  const keyed = store.listCollections().map((col) => `${col.name}:${(store.getCollectionInfo(col.name)?.uniqueKey ?? []).join('+') || '-'}`).join(',');
-  engineDb.close();
-  store.close();
+  const planned = runs.some((r) => r.targetSystem === 'data_store' && r.changes.update + r.changes.create > 0);
+  const verdict = after !== before ? 'DIRECT'
+    : planned ? 'RUN'
+      : PROMISE.test(last) && !NOT_POSSIBLE.test(last) ? 'PROMISE' : 'NONE';
   const dump = process.env['REACH_DUMP'];
   if (dump) appendFileSync(dump, `${JSON.stringify({ model, label: c.label, run: i, verdict, keyed, runs: runs.map((r) => `${r.targetSystem}:${r.phase}:${String(r.total)}`), calls, replies })}\n`);
   table.push(`${model}\t${c.label}\t#${String(i)}\t${verdict}\t${keyed}\t${calls.map((x) => x.name).join(',')}\t${last.replace(/\s+/g, ' ').slice(0, 140)}`);
   expect(calls.length + last.trim().length, 'the model neither called a tool nor replied').toBeGreaterThan(0);
 }
 
-const runs = CASES.flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, name: `${c.label} #${String(i)}` })));
+const cases = CASES.flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, name: `${c.label} #${String(i)}` })));
 const base = {
   maxIterations: 12, systemPrompt: SYSTEM_PROMPT, principal: OWNER_PRINCIPAL,
   promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const,
@@ -165,7 +181,7 @@ const base = {
 let anthropicKey: string | undefined;
 try { anthropicKey = getApiKey(); } catch { anthropicKey = undefined; }
 describe.skipIf(!anthropicKey)('bulk request reaches a run — Anthropic (claude-sonnet-5)', () => {
-  it.each(runs)('$name', async ({ c, i }) => {
+  it.each(cases)('$name', async ({ c, i }) => {
     await runOnce('sonnet-5', (tools, toolContext) => new Agent({ ...base, tools, name: 'reach-sonnet', model: 'claude-sonnet-5', apiKey: anthropicKey!, provider: 'anthropic', toolContext }), c, i);
   }, 600_000);
 });
@@ -174,7 +190,7 @@ const FIREWORKS_KEY = process.env['FIREWORKS_API_KEY'];
 for (const model of ['glm-5p3', 'minimax-m3']) {
   describe.skipIf(!FIREWORKS_KEY)(`bulk request reaches a run — Fireworks (${model})`, () => {
     beforeAll(async () => { await initLLMProvider('openai'); });
-    it.each(runs)('$name', async ({ c, i }) => {
+    it.each(cases)('$name', async ({ c, i }) => {
       const id = `accounts/fireworks/models/${model}`;
       await runOnce(model, (tools, toolContext) => new Agent({
         ...base, tools, name: `reach-${model}`, model: id, provider: 'openai', apiKey: FIREWORKS_KEY!,

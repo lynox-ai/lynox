@@ -80,7 +80,7 @@ describe('workspace', () => {
     it('names the relative path as the way into the workspace when it refuses an outside path', () => {
       for (const op of ['write', 'read'] as const) {
         expect(() => validatePath('/workspace/prices.json', op))
-          .toThrow(/A relative path leads into the workspace: for a workspace file, name it as 'prices\.json'\./);
+          .toThrow(/A relative path leads into the workspace: name a workspace file by its path in the workspace, e\.g\. 'data\/report\.csv'\./);
       }
     });
 

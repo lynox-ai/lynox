@@ -51,7 +51,7 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
         unique_key: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Composite unique key for upsert. E.g. ["campaign", "date"] — inserts with matching key update instead. Bulk runs need a one-column key: rows with their own id get it, e.g. ["sku"].',
+          description: 'Composite unique key for upsert. E.g. ["campaign", "date"] — inserts with matching key update instead. Bulk runs need a one-column key, not a subject column: rows with their own id get it, e.g. ["sku"].',
         },
         scope: { type: 'string', description: 'Scope as "type:id" (e.g. "client:acme"). Default: project scope.' },
         description: { type: 'string', description: 'Human-readable description of the table' },

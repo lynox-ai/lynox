@@ -1,4 +1,3 @@
-import { basename } from 'node:path';
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
@@ -703,7 +702,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const path = bulkFileKey(input.source_file);
         if (path === null) {
           throw new BulkSourceError(
-            `The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. '${basename(input.source_file)}'.`,
+            'The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. \'data/prices.json\'.',
           );
         }
         let image: ReturnType<typeof readBulkKey>;

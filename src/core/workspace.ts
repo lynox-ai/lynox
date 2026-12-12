@@ -177,7 +177,7 @@ export function validatePath(filePath: string, operation: 'read' | 'write'): str
   if (namesSidecarLabel(resolved)) {
     throw new Error(
       `Path '${filePath}' is in the workspace, which is reached only through its open directory, not by name. ` +
-      `A relative path leads into this conversation's workspace: name the file as '${basename(filePath)}', not by its absolute path.`,
+      'A relative path leads into this conversation\'s workspace: name a workspace file by its path in the workspace, e.g. \'data/report.csv\', not by an absolute path.',
     );
   }
   let real: string;
@@ -239,7 +239,7 @@ export function validatePath(filePath: string, operation: 'read' | 'write'): str
   throw new Error(
     `Path '${filePath}' resolves to '${real}' which is outside allowed directories (${allowed}). ` +
     `${operation === 'write' ? 'Write' : 'Read'} operations are restricted when workspace isolation is active. ` +
-    `A relative path leads into the workspace: for a workspace file, name it as '${basename(filePath)}'.`,
+    'A relative path leads into the workspace: name a workspace file by its path in the workspace, e.g. \'data/report.csv\'.',
   );
 }
 

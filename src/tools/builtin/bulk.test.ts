@@ -267,7 +267,7 @@ describe('bulk_plan over workspace files', () => {
   it('refuses a source outside the workspace, a doubled target, and too many targets', async () => {
     writeFileSync(join(dir, 'plan.json'), '[]');
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: '../plan.json' }, agent()))
-      .toBe('Error: The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. \'plan.json\'.');
+      .toBe('Error: The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. \'data/prices.json\'.');
 
     writeFileSync(join(ws, 'dup.json'), JSON.stringify([{ target: 'a.txt', after: '1' }, { target: './a.txt', after: '2' }]));
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: 'dup.json' }, agent()))
