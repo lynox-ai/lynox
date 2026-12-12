@@ -41,6 +41,9 @@ export interface TrailRow {
   readonly poll_count?: number | null | undefined;
   /** On a day row: the last poll's time; `ts` is the first. */
   readonly poll_last?: string | null | undefined;
+  /** On a mandate's write attempt to a Google file, folder or calendar: 1 when the owner had named
+   *  it, 0 when not (`AuditEntry.targetNamed`). Null on every other row. */
+  readonly target_named?: number | null | undefined;
 }
 
 /**
@@ -88,6 +91,8 @@ export interface TrailStep {
   readonly note?: TrailNote | undefined;
   /** Who rejected a filed write, from the approval entry: a principal tag, or null when it does not say. */
   readonly decidedBy?: string | null | undefined;
+  /** The write went to a Google file, folder or calendar the owner had not named when it was tried. */
+  readonly unnamed?: true | undefined;
 }
 
 export interface TrailEvent {
@@ -436,6 +441,7 @@ function stepsOf(rows: readonly TrailRow[], src: TrailSources, sends: ReadonlyMa
         kind: 'step', id: `step:${r.correlation_id}`, action: r.action, target: r.target, at: r.ts, person: personOf(r), status: judged.status,
         ...(judged.note !== undefined ? { note: judged.note } : {}),
         ...(judged.decidedBy !== undefined ? { decidedBy: judged.decidedBy } : {}),
+        ...(r.target_named === 0 ? { unnamed: true as const } : {}),
       });
     } else {
       out.push({
@@ -552,7 +558,7 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }
 
-const TRAIL_COLUMNS = 'SELECT id, ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, plan_run, poll_count, poll_last FROM audit_log';
+const TRAIL_COLUMNS = 'SELECT id, ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, plan_run, poll_count, poll_last, target_named FROM audit_log';
 /** The view's rows: written since the view existed (`trail_form`) and by a person with delegated access. */
 const TRAIL_ROWS = "trail_form = ? AND actor_kind = 'mandate'";
 /** How often a page reaches out for the rest of its groups; each round can only add rows. */
@@ -740,11 +746,12 @@ export interface TrailNames {
 }
 
 /**
- * The one bulk read whose target is named: a product's own read. Its row is
- * `POST <host><path> shopify_product_read <gid>` (`graphqlRead`, bulk-external.ts); the list reads
- * name no single product, and an image read's target has no stored title.
+ * The bulk reads whose target is named: a product's own read and the read of its metafields, both
+ * of one product whose title the run stored. Their row is `POST <host><path> <form> <gid>`
+ * (`graphqlRead`, bulk-external.ts); the list reads name no single product, and an image read's
+ * target has no stored title.
  */
-const NAMED_BULK_FORM = 'shopify_product_read';
+const NAMED_BULK_FORMS: ReadonlySet<string> = new Set(['shopify_product_read', 'shopify_metafield_read']);
 
 /**
  * The product key a bulk read's row names, or undefined for every other bulk read. A row whose
@@ -754,7 +761,7 @@ const NAMED_BULK_FORM = 'shopify_product_read';
 function bulkReadKey(target: string | null): string | undefined {
   if (target === null) return undefined;
   const words = target.split(' ');
-  return words.length === 4 && words[0] === 'POST' && words[2] === NAMED_BULK_FORM && words[3] !== '' ? words[3] : undefined;
+  return words.length === 4 && words[0] === 'POST' && NAMED_BULK_FORMS.has(words[2]!) && words[3] !== '' ? words[3] : undefined;
 }
 
 /**

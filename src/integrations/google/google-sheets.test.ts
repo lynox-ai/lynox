@@ -127,7 +127,7 @@ describe('google_sheets tool', () => {
 
       const result = await tool.handler({
         action: 'write',
-        spreadsheet_id: 'test-id',
+        spreadsheet_id: 'Test-id_0123456789',
         range: 'A1:B2',
         values: [['a', 'b']],
       }, createMockAgent('confirm'));
@@ -154,7 +154,7 @@ describe('google_sheets tool', () => {
 
       const result = await tool.handler({
         action: 'write',
-        spreadsheet_id: 'test-id',
+        spreadsheet_id: 'Test-id_0123456789',
         range: 'A1:B2',
         values: [['Name', 'Score'], ['Alice', '100']],
       }, createMockAgent('confirm'));
@@ -167,7 +167,7 @@ describe('google_sheets tool', () => {
       const auth = createMockAuth(['https://www.googleapis.com/auth/spreadsheets']);
       const tool = createSheetsTool(() => auth);
       await expect(tool.handler({
-        action: 'write', spreadsheet_id: 'id', range: 'A1', values: [['x']],
+        action: 'write', spreadsheet_id: 'Id_0123456789', range: 'A1', values: [['x']],
       }, { name: 'test', model: 'test-model', memory: null, tools: [], onStream: null, promptUser: vi.fn().mockRejectedValue(new InputRequiredError('Create it?')) } as unknown as IAgent)).rejects.toBeInstanceOf(InputRequiredError);
     });
 
@@ -177,7 +177,7 @@ describe('google_sheets tool', () => {
 
       const result = await tool.handler({
         action: 'write',
-        spreadsheet_id: 'id',
+        spreadsheet_id: 'Id_0123456789',
         range: 'A1',
         values: [['x']],
       }, createMockAgent('cancel'));
@@ -194,14 +194,14 @@ describe('google_sheets tool', () => {
 
     it('is flagged destructive to the permission guard', () => {
       const tool = createSheetsTool(() => createMockAuth(['https://www.googleapis.com/auth/spreadsheets']));
-      expect(tool.destructive?.check?.({ action: 'format', spreadsheet_id: 'id', format_requests: FORMAT_REQ })).toBe('format');
+      expect(tool.destructive?.check?.({ action: 'format', spreadsheet_id: 'Id_0123456789', format_requests: FORMAT_REQ })).toBe('format');
     });
 
     it('fail-safe blocks format when no interactive prompt is available', async () => {
       const auth = createMockAuth(['https://www.googleapis.com/auth/spreadsheets']);
       const tool = createSheetsTool(() => auth);
       const result = await tool.handler({
-        action: 'format', spreadsheet_id: 'id', format_requests: FORMAT_REQ,
+        action: 'format', spreadsheet_id: 'Id_0123456789', format_requests: FORMAT_REQ,
       }, createMockAgent()); // no promptUser → autonomous/background
       expect(result).toContain('requires user confirmation');
       expect(mockFetch).not.toHaveBeenCalled(); // never reached the batchUpdate
@@ -211,7 +211,7 @@ describe('google_sheets tool', () => {
       const auth = createMockAuth(['https://www.googleapis.com/auth/spreadsheets']);
       const tool = createSheetsTool(() => auth);
       const result = await tool.handler({
-        action: 'format', spreadsheet_id: 'id', format_requests: FORMAT_REQ,
+        action: 'format', spreadsheet_id: 'Id_0123456789', format_requests: FORMAT_REQ,
       }, createMockAgent('cancel'));
       expect(result).toBe('Action cancelled by user.');
       expect(mockFetch).not.toHaveBeenCalled();
@@ -222,7 +222,7 @@ describe('google_sheets tool', () => {
       const tool = createSheetsTool(() => auth);
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ replies: [{}] }) });
       const result = await tool.handler({
-        action: 'format', spreadsheet_id: 'id', format_requests: FORMAT_REQ,
+        action: 'format', spreadsheet_id: 'Id_0123456789', format_requests: FORMAT_REQ,
       }, createMockAgent('confirm'));
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(result).not.toContain('cancelled');
@@ -247,7 +247,7 @@ describe('google_sheets tool', () => {
 
       const result = await tool.handler({
         action: 'append',
-        spreadsheet_id: 'test-id',
+        spreadsheet_id: 'Test-id_0123456789',
         range: 'Sheet1!A:B',
         values: [['Charlie', '35']],
       }, createMockAgent('confirm'));

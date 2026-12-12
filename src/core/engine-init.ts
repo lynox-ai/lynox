@@ -3,7 +3,7 @@
  * Pure functions operating on explicit parameters — no class state.
  * Pattern: same as run-history-analytics.ts / run-history-persistence.ts.
  */
-import { VAULT_KEY_PATTERN, recordVaultKeySource, sourceOfEnvKey } from './vault-key-source.js';
+import { VAULT_KEY_PATTERN, keyDelivery, recordVaultKeySource, sourceOfEnvKey, vaultKeySource } from './vault-key-source.js';
 import { processErrorText } from './error-egress.js';
 import { existsSync, readFileSync, writeFileSync, lstatSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -25,7 +25,7 @@ import type {
 import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
 import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, storedAnthropicKeyMaySend } from './llm/provider-keys.js';
-import { SecretVault } from './secret-vault.js';
+import { SecretVault, VaultKeyMismatchError, getVaultDbPath } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
 import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
@@ -522,6 +522,10 @@ export function loadVaultKeyFromDotEnv(): void {
  * + idempotent so `Engine.init()` can hoist it ahead of persistence.
  */
 export function ensureVaultKey(): void {
+  if (readEnvAlias('LYNOX_BILLING_TIER')) {
+    requireDeliveredVaultKey();
+    return;
+  }
   if (process.env['LYNOX_VAULT_KEY']) {
     recordVaultKeySource(sourceOfEnvKey());
     return;
@@ -559,6 +563,55 @@ export function ensureVaultKey(): void {
   } catch {
     recordVaultKeySource('none');
     process.stderr.write('⚠ Could not write vault key file. Secrets will not be persisted.\n');
+  }
+}
+
+/** Why a managed instance does not start: the sentence the operator reads in its log. */
+export const MANAGED_VAULT_KEY_REFUSAL =
+  'This instance is hosted by the lynox platform, and the platform did not hand it a usable vault key ' +
+  '(LYNOX_VAULT_KEY in the container environment). lynox does not start: without that key, chats and ' +
+  'connections would be stored unencrypted or under a key the platform does not hold. The key comes ' +
+  'from the platform, not from this instance; redeliver it from the control plane and restart.';
+
+/**
+ * On an instance the control plane hosts, the vault key is the one it delivers in the environment,
+ * and nothing else: a key read from the volume's `.env` or `vault.key`, or one generated here, is
+ * not a key the platform holds, and no key at all leaves new rows unencrypted. Either way the start
+ * stops, before anything is read or written. The rule is the one the platform measures
+ * (`keyDelivery` = `env`), so delivery and acceptance agree. A self-hosted start never comes here.
+ */
+function requireDeliveredVaultKey(): void {
+  const key = process.env['LYNOX_VAULT_KEY'];
+  const source = vaultKeySource() ?? (key ? sourceOfEnvKey() : 'none');
+  if (keyDelivery(source, key) !== 'env') throw new Error(MANAGED_VAULT_KEY_REFUSAL);
+  recordVaultKeySource('env');
+}
+
+/**
+ * Stop the start when the loaded vault key does not open the vault on disk (`SecretVault`'s key
+ * check). Called right after the key is settled and before any store opens, so nothing on this
+ * boot writes under a key that is not the vault's. Only that refusal stops the start: no vault yet,
+ * no key, or a vault that cannot be opened for another reason leaves it to `initSecrets`, as before.
+ * `strict` is for a caller that has no `initSecrets` after it, such as an operator script: there,
+ * with a key loaded, a vault that is on disk but cannot be opened stops the run too, since nothing
+ * has checked the key. The refusal names the file and what to do. Without a key it returns as
+ * before; a caller that must not write unencrypted checks that itself.
+ */
+export function assertVaultKeyOpensVault(opts: { strict?: boolean } = {}): void {
+  if (!process.env['LYNOX_VAULT_KEY'] || !existsSync(getVaultDbPath())) return;
+  let vault: SecretVault | null = null;
+  try {
+    vault = new SecretVault();
+  } catch (err) {
+    if (err instanceof VaultKeyMismatchError) throw err;
+    if (opts.strict === true) {
+      throw new Error(
+        `The vault at ${getVaultDbPath()} could not be opened, so the vault key is not checked and no store ` +
+        `was opened. Stop the engine if it holds the file, or repair the file, then run again. ` +
+        `(${getErrorMessage(err)})`, { cause: err });
+    }
+  } finally {
+    vault?.close();
   }
 }
 
@@ -721,6 +774,15 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
+      // Brave Search API key — the search boot reads it from process.env; a key stored in the
+      // vault is synced there when the env does not set one. Env wins if both are set.
+      if (!process.env['BRAVE_SEARCH_API_KEY']) {
+        const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
+        if (braveKey) {
+          process.env['BRAVE_SEARCH_API_KEY'] = braveKey;
+        }
+      }
+
       // Inform config module about vault api_key presence. On a pool tier the vault key is
       // never used; otherwise only a value that may be sent to Anthropic counts as a key.
       setVaultApiKeyExists(
@@ -730,7 +792,10 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
           configApiKeyIsAnthropicKey(userConfig.provider) ? userConfig.api_base_url : undefined,
         )),
       );
-    } catch {
+    } catch (err) {
+      // A vault the loaded key does not open stops the start: going on without it would let the
+      // one-shot migration below run against an empty view and write its marker again.
+      if (err instanceof VaultKeyMismatchError) throw err;
       vault = null;
       // Warn if vault.db exists but vault key is missing
       if (!process.env['LYNOX_VAULT_KEY']) {
@@ -769,7 +834,8 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
     // account / OAuth / SMTP/IMAP / engine-internal) are excluded so their
     // names never enter the model context (and cannot be referenced for exfil).
     secretsBriefing = renderSecretsBriefing(store);
-  } catch {
+  } catch (err) {
+    if (err instanceof VaultKeyMismatchError) throw err;
     store = null;
   }
 

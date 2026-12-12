@@ -16,7 +16,7 @@
 	type Note = 'awaits-answer' | 'awaits-approval' | 'question-open' | 'approval-expired' | 'approval-rejected' | 'send-unknown' | 'no-result';
 	interface Person { email: string | null; display: string | null; mandateId: string | null }
 	interface Targets { written: number; failed: number; atLeast: boolean }
-	interface Step { kind: 'step'; id: string; action: string; target: string | null; at: string; person: Person; status: Status | null; note?: Note; decidedBy?: string | null }
+	interface Step { kind: 'step'; id: string; action: string; target: string | null; at: string; person: Person; status: Status | null; note?: Note; decidedBy?: string | null; unnamed?: true }
 	/** `auto`: a read on a route the person's web UI polls by itself, marked by the engine (row 1034). */
 	/** `name`: what the read was about (a chat's title, a mail's subject …), resolved by the engine when this page was read. */
 	interface Event { kind: 'event'; id: string; action: string; target: string | null; phase: string; at: string; person: Person; auto?: true; count?: number; until?: string; name?: string; runId?: string }
@@ -230,6 +230,7 @@
 		{:else if !isRevoke(e)}{@render route(e)}{/if}
 		{#if e.kind === 'event' && e.count !== undefined}<span class="text-xs text-text-muted" data-poll-day>{e.count === 1 ? tf('access_trail.poll_day_one', { time: when(e.at) }) : tf('access_trail.poll_day', { n: String(e.count), time: when(e.until ?? e.at) })}</span>{/if}
 		{#if e.kind === 'step'}
+			{#if e.unnamed === true}<span class="text-xs text-warning" data-unnamed>{t('access_trail.target_unnamed')}</span>{/if}
 			<span class="text-xs" data-status>{statusText(e.status)}</span>
 			{#if e.note !== undefined}<span class="text-xs text-text-muted" data-note>{noteText(e)}</span>{/if}
 		{/if}

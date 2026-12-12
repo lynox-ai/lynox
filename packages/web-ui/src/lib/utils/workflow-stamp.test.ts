@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   contractOffState,
-  awaitsLineKey, awaitsStampRefusal, confirmOutcome, modeKey, offersStamp, onFailureKey, stampChanges, stillOffLine, parseStampPreview, templateText, timeoutText, visible,
+  awaitsLineKey, awaitsStampRefusal, confirmOutcome, modeKey, offersStamp, onFailureKey, stampChanges, stillOffLine, parseStampPreview, templateText, timeoutText, visible, foldSpace,
 } from './workflow-stamp.js';
 
 /** An answer of `GET /api/workflows/:id/stamp-preview` as the contract (242 r1) describes it. */
@@ -223,6 +223,43 @@ describe('visible — what changes how text reads is printed, not applied', () =
 
   it('applies to the recorded call', () => {
     expect(templateText({ url: 'https://a\u202Eb/' })).toContain('<U+202E>');
+  });
+
+  it('prints the typed text of a printed code point apart from the character it names', () => {
+    expect(visible('a\u202Eb')).toBe('a<U+202E>b');
+    expect(visible('a<U+202E>b')).toBe('a<U+003C>U+202E>b');
+    expect(visible('a<U+202E>b')).not.toBe(visible('a\u202Eb'));
+    // Lower-case digits and an astral code point read the same, so they are printed apart too.
+    expect(visible('<U+202e>')).toBe('<U+003C>U+202e>');
+    expect(visible('<U+E0049>')).not.toBe(visible('\u{E0049}'));
+    // A `<` that starts nothing of the kind stays as written.
+    expect(visible('a < b, <b>, <U+20, <U+20G0>')).toBe('a < b, <b>, <U+20, <U+20G0>');
+    // A typed piece next to a real character prints as two pieces, never as a third.
+    expect(visible('<U+00\u200B41>')).toBe('<U+00<U+200B>41>');
+  });
+
+  it('folds whitespace into one space but keeps every whitespace character visible prints, so it is still printed', () => {
+    // Every code point JS counts as whitespace, read off the engine rather than listed here.
+    const spaces: string[] = [];
+    for (let point = 0; point <= 0xffff; point++) {
+      const c = String.fromCodePoint(point);
+      if (/\s/u.test(c)) spaces.push(c);
+    }
+    let printed = 0;
+    for (const c of spaces) {
+      const name = `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+      if (visible(c) !== c) {
+        printed++;
+        expect(visible(foldSpace(`a ${c} b`)), name).toBe(`a <${name}> b`);
+      } else {
+        expect(visible(foldSpace(`a ${c} b`)), name).toBe('a b');
+      }
+    }
+    // The vertical tab, the form feed, the line and paragraph separators and U+FEFF.
+    expect(printed).toBe(5);
+    expect(foldSpace(' \t a \n\n b \r ')).toBe('a b');
+    // Printed whitespace at either end stays too, with the plain space beside it dropped.
+    expect(visible(foldSpace(' \uFEFF a \u2028 '))).toBe('<U+FEFF> a <U+2028>');
   });
 
   it('prints every format character and the blanks that render as empty space, one real character of each kind', () => {

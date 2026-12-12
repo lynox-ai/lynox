@@ -76,12 +76,12 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
-import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
+import { BraveSearchProvider, FallbackSearchProvider, searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, poolSuppliesLLMKeys, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
@@ -125,6 +125,7 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
+import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
@@ -159,9 +160,9 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
-import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
+import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
@@ -266,6 +267,14 @@ const DEBUG_EXPORT_WHOLE_TOKEN_BELOW = MIN_ENV_SECRET_LENGTH;
 
 /** A store's connect callback that holds its profile against a refresh, by request, until the route returns. */
 const storeConnectOf = new WeakMap<IncomingMessage, string>();
+
+/**
+ * Whether an open erasure mark names this API profile's connection (`Containment.erasing`,
+ * fail-closed). An engine without a containment store holds no mark.
+ */
+function connectionBeingErased(toolContext: { readonly containment?: import('../core/containment.js').Containment | null | undefined } | undefined, profileId: string): boolean {
+  return toolContext?.containment?.erasing({ kind: 'api', connectionId: profileId }) === true;
+}
 /** A mandate may; the handler marks the act. */
 const MARK: MandateStance = { kind: 'mark' };
 /** The answer to a person with access who switches on a plan someone else set up. */
@@ -444,16 +453,15 @@ function shownTargets(contract: unknown): { documents: string[]; calendars: stri
 }
 
 /** Where a workflow may run, as the stamp says it: `anywhere` is a chat, a schedule and an agent in
- *  the background; `chat_and_schedule` a chat and a schedule; `chat` a chat and an agent in the
- *  background, and no schedule. */
+ *  the background; `chat_and_schedule` a chat and a schedule; `chat` a chat alone. */
 type StampRuns = 'anywhere' | 'chat_and_schedule' | 'chat';
 
 /**
  * Read from the rule every planning surface asks (`isSchedulableWorkflow`): an autonomous workflow
  * runs from a chat, on a schedule and from a background agent's `run_workflow`; an interactive one
  * that asks only through `ask_user` on a schedule too, where its questions reach the owner, but a
- * background agent's call refuses it (`run_workflow`); any other runs from a chat and no schedule,
- * and a background agent's `run_workflow` starts it once its stamp holds, as it does today.
+ * background agent's call refuses it (`run_workflow`); any other runs from a chat alone, and a
+ * background agent's `run_workflow` refuses it too, stamped or not.
  */
 function runsFrom(planned: PlannedPipeline): StampRuns {
   if (planned.mode === 'autonomous') return 'anywhere';
@@ -580,10 +588,11 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
   // told about the owner's devices as if they were its own, and could act on neither. An absent
   // value leaves the JSON.
-  const chat = escalationChat !== undefined && chatExists?.(escalationChat.threadId) === true ? escalationChat : undefined;
-  const rest = isOwnerPrincipal(principal)
+  const record = escalationRecordFor({ last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat }, principal);
+  const chat = record?.last_escalation_chat !== undefined && chatExists?.(record.last_escalation_chat.threadId) === true ? record.last_escalation_chat : undefined;
+  const rest = record !== undefined
     // Whether it was a question or an alert stays with the notice when its chat is gone.
-    ? { ...stored, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: chat, last_escalation_kind: escalationChat?.kind }
+    ? { ...stored, last_escalation_at: record.last_escalation_at, last_escalation_outcome: record.last_escalation_outcome, last_escalation_case: record.last_escalation_case, last_escalation_chat: chat, last_escalation_kind: record.last_escalation_chat?.kind }
     : { ...withoutForeignMarks(stored, principal), last_escalation_at: undefined, last_escalation_outcome: undefined, last_escalation_case: undefined, last_escalation_chat: undefined, last_escalation_kind: undefined };
   if (!planPauseOn()) return rest;
   const paused = isPaused(trigger);
@@ -805,21 +814,8 @@ function containedFields(states: { contained: Set<string>; unknown: Set<string> 
  * into a failure that names the durable store.
  */
 async function durableStoreForRemoval(engine: Engine): Promise<import('../core/knowledge-store.js').KnowledgeStore | null> {
-  const open = engine.getKnowledgeStore();
-  if (open) return open;
-  const engineDb = engine.getEngineDb();
-  if (!engineDb) {
-    if (existsSync(join(getLynoxDir(), 'engine.db'))) throw new Error('engine.db did not open at boot, so its entries could not be reached');
-    return null;
-  }
-  const { SubjectStore } = await import('../core/subject-store.js');
-  const { KnowledgeStore } = await import('../core/knowledge-store.js');
-  const { makeSubjectExternalRefs } = await import('../core/subject-store.js');
-  const store = new KnowledgeStore(engineDb, engine.getSubjectStore() ?? new SubjectStore(engineDb), engine.getSecretStore() ?? null);
-  // The same two questions the engine's own store asks before private mode removes a subject the
-  // chat created (does a thread or a table row still link it?), or the removal leaves it.
-  store.setSubjectRefs(makeSubjectExternalRefs(engine.getThreadStore(), engine.getDataStore()));
-  return store;
+  const { durableStoreForRemoval: open } = await import('../core/thread-erasure.js');
+  return open(engine);
 }
 
 /** What a chat opened from a contained one may promise for a store change, as this instance runs
@@ -1086,8 +1082,11 @@ const USER_OWNED_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^CALENDAR_FEED_/];
  * inside the product, and the blocked-name check is what stops it existing.
  * Opening the write path is a product decision; opening the prompt path is not
  * the same decision and was never made.
+ *
+ * `BRAVE_SEARCH_API_KEY` is the owner's own search key, set in Settings; the same
+ * split holds for it.
  */
-export const CUSTOMER_WRITABLE_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^GOOGLE_CLIENT_/];
+export const CUSTOMER_WRITABLE_INFRA_PATTERNS: ReadonlyArray<RegExp> = [/^GOOGLE_CLIENT_/, /^BRAVE_SEARCH_API_KEY$/];
 
 /**
  * Blocked on the CUSTOMER's own write path (`PUT`/`DELETE /api/secrets/:name`),
@@ -1745,6 +1744,39 @@ function requestIsTls(req: IncomingMessage, trustProxy: boolean): boolean {
   return proto === 'https';
 }
 
+/** Why a judged run is not approved or resumed past the first judged run's size on its host and form. */
+export const BULK_FIRST_JUDGED_RUN =
+  `A judged run writes to at most ${String(FIRST_JUDGED_RUN_MAX)} targets of a kind on a host until an earlier judged run there was approved for at most ${String(FIRST_JUDGED_RUN_MAX)}, each of its rows came on screen on the run's page, and the owner confirmed there having looked through its verdicts. Approve this one for at most ${String(FIRST_JUDGED_RUN_MAX)}, or have the owner look through such a run first.`;
+/** Why a judged run is not approved yet: its page has not shown the verdicts drawn for the owner to read. */
+export const BULK_SAMPLE_UNSEEN =
+  `A judged run is approved once its page has shown ${String(JUDGED_SAMPLE_SIZE)} of its verdicts that lynox drew at random (all of them in a smaller run) and every verdict marked as different from the rest. Open the run and read them, then approve it.`;
+/** Why a judged run is not approved now: the marks of the verdicts that differ could not be read in time. */
+export const BULK_OUTLIERS_UNKNOWN =
+  'lynox could not finish comparing this run\'s verdicts in time, so it cannot tell which ones you have to read. Try the approval again in a minute.';
+/** How long an approval waits for a judged run's marks ({@link BulkLedger.judgeOutliersOf}) before it is refused. The reading goes on, so the next try finds it done. */
+export const BULK_OUTLIERS_WAIT_MS = 60_000;
+/**
+ * The verdicts a judged run's marks name ({@link BulkLedger.judgeOutliersOf}), waited for at most `ms`:
+ * computed when the cache does not hold them (after a restart), and held for the next try when they
+ * take longer. Undefined on a failure or past the time limit, which an approval refuses; none for a
+ * run without a rule.
+ */
+export async function markedVerdictsWithin(result: Promise<import('../core/bulk-outliers.js').OutlierResult | null>, ms: number): Promise<number[] | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const late = new Promise<'late'>((resolve) => {
+      // run-group-starter: a time limit on one request's wait, cleared in `finally`; it reports no spend.
+      timer = setTimeout(() => resolve('late'), ms);
+    });
+    const out = await Promise.race([result, late]);
+    if (out === 'late') return undefined;
+    return out === null ? [] : out.flagged.map((f) => f.seq);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 /**
  * Why an external run is not approved or resumed for more than one target, and what to do
  * next. The model reads refusals and takes a rule from them, so the sentence says exactly
@@ -2581,7 +2613,9 @@ export class LynoxHTTPApi {
         error: 'A Google sign-in is in progress. Wait until it finishes or expires (at most 5 minutes), then erase.' + restart,
       };
     }
-    if (google.some(g => g.holdsGrant)) {
+    // A token the credential did not take (no pair, no handle) is still a live grant at Google:
+    // the vault holds it until a revoke removes it.
+    if (google.some(g => g.holdsGrant || g.tokenStored) || engine.googleTokenStored()) {
       return {
         code: 'google_connected',
         error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.'
@@ -2962,6 +2996,7 @@ export class LynoxHTTPApi {
         total_threads: threadCount,
         ...(engine !== null ? { durable_memory: durableMemoryState(engine.getLegacyMemoryReason()) } : {}),
         ...(auditRetention !== undefined ? { audit_retention: auditRetention } : {}),
+        ...(engine !== null ? { search: engine.getSearchProbeState() } : {}),
       },
       // What a migration into this instance may hold in memory; a source reads it before it
       // exports (src/core/migration-ceiling.ts).
@@ -2999,6 +3034,12 @@ export class LynoxHTTPApi {
     // still the mutation the boot test fails on.
     this.clientErrorResolver = (): SecretStoreLike | null => this.engine?.getSecretStore() ?? null;
     setClientErrorSecretStore(this.clientErrorResolver);
+    // What this server holds for a thread whose store connection is erased: its run slot, parked
+    // on a question where the run's abort does not reach, and its session.
+    this.engine.getToolContext().containmentErasure?.setThreadStopper((threadId) => {
+      this.reclaimRunSlot(threadId, 'run_stopped');
+      this.sessionStore.reset(threadId);
+    });
     // Push before the loop: the loop's first tick runs at once, and a question it escalates
     // before the push channel is registered is recorded as "no channel" although push works.
     await this._initPushChannel();
@@ -3801,8 +3842,8 @@ export class LynoxHTTPApi {
 
   /**
    * {@link _runWorkflowUnreadable} for the workflows above a run (`getPipelineRunWorkflows`): one
-   * that `principal` may not read is enough. `null`, a run whose top cannot be found, is one no one
-   * but the owner may read; no entry is a run under no workflow.
+   * that `principal` may not read is enough. `null`, a run whose top cannot be found or whose id
+   * the lookup cannot carry, is one no one but the owner may read; no entry is a run under no workflow.
    */
   private _runWorkflowsUnreadable(principal: RequestPrincipal, workflowIds: readonly string[] | null | undefined): boolean {
     if (isOwnerPrincipal(principal) || workflowIds === undefined) return false;
@@ -3828,10 +3869,10 @@ export class LynoxHTTPApi {
    * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
    * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
    * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
-   * cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * cannot be read hides the words. `known` is what the caller already read (`PlanKnown`).
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
-  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: { workflow: PlannedPipeline | undefined }): boolean {
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: PlanKnown): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
@@ -4759,6 +4800,8 @@ export class LynoxHTTPApi {
           // (`assertNoLockedSlot`): its own sentence names the tier and the way out in Settings.
           // Matched by name: some suites stand in for the config module.
           if (err instanceof Error && err.name === 'LockedSlotError') errorResponse(res, 409, err.message);
+          // A Google credential that waited too long for a running revoke: its own sentence says to retry.
+          else if (err instanceof Error && err.name === 'GoogleConnectionBusyError') errorResponse(res, 503, err.message);
           else errorResponse(res, 500, 'Internal server error');
         }
         // No thread is known here: on an instance that holds an exact connection every route's
@@ -7916,75 +7959,40 @@ export class LynoxHTTPApi {
       // ever reclaim this thread's own run.
       this.reclaimRunSlot(params['id']!, 'thread_deleted');
       this.sessionStore.reset(params['id']!);
-      // What was learned in this chat stays; its source is marked as a deleted chat instead
-      // of pointing at a transcript that is gone. Marked before the delete. Each store is
-      // marked on its own, and a failure in either answers 500 with the chat still there;
-      // deleting again marks what is left and deletes it, and a row marked the first time
-      // keeps that stamp. Private mode is the switch that removes what a chat stored.
+      // The chat's content goes through the same sinks a store connection's erasure uses
+      // (`thread-erasure.ts`): what was learned in it is marked as coming from a deleted chat
+      // first, then engine.db's rows go, then, in one history.db transaction, the content of its
+      // runs is blanked (the runs stay: they are the cost ledger), the chat is deleted and the
+      // captured wire snapshots go. A failure up to there answers 500 with the chat still there,
+      // and deleting again runs every step again. After the commit its questions are withdrawn,
+      // the workflows' step outputs forgotten and the debug capture's files unlinked. A run or
+      // workflow still going is not stopped here; what it writes later is blanked as it lands.
+      // A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
-      const failed: string[] = [];
-      const knowledgeLayer = engine.getKnowledgeLayer();
-      if (knowledgeLayer) {
-        try { knowledgeLayer.markThreadDeleted(id); } catch (err: unknown) {
-          failed.push(`memories: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      // Also while durable memory is off: entries the chat seeded while it was on are still held.
-      try {
-        const knowledgeStore = await durableStoreForRemoval(engine);
-        if (knowledgeStore) knowledgeStore.markThreadDeleted(id);
-      } catch (err: unknown) {
-        failed.push(`durable knowledge: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (failed.length > 0) {
-        process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${failed.join('; ')}\n`);
+      const runHistory = engine.getRunHistory();
+      if (!requireService(res, runHistory, 'Run history')) return;
+      const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
+      const erased = await eraseThreads(
+        engine.getContainedSinks(),
+        { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
+        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
+      );
+      if (!erased.ok && erased.stage === 'own') {
+        process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
         jsonResponse(res, 500, {
           error: 'The chat was not deleted: marking what was learned in it as coming from a deleted chat ran into an error.',
-          failed: failed.map(f => maskForClient(f)),
+          failed: erased.failed.map(f => maskForClient(f)),
         });
         return;
       }
-      // The chat's runs stay as rows, because they are the cost ledger, but the content they hold
-      // when the chat is deleted goes with it: prompts, answers, tool inputs and outputs, step
-      // results, the questions asked in it, and what the runs it spawned and the workflows it
-      // started wrote. What a run or workflow still going writes afterwards is blanked as it lands
-      // (`deleted-chat-guard.ts`); a workflow still going is not stopped here. The blanking, the
-      // delete and the captured wire_snapshots share one transaction in history.db, so a failure
-      // leaves the chat and its runs as they were, and deleting again does all of it.
-      const runHistory = engine.getRunHistory();
-      let workflows: readonly string[] = [];
-      let workflowIds: readonly string[] = [];
-      // Loaded before the delete, so nothing after its commit awaits (see below).
-      const { forgetExecutedStatesOfChat } = await import('../tools/builtin/pipeline.js');
-      try {
-        if (runHistory) {
-          const { blankRunHistoryRows } = await import('../core/connection-erasure.js');
-          runHistory.getDb().transaction(() => {
-            ({ pipelineIds: workflows, workflowIds } = blankRunHistoryRows(runHistory.getDb(), { threadIds: [id], deletedChat: true }));
-            threadStore.deleteThread(id);
-            runHistory.deleteWireSnapshotsForThread(id);
-          })();
-        } else {
-          threadStore.deleteThread(id);
-        }
-      } catch (err: unknown) {
-        process.stderr.write(`[lynox:thread-delete] Not deleted, removing the chat and the content of its runs failed for thread ${id.slice(0, 8)}: ${errorText(err, errorTextReduced(engine.getToolContext().containment, { threadId: id }))}\n`);
+      if (!erased.ok) {
+        process.stderr.write(`[lynox:thread-delete] Not deleted, removing the chat and the content of its runs failed for thread ${id.slice(0, 8)}: ${errorText(erased.error, errorTextReduced(engine.getToolContext().containment, { threadId: id }))}\n`);
         jsonResponse(res, 500, { error: 'The chat was not deleted: removing it and the content of its runs ran into an error.' });
         return;
       }
-      // A run still waiting on a question in this chat could only be answered here. Its question
-      // is withdrawn now, so the run ends with that reason instead of waiting out the TTL. After
-      // the delete: a delete that answered 500 above leaves the chat, and its questions with it.
-      // A step of a workflow the chat started asks under the workflow's id; its question was just
-      // blanked, so it is withdrawn too, before anything can read it: no await since the commit.
-      const promptStore = engine.getPromptStore();
-      for (const session of [id, ...workflows]) {
-        try { promptStore?.withdrawForDeletedThread(session, runHistory !== null); } catch (err: unknown) {
-          process.stderr.write(`[lynox:thread-delete] withdrawing the questions of deleted thread ${id.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}\n`);
-        }
+      for (const sink of erased.sinks) {
+        if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed: ${(sink.failed ?? []).join('; ')}\n`);
       }
-      // A retry reads a workflow's step outputs from memory, not from the file: those go as well.
-      forgetExecutedStatesOfChat(id, workflowIds);
       jsonResponse(res, 200, { ok: true });
     }, OWN));
 
@@ -8894,6 +8902,9 @@ export class LynoxHTTPApi {
         llmConfigured = !!anthropicKey;
       }
       const searxngUrl = userConfig.searxng_url ?? process.env['SEARXNG_URL'];
+      // Brave is set up when the engine registered it, not when a key merely exists.
+      const liveSearch = typeof engine.getSearchProvider === 'function' ? engine.getSearchProvider() : null;
+      const braveRunning = liveSearch instanceof FallbackSearchProvider && liveSearch.primary instanceof BraveSearchProvider;
       // The boot's two rules: the URL itself (read live, so a stored URL's own problem shows at
       // once), then the egress settings, as the boot found them: until a
       // restart the engine keeps that decision, and the page says what the engine does.
@@ -8930,12 +8941,14 @@ export class LynoxHTTPApi {
         configured: {
           api_key: llmConfigured,
           // Tavily backend retired 2026-05-24 — search is "configured" only
-          // when SearXNG is wired (full quality). The DDG HTML-scrape
+          // when SearXNG or a Brave key is set (full quality). The DDG HTML-scrape
           // fallback always provides a `web_research` tool but counts as
           // best-effort, not configured.
           // A URL the boot refuses (`searxngUrlProblem`) is not search set up: the engine runs on
           // the fallback. It is still the stored URL (`searxng`), shown with its problem.
-          search: !!searxngUrl && searxngProblem === undefined,
+          // Brave counts only when the engine runs it: a key stored since the boot, or one the
+          // boot rejected, is not search set up (`search_restart_pending` below says so).
+          search: (!!searxngUrl && searxngProblem === undefined) || braveRunning,
           searxng: !!searxngUrl,
           // A PAIR or nothing. The `||` this replaces reported configured on a
           // half-filled vault, while the resolver builds nothing from half a pair —
@@ -8948,6 +8961,8 @@ export class LynoxHTTPApi {
         searxng_problem: searxngProblem?.code ?? null,
         // The environment's URL wins at boot (config.ts), so the page cannot replace it.
         searxng_from_env: !!process.env['SEARXNG_URL'],
+        // A Brave key is stored or set, but the engine does not run Brave: a restart is pending.
+        search_restart_pending: !braveRunning && (!!process.env['BRAVE_SEARCH_API_KEY'] || names.has('BRAVE_SEARCH_API_KEY')),
       });
     }, READS);
 
@@ -10349,9 +10364,9 @@ export class LynoxHTTPApi {
         // tool `task_create` puts any id on a cron without checking either — it
         // fails at fire time instead — so the honest claim is "cannot be
         // scheduled through the surface a person uses", not "cannot be
-        // scheduled".) `executePipeline` in pipeline.ts branches the same way and
-        // for the same reason; `WorkerLoop.executePipeline` does not need to,
-        // because its mode check is a standalone throw.
+        // scheduled".) `executePipelineById` in pipeline.ts needs no such branch: it
+        // refuses every interactive workflow to an autonomous caller before this
+        // check, and `WorkerLoop.executePipeline` throws on its mode on its own.
         // On `mode` being present: every producer sets it and the SQLite read
         // backfills it (`backfillPlannedPipelineDefaults`), but `getPipeline`'s
         // direct and prefix hits return the stored object untouched — so this is
@@ -10955,6 +10970,15 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
+      // The chats the runs of the list's workflows started from, read once for the whole list
+      // rather than once for each plan (the list reloads every few seconds). Only a reader who is
+      // not the owner is judged by them. A read that fails leaves each plan to read its own, which
+      // hides its words where that read fails too.
+      let originChats: ReadonlyMap<string, readonly string[]> | undefined;
+      if (!isOwnerPrincipal(principal)) {
+        const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
+        try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
+      }
       const triggers = rows
         .map((trigger) => {
           const starter = loop?.runningStarterTag(trigger.id);
@@ -11001,7 +11025,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
-          return this._planChatUnreadable(principal, trigger, { workflow }) ? withoutChatWords(row) : row;
+          return this._planChatUnreadable(principal, trigger, { workflow, ...(originChats !== undefined ? { originChats } : {}) }) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
@@ -11194,7 +11218,7 @@ export class LynoxHTTPApi {
             // workflow's name, which this request did not write, so no writer is recorded. Nor is
             // one for the owner's token without the browser session: its client passes on text the
             // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
-            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy } : {}),
+            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -11226,7 +11250,7 @@ export class LynoxHTTPApi {
           // The title and description are the requester's own words, entered here. Not so for the
           // owner's token without the browser session: the engine takes its text as an outside
           // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
-          ...(tokenWords === undefined ? { textBy: createdBy } : {}),
+          ...(tokenWords === undefined ? { textBy: createdBy, textMandateId: createdMandateId } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };
@@ -11820,6 +11844,9 @@ export class LynoxHTTPApi {
       external_in_progress: [409, 'Another external dry run is still reading its targets. Start this one when that one is done.'],
       mail_api: [403, 'A bulk run does not write to a mail provider\'s API — not a change, and not the undo of one. Send mail from the chat, where lynox asks before each email, and change a mail setting at the provider itself.'],
       probe_required: [409, BULK_PROBE_REQUIRED],
+      first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
+      sample_unseen: [409, BULK_SAMPLE_UNSEEN],
+      outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
       unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve it with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
@@ -11832,6 +11859,8 @@ export class LynoxHTTPApi {
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
       not_writing: [409, 'lynox does not change this target in this run, so there is nothing to take out. Reload the run to see its current state.'],
       not_taken_out: [409, 'This target is not taken out of the run. Reload the run to see its current state.'],
+      purged: [409, BULK_PURGED_REFUSAL],
+      not_all_seen: [409, 'Not every row of this run has come on screen on its page yet. The confirmation is offered once they all have.'],
     };
     // Every response a run is approved from, or whose checksum it carries, says whether
     // that checksum binds — the approver decides with it, not only a later status read.
@@ -11868,7 +11897,7 @@ export class LynoxHTTPApi {
       // Offered only where confirm-probe can succeed: a target found already holding its
       // value and never sent to by this run is no probe, and a run still writing has not
       // stopped at its probe.
-      if (status.probeConfirmed) return null;
+      if (status.probeConfirmed || status.purged) return null;
       const key = ledger.probeKey(status.id);
       const written = key === null ? undefined : ledger.listAppliedDesc(status.id).find((t) => t.key === key);
       if (!written) return null;
@@ -11938,26 +11967,54 @@ export class LynoxHTTPApi {
     };
     /** A refusal for want of a probe, with the engine's reason: what each kind of entry lacks and
      *  where the run stands, from the same check that refused it. */
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock }): void => {
+    const markedVerdictsOf = (ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): Promise<number[] | undefined> =>
+      markedVerdictsWithin(ledger.judgeOutliersOf(runId), BULK_OUTLIERS_WAIT_MS);
+    // The marks where they are in; otherwise their reading is started for the next ask, and none now.
+    const heldMarksOf = (ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): number[] | undefined => {
+      const held = ledger.markedVerdictsHeld(runId);
+      if (held === undefined) ledger.judgeOutliersOf(runId).catch(() => undefined);
+      return held;
+    };
+
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock }): void => {
+      if (out.reason === 'sample_unseen' && out.sample !== undefined) {
+        const [code, msg] = BULK_REFUSALS['sample_unseen']!;
+        errorResponse(res, code, msg, 'sample_unseen', { sample: out.sample });
+        return;
+      }
       if (out.reason === 'probe_required' && out.probe !== undefined) {
         const [code, msg] = BULK_REFUSALS['probe_required']!;
         errorResponse(res, code, msg, 'probe_required', { probe: out.probe });
         return;
       }
+      if (out.reason === 'first_judged_run' && out.firstRun !== undefined) {
+        const [code, msg] = BULK_REFUSALS['first_judged_run']!;
+        errorResponse(res, code, msg, 'first_judged_run', { firstRun: out.firstRun });
+        return;
+      }
       refuse(res, out.reason);
+    };
+    /** A run whose contents were emptied after 90 days without activity: refused before any check
+     *  reads its targets, which hold nothing any more. True where it answered. */
+    const refusePurged = (res: import('node:http').ServerResponse, ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): boolean => {
+      if (!ledger.isPurged(runId)) return false;
+      refuse(res, 'purged');
+      return true;
     };
 
     this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding) });
+      // Why emptying idle runs does not take effect although it is on (no vault key), or null.
+      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       const status = ledger.getStatus(params['id']!);
-      if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      // `not_found` tells the page a run that is gone from bulk runs that are off (same status).
+      if (!status) { errorResponse(res, 404, 'Bulk run not found.', 'not_found'); return; }
       // A judged run: the rule the owner starts it with — its text and schema are the planner's
       // words and its hash is what the start presents, so they go to the owner only (PRD
       // bulk-loop §3.1) — and the model it would be judged on now (§4).
@@ -11974,13 +12031,22 @@ export class LynoxHTTPApi {
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
-      const actionable = status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing';
+      // An emptied run is none of these: nothing of it can be approved or resumed any more.
+      const actionable = !status.purged && (status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing');
       // A list still to be read is started against what the owner sees here: the address its
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
       // Each spread line's hosts cut to what the view shows before its button: the rest comes a page at a time.
-      const outliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      const outliers = status.phase === 'previewed' && !status.purged ? await ledger.judgeOutliersOf(params['id']!) : null;
       const judgeOutliers = outliers === null ? null : outlierView(outliers);
+      // The marks the sample is shown with: at the approval those of the list; at the probe only once
+      // they are in (asked for here, never waited on), and a refused resume has the page load again.
+      const sampleMarks = isOwnerPrincipal(this._principalOf(req)) && ledger.sampleRequired(params['id']!)
+        ? status.phase === 'previewed' ? outliers?.flagged.map((f) => f.seq)
+          // Only where the run halted for the owner (a probe, or any other halt while writing): a run
+          // that writes on asks for nothing.
+          : status.phase === 'writing' && status.haltReason !== null ? heldMarksOf(ledger, params['id']!) : undefined
+        : undefined;
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -11995,6 +12061,17 @@ export class LynoxHTTPApi {
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
+        // How many of a judged run's verdict rows came on screen on the owner's page, and whether the
+        // owner confirmed having looked through them: a run above the first-run size on a host and
+        // form needs an earlier one there that the owner confirmed.
+        judgeSeen: status.judge !== null
+          ? { ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
+          : null,
+        // The verdicts the page must show before the approval, where the run needs them: the drawn
+        // sample and the marked ones, with how many it showed. While the run can be approved or resumed.
+        // Also at the probe, whose confirmation writes on past it. Only to the owner: the sample is
+        // the owner's to read before their act, and a reader who knows it could plan around it.
+        judgeSample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
         // source with no address to build (a form without a spec, a filter holding a list) shows its
@@ -12010,6 +12087,10 @@ export class LynoxHTTPApi {
         // The form a list run reads, as stored, and whether its judge decides an HTML field: the
         // sentences under a target lynox leaves out and the halt's step are worded on them.
         listForm: status.list === null ? null : ledger.getListRun(params['id']!)?.source.form ?? null,
+        // A run given its targets one by one has no list form: whether every target it stores is a
+        // WooCommerce product, so the page names the rule's fields by the shop's word only then.
+        // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
+        wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
         // An unmeasured apply run is approved only with this confirmation. An undo is not: it
         // restores what its source wrote, under the source's confirmation.
@@ -12019,7 +12100,12 @@ export class LynoxHTTPApi {
         probeOwn: ledger.probeOwn(params['id']!),
         // The context C goes to the judge's provider with the record (PRD shopify-preset §20.2 item 7):
         // the owner sees it before the start the hash binds, never only the fields it decides.
-        judgeRule: judgeRule ? { rule: judgeRule.rule, schema: judgeRule.schema, tier: judgeRule.tier, ...(judgeRule.context !== undefined ? { context: judgeRule.context } : {}) } : null,
+        judgeRule: judgeRule ? { rule: judgeRule.rule, schema: judgeRule.schema, tier: judgeRule.tier, ...(judgeRule.context !== undefined ? { context: judgeRule.context } : {}), ...(judgeRule.literal !== undefined ? {
+          literal: judgeRule.literal,
+          // The read fields that are formatted: only plain text is a source for a literal field,
+          // so the page says these confirm nothing (`bulk-literal.ts`).
+          formattedContext: formattedContextOf(judgeRule, status.list === null ? null : ledger.getListRun(params['id']!)?.source.form),
+        } : {}) } : null,
         judgeRuleHash: judgeRule?.hash ?? null,
         // A rule taken word for word from a saved artifact is not lynox's wording: the page says
         // where it came from, by the title it had when the run was planned. Read from the stored
@@ -12042,7 +12128,7 @@ export class LynoxHTTPApi {
         probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' || bulkHaltKey(status.haltReason) === 'maxTargets' ? ledger.probeBlockFor(status.id) : null,
         // The fields a connection confirmed under no or another text does not cover, for the halt's
         // sentence: the same check the apply ran, read under no grant.
-        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' ? bulkConsentFieldsOf(ledger, status.id) : null,
+        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' && !status.purged ? bulkConsentFieldsOf(ledger, status.id) : null,
         // What an undo would take back now; for an external run that includes a failed write,
         // which may have landed although its answer never came back.
         undoable: ledger.countUndoable(status.id),
@@ -12061,13 +12147,19 @@ export class LynoxHTTPApi {
           : null,
         // An undone run names the undo that took it back and when, so its page says it is no longer live.
         undoneBy: ledger.undoneBy(status.id),
+        // Until when what the run wrote can be taken back: its family's last activity plus 90 days,
+        // while emptying idle runs is on. Null where it is off, nothing is to undo, or it was emptied.
+        undoUntil: ledger.undoDeadline(status.id),
+        // Emptying idle runs is on and has no effect: no vault key. The page says so.
+        retentionBlocked: ledger.retentionBlocked(),
       });
     }, READS));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/targets', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.', 'not_found'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const num = (name: string): number | undefined => {
         const v = Number(url.searchParams.get(name));
@@ -12086,6 +12178,7 @@ export class LynoxHTTPApi {
       if (!ledger) return;
       const status = ledger.getStatus(params['id']!);
       if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const whole = (raw: string | null, fallback: number): number | null => {
         if (raw === null) return fallback;
@@ -12303,6 +12396,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Link domains are given when you start the judging, not when you approve.', 'not_at_this_start');
         return;
       }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       if (!checksum) { errorResponse(res, 400, 'Missing "checksum" — approve what you were shown.'); return; }
       const rawMax = (body as Record<string, unknown>)['maxTargets'];
@@ -12314,16 +12408,59 @@ export class LynoxHTTPApi {
       // start a run that only collects refusals (build plan B §4 F5).
       const reach = await bulkExternalReach(params['id']!, ledger, 'approve');
       if (reach !== null) { errorResponse(res, 409, reach.message, reach.code); return; }
+      // The verdicts marked as different, as the engine computes them (never from the request): a
+      // run past its host's first is approved only once its page showed them with its sample.
+      const marked = ledger.sampleRequired(params['id']!) ? await markedVerdictsOf(ledger, params['id']!) : undefined;
+      // After every wait: a planner whose mandate ended while the marks were read is seen here.
       if (refuseEndedPlanner(res, ledger, params['id']!)) return;
       // Only the literal `true` confirms; the approval records that it was given.
       const unmeasuredConfirmed = (body as Record<string, unknown>)['unmeasuredConfirmed'] === true;
       const out = ledger.approve(params['id']!, {
-        checksum, maxTargets, unmeasuredConfirmed,
+        checksum, maxTargets, unmeasuredConfirmed, marked,
         approvedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown', ...(unmeasuredConfirmed ? { unmeasuredConfirmed: true } : {}) }),
       });
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('approve a bulk run')));
+
+    // The owner's page reports the verdict rows that came on screen, and, once they all have, the
+    // owner's confirmation of having looked through them. Owner only: the confirmation opens the way
+    // past the first judged run on a host and form.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      // An emptied run shows no verdict rows, so none can come on screen and none can be confirmed.
+      if (refusePurged(res, ledger, params['id']!)) return;
+      const confirmed = (body as Record<string, unknown> | null)?.['confirmed'];
+      if (confirmed !== undefined) {
+        if (confirmed !== true || (body as Record<string, unknown>)['seqs'] !== undefined) {
+          errorResponse(res, 400, '"confirmed" must be true, and is sent without "seqs".');
+          return;
+        }
+        const done = ledger.confirmSeen(params['id']!);
+        if (!done.ok) { refuse(res, done.reason); return; }
+        jsonResponse(res, 200, { marked: 0, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!) });
+        return;
+      }
+      const raw = (body as Record<string, unknown> | null)?.['seqs'];
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
+        errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');
+        return;
+      }
+      const out = ledger.markSeen(params['id']!, raw as number[]);
+      if (!out.ok) { refuse(res, out.reason); return; }
+      // With whether the run is still held: the page lifts its cap once the run is confirmed. And,
+      // where the approval needs it, how much of its sample the page showed (null while the marks are
+      // not in; the page keeps what it had).
+      // Never waited for: the report answers at once, with the sample only where the marks are in.
+      const seenPhase = ledger.getStatus(params['id']!)?.phase;
+      const sampleMarks = (seenPhase === 'previewed' || seenPhase === 'approved' || seenPhase === 'writing') && ledger.sampleRequired(params['id']!)
+        ? ledger.markedVerdictsHeld(params['id']!) : undefined;
+      jsonResponse(res, 200, {
+        marked: out.marked, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
+        sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
+      });
+    }, ownerOnly('mark verdicts of a bulk run as seen')));
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A
     // mandate asks the owner (U-324). Nothing was written, so nothing is told: the owner did it.
@@ -12346,6 +12483,7 @@ export class LynoxHTTPApi {
       this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', `/api/bulk/runs/:id/targets/:seq/${verb}`, async (_req, res, params, body) => {
         const ledger = bulkLedger(res);
         if (!ledger) return;
+        if (refusePurged(res, ledger, params['id']!)) return;
         const checksum = checksumOf(body);
         if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
         const seq = Number(params['seq']);
@@ -12372,6 +12510,7 @@ export class LynoxHTTPApi {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       // A halted external preview has nothing approved to confirm: resuming it reads on.
       if (ledger.getStatus(params['id']!)?.phase === 'planned') {
@@ -12454,6 +12593,9 @@ export class LynoxHTTPApi {
       // not reach its host would only halt again on its first target.
       const reach = await bulkExternalReach(params['id']!, ledger, 'resume');
       if (reach !== null) { errorResponse(res, 409, reach.message, reach.code); return; }
+      // As at the approval: a resume that writes further than the approval did, on a run that needs
+      // its sample seen, goes on the engine's marks, read before the last checks.
+      const marked = ledger.sampleRequiredForResume(params['id']!, resumeMax) ? await markedVerdictsOf(ledger, params['id']!) : undefined;
       // A run no one can be shown to have planned would write without a row in the instance's
       // trail: it is not resumed (660b). It stays as it is; its approval was the owner's act.
       // The text is ux's. No await between this and the resume.
@@ -12461,7 +12603,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'lynox cannot show who planned this run, so it does not continue it. Have it planned again in a chat.', 'planner_unknown');
         return;
       }
-      const out = ledger.resume(params['id']!, { checksum, maxTargets: resumeMax });
+      const out = ledger.resume(params['id']!, { checksum, maxTargets: resumeMax, marked });
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('resume a bulk run')));
@@ -12472,6 +12614,7 @@ export class LynoxHTTPApi {
       // Confirming the probe releases the remaining writes: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.confirmProbe(params['id']!, { confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }) });
       if (!out.ok) { refuse(res, out.reason); return; }
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
@@ -12481,6 +12624,7 @@ export class LynoxHTTPApi {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
       const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
@@ -13717,6 +13861,9 @@ export class LynoxHTTPApi {
           ? computeScopeMode(info.scopes, engine.getUserConfig().google_oauth_scopes ?? STANDARD_SCOPES)
           : null,
         ...info,
+        // The token belongs to another Google client than the one configured: the connection is
+        // intact, and the remedy is to connect again under the current client.
+        foreign_grant: google.foreignGrant,
       });
     }, READS);
 
@@ -13888,69 +14035,76 @@ export class LynoxHTTPApi {
     }, free('a GET is answered before the dispatcher, where no stance applies; a HEAD reaches the dispatcher and this stance. Either way it completes only the connect its signed state cookie names. This server sets that cookie only from POST /api/google/auth, which is owner-only; the cookie is HMAC-signed with the instance secret'));
 
     this.addStatic('user', 'POST /api/google/revoke', async (req, res, _params, body) => {
-      const google = engine.getGoogleAuth();
-      if (!requireService(res, google, 'Google auth')) return;
-      // The record of this removal, by the grant held now, before anything is awaited: a consent
-      // that lands during an await below opens an epoch of its own, which this record must not
-      // close. The control plane's alias runs this same handler and is named as such.
-      engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
-      // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
-      // needs the token the revoke gives up. Here and not in `disconnect()`,
-      // which is also the D12 switch-back — a tenant changing brokers must not
-      // lose its backups. A failure never stops the disconnect the user asked
-      // for; it is reported, naming what may remain, so the page does not say
-      // "deleted" for a copy that is still there.
-      //
-      // Only when the caller asks for it, in a JSON body. The route existed
-      // before it deleted anything, and a caller written against that contract
-      // must not start destroying files without knowing.
-      //
-      // And only with an explicit `Content-Type: application/json`. A request
-      // with NO content type is a "simple" request a foreign page can send
-      // without a CORS preflight (a typeless Blob body). The dispatcher now
-      // refuses such a body with 415 before any route runs; this check is kept
-      // as a second one at the route that deletes, so the deletion does not
-      // rest on the dispatcher alone.
-      const contentType = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
-      const wantsDeletion = contentType === 'application/json'
-        && typeof body === 'object' && body !== null
-        && (body as { delete_drive_backups?: unknown }).delete_drive_backups === true;
-      let driveBackups: import('../core/backup-upload-gdrive.js').DriveBackupDeletion | null = null;
-      const backups = engine.getBackupManager();
-      // Held until the token is gone: an upload in between would leave a copy
-      // the deletion never listed.
-      const releaseUploads = wantsDeletion ? backups?.pauseUploads() : undefined;
-      try {
-        if (wantsDeletion) {
-          try {
-            const { deleteUploadedBackups, driveAuthFrom } = await import('../core/backup-upload-gdrive.js');
-            driveBackups = await deleteUploadedBackups(driveAuthFrom(google), () => backups?.uploading ?? false);
-          } catch (err: unknown) {
-            driveBackups = {
-              status: 'degraded', deleted: 0, foldersKept: 0,
-              problems: [`Drive backups were not checked: ${err instanceof Error ? err.message : String(err)}`],
-            };
+      // The credential the revoke acts on, held for the whole revoke: one built for a token no
+      // credential took is the revoke's alone, and nothing else is built until it ends.
+      const handled = await engine.withGoogleAuthToRevoke(async (google) => {
+        // The record of this removal, by the grant held now, before anything is awaited: a consent
+        // that lands during an await below opens an epoch of its own, which this record must not
+        // close. The control plane's alias runs this same handler and is named as such.
+        engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
+        // The consent this removal is about, read in the same synchronous step: the revoke below
+        // runs after awaits, and a consent that lands meanwhile is not the one the owner removed.
+        const consentSeq = google.consentSeq;
+        // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
+        // needs the token the revoke gives up. Here and not in `disconnect()`,
+        // which is also the D12 switch-back — a tenant changing brokers must not
+        // lose its backups. A failure never stops the disconnect the user asked
+        // for; it is reported, naming what may remain, so the page does not say
+        // "deleted" for a copy that is still there.
+        //
+        // Only when the caller asks for it, in a JSON body. The route existed
+        // before it deleted anything, and a caller written against that contract
+        // must not start destroying files without knowing.
+        //
+        // And only with an explicit `Content-Type: application/json`. A request
+        // with NO content type is a "simple" request a foreign page can send
+        // without a CORS preflight (a typeless Blob body). The dispatcher now
+        // refuses such a body with 415 before any route runs; this check is kept
+        // as a second one at the route that deletes, so the deletion does not
+        // rest on the dispatcher alone.
+        const contentType = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+        const wantsDeletion = contentType === 'application/json'
+          && typeof body === 'object' && body !== null
+          && (body as { delete_drive_backups?: unknown }).delete_drive_backups === true;
+        let driveBackups: import('../core/backup-upload-gdrive.js').DriveBackupDeletion | null = null;
+        const backups = engine.getBackupManager();
+        // Held until the token is gone: an upload in between would leave a copy
+        // the deletion never listed.
+        const releaseUploads = wantsDeletion ? backups?.pauseUploads() : undefined;
+        try {
+          if (wantsDeletion) {
+            try {
+              const { deleteUploadedBackups, driveAuthFrom } = await import('../core/backup-upload-gdrive.js');
+              driveBackups = await deleteUploadedBackups(driveAuthFrom(google), () => backups?.uploading ?? false);
+            } catch (err: unknown) {
+              driveBackups = {
+                status: 'degraded', deleted: 0, foldersKept: 0,
+                problems: [`Drive backups were not checked: ${err instanceof Error ? err.message : String(err)}`],
+              };
+            }
           }
+          // `ok` is the local disconnect, which always happens; `revoked_at_google`
+          // says whether Google confirmed the revocation, so the page does not
+          // report one that did not take place.
+          const { revokedAtGoogle } = await google.revoke(consentSeq);
+          jsonResponse(res, 200, {
+            ok: true,
+            revoked_at_google: revokedAtGoogle,
+            drive_backups: driveBackups === null
+              ? { status: 'skipped', deleted: 0, folders_kept: 0, problems: [] }
+              : {
+                status: driveBackups.status,
+                deleted: driveBackups.deleted,
+                folders_kept: driveBackups.foldersKept,
+                problems: driveBackups.problems.map(p => maskForClient(p)),
+              },
+          });
+        } finally {
+          releaseUploads?.();
         }
-        // `ok` is the local disconnect, which always happens; `revoked_at_google`
-        // says whether Google confirmed the revocation, so the page does not
-        // report one that did not take place.
-        const { revokedAtGoogle } = await google.revoke();
-        jsonResponse(res, 200, {
-          ok: true,
-          revoked_at_google: revokedAtGoogle,
-          drive_backups: driveBackups === null
-            ? { status: 'skipped', deleted: 0, folders_kept: 0, problems: [] }
-            : {
-              status: driveBackups.status,
-              deleted: driveBackups.deleted,
-              folders_kept: driveBackups.foldersKept,
-              problems: driveBackups.problems.map(p => maskForClient(p)),
-            },
-        });
-      } finally {
-        releaseUploads?.();
-      }
+        return true;
+      });
+      if (handled === null) requireService(res, null, 'Google auth');
     }, ownerOnly('revoke the Google connection'));
 
     // The control plane asks these two with its admin bearer, which reaches only the admin routes
@@ -14363,6 +14517,12 @@ export class LynoxHTTPApi {
         const beforeProfile = decision.kind === 'no-session' || decision.kind === 'no-fetch-metadata'
           || decision.kind === 'cross-site' || decision.kind === 'not-a-document' || decision.kind === 'unknown-profile';
         sendOAuthHtml(res, decision.status, { en: decision.message, de: decision.de }, beforeProfile ? 'app' : 'apis');
+        return;
+      }
+
+      // A connection being erased is not connected again (`containment-erasure.ts`).
+      if (profile !== undefined && connectionBeingErased(engine.getToolContext(), profile.id)) {
+        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.storeErasing, 'apis');
         return;
       }
 
@@ -14806,6 +14966,31 @@ export class LynoxHTTPApi {
           return;
         }
       }
+      // A connection bound to one shop stores no token of another, and an id whose shop cannot be
+      // told stores none at all: asked of the store's one binding decision, before the token is
+      // written (the save below asks it again).
+      const binding = storeCallback !== undefined && current !== undefined
+        ? apiStore.shopBinding(signed.profileId, current, 'callback', new URL(storeCallback.origin).hostname)
+        : undefined;
+      if (binding !== undefined && !binding.ok) {
+        // The page names the reason: another shop, data still held under the name, or a shop that
+        // cannot be told.
+        const managed = isProvisionedInstance();
+        const text = binding.kind === 'held' ? (managed ? OAUTH_RESULT_TEXTS.shopIdHeld : OAUTH_RESULT_TEXTS.shopIdHeldSelf)
+          : binding.kind === 'unknown' ? (managed ? OAUTH_RESULT_TEXTS.shopUnknown : OAUTH_RESULT_TEXTS.shopUnknownSelf)
+          : (managed ? OAUTH_RESULT_TEXTS.shopRebind : OAUTH_RESULT_TEXTS.shopRebindSelf);
+        sendOAuthHtml(res, 409, text, 'apis');
+        return;
+      }
+      // A connection being erased stores no token, whatever its kind: the mark may have been set
+      // while the exchange was out. Asked after the last await and before the vault write, so either
+      // the mark came first and nothing is stored, or the token is stored and recorded before the
+      // erasure takes the profile's record. It only refuses: the count `beginStoreConnect` raised is
+      // lowered once, by this route's `finally`.
+      if (connectionBeingErased(engine.getToolContext(), signed.profileId)) {
+        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.storeErasing, 'apis');
+        return;
+      }
       // Guarded, and the message is deliberately NOT "nothing was stored".
       //
       // These are two synchronous SQLite writes. If the second one throws —
@@ -15037,7 +15222,9 @@ export class LynoxHTTPApi {
             // still holds, which after a consent without one is the previous account's token.
             // The actor is the session that started the connection: whether its consent cancels a
             // provider's erasure still held is decided by whose grant was refused.
-            { newConsent: true, consentRefresh: refreshToken, actor: reader },
+            // A store's connect binds the connection to the store the provider signed for: the only
+            // place the bound shop host is written.
+            { newConsent: true, consentRefresh: refreshToken, actor: reader, ...(storeCallback !== undefined ? { boundShopHost: new URL(storeCallback.origin).hostname } : {}) },
           );
           // The result is READ. `save` does not throw when `_admit` refuses — it
           // returns `{ok:false}` — so ignoring it meant the tokens were stored,
@@ -16100,6 +16287,13 @@ export class LynoxHTTPApi {
       const engineLess = store.engineLessRefusal('remove', 'client');
       // The code lets the settings page say it in its own language.
       if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
+      // A store connection is not removed here, switch on or off: removing it erases what its
+      // containers hold, which this route does not. The owner asks lynox support for now.
+      const { isStoreProfileId, storeRemovalSettingsText } = await import('../core/containment-erasure.js');
+      if (isStoreProfileId(store, engine.getToolContext().containment, params['id']!)) {
+        errorResponse(res, 409, storeRemovalSettingsText(), 'store_erasure_support');
+        return;
+      }
       // Read before the delete: the tokens to purge are named on the profile, registered or held
       // back by the boot.
       const existing = store.storedProfile(params['id']!);
@@ -16135,6 +16329,31 @@ export class LynoxHTTPApi {
       const purge = existing ? purgeRecordedTokens(store, existing, secrets) : undefined;
       jsonResponse(res, 200, purge ? { ok: true, purge } : { ok: true });
     }, ownerOnly('delete an API profile')));
+
+    // The one HTTP entrance to removing a store connection: the settings page's erase dialog. It
+    // starts the erasure of what the connection's containers hold (`containment-erasure.ts`) and
+    // names the run; it does not wait for it. Owner-only, and refused while the erasure is switched
+    // off, with the way to lynox support.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/connections/:id/erase', async (_req, res, params) => {
+      const id = params['id']!;
+      const { containmentErasureEnabled, storeRemovalSupportText, storeUnreadableText } = await import('../core/containment-erasure.js');
+      if (!containmentErasureEnabled()) { errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return; }
+      const store = engine.getApiStore();
+      if (!requireService(res, store, 'API store')) return;
+      const engineLess = store.engineLessRefusal('remove', 'client');
+      if (engineLess !== null) { errorResponse(res, 409, engineLess, 'engine_less'); return; }
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return;
+      const begun = erasure.begin(id);
+      switch (begun.kind) {
+        case 'off': errorResponse(res, 409, storeRemovalSupportText(), 'store_erasure_off'); return;
+        case 'not_store': errorResponse(res, 404, 'Not a store connection'); return;
+        case 'refused': errorResponse(res, 409, begun.text); return;
+        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: begun.id }); return;
+        case 'existing': jsonResponse(res, 202, { erasureId: begun.id, existing: true }); return;
+        case 'started': jsonResponse(res, 202, { erasureId: begun.id }); return;
+      }
+    }, ownerOnly('erase a store connection')));
 
     // The provider erasures the owner is told about on the profile they concern (an erasure a
     // provider's revocation started, still to run, before its deadline, of a grant of the profile
@@ -17251,11 +17470,11 @@ export class LynoxHTTPApi {
         const secretStore = reach('secrets', engine.getSecretStore(), 'vault.db');
         // A SecretStore can stand without its vault (a key problem at boot leaves it
         // in memory only): then the names below are not the vault's, and the deletes
-        // cannot reach `vault.db`. Not the file alone decides here: opening a vault
-        // without a key creates `vault.db` before it throws, so a keyless install
-        // carries an empty one. What decides is whether it holds secret rows, read
-        // without a key; a file that cannot be read, or has no secrets table,
-        // counts as holding them.
+        // cannot reach `vault.db`. Not the file alone decides here: a keyless open
+        // in earlier versions created `vault.db` (with its tables, but no rows)
+        // before it threw, and such a file can still lie on an install. What decides is
+        // whether it holds secret rows, read without a key; a file that cannot be
+        // read, or has no secrets table, counts as holding them.
         const vaultHoldsSecrets = (): boolean => {
           const file = join(dataDir, 'vault.db');
           if (!existsSync(file)) return false;

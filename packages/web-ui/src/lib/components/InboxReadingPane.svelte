@@ -487,7 +487,7 @@
 						{t('inbox.reading_body_missing')}
 					</p>
 				{:else}
-					<article class="prose prose-sm max-w-none">
+					<article class="max-w-none">
 						<MarkdownRenderer links={FOREIGN_MAIL} content={full.body.md} streaming={false} />
 					</article>
 				{/if}

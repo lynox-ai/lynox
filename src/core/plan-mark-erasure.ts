@@ -12,8 +12,9 @@ import type Database from 'better-sqlite3';
 import { MANDATE_TAG_PREFIX, erasedMandateEmail, isMandateTag } from './request-principal.js';
 
 /**
- * A mark and the grant id stored beside it. `edited_by` and `text_by` (who wrote the title and
- * description) have none: they take the id of a mark of the same address on their row.
+ * A mark and the grant id stored beside it. `edited_by` has none: it takes the id of a mark of the
+ * same address on its row. `text_by` (who wrote the title and description) keeps its own, since
+ * the writer may hold no other mark on the row.
  */
 const TRIGGER_MARKS = [
   ['created_by', 'created_mandate_id'],
@@ -21,7 +22,7 @@ const TRIGGER_MARKS = [
   ['mandate_editor', 'mandate_editor_id'],
   ['covered_created_by', 'covered_created_id'],
   ['covered_edited_by', 'covered_edited_id'],
-  ['text_by', null],
+  ['text_by', 'text_by_mandate_id'],
 ] as const;
 const WORKFLOW_MARKS = TRIGGER_MARKS.filter(([mark]) => mark !== 'edited_by' && mark !== 'text_by');
 
@@ -50,9 +51,6 @@ function namesAddress(tag: string | null | undefined, address: string): boolean 
 const GRANT_SOURCES: Record<string, ReadonlyArray<readonly [string, string]>> = {
   // `edited_by`: the editor's, else the creator's.
   edited_by: [['mandate_editor', 'mandate_editor_id'], ['created_by', 'created_mandate_id']],
-  // `text_by`: also the covered marks, since a takeover moves the person's marks there and the
-  // text they wrote stays theirs.
-  text_by: [['mandate_editor', 'mandate_editor_id'], ['created_by', 'created_mandate_id'], ['covered_edited_by', 'covered_edited_id'], ['covered_created_by', 'covered_created_id']],
 };
 
 /** The grant id for a mark that stores none: of the first mark of the same address in {@link GRANT_SOURCES}, or null when none names it. */

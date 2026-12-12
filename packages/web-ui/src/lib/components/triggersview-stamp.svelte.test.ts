@@ -207,6 +207,13 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
 	});
 
+	// In the form of the stamp's other marks, which typed text cannot spell (`setApartMarked`).
+	it('prints a box mark in the workflow name as the stamp prints its marks', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, effect: 'run_workflow', pipeline_id: 'wf-1' }, workflow: { name: 'Monthly\uE001 mail', confirmed: true } }];
+		await render();
+		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+E001⟩ mail');
+	});
+
 	// A value of Hangul fillers alone draws an empty-looking box; it is shown by its code points, and
 	// the block says it hides characters. Korean text, which spells decomposed syllables with the
 	// fillers, reads as written.

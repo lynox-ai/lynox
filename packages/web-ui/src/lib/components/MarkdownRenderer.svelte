@@ -164,7 +164,7 @@
 				<span class="artifact-title">${safeTitle}</span>
 				${actions}
 			</div>
-			${lostNotice ?? `<div class="artifact-md-body prose prose-invert max-w-none">${rendered}</div>`}
+			${lostNotice ?? `<div class="artifact-md-body max-w-none">${rendered}</div>`}
 		</div>`;
 	}
 
@@ -916,18 +916,13 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div bind:this={rootEl} onclick={handleContainerClick} class="markdown-root prose prose-invert max-w-none min-w-0
-	prose-pre:bg-bg-muted prose-pre:border prose-pre:border-border prose-pre:rounded-[var(--radius-md)] prose-pre:overflow-x-auto
-	prose-code:text-accent-text prose-code:text-xs prose-code:font-mono
-	prose-a:text-accent-text prose-a:underline prose-a:decoration-accent-text/40 prose-a:underline-offset-2 hover:prose-a:decoration-accent-text
-	prose-headings:text-text prose-headings:font-medium prose-headings:tracking-tight
-	prose-p:leading-relaxed prose-li:leading-relaxed
-	prose-strong:text-text prose-strong:font-semibold">
+<div bind:this={rootEl} onclick={handleContainerClick} class="markdown-root max-w-none min-w-0">
 	<!-- Filled by the render effect above: checked nodes, inserted with replaceChildren. -->
 </div>
 
 <style>
-	/* Base prose overrides for readability */
+	/* The answer's text styles live here: this package loads no typography plugin, so a
+	   `prose-*` class would compile to nothing (see prose-classes-compiled.test.ts). */
 	div :global(p) {
 		font-size: 0.9375rem;
 		line-height: 1.75;
@@ -940,8 +935,7 @@
 	}
 
 	/* A link must read as one at a glance, beside an address shown as text with its "not checked"
-	   note. The `prose-a:*` classes above have no effect: this package loads no typography plugin.
-	   So the link is styled here: the accent colour and an opaque underline (the colour alone sits
+	   note. The link is styled here: the accent colour and an opaque underline (the colour alone sits
 	   too close to the body text), two pixels on hover. The note is text and gets neither. */
 	div :global(a[href]) {
 		color: var(--color-accent-text);

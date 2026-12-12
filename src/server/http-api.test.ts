@@ -29,9 +29,11 @@ import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
 import { reduceErrorTextForProcess, _resetErrorEgress } from '../core/error-egress.js';
-import { MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
+import { BULK_FIRST_JUDGED_RUN, MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs, markedVerdictsWithin, BULK_OUTLIERS_WAIT_MS } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
+import { ContainedSinkRegistry } from '../core/contained-sinks.js';
+import { durableStoreForRemoval, registerThreadContentSinks, type DurableStoreSource } from '../core/thread-erasure.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
 import { MandateEnds } from '../core/mandate-ends.js';
 import { secretsForProfile } from '../core/profile-secret-view.js';
@@ -43,7 +45,7 @@ import type { MailConnectPromptData } from '../types/agent.js';
 import { RunAbortedError } from '../core/agent.js';
 import { AuditLog } from '../core/audit-log.js';
 import { CpRefusalTally, CpTrail } from '../core/cp-trail.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_IDLE_RETENTION_MS, BULK_PURGED_REFUSAL, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
 import { MARKUP_RULE_VERSION } from '../core/bulk-html.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
@@ -253,6 +255,8 @@ const mockGoogleAuth = {
   hasUserScope: mockGoogleHasUserScope,
   getAccessToken: mockGoogleGetAccessToken,
   hostPolicy: undefined,
+  foreignGrant: false,
+  consentSeq: 7,
 };
 
 /**
@@ -351,6 +355,7 @@ vi.mock('../core/engine.js', () => ({
     // No engine.db: no mandate is live and no release exists (tests that need either swap them).
     this.getMandateEnds = vi.fn().mockReturnValue(null);
     this.getLegacyMemoryReason = vi.fn().mockReturnValue(null);
+    this.getSearchProbeState = vi.fn().mockReturnValue('unconfigured');
     this.getSecretReleases = vi.fn().mockReturnValue(null);
     // Each vault secret bound as the boot migration binds it, over whatever store the test swaps
     // in (`tests/helpers/vault-bindings.ts`). The callback tests' token endpoint comes from the
@@ -379,6 +384,18 @@ vi.mock('../core/engine.js', () => ({
     // MemoryFacade (the /api/memory mutation choke point) reads this to mirror to the
     // knowledge layer; null = doc-only, which is all the route tests assert on.
     this.getKnowledgeLayer = vi.fn().mockReturnValue(null);
+    // The chat delete erases through the engine's real sinks, over the stores each test swaps in.
+    this.getContainedSinks = vi.fn(() => {
+      const registry = new ContainedSinkRegistry();
+      const self = this as unknown as DurableStoreSource & Record<string, () => never>;
+      registerThreadContentSinks(registry, {
+        knowledgeLayer: () => self['getKnowledgeLayer']!(),
+        durableStore: () => durableStoreForRemoval(self),
+        threadStore: () => self['getThreadStore']!(),
+        promptStore: () => self['getPromptStore']!(),
+      });
+      return registry;
+    });
     this.getToolContext = vi.fn().mockReturnValue({ tools: [], vaultNameBindings: bindings });
     this.getSecretStore = vi.fn().mockReturnValue({
       listNames: mockSecretListNames,
@@ -536,6 +553,12 @@ vi.mock('../core/engine.js', () => ({
       delete: vi.fn().mockReturnValue(false),
     });
     this.getGoogleAuth = vi.fn().mockReturnValue(mockGoogleAuth);
+    this.googleTokenStored = vi.fn().mockReturnValue(false);
+    // The revoke runs on the credential in use, as `getGoogleAuth` gives it at the time of the call.
+    this.withGoogleAuthToRevoke = vi.fn().mockImplementation(async (run: (g: unknown) => Promise<unknown>) => {
+      const google = (this.getGoogleAuth as () => unknown)();
+      return google === null ? null : run(google);
+    });
     this.recordGoogleRemoval = mockRecordGoogleRemoval;
     // The pair resolver is the truth for "is Google configured": the secret NAMES
     // can both be present while no single source holds a pair (env id + vault
@@ -1836,6 +1859,20 @@ describe('LynoxHTTPApi', () => {
       // Positive control: the scan finds the route itself.
       expect(hits).toContain('src/server/http-api.ts');
       expect(hits).toEqual(['src/server/http-api.ts']);
+    });
+
+    it('takes the rows a page had on screen, and the confirmation, from the owner only', async () => {
+      repayRateWindow();
+      for (const body of [{ seqs: [0] }, { confirmed: true }]) {
+        const send = (token: string): Promise<Response> => fetch(`${baseUrl}/api/bulk/runs/TEST-RUN/seen`, {
+          method: 'POST', headers: { cookie: `lynox_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const asMandate = await send(webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token);
+        expect(asMandate.status).toBe(403);
+        expect(((await asMandate.json()) as { error: string }).error).toContain('Only the owner');
+        // The owner gets through to the ledger, which knows no such run.
+        expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).toBe(404);
+      }
     });
 
     it('takes a target out of a bulk run, or puts it back, for the owner only', async () => {
@@ -8251,6 +8288,21 @@ describe('LynoxHTTPApi', () => {
       expect(verifyProfileOAuthState(r.state ?? '', TEST_SECRET, Math.floor(Date.now() / 1000))?.by).toEqual({ tag: 'owner' });
     });
 
+    it('refuses the owner\'s connect of a connection being erased: no redirect, no sign-in cookie', async () => {
+      const eng = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = eng['getToolContext'] as () => Record<string, unknown>;
+      eng['getToolContext'] = () => ({ ...orig(), containment: { erasing: (c: { connectionId: string }) => c.connectionId === 'books' } });
+      try {
+        const r = await connect(undefined, false, 'books');
+        expect(r.status).toBe(409);
+        expect(r.location).toBe('');
+        expect(r.state).toBeNull();
+        expect(r.text).toContain('This store connection is being erased, so it cannot be connected now.');
+      } finally {
+        eng['getToolContext'] = orig;
+      }
+    });
+
     // The owner's bearer profile reads a token stored under the name the mandate's connection
     // would write its access token to. Connecting would overwrite it and hand the owner's
     // profile the mandate's token.
@@ -8720,6 +8772,60 @@ describe('LynoxHTTPApi', () => {
         mockGetApiStore.mockReturnValue(null);
         mockSecretResolve.mockReset();
         mockSecretResolve.mockReturnValue(null);
+      }
+    });
+
+    // A store connection is not removed here: removing it erases what its chats and runs hold,
+    // which this route does not. Switched on or off, it refuses the same, in the text for this kind of instance.
+    for (const on of [false, true]) {
+      it(`refuses a store connection with the text for this kind of instance and changes nothing (erasure switched ${on ? 'on' : 'off'})`, async () => {
+        const { ApiStore } = await import('../core/api-store.js');
+        const { setContainmentErasureForTests, storeRemovalSettingsText } = await import('../core/containment-erasure.js');
+        const restore = setContainmentErasureForTests(on);
+        const store = new ApiStore();
+        expect(store.register({
+          id: 'shop-acme', name: 'Acme', base_url: 'https://acme.myshopify.com', description: 'Acme store',
+          auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+          custom_endpoint_ack: { accepted: true, hosts: ['acme.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
+        } as never)).toBe(true);
+        mockGetApiStore.mockReturnValue(store);
+        mockSecretDelete.mockClear();
+        try {
+          const res = await jsonFetch('/api/api-profiles/shop-acme', { method: 'DELETE' });
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({ error: storeRemovalSettingsText(), code: 'store_erasure_support' });
+          expect(storeRemovalSettingsText()).not.toMatch(/dialog/);
+          expect(store.get('shop-acme')).toBeDefined();
+          expect(mockSecretDelete).not.toHaveBeenCalled();
+        } finally {
+          restore();
+          mockGetApiStore.mockReturnValue(null);
+        }
+      });
+    }
+
+    it('the erase dialog\'s route, with the erasure switched off, answers the text for this kind of instance and changes nothing', async () => {
+      const { ApiStore } = await import('../core/api-store.js');
+      const { setContainmentErasureForTests, storeRemovalSupportText } = await import('../core/containment-erasure.js');
+      const restore = setContainmentErasureForTests(false);
+      const store = new ApiStore();
+      expect(store.register({
+        id: 'shop-acme', name: 'Acme', base_url: 'https://acme.myshopify.com', description: 'Acme store',
+        auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+        custom_endpoint_ack: { accepted: true, hosts: ['acme.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
+      } as never)).toBe(true);
+      mockGetApiStore.mockReturnValue(store);
+      mockSecretDelete.mockClear();
+      try {
+        const res = await jsonFetch('/api/connections/shop-acme/erase', { method: 'POST' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { error: string; code: string };
+        expect(body).toMatchObject({ error: storeRemovalSupportText(), code: 'store_erasure_off' });
+        expect(store.get('shop-acme')).toBeDefined();
+        expect(mockSecretDelete).not.toHaveBeenCalled();
+      } finally {
+        restore();
+        mockGetApiStore.mockReturnValue(null);
       }
     });
 
@@ -11637,17 +11743,14 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
-    it('DELETE /api/threads/:id deletes the thread AND prunes its wire snapshots', async () => {
-      // Drives the ROUTE wiring, not just the run-history method: dropping the
-      // deleteWireSnapshotsForThread call from the handler must fail this test —
-      // the snapshots would otherwise silently outlive their deleted thread.
+    it('DELETE /api/threads/:id deletes the thread through the engine\'s sinks', async () => {
+      // Drives the ROUTE wiring. That the wire snapshots of the chat's runs go with it is
+      // asserted on a real history.db in thread-erasure.test.ts.
       const deleteThread = vi.fn();
-      mockDeleteWireSnapshotsForThread.mockClear();
       await withThreadStore({ getThread: () => ({ id: 't-del' }), deleteThread }, async () => {
         const res = await jsonFetch('/api/threads/t-del', { method: 'DELETE' });
         expect(res.status).toBe(200);
         expect(deleteThread).toHaveBeenCalledWith('t-del');
-        expect(mockDeleteWireSnapshotsForThread).toHaveBeenCalledWith('t-del');
       });
     });
   });
@@ -15945,6 +16048,136 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    describe('a run emptied after 90 days without activity', () => {
+      /** A local run, approved and written whole. */
+      const writtenRun = (): string => {
+        const id = planRun();
+        const ok = bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)! });
+        if (!ok.ok) throw new Error(ok.reason);
+        bulkDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ?').run(new Date().toISOString(), id);
+        bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', targets_applied = 2 WHERE id = ?`).run(id);
+        return id;
+      };
+      afterEach(() => { delete process.env['LYNOX_FEATURE_BULK_RETENTION']; });
+
+      it('says it is emptied, offers no undo and no probe, and refuses its targets, an undo and a resume with the sentence', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const run = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(run).toMatchObject({ purged: true, undoable: 0, undoableParts: { written: 0, open: 0 }, probe: null, undoUntil: null, checksum: null });
+        for (const [path, method] of [[`/api/bulk/runs/${id}/targets`, 'GET'], [`/api/bulk/runs/${id}/undo`, 'POST'], [`/api/bulk/runs/${id}/resume`, 'POST']] as const) {
+          const res = await jsonFetch(path, method === 'GET' ? {} : { method, body: JSON.stringify({ checksum: 'x' }) });
+          expect(res.status, path).toBe(409);
+          expect(await res.json(), path).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+        }
+      });
+
+      it('answers an emptied run as there, never with the not_found code a gone run gets', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const run = await jsonFetch(`/api/bulk/runs/${id}`);
+        expect(run.status).toBe(200);
+        expect(await run.json()).toMatchObject({ purged: true });
+        const targets = await jsonFetch(`/api/bulk/runs/${id}/targets?offset=0&limit=1`);
+        expect(targets.status).toBe(409);
+        expect(((await targets.json()) as { code?: string }).code).toBe('purged');
+      });
+
+      it('refuses a page of a spread line\'s hosts of an emptied run with the sentence', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const res = await jsonFetch(`/api/bulk/runs/${id}/spread-hosts?kind=link&group=marked&offset=0&limit=10`);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+      });
+
+      it('refuses marking rows of an emptied run as seen and confirming them with the sentence, before the ledger stamps anything', async () => {
+        repayRateWindow();
+        const id = planRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const mark = vi.spyOn(bulkLedger, 'markSeen');
+        const confirm = vi.spyOn(bulkLedger, 'confirmSeen');
+        try {
+          for (const body of [{ seqs: [0] }, { confirmed: true }]) {
+            const res = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
+            expect(res.status, JSON.stringify(body)).toBe(409);
+            expect(await res.json(), JSON.stringify(body)).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+          }
+          expect(mark).not.toHaveBeenCalled();
+          expect(confirm).not.toHaveBeenCalled();
+        } finally {
+          mark.mockRestore();
+          confirm.mockRestore();
+        }
+      });
+
+      it('refuses an undo of an emptied run from the owner\'s web UI session too, before any undo is planned', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const spy = vi.spyOn(bulkLedger, 'planUndo');
+        try {
+          const res = await ownerSessionFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+          expect(spy).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('refuses approving, deselecting a target of and confirming the probe of an emptied run with the sentence', async () => {
+        repayRateWindow();
+        const previewed = planRun();
+        const checksum = bulkLedger.computeChecksum(previewed)!;
+        const written = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        for (const path of [`/api/bulk/runs/${previewed}/approve`, `/api/bulk/runs/${previewed}/targets/0/deselect`, `/api/bulk/runs/${written}/confirm-probe`]) {
+          const res = await jsonFetch(path, { method: 'POST', body: JSON.stringify({ checksum }) });
+          expect(res.status, path).toBe(409);
+          expect(await res.json(), path).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+        }
+        expect(bulkLedger.getStatus(previewed)!.phase).toBe('previewed');
+      });
+
+      it('says on the run and on the list that emptying has no effect without a vault key, and nothing with one', async () => {
+        repayRateWindow();
+        const keyless = new EngineDb(join(bulkDir, 'keyless.db'), '');
+        const keylessLedger = new BulkLedger(keyless, null);
+        try {
+          const id = keylessLedger.recordDryRun({
+            createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+            targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+          }).id;
+          bulkHolder.ledger = keylessLedger;
+          process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+          expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json()).toMatchObject({ retentionBlocked: 'no_vault_key', purged: false });
+          expect(await (await jsonFetch('/api/bulk/runs')).json()).toMatchObject({ retentionBlocked: 'no_vault_key' });
+          bulkHolder.ledger = bulkLedger;
+          const keyed = planRun();
+          expect(await (await jsonFetch(`/api/bulk/runs/${keyed}`)).json()).toMatchObject({ retentionBlocked: null });
+        } finally {
+          bulkHolder.ledger = bulkLedger;
+          keyless.close();
+        }
+      });
+
+      it('names until when an undoable run can be taken back while the switch is on, and nothing while it is off', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        const at = '2026-03-15T10:00:00.000Z';
+        bulkDb.getDb().prepare('UPDATE bulk_runs SET created_at = ?, approved_at = ?, expires_at = ? WHERE id = ?').run(at, at, at, id);
+        bulkDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ?').run(at, id);
+        expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json()).toMatchObject({ undoUntil: null, purged: false });
+        process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+        expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json())
+          .toMatchObject({ undoUntil: new Date(Date.parse(at) + BULK_IDLE_RETENTION_MS).toISOString() });
+      });
+    });
+
     describe('the markup rule version a run was previewed under', () => {
       it('is not taken from an approval\'s body, and the approval leaves it as the preview set it', async () => {
         repayRateWindow();
@@ -16118,6 +16351,16 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('answers a run and its targets with 404 without the not_found code when bulk runs are off', async () => {
+      // The run page reads `not_found` as a run that is gone; bulk runs switched off must not read so.
+      bulkHolder.ledger = null;
+      for (const path of ['/api/bulk/runs/x', '/api/bulk/runs/x/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status, path).toBe(404);
+        expect(((await res.json()) as { code?: string }).code, path).toBeUndefined();
+      }
+    });
+
     it('needs a logged-in session', async () => {
       const id = planRun();
       const res = await fetch(`${baseUrl}/api/bulk/runs/${id}/approve`, {
@@ -16135,6 +16378,15 @@ describe('LynoxHTTPApi', () => {
       const t = await (await jsonFetch(`/api/bulk/runs/${id}/targets?limit=1&offset=1`)).json() as { targets: { key: string }[] };
       expect(t.targets.map((x) => x.key)).toEqual(['k1']);
       expect((await jsonFetch('/api/bulk/runs/nope')).status).toBe(404);
+    });
+
+    it('answers a run it does not hold with 404 and the code not_found, for the run and for its targets', async () => {
+      // The run page tells a run that is gone from bulk runs that are off by this code.
+      for (const path of ['/api/bulk/runs/nope', '/api/bulk/runs/nope/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status).toBe(404);
+        expect(((await res.json()) as { code?: string }).code).toBe('not_found');
+      }
     });
 
     it('serves only the changed targets with changed=1, and every target otherwise', async () => {
@@ -16210,8 +16462,25 @@ describe('LynoxHTTPApi', () => {
       bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
       const judged = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source: judgedSource, readContract: listReadContract(host, judgedSource), judge });
       if (!judged.ok) throw new Error('not planned');
-      const judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
-      expect([judgedShown['listForm'], judgedShown['judgesHtml']]).toEqual(['shopify_filtered', true]);
+      // A judged list run says what it reads by its form: its targets are not read for it.
+      const asked = vi.spyOn(bulkLedger, 'wooProductsOnly');
+      let judgedShown: Record<string, unknown> = {};
+      try {
+        judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
+        expect(asked).not.toHaveBeenCalled();
+      } finally {
+        asked.mockRestore();
+      }
+      expect([judgedShown['listForm'], judgedShown['judgesHtml'], judgedShown['wooProductsOnly']]).toEqual(['shopify_filtered', true, false]);
+      // A literal rule's formatted read fields, which confirm nothing: named so the page can say so.
+      const literal = normalizeJudgeRule({ rule: 'Read the weight.', schema: { seo_title: { type: 'string', maxLength: 70 } }, context: ['descriptionHtml', 'tags'], literal: ['seo_title'] }, { htmlFields: ['descriptionHtml'], contextFields: ['descriptionHtml', 'tags'] });
+      const literalSource = parseListSource(host, { form: 'shopify', after: judgeTemplate(literal) }, 'PATCH', () => null);
+      bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+      const literalRun = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source: literalSource, readContract: listReadContract(host, literalSource), judge: literal });
+      if (!literalRun.ok) throw new Error('not planned');
+      const literalShown = await (await jsonFetch(`/api/bulk/runs/${literalRun.status.id}`)).json() as Record<string, unknown>;
+      expect(literalShown['judgeRule']).toMatchObject({ literal: ['seo_title'], formattedContext: ['descriptionHtml'] });
+      expect(judgedShown['judgeRule']).not.toHaveProperty('formattedContext');
     });
 
     it('says in the runs list which run still reads its list, from the rows it lists, without reading a run on its own', async () => {
@@ -16273,6 +16542,7 @@ describe('LynoxHTTPApi', () => {
       expect(await listNoteAfterRead(2)).toBe(BULK_LIST_NOTE);
       bulkDb.getDb().prepare(`UPDATE bulk_runs SET list_state = 'pending', list_page = 0 WHERE id = ?`).run(id);
       expect(shown['listForm']).toBe('woocommerce');
+      expect(shown['wooProductsOnly']).toBe(false);
 
       const resume = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(body) });
       expect((await resume({})).status).toBe(400);
@@ -16481,6 +16751,71 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('says whether every target an external run given one by one stores is a WooCommerce product, all or none, where the rule is shown', async () => {
+        const host = 'shop.example.com';
+        const WOO = (n: number): string => `https://${host}/wp-json/wc/v3/products/${String(n)}`;
+        const external = (keys: string[], judged: boolean): string => {
+          bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+          const planned = bulkLedger.recordExternalPlan({
+            createdBy: 't', principal: OWNER_PRINCIPAL, host, contract: mintBulkContract(host, keys),
+            targets: keys.map((key) => ({ key, after: judged ? judgeTemplate(RULE) : { regular_price: '19.90' } })),
+            ...(judged ? { judge: RULE } : {}),
+          });
+          if (!planned.ok) throw new Error(planned.reason);
+          return planned.status.id;
+        };
+        const flag = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly'];
+        expect(await flag(external([WOO(11), WOO(12)], true))).toBe(true);
+        expect(await flag(external([WOO(11), `https://${host}/wp-json/wc/v3/orders/7`], true))).toBe(false);
+        // A run without a rule shows no rule's fields: its targets are not read for it.
+        const unjudged = external([WOO(11), WOO(12)], false);
+        const spy = vi.spyOn(bulkLedger, 'wooProductsOnly');
+        try {
+          expect(await flag(unjudged)).toBe(false);
+          expect(spy).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('says no for a data-store run whose keys look like WooCommerce products: its fields are the owner\'s columns', async () => {
+        const WOO = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
+        const id = bulkLedger.recordDryRun({
+          createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+          targets: [WOO(11), WOO(12)].map((key) => ({ key, before: { absent: false, value: { regular_price: '13.00' } }, after: judgeTemplate(RULE) })),
+          judge: RULE,
+        }).id;
+        expect(((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly']).toBe(false);
+      });
+
+      it('names the verdicts that differ and says the targets are WooCommerce products in the same answer, read again', async () => {
+        const host = 'shop.example.com';
+        const keys = [11, 12].map((n) => `https://${host}/wp-json/wc/v3/products/${String(n)}`);
+        bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+        const planned = bulkLedger.recordExternalPlan({
+          createdBy: 't', principal: OWNER_PRINCIPAL, host, contract: mintBulkContract(host, keys),
+          targets: keys.map((key) => ({ key, after: judgeTemplate(RULE) })), judge: RULE,
+        });
+        if (!planned.ok) throw new Error(planned.reason);
+        const id = planned.status.id;
+        bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+        const outliers = { decided: 2, measured: true, flagged: [{ seq: 2, reasons: ['new_link' as const] }], spread: [] };
+        const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(outliers);
+        const woo = vi.spyOn(bulkLedger, 'wooProductsOnly');
+        try {
+          for (const read of [1, 2]) {
+            const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+            expect(shown, `read ${String(read)}`).toMatchObject({ phase: 'previewed', judgeOutliers: outliers, wooProductsOnly: true });
+          }
+          expect(computed).toHaveBeenCalledTimes(2);
+          expect(woo).toHaveBeenCalledTimes(2);
+          expect(woo.mock.results.map((r) => r.value)).toEqual([true, true]);
+        } finally {
+          computed.mockRestore();
+          woo.mockRestore();
+        }
+      });
+
       describe('the hosts behind a spread line, a page at a time', () => {
         const hosts = Array.from({ length: 450 }, (_, i) => `h${String(i).padStart(3, '0')}.example.biz`);
         const others = ['known-a.example.org', 'known-b.example.org', 'known-c.example.org'];
@@ -16604,8 +16939,8 @@ describe('LynoxHTTPApi', () => {
         const id = judgedRun();
         const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
         expect(shown['judgeRule']).toEqual({ rule: RULE.rule, schema: RULE.schema, tier: 'fast' });
-        // A data-store run reads no list and has no HTML field.
-        expect([shown['listForm'], shown['judgesHtml']]).toEqual([null, false]);
+        // A data-store run reads no list and has no HTML field, and its targets are no WooCommerce products.
+        expect([shown['listForm'], shown['judgesHtml'], shown['wooProductsOnly']]).toEqual([null, false, false]);
         expect(shown['judgeRuleHash']).toBe(bulkLedger.getJudgeRuleForOwner(id)!.hash);
         expect(typeof shown['judgeModel']).toBe('string');
         // Who judges, as the start names it: the provider whose decided model this is, and the
@@ -17223,6 +17558,275 @@ describe('LynoxHTTPApi', () => {
       // Confirmed, the probe stays this run's step, and only this run's.
       expect(await ownOf(id)).toBe(true);
       expect(await ownOf(planRun())).toBe(false);
+    });
+
+    it('stamps the rows the owner\'s page had on screen, counts them on the run, takes the owner\'s confirmation once all were, lifts the cap with it, and words the first-run refusal', async () => {
+      const host = 'shop.example.com';
+      // One past the first judged run's size, with no earlier run: the approval view is held to it.
+      const keys = Array.from({ length: 51 }, (_, i) => `https://${host}/products/${String(i)}`);
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+      if (!planned.ok) throw new Error('not planned');
+      const id = planned.status.id;
+      expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      for (let seq = 0; seq < keys.length; seq++) {
+        bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+        expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+      }
+      expect(bulkLedger.finishJudge(id)).toBe(true);
+      const seenOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSeen: unknown }).judgeSeen;
+      expect(await seenOf()).toEqual({ seen: 0, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
+      const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
+      const marked = await mark([0, 2]);
+      expect(marked.status).toBe(200);
+      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
+      expect(await seenOf()).toEqual({ seen: 2, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
+      for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
+      // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
+      expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
+      expect((await mark([1])).status).toBe(200);
+      expect(await seenOf()).toEqual({ seen: 3, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
+      const confirm = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
+      // Not every row on screen yet: the confirmation is refused, and the run stays held.
+      const early = await confirm({ confirmed: true });
+      expect(early.status).toBe(409);
+      expect(await early.json()).toMatchObject({ code: 'not_all_seen' });
+      // The last row on screen: still held, until the owner confirms having looked through them.
+      const last = await mark(Array.from({ length: 51 }, (_, i) => i));
+      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, confirmable: true, capped: true, sample: null });
+      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
+      const confirmed = await confirm({ confirmed: true });
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, confirmable: true, capped: false });
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: true, confirmable: true, firstRunMax: 50, capped: false, counts: true });
+      // Once the run is over, nothing is stamped.
+      bulkLedger.setPhase(id, ['approved'], 'writing');
+      bulkLedger.setPhase(id, ['writing'], 'done');
+      const over = await mark([4]);
+      expect(over.status).toBe(409);
+      expect(await over.json()).toMatchObject({ code: 'wrong_phase' });
+      // Nor confirmed: a run that ended is not asked.
+      const ended = await confirm({ confirmed: true });
+      expect(ended.status).toBe(409);
+      expect(await ended.json()).toMatchObject({ code: 'wrong_phase' });
+      expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ seqs: [0] }) })).status).toBe(404);
+      expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ confirmed: true }) })).status).toBe(404);
+      // The refusal carries the engine's block, so the page can say how far the run may go.
+      const firstRun = { max: 50, missing: ['/products/'] };
+      const spy = vi.spyOn(bulkLedger, 'approve').mockReturnValue({ ok: false, reason: 'first_judged_run', firstRun });
+      try {
+        const refused = await jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c', maxTargets: 51 }) });
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'first_judged_run', firstRun, error: BULK_FIRST_JUDGED_RUN });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('approves a later judged run against the marks the engine computed, never ones the request names, and refuses without them', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+      const sample = { seqs: [3, 7], seen: 1, total: 2 };
+      const approve = vi.spyOn(bulkLedger, 'approve').mockImplementation((_id, p) =>
+        p.marked === undefined ? { ok: false, reason: 'outliers_unknown' } : { ok: false, reason: 'sample_unseen', sample });
+      const send = (): Promise<Response> => jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c', marked: [99] }) });
+      try {
+        outliers.mockResolvedValue({ decided: 40, measured: true, flagged: [{ seq: 7, reasons: [] }], spread: [] });
+        const refused = await send();
+        expect(approve.mock.calls.at(-1)![1].marked).toEqual([7]);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'sample_unseen', sample });
+        // Marks that cannot be read: nothing goes to the ledger, and the approval is refused.
+        outliers.mockRejectedValue(new Error('reading failed'));
+        const unknown = await send();
+        expect(approve.mock.calls.at(-1)![1].marked).toBeUndefined();
+        expect(unknown.status).toBe(503);
+        expect(await unknown.json()).toMatchObject({ code: 'outliers_unknown' });
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); approve.mockRestore();
+      }
+    });
+
+    it('shows the page the sample a run needs seen, and counts it as the page reports verdicts', async () => {
+      const host = 'shop.example.com';
+      const keys = Array.from({ length: 40 }, (_, i) => `https://${host}/products/${String(i)}`);
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+      if (!planned.ok) throw new Error('not planned');
+      const id = planned.status.id;
+      expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      for (let seq = 0; seq < keys.length; seq++) {
+        bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+        expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+      }
+      expect(bulkLedger.finishJudge(id)).toBe(true);
+      const sampleOf = async (): Promise<{ seqs: number[]; seen: number; total: number } | null> =>
+        ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: { seqs: number[]; seen: number; total: number } | null }).judgeSample;
+      // The host's first run needs no sample.
+      expect(await sampleOf()).toBeNull();
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      try {
+        const shown = await sampleOf();
+        expect(shown).toMatchObject({ seen: 0, total: 30 });
+        expect(shown!.seqs).toHaveLength(30);
+        const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: shown!.seqs.slice(0, 4) }) });
+        expect(await seen.json()).toMatchObject({ marked: 4, sample: { seqs: shown!.seqs, seen: 4, total: 30 } });
+        expect(await sampleOf()).toEqual({ seqs: shown!.seqs, seen: 4, total: 30 });
+      } finally {
+        required.mockRestore();
+      }
+    });
+
+    it('reads the marks after the wait for them, so a planner whose access ended meanwhile is refused', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      let release!: () => void;
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockReturnValue(new Promise((resolve) => {
+        release = () => { resolve({ decided: 3, measured: true, flagged: [], spread: [] }); };
+      }));
+      let ended = false;
+      const planner = vi.spyOn(bulkLedger, 'endIfPlannerEnded').mockImplementation(() => ended);
+      const approve = vi.spyOn(bulkLedger, 'approve');
+      try {
+        const answer = jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c' }) });
+        await vi.waitFor(() => { expect(outliers).toHaveBeenCalled(); });
+        // The access ends while the marks are read.
+        ended = true;
+        release();
+        const refused = await answer;
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'mandate_ended' });
+        expect(approve).not.toHaveBeenCalled();
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); planner.mockRestore(); approve.mockRestore();
+      }
+    });
+
+    it('resumes a run past its approval against the marks the engine computed, and refuses without them', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequiredForResume').mockReturnValue(true);
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+      const resume = vi.spyOn(bulkLedger, 'resume').mockImplementation((_id, p) =>
+        p.marked === undefined ? { ok: false, reason: 'outliers_unknown' } : { ok: false, reason: 'sample_unseen', sample: { seqs: [7], seen: 0, total: 1 } });
+      const send = (): Promise<Response> => jsonFetch('/api/bulk/runs/no-such-run/resume', { method: 'POST', body: JSON.stringify({ checksum: 'c', maxTargets: 60, marked: [99] }) });
+      try {
+        outliers.mockResolvedValue({ decided: 40, measured: true, flagged: [{ seq: 7, reasons: [] }], spread: [] });
+        const refused = await send();
+        expect(resume.mock.calls.at(-1)![1].marked).toEqual([7]);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'sample_unseen', sample: { seqs: [7], seen: 0, total: 1 } });
+        outliers.mockRejectedValue(new Error('reading failed'));
+        const unknown = await send();
+        expect(resume.mock.calls.at(-1)![1].marked).toBeUndefined();
+        expect(unknown.status).toBe(503);
+        // A resume that keeps the cap reads no marks.
+        required.mockReturnValue(false);
+        outliers.mockClear();
+        await send();
+        expect(outliers).not.toHaveBeenCalled();
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); resume.mockRestore();
+      }
+    });
+
+    describe('the sample of a run with marks not yet in, and for a reader with delegated access', () => {
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      let cookieResolver: Resolver;
+      beforeEach(() => { cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver; });
+      afterEach(() => { api.setPrincipalResolverForTesting(cookieResolver); });
+      /** A judged run of 40 on a host, every target judged, standing previewed. */
+      function judgedRun(): string {
+        const host = 'shop.example.com';
+        const keys = Array.from({ length: 40 }, (_, i) => `https://${host}/products/${String(i)}`);
+        const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+        const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+        if (!planned.ok) throw new Error('not planned');
+        const id = planned.status.id;
+        expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+        for (let seq = 0; seq < keys.length; seq++) {
+          bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+          expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+          expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+        }
+        expect(bulkLedger.finishJudge(id)).toBe(true);
+        return id;
+      }
+
+      it('answers a seen report at once, without the sample, while the marks are not in', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+        try {
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+          expect(seen.status).toBe(200);
+          expect(await seen.json()).toMatchObject({ marked: 1, sample: null });
+          // Nothing was started for it, nor waited on.
+          expect(outliers).not.toHaveBeenCalled();
+        } finally {
+          required.mockRestore(); outliers.mockRestore();
+        }
+      });
+
+      it('answers a seen report with the sample once the marks are in', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        try {
+          await bulkLedger.judgeOutliersOf(id);
+          // One target of the sample, as the engine draws it.
+          const drawn = bulkLedger.sampleOf(id, bulkLedger.markedVerdictsHeld(id)!).seqs[0]!;
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [drawn] }) });
+          expect(seen.status).toBe(200);
+          const sample = ((await seen.json()) as { sample: { seqs: number[]; seen: number; total: number } }).sample;
+          expect(sample).toMatchObject({ seen: 1, total: 30 });
+          expect(sample.seqs).toContain(drawn);
+        } finally {
+          required.mockRestore();
+        }
+      });
+
+      it('shows the sample at a probe once the marks are in, and reads none for a run that writes on', async () => {
+        const id = judgedRun();
+        bulkDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'probe' WHERE id = ?").run(id);
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+        const sampleOf = async (): Promise<{ total: number } | null> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: { total: number } | null }).judgeSample;
+        try {
+          // Not in yet: none shown, and the reading is started for the next load.
+          expect(await sampleOf()).toBeNull();
+          expect(outliers).toHaveBeenCalledWith(id);
+          await outliers.mock.results[0]!.value;
+          expect(await sampleOf()).toMatchObject({ total: 30 });
+          // A run that writes on without a halt asks for no sample, and starts no reading.
+          bulkDb.getDb().prepare('UPDATE bulk_runs SET halt_reason = NULL WHERE id = ?').run(id);
+          outliers.mockClear();
+          expect(await sampleOf()).toBeNull();
+          expect(outliers).not.toHaveBeenCalled();
+        } finally {
+          required.mockRestore(); outliers.mockRestore();
+        }
+      });
+
+      it('shows the sample to the owner only, never to a reader with delegated access', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const sampleOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: unknown }).judgeSample;
+        try {
+          expect(await sampleOf()).toMatchObject({ seen: 0, total: 30 });
+          api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
+          expect(await sampleOf()).toBeNull();
+        } finally {
+          required.mockRestore();
+        }
+      });
+    });
+
+    it('waits for a judged run\'s marks only so long, and reads none from a run without a rule', async () => {
+      expect(BULK_OUTLIERS_WAIT_MS).toBe(60_000);
+      expect(await markedVerdictsWithin(new Promise(() => { /* never */ }), 20)).toBeUndefined();
+      expect(await markedVerdictsWithin(Promise.reject(new Error('x')), 20)).toBeUndefined();
+      expect(await markedVerdictsWithin(Promise.resolve(null), 20)).toEqual([]);
+      expect(await markedVerdictsWithin(Promise.resolve({ decided: 30, measured: true, flagged: [{ seq: 2, reasons: [] }, { seq: 5, reasons: [] }], spread: [] }), 20)).toEqual([2, 5]);
     });
 
     it("the page's way on after a run's one unprobed send was answered is the engine's, served at the maximum's halt", async () => {
@@ -18818,6 +19422,49 @@ describe('LynoxHTTPApi', () => {
       expect(body.count).toBe(1);
     });
 
+    it('GET /api/secrets/status counts Brave only when the engine runs it, and says when a restart is pending', async () => {
+      repayRateWindow();
+      const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider } = await import('../integrations/search/search-provider.js');
+      const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const origSp = engineRef['getSearchProvider'];
+      const prev = process.env['BRAVE_SEARCH_API_KEY'];
+      type StatusBody = { configured: Record<string, boolean>; search_restart_pending: boolean };
+      const status = async (): Promise<{ body: StatusBody; text: string }> => {
+        const text = await (await jsonFetch('/api/secrets/status')).text();
+        return { body: JSON.parse(text) as StatusBody, text };
+      };
+      try {
+        delete process.env['BRAVE_SEARCH_API_KEY'];
+        // A key stored in the vault, the engine on the fallback: not set up, restart pending.
+        engineRef['getSearchProvider'] = (): unknown => new DuckDuckGoProvider();
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        let { body } = await status();
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(true);
+        // A key in the env the boot rejected: the engine runs the fallback, the same answer.
+        mockSecretListNames.mockReturnValue([]);
+        process.env['BRAVE_SEARCH_API_KEY'] = 'BSA-test-secret-xyz';
+        ({ body } = await status());
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(true);
+        // The engine runs Brave: set up, nothing pending, the key never in the answer.
+        engineRef['getSearchProvider'] = (): unknown => new FallbackSearchProvider(new BraveSearchProvider('BSA-test-secret-xyz'), new DuckDuckGoProvider());
+        const live = await status();
+        expect(live.body.configured.search).toBe(true);
+        expect(live.body.search_restart_pending).toBe(false);
+        expect(live.text).not.toContain('BSA-test-secret-xyz');
+        // No key anywhere: nothing pending.
+        delete process.env['BRAVE_SEARCH_API_KEY'];
+        engineRef['getSearchProvider'] = (): unknown => null;
+        ({ body } = await status());
+        expect(body.configured.search).toBe(false);
+        expect(body.search_restart_pending).toBe(false);
+      } finally {
+        engineRef['getSearchProvider'] = origSp;
+        if (prev === undefined) delete process.env['BRAVE_SEARCH_API_KEY']; else process.env['BRAVE_SEARCH_API_KEY'] = prev;
+      }
+    });
+
     it('GET /api/secrets/status gives a mandate the booleans but not the size of the owner\'s vault', async () => {
       repayRateWindow();
       mockSecretListNames.mockReturnValue(['ANTHROPIC_API_KEY', 'STRIPE_KEY', 'SHOPIFY_TOKEN']);
@@ -19267,6 +19914,36 @@ describe('LynoxHTTPApi', () => {
           }
         },
       );
+
+      it('PUT and DELETE /api/secrets/BRAVE_SEARCH_API_KEY ACCEPT user-scope on managed (the owner sets their search key)', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_HTTP_ADMIN_SECRET', 'admin-secret-token-99999');
+        vi.stubEnv('LYNOX_MANAGED_MODE', 'managed');
+        try {
+          const put = await jsonFetch('/api/secrets/BRAVE_SEARCH_API_KEY', {
+            method: 'PUT',
+            body: JSON.stringify({ value: 'BSA-owner-supplied' }),
+          });
+          expect(put.status).toBe(200);
+          expect(mockSecretSet).toHaveBeenCalledWith('BRAVE_SEARCH_API_KEY', 'BSA-owner-supplied');
+          const del = await jsonFetch('/api/secrets/BRAVE_SEARCH_API_KEY', { method: 'DELETE' });
+          expect(del.status).toBe(200);
+        } finally {
+          vi.unstubAllEnvs();
+          vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
+        }
+      });
+
+      it('the AGENT prompt path refuses BRAVE_SEARCH_API_KEY on managed', async () => {
+        vi.stubEnv('LYNOX_MANAGED_MODE', 'managed');
+        try {
+          const { predictManagedBlocked } = await import('./http-api.js');
+          expect(predictManagedBlocked('BRAVE_SEARCH_API_KEY')).toBe(true);
+        } finally {
+          vi.unstubAllEnvs();
+          vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET);
+        }
+      });
 
       it('PUT /api/secrets/GOOGLE_OAUTH_CLIENT_ID still rejects (the carve-out is CLIENT_, not GOOGLE_)', async () => {
         // Near-miss guard. `GOOGLE_OAUTH_*` holds the OAuth *tokens* (see
@@ -20654,6 +21331,20 @@ describe('LynoxHTTPApi', () => {
       expect(body['broker_available']).toBe(true);
     });
 
+    it('reports a token minted by another client as foreign_grant', async () => {
+      repayRateWindow();
+      override('getGoogleClientSource', () => 'vault');
+      mockGoogleAuth.foreignGrant = true;
+      try {
+        const body = await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>;
+        expect(body['foreign_grant']).toBe(true);
+      } finally {
+        mockGoogleAuth.foreignGrant = false;
+      }
+      const body = await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>;
+      expect(body['foreign_grant']).toBe(false);
+    });
+
     it('treats an EMPTY instance marker as not provisioned', async () => {
       vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', '');
       override('getGoogleClientSource', () => null);
@@ -20941,6 +21632,9 @@ describe('LynoxHTTPApi', () => {
         isUploading: () => boolean,
       ) => {
         order.push('drive');
+        // A new consent lands during the deletion: the revoke must still name the earlier one.
+        mockGoogleAuth.consentSeq = 8;
+        onTestFinished(() => { mockGoogleAuth.consentSeq = 7; });
         // The shim asks for a USER scope: a service account's Drive is its own,
         // not where this user's backups were uploaded.
         shim.hasScope('https://www.googleapis.com/auth/drive.file');
@@ -20954,6 +21648,8 @@ describe('LynoxHTTPApi', () => {
         method: 'POST', body: JSON.stringify({ delete_drive_backups: true }),
       });
       expect(order).toEqual(['record', 'pause', 'drive', 'revoke', 'release']);
+      // The revoke is asked for the consent held when the removal was recorded, before any await.
+      expect(mockGoogleRevoke).toHaveBeenLastCalledWith(7);
       expect(mockGoogleHasUserScope).toHaveBeenCalledWith('https://www.googleapis.com/auth/drive.file');
       // A throw is reported as degraded with its reason, never as nothing to delete,
       // and the disconnect the user asked for still happens.
@@ -24088,19 +24784,14 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
       getSecretStore: () => ({ hasVault: false, scrubFreedPages: () => undefined, listVaultNames: () => [], vaultRowCount: 0, listNames: () => [], deleteSecret: () => undefined }),
     };
-    // `keyless` takes the real path: the vault opens and migrates its file, then
-    // throws for the missing key, which leaves an empty vault.db behind.
+    // `keyless`: an empty vault.db, as a keyless open left behind before it threw ahead of
+    // opening the file. Such a file can still lie on an instance; a vault without a secret row
+    // stands in for it (the same tables, no secrets).
     async function seedVault(dir: string, mode: 'secret' | 'keyless'): Promise<void> {
       const { SecretVault } = await import('../core/secret-vault.js');
       const path = join(dir, 'vault.db');
       if (mode === 'keyless') {
-        const prior = process.env['LYNOX_VAULT_KEY'];
-        delete process.env['LYNOX_VAULT_KEY'];
-        try {
-          expect(() => new SecretVault({ path })).toThrow(/master key required/);
-        } finally {
-          if (prior !== undefined) process.env['LYNOX_VAULT_KEY'] = prior;
-        }
+        new SecretVault({ path, masterKey: 'k'.repeat(64) }).close();
         expect(existsSync(path)).toBe(true);
         return;
       }
@@ -25370,6 +26061,149 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     expect((await call(signed(good()), cookie)).status).toBe(200);
     expect(mockSecretSet).toHaveBeenCalledWith(expect.stringMatching(/ACCESS_TOKEN$/), 'at-1');
   });
+
+  describe('a connection bound to one shop', () => {
+    const boundToAcme = { origin: 'callback', state: 'connected', bound_shop_host: 'acme.myshopify.com' };
+
+    it('a callback for the shop the connection is bound to stores the token and keeps it bound there (control)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange({ grant: boundToAcme });
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(mockSecretSet).toHaveBeenCalledWith(expect.stringMatching(/ACCESS_TOKEN$/), 'at-1');
+      expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('the first callback of a connection records the shop the provider signed for as its bound shop', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange();
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('a callback for a shop other than the one the connection is bound to stores no token and leaves the profile as it is (kills: comparison removed)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      // The profile was pointed at another shop by a path that does not go through the save's own
+      // refusal; the bound shop on record is still the first one.
+      const { cookie, store } = await arrange({ base: 'https://other.myshopify.com', oauthExtra: { preset_params: { shop: 'other' } }, grant: boundToAcme });
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good({ shop: 'other.myshopify.com' })), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This connection already belongs to another shop, so nothing was stored.');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a callback under a name whose earlier store connection left data, with no shop bound, names that reason and stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange();
+      store.setContainedNames(() => true);
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      const page = await res.text();
+      expect(page).toContain('lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved.');
+      expect(page).not.toContain('already belongs to another shop');
+      // This instance is self-hosted: its version, not the one that names lynox support.
+      expect(page).toContain('Nothing was saved. Use another name.');
+      expect(page).not.toContain('Use another name, or ask lynox support');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a callback for a connection whose shop cannot be told names that reason and stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange({ grant: { origin: 'callback', state: 'connected', bound_shop_host: 'unknown:' } });
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      const page = await res.text();
+      expect(page).toContain('lynox can no longer tell which shop this connection belongs to, so nothing was stored.');
+      expect(page).not.toContain('already belongs to another shop');
+      // This instance is self-hosted: its version, not the one that names lynox support.
+      expect(page).toContain('Connect the shop under a new name.');
+      expect(page).not.toContain('then connect the shop again');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a save that would move the bound profile to another shop is refused before any connect', async () => {
+      const { store } = await arrange({ grant: boundToAcme });
+      const p = store.get(PROFILE)!;
+      const out = store.save({ ...p, base_url: 'https://other.myshopify.com', auth: { ...p.auth, oauth: { ...p.auth?.oauth, preset_params: { shop: 'other' } } } } as never, dataDir);
+      expect(out.ok).toBe(false);
+      expect(store.get(PROFILE)?.base_url).toBe('https://acme.myshopify.com');
+    });
+  });
+
+  describe('a store connection being erased', () => {
+    // The erasure's mark, as `Containment.erasing` answers it, for the connections in `marked`.
+    const marked = new Set<string>();
+    let origGetToolContext: unknown;
+    beforeEach(() => {
+      marked.clear();
+      origGetToolContext = engineRef()['getToolContext'];
+      const orig = origGetToolContext as () => Record<string, unknown>;
+      engineRef()['getToolContext'] = () => ({ ...orig(), containment: { erasing: (c: { connectionId: string }) => marked.has(c.connectionId) } });
+    });
+    afterEach(() => {
+      engineRef()['getToolContext'] = origGetToolContext;
+    });
+
+    it('a mark set while the exchange is out stores no token and answers the erasure\'s page', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie } = await arrange();
+      mockExchangeToken.mockImplementation(async () => {
+        marked.add(PROFILE);
+        return { ok: true, status: 200, responseOk: true, text: JSON.stringify({ access_token: 'at-1' }) };
+      });
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This store connection is being erased, so it cannot be connected now.');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+
+    it('two connects in flight when the mark lands both end refused, and the connect count steps 2, 1, 0 (the erasing branch does not also call endStoreConnect)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { storeConnectsInFlight } = await import('../core/store-token-refresh.js');
+      const { signProfileOAuthState } = await import('../core/oauth-state-cookie.js');
+      const { askedScopes } = await vi.importActual<typeof import('../core/oauth-presets.js')>('../core/oauth-presets.js');
+      const { cookie: first } = await arrange();
+      const firstState = STATE;
+      const secondState = randomUUID();
+      const raw = signProfileOAuthState({ state: secondState, profileId: PROFILE, verifier: VERIFIER, by: { tag: 'owner' }, asked: askedScopes({ preset_id: 'shopify', scope: undefined }) ?? [] }, TEST_SECRET, Math.floor(Date.now() / 1000));
+      if (raw === null) throw new Error('fixture could not be signed');
+      const second = `lynox_profile_oauth_state=${encodeURIComponent(raw)}`;
+      const answers: Array<() => void> = [];
+      mockExchangeToken.mockImplementation(() => new Promise((resolve) => {
+        answers.push(() => resolve({ ok: true, status: 200, responseOk: true, text: JSON.stringify({ access_token: 'at-1' }) }));
+      }));
+      const a = call(signed(good({ state: firstState })), first);
+      const b = call(signed(good({ state: secondState })), second);
+      for (let i = 0; i < 200 && answers.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(answers).toHaveLength(2);
+      expect(storeConnectsInFlight(PROFILE)).toBe(2);
+      marked.add(PROFILE);
+      answers[0]!();
+      const resA = await a;
+      expect(resA.status).toBe(409);
+      expect(storeConnectsInFlight(PROFILE)).toBe(1);
+      answers[1]!();
+      const resB = await b;
+      expect(resB.status).toBe(409);
+      expect(storeConnectsInFlight(PROFILE)).toBe(0);
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+
+    it('a callback for a connection already being erased stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie } = await arrange();
+      marked.add(PROFILE);
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This store connection is being erased');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('GET /api/oauth/callback — the half behind the cookie check', () => {
@@ -25493,6 +26327,21 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
     expect(await res.text()).toContain('Connected');
     expect(mockSecretSet.mock.calls.map((c: unknown[]) => c[0]))
       .toEqual(['CRM_API_ACCESS_TOKEN', 'CRM_API_REFRESH_TOKEN']);
+  });
+
+  it('a connection that is no store but is being erased stores no token either: the check before the vault write asks every callback', async () => {
+    const { cookie } = await arrange();
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const orig = engineRef['getToolContext'] as () => Record<string, unknown>;
+    engineRef['getToolContext'] = () => ({ ...orig(), containment: { erasing: (c: { connectionId: string }) => c.connectionId === PROFILE } });
+    try {
+      const res = await fetch(`${baseUrl}/api/oauth/callback?code=c&state=${STATE}`, { redirect: 'manual', headers: { cookie } });
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This store connection is being erased');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    } finally {
+      engineRef['getToolContext'] = orig;
+    }
   });
 
   it('a new consent through the callback cancels a provider\'s erasure still held; storing only the tokens would not', async () => {
@@ -28203,8 +29052,9 @@ describe('mandate stance of every user route', () => {
   // The customer texts of the Shopify and bexio presets say a bulk run writes without asking at each
   // change only after the OWNER confirmed its list. Every route that releases a run's writes —
   // approving it, confirming its probe, resuming it, planning its undo, whose approval is the same
-  // approve route — and every route that changes the list it confirms (taking a target out or
-  // putting it back) refuses everyone else. A new writing bulk route joins the set by its path.
+  // approve route, marking its verdicts seen, which lifts the first judged run's cap — and every
+  // route that changes the list it confirms (taking a target out or putting it back) refuses
+  // everyone else. A new writing bulk route joins the set by its path.
   it('lets only the owner release the writes of a bulk run, its undo included', () => {
     const writing = users().filter(r => WRITE.has(r.method) && r.path.startsWith('/api/bulk/'));
     expect(writing.map(name).sort()).toEqual([
@@ -28212,6 +29062,7 @@ describe('mandate stance of every user route', () => {
       'POST /api/bulk/runs/stance-probe/confirm-probe',
       'POST /api/bulk/runs/stance-probe/discard',
       'POST /api/bulk/runs/stance-probe/resume',
+      'POST /api/bulk/runs/stance-probe/seen',
       'POST /api/bulk/runs/stance-probe/targets/stance-probe/deselect',
       'POST /api/bulk/runs/stance-probe/targets/stance-probe/reselect',
       'POST /api/bulk/runs/stance-probe/undo',

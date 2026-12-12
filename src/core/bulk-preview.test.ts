@@ -463,6 +463,20 @@ describe('the preview effect', () => {
     }
   });
 
+  it('halts on a 403 to a read as a refused read, not as a refused credential', async () => {
+    const s = shop();
+    s.special.set('/products/1', { status: 403 });
+    const restore = serve(s);
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1' } })));
+      expect((await runBulkPreview(runId, previewDeps(client()))).status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.forbiddenRead);
+      expect(s.requests).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it('halts on a refused credential and on a host that keeps failing, not on one bad target', async () => {
     const s = shop();
     s.special.set('/products/1', { status: 401 });

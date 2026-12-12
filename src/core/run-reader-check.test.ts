@@ -89,6 +89,13 @@ describe('a workflow run read by a person with access', () => {
     return resolveChatContext(history, { kind: 'run', id: runId }, null, reader);
   };
 
+  it('judges a scheduled run of that workflow, asked by an id with a lone surrogate, unreadable for a person with access, not for the owner', () => {
+    const id = `${SCHEDULED_RUN}-\uD800`;
+    history.insertPipelineRun({ id, manifestName: NAME, status: 'failed', manifestJson: '{}', error: 'step two threw', workflowId: 'wf-owner' });
+    expect(runUnreadableFor(EVA, { history, containment, threads: threads as never }, id)).toBe(true);
+    expect(runUnreadableFor(OWNER_PRINCIPAL, { history, containment, threads: threads as never }, id)).toBe(false);
+  });
+
   it('finds no run by the start of its id, one character long, for a person with access', async () => {
     expect(await diagnose(EVA, OPEN_RUN.slice(0, 1))).toBe(`Error: Run "${OPEN_RUN.slice(0, 1)}" not found.`);
     expect(opened(EVA, OPEN_RUN.slice(0, 1))).toBeNull();

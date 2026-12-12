@@ -880,30 +880,8 @@ export function blankRunHistoryRows(historyDb: Database.Database, scope: Fallbac
     throw new Error('blankRunHistoryContent: the period must be two readable times, the first before the second');
   }
   const threads = byThread ? [...scope.threadIds] : [];
-  const marks = (n: number): string => Array.from({ length: n }, () => '?').join(',');
   return historyDb.transaction(() => {
-    historyDb.exec('CREATE TEMP TABLE IF NOT EXISTS erase_runs (id TEXT PRIMARY KEY); DELETE FROM erase_runs;'
-      + ' CREATE TEMP TABLE IF NOT EXISTS erase_pipelines (id TEXT PRIMARY KEY); DELETE FROM erase_pipelines;');
-    // The scope's own runs and workflows (a workflow whose questions have their own thread is that
-    // thread's: its id is the thread's), then everything they reach until nothing new is found:
-    // a run spawned or batched by a scoped run, a step run of a scoped workflow (the runner stores
-    // the workflow's id as the step run's spawn parent), and a workflow nested in a
-    // scoped run or workflow (its parent is the outer workflow's id). Period bounds go through
-    // `datetime()`, the form every scoped table stores its times in, so an ISO bound means what it
-    // says.
-    const scopeParams = byThread ? threads : [scope.from, scope.to];
-    historyDb.prepare(byThread
-      ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs WHERE session_id IN (${marks(threads.length)})`)
-      : 'INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs WHERE created_at >= datetime(?) AND created_at < datetime(?)').run(...scopeParams);
-    historyDb.prepare(byThread
-      ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE origin_thread_id IN (${marks(threads.length)}) OR id IN (${marks(threads.length)})`)
-      : 'INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE started_at >= datetime(?) AND started_at < datetime(?)').run(...(byThread ? [...threads, ...threads] : scopeParams));
-    const reachRuns = historyDb.prepare(`INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs
-      WHERE spawn_parent_id IN (SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines)
-         OR batch_parent_id IN (SELECT id FROM erase_runs)`);
-    const reachPipelines = historyDb.prepare(`INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs
-      WHERE parent_run_id IN (SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines)`);
-    while (reachRuns.run().changes + reachPipelines.run().changes > 0) { /* until nothing new is reached */ }
+    reachInto(historyDb, scope);
     let changed = 0;
     for (const [table, columns] of Object.entries(FALLBACK_CONTENT_COLUMNS)) {
       // What holds no content stays as it is: readers count `''` and `'{}'` as "no error" or
@@ -936,6 +914,57 @@ export function blankRunHistoryRows(historyDb: Database.Database, scope: Fallbac
     if (byThread && scope.deletedChat === true) historyDb.exec(`INSERT OR IGNORE INTO ${DELETED_CHAT_RUNS} (id) SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines;`);
     historyDb.exec('DELETE FROM erase_runs; DELETE FROM erase_pipelines;');
     return { rows: changed, pipelineIds, workflowIds };
+  })();
+}
+
+/**
+ * Fills the temp tables `erase_runs` and `erase_pipelines` with what the scope reaches. Runs inside
+ * the caller's transaction.
+ */
+function reachInto(historyDb: Database.Database, scope: FallbackScope): void {
+  const byThread = 'threadIds' in scope;
+  const threads = byThread ? [...scope.threadIds] : [];
+  const marks = (n: number): string => Array.from({ length: n }, () => '?').join(',');
+  historyDb.exec('CREATE TEMP TABLE IF NOT EXISTS erase_runs (id TEXT PRIMARY KEY); DELETE FROM erase_runs;'
+    + ' CREATE TEMP TABLE IF NOT EXISTS erase_pipelines (id TEXT PRIMARY KEY); DELETE FROM erase_pipelines;');
+  // The scope's own runs and workflows (a workflow whose questions have their own thread is that
+  // thread's: its id is the thread's), then everything they reach until nothing new is found:
+  // a run spawned or batched by a scoped run, a step run of a scoped workflow (the runner stores
+  // the workflow's id as the step run's spawn parent), and a workflow nested in a
+  // scoped run or workflow (its parent is the outer workflow's id). Period bounds go through
+  // `datetime()`, the form every scoped table stores its times in, so an ISO bound means what it
+  // says.
+  const scopeParams = byThread ? threads : [scope.from, scope.to];
+  historyDb.prepare(byThread
+    ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs WHERE session_id IN (${marks(threads.length)})`)
+    : 'INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs WHERE created_at >= datetime(?) AND created_at < datetime(?)').run(...scopeParams);
+  historyDb.prepare(byThread
+    ? (threads.length === 0 ? 'SELECT 1 WHERE 0' : `INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE origin_thread_id IN (${marks(threads.length)}) OR id IN (${marks(threads.length)})`)
+    : 'INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs WHERE started_at >= datetime(?) AND started_at < datetime(?)').run(...(byThread ? [...threads, ...threads] : scopeParams));
+  const reachRuns = historyDb.prepare(`INSERT OR IGNORE INTO erase_runs (id) SELECT id FROM runs
+    WHERE spawn_parent_id IN (SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines)
+       OR batch_parent_id IN (SELECT id FROM erase_runs)`);
+  const reachPipelines = historyDb.prepare(`INSERT OR IGNORE INTO erase_pipelines (id) SELECT id FROM pipeline_runs
+    WHERE parent_run_id IN (SELECT id FROM erase_runs UNION SELECT id FROM erase_pipelines)`);
+  while (reachRuns.run().changes + reachPipelines.run().changes > 0) { /* until nothing new is reached */ }
+}
+
+/**
+ * What a set of chats reaches in history.db, read only: their runs and every run those spawned or
+ * batched, the workflow runs they started or reached, and the workflows those executed. The same
+ * walk {@link blankRunHistoryRows} blanks by, so an erasure can record the ids before it deletes.
+ */
+export function reachedRunHistory(historyDb: Database.Database, threadIds: readonly string[]): { readonly runs: readonly string[]; readonly pipelines: readonly string[]; readonly workflows: readonly string[] } {
+  return historyDb.transaction(() => {
+    reachInto(historyDb, { threadIds });
+    const ids = (sql: string): string[] => (historyDb.prepare(sql).all() as Array<{ id: string }>).map((r) => r.id).sort();
+    const reached = {
+      runs: ids('SELECT id FROM erase_runs'),
+      pipelines: ids('SELECT id FROM erase_pipelines'),
+      workflows: ids('SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND id IN (SELECT id FROM erase_pipelines)'),
+    };
+    historyDb.exec('DELETE FROM erase_runs; DELETE FROM erase_pipelines;');
+    return reached;
   })();
 }
 

@@ -1293,7 +1293,7 @@ const MIGRATIONS: string[] = [
   // it is redacted-but-personal owner data. `system_prompt_hash` points into
   // prompt_snapshots (the big system text is not duplicated per turn). Written ONLY
   // when the owner-consent `debug_wire_capture` setting is on. Pruned when the thread
-  // is deleted (DELETE /api/threads/:id → deleteWireSnapshotsForThread), when a run
+  // is deleted (DELETE /api/threads/:id → the `wire-snapshots` sink, thread-erasure.ts), when a run
   // is explicitly removed (deleteRun cascade), and by age: rows older than
   // WIRE_CAPTURE_RETENTION_MS go at engine boot and on the hourly sweep
   // (pruneExpiredWireSnapshots). (This comment said "there is no time-based prune" until
@@ -3569,10 +3569,19 @@ export class RunHistory {
    * A chat id, or a run under no workflow, has no entry. `null` when the run that started it all
    * cannot be found: a parent run that is not recorded, or a chain of parents deeper than
    * {@link PIPELINE_RUN_CHAIN_LIMIT} (a cycle among the rows ends there too). A caller reads `null`
-   * as a run no one but the owner may read. Throws what the read throws.
+   * as a run no one but the owner may read. `null` too for an id the JSON list may not carry byte
+   * for byte (a lone surrogate, which the list reads back as other bytes than the row holds): it
+   * would match no row, and no entry would read as a run under no workflow. A NUL comes through
+   * unchanged. Throws what the read throws.
    */
   getPipelineRunWorkflows(ids: readonly string[]): Map<string, readonly string[] | null> {
-    if (ids.length === 0) return new Map();
+    const out = new Map<string, readonly string[] | null>();
+    const asked = [...new Set(ids)].filter((id) => {
+      if (!/\p{Cs}/u.test(id)) return true;
+      out.set(id, null);
+      return false;
+    });
+    if (asked.length === 0) return out;
     const rows = this.db.prepare(`
       WITH RECURSIVE chain(start_id, parent_id, workflow_id, depth) AS (
         SELECT id, parent_run_id, workflow_id, 0 FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?))
@@ -3582,14 +3591,13 @@ export class RunHistory {
           WHERE chain.parent_id IS NOT NULL AND chain.parent_id != '' AND chain.depth < ?
       )
       SELECT start_id, parent_id, workflow_id, depth FROM chain ORDER BY start_id, depth
-    `).all(JSON.stringify([...new Set(ids)]), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
+    `).all(JSON.stringify(asked), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
     const chains = new Map<string, Array<{ parent_id: string | null; workflow_id: string | null }>>();
     for (const row of rows) {
       const chain = chains.get(row.start_id) ?? [];
       chain.push(row);
       chains.set(row.start_id, chain);
     }
-    const out = new Map<string, readonly string[] | null>();
     for (const [id, chain] of chains) {
       // The last row read is the top of the chain only when it names no parent: otherwise its
       // parent is not recorded, or the limit stopped the walk.
@@ -3621,12 +3629,36 @@ export class RunHistory {
 
   /**
    * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
-   * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
-   * started on a schedule names none. Throws what the read throws.
+   * reader decides whether a plan on that workflow shows its words (`planChatUnreadable`; the trigger
+   * list reads them for all its plans at once, {@link getWorkflowsOriginChats}). A run started on a
+   * schedule names none. Throws what the read throws.
    */
   getWorkflowOriginChats(workflowId: string): string[] {
     return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
       .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
+   * {@link getWorkflowOriginChats} for several workflows in one read, for a list of plans: an entry
+   * for every one of `workflowIds` this read can match (see below), empty where no chat started a
+   * run of it. Throws what the read
+   * throws, and throws on a row for a workflow it was not asked for, so that no entry stays empty
+   * for a workflow whose runs it could not place. An id the JSON list may not carry byte for byte
+   * (a lone surrogate, a NUL) gets no entry, so the caller reads it on its own
+   * ({@link getWorkflowOriginChats}) rather than trusting an entry this read could not match.
+   */
+  getWorkflowsOriginChats(workflowIds: readonly string[]): Map<string, string[]> {
+    const ids = [...new Set(workflowIds)].filter((id) => !/[\p{Cs}\0]/u.test(id));
+    const out = new Map<string, string[]>(ids.map((id) => [id, []]));
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare("SELECT DISTINCT workflow_id AS wf, origin_thread_id AS id FROM pipeline_runs WHERE workflow_id IN (SELECT value FROM json_each(?)) AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(JSON.stringify(ids)) as Array<{ wf: string; id: string }>;
+    for (const r of rows) {
+      const chats = out.get(r.wf);
+      if (chats === undefined) throw new Error('origin chats read for a workflow not asked for');
+      chats.push(r.id);
+    }
+    return out;
   }
 
   /**
@@ -4039,6 +4071,8 @@ export class RunHistory {
     contentChat?: string | undefined;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
+    /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
+    textMandateId?: string | undefined;
   }): void {
     this._requireTriggerStore().insert(params);
   }
@@ -4089,6 +4123,8 @@ export class RunHistory {
     contentChat?: string | undefined;
     /** See `TriggerStore.updateFields`: who wrote the new title or description. */
     textBy?: string | undefined;
+    /** See `TriggerStore.updateFields`: the grant id of the mandate in `textBy`. */
+    textMandateId?: string | undefined;
   }, opts?: { scopeFilter?: Array<{ type: string; id: string }> | undefined; leaseHolder?: string | undefined }): boolean {
     return this._requireTriggerStore().updateFields(id, params, opts);
   }

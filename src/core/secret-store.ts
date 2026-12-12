@@ -56,6 +56,10 @@ export const INFRA_SECRET_PATTERNS: ReadonlyArray<RegExp> = [
   // request body — the URL alone grants read access to someone's whole calendar, and it
   // matches none of the vendor-prefixed shapes the egress body scan looks for.
   /^CALENDAR_FEED_/,
+  // The Brave Search API key: read by the search boot only (engine-init.ts syncs it to env).
+  // The model has no use for it, and `api_setup` must not overwrite it. The owner writes it in
+  // settings (http-api.ts CUSTOMER_WRITABLE_INFRA_PATTERNS).
+  /^BRAVE_SEARCH_API_KEY$/,
 ];
 
 /** True if writing `name` would clobber a credential the tenant cannot recover — either an
