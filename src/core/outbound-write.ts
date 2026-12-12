@@ -1086,11 +1086,11 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // payment gateway's settings decide where its payments go. Every settings group counts, not
   // only the email groups: an extension registers groups of its own, and a list of named ones
   // would let each new one through. The settings batch routes set the same values for several at
-  // once. The admin's options route (`wc-admin/options`) writes the stored options themselves,
-  // those of the order mail and of the payment gateways among them.
+  // once. The admin's options route (`wc-admin/options`) writes stored options themselves, a
+  // payment gateway's account details and who may sign up among them.
   { path: WOO('settings(?:/[^/]+){1,2}', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce\'s settings decide where the shop sends its order mail, with the order\'s and the customer\'s data' },
   { path: WOO('payment_gateways(?:/[^/]+)?', ''), fields: 'any', effect: 'money', says: 'a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go' },
-  { path: WOO('options', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s stored options decide where the shop sends its order mail and to which account its payments go' },
+  { path: WOO('options', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s stored options decide, among other things, where the shop\'s payments go and who may sign up' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
