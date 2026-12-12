@@ -142,7 +142,12 @@ describe('wooProductsOnly', () => {
       expect(ledger.wooProductsOnly(first)).toBe(true);
       expect(ledger.wooProductsOnly(first)).toBe(true);
       expect(dec).toHaveBeenCalledTimes(1);
-      for (const id of rest) expect(ledger.wooProductsOnly(id)).toBe(true);
+      for (const id of rest.slice(0, 7)) expect(ledger.wooProductsOnly(id)).toBe(true);
+      expect(dec).toHaveBeenCalledTimes(8);
+      // Seven other runs asked: the first one's answer is still kept.
+      expect(ledger.wooProductsOnly(first)).toBe(true);
+      expect(dec).toHaveBeenCalledTimes(8);
+      expect(ledger.wooProductsOnly(last)).toBe(true);
       expect(dec).toHaveBeenCalledTimes(9);
       expect(ledger.wooProductsOnly(last)).toBe(true);
       expect(dec).toHaveBeenCalledTimes(9);
