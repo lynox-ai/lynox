@@ -219,6 +219,8 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
   it.each([
     ['deflate', { ...JSON_CT, 'Content-Encoding': 'deflate' }, '{"a":1}', 'DELETE'],
     ['gzip, any case and spelling', { ...JSON_CT, content_encoding: ' GZip ' }, 'x', 'DELETE'],
+    ['gzip under a name read by its letters', { ...JSON_CT, 'Content.Encoding': 'gzip' }, 'x', 'DELETE'],
+    ['deflate under a name read by its letters', { ...JSON_CT, ContentEncoding: 'deflate' }, '{"a":1}', 'DELETE'],
     ['identity listed before a coding', { ...JSON_CT, 'content-encoding': 'identity, br' }, '{"a":1}', 'DELETE'],
     ['identity alone', { ...JSON_CT, 'Content-Encoding': 'identity' }, '{"a":1}', 'POST'],
     ['identity in capitals', { ...JSON_CT, 'Content-Encoding': ' IDENTITY ' }, '{"a":1}', 'POST'],
@@ -389,11 +391,36 @@ describe('a header name read the way a CGI-style server reads it', () => {
     expect(effectiveWriteMethod('GET', { X_Api_Key: 'DELETE' }, U), 'an ordinary name').toBe('GET');
   });
 
+  // A proxy or a CGI bridge may map other spellings onto one name: a name is read by its letters and digits.
+  it.each(['X.HTTP.Method.Override', 'X HTTP Method Override', 'XHTTPMethodOverride', 'x-http_method.override', 'X~Method~Override', 'x.http.method'])(
+    'reads %s as a method override', (name) => {
+      expect(effectiveWriteMethod('GET', { [name]: 'DELETE' }, U)).toBe('DELETE');
+      expect(isRequestShapingHeaderName(name)).toBe(true);
+    });
+
+  it.each(['Content.Type', 'Content Type', 'ContentType', 'CONTENT~TYPE', 'content-_type'])('reads %s as the Content-Type, every way', (name) => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    expect(effectiveWriteMethod('POST', { [name]: 'application/json' }, U, '{"x":"&_method=DELETE&y=","z":1}')).toBe('DELETE');
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { 'Content-Type': 'application/json', [name]: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite('https://shop.example.com/wp-json/wc/v3/orders/5', 'POST', 'Content-Disposition', { [name]: 'text/plain' })).toBe(true);
+    expect(isRequestShapingHeaderName(name)).toBe(true);
+  });
+
+  it('keeps the flow of a plain Content-Type and of a name that only looks like one', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    expect(effectiveWriteMethod('POST', { 'Content-Type': 'application/json' }, U, '{"x":"&_method=DELETE&y=","z":1}')).toBe('POST');
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { ' content-type ': 'application/json' })).toBe(false);
+    for (const name of ['X-Content-Type-Options', 'Content-Typed', 'X-HTTP-Method-Overrides', 'X-Method']) {
+      expect(effectiveWriteMethod('GET', { [name]: 'DELETE' }, U), name).toBe('GET');
+      expect(isRequestShapingHeaderName(name), name).toBe(false);
+    }
+  });
+
   it('names a credential slot that would shape the request, in any spelling, and no ordinary one', () => {
-    for (const name of ['X-HTTP-Method-Override', 'x_http_method', ' X-Method-Override ', 'Host', 'X_Forwarded_Host', 'X-Original-URL', 'Content-Type', 'content_type', 'Content-Encoding', 'content_encoding', ' CONTENT-ENCODING ']) {
+    for (const name of ['X-HTTP-Method-Override', 'x_http_method', ' X-Method-Override ', 'Host', 'X_Forwarded_Host', 'X-Original-URL', 'Content-Type', 'content_type', 'Content-Encoding', 'content_encoding', ' CONTENT-ENCODING ', 'Content.Encoding', 'ContentEncoding']) {
       expect(isRequestShapingHeaderName(name), name).toBe(true);
     }
-    for (const name of ['X-Api-Key', 'X_Api_Key', 'Authorization', 'X-Shopify-Access-Token', 'X-Forwarded-For', 'X-RapidAPI-Host', 'Content-Length']) {
+    for (const name of ['X-Api-Key', 'X_Api_Key', 'Authorization', 'X-Shopify-Access-Token', 'X-Forwarded-For', 'X-RapidAPI-Host', 'Content-Length', 'Content-Encodings', 'Accept-Encoding']) {
       expect(isRequestShapingHeaderName(name), name).toBe(false);
     }
   });

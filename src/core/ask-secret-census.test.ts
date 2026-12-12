@@ -119,7 +119,6 @@ const VERDICTS: Record<string, { verdict: Verdict; why: string }> = {
   'src/tools/builtin/knowledge.ts::handler::1': V('answered-by-call', ANSWER),
   'src/tools/builtin/pipeline.ts::error::1': V('describes', 'an interactive workflow runs from a chat'),
   'src/tools/builtin/pipeline.ts::executePipelineById::1': V('describes', 'as error::1'),
-  'src/tools/builtin/pipeline.ts::executePipelineById::2': V('describes', 'as error::1'),
   'src/tools/builtin/task.ts::unschedulable::1': V('describes', 'a workflow with ask_secret steps cannot be scheduled'),
   'src/tools/builtin/update-workflow.ts::lostSchedule::1': V('describes', 'a workflow that may now ask for more than an answer'),
 };

@@ -1311,6 +1311,10 @@ describe('httpRequestTool', () => {
           await visible({ ...post, url: 'https://example.com/v1/report?key=canary123', body: '{}' }, withMask());
           expect(promptUser).toHaveBeenCalledTimes(2);
           expect(flattenPrompt(promptUser.mock.calls[1]![0])).toContain('key = ***y123');
+          // A Content-Type sent in another spelling is a header the question does not show: refused, not asked.
+          expect(await visible({ ...post, headers: { 'Content.Type': 'application/x-www-form-urlencoded' }, body: 'key=canary123' }, withMask()))
+            .toContain('sets headers the approval question does not show (content.type)');
+          expect(promptUser).toHaveBeenCalledTimes(2);
           expect(fetchMock).not.toHaveBeenCalled();
         });
 
@@ -9544,6 +9548,17 @@ describe('write approvals for the write the question showed (270)', () => {
       const out = await visible({ url: 'https://h.example/a', method: 'POST', body: '{"token":"\\u0073k-live-canary\\"x"}' }, escaped.agent);
       expect(out).toContain('Blocked: the body of this POST to h.example sends a stored secret. Nothing was sent.');
       expect(escaped.prompt).not.toHaveBeenCalled();
+    });
+
+    // A Content-Type a proxy or a CGI bridge may map from another spelling decides the question's reading too.
+    it('shows a form body as its pairs under a Content-Type sent in another spelling', async () => {
+      for (const name of ['Content.Type', 'ContentType']) {
+        const asked = agent270({});
+        await visible({ url: 'https://h.example/a', method: 'POST', headers: { [name]: 'application/x-www-form-urlencoded' }, body: 'note=two%20words' }, asked.agent);
+        const q = question(asked.prompt, 0);
+        expect(q, name).toContain('note = two words');
+        expect(q, name).not.toContain('note=two%20words');
+      }
     });
 
     // A part too costly to read every way (READING_BUDGET_CHARS) is not shown,
