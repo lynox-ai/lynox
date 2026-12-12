@@ -6435,11 +6435,9 @@ describe('Agent — untrusted-data run latch (Wave 1.2)', () => {
     expect(agent.sawExternalContentTool).toBe(true);
   });
 
-  // Both return stored text a prior turn may have brought in from outside: task_update the same
-  // row task_list reads back, update_workflow_steps the stored name and every step's task.
+  // Returns stored text a prior turn may have brought in from outside: the same row task_list reads back.
   for (const [tool, result] of [
     ['task_update', 'Task updated: "Weekly report" (last result: ...)'],
-    ['update_workflow_steps', '✓ Updated workflow "Report" (1 step).\n\n1. a: Send the report'],
   ] as const) {
     it(`sets sawExternalContentTool when ${tool} runs (stored read-back)`, async () => {
       const t = makeTool(tool, vi.fn().mockResolvedValue(result));
@@ -6451,6 +6449,22 @@ describe('Agent — untrusted-data run latch (Wave 1.2)', () => {
       expect(agent.sawExternalContentTool).toBe(true);
     });
   }
+
+  // Whether the text update_workflow_steps echoes is foreign depends on the workflow it edits, so
+  // its handler marks the chat (`update-workflow.ts`); by name alone, two edits in a chat that read
+  // nothing leave it clean.
+  it('does not mark a chat by the name update_workflow_steps alone, over two turns', async () => {
+    const t = makeTool('update_workflow_steps', vi.fn().mockResolvedValue('✓ Updated workflow "Report" (1 step).\n\n1. a: Send the report'));
+    mockProcess
+      .mockResolvedValueOnce(toolUseResponse([{ id: 't1', name: 'update_workflow_steps', input: {} }]))
+      .mockResolvedValueOnce(endTurnResponse('done'))
+      .mockResolvedValueOnce(toolUseResponse([{ id: 't2', name: 'update_workflow_steps', input: {} }]))
+      .mockResolvedValueOnce(endTurnResponse('done'));
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [t] });
+    await agent.send('change it');
+    await agent.send('and once more');
+    expect([agent.sawExternalContentTool, agent.sawUntrustedData, agent.conversationSawUntrusted]).toEqual([false, false, false]);
+  });
 
   it('F5: conversationSawUntrusted is STICKY across turns — an untrusted read taints later clean runs', async () => {
     const fetchTool = makeTool('fetch_page', vi.fn().mockResolvedValue(

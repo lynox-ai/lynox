@@ -1960,6 +1960,15 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (94);
    ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;
    ALTER TABLE bulk_targets ADD COLUMN unsourced_ack TEXT;`,
+  // v95: what the chat that wrote or edited a saved workflow had read (`UntrustedCause`), as
+  // triggers keep it in `created_untrusted` (v19). A run of the workflow has no conversation of
+  // its own to take that from, so every start seeds its run from this mark. Once set it stays
+  // (a later clean save does not clear it). A save records 'none' when the chat had read nothing;
+  // NULL is left on every row saved before this version. A run reads NULL as 'none', as before;
+  // an edit that echoes the row's stored text back into a chat reads it as foreign
+  // (`WorkflowStore.readsForeign`), since nothing says where that text came from.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (95);
+   ALTER TABLE workflows ADD COLUMN created_untrusted TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

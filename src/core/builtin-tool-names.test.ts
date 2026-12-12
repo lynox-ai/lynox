@@ -293,6 +293,14 @@ describe('every tool the engine can build is classified by where its result come
     fail_step: 'the step\'s own report that it failed',
   };
 
+  /**
+   * Tools that echo stored text and mark the chat from the stored row's own mark rather than by
+   * their name, with the file that defines them.
+   */
+  const MARKS_FROM_ITS_ROW: Readonly<Record<string, string>> = {
+    update_workflow_steps: 'tools/builtin/update-workflow.ts',
+  };
+
   /** Tools whose results are not classified yet. */
   const NOT_YET_CLASSIFIED: ReadonlySet<string> = new Set([
     'google_calendar', 'run_workflow',
@@ -303,6 +311,7 @@ describe('every tool the engine can build is classified by where its result come
     ['listed only under a contract', lists.CONTRACT_EXTERNAL_TOOLS],
     ['marks its result', new Set(Object.keys(MARKS_ITS_RESULT))],
     ['no outside text', new Set(Object.keys(NO_OUTSIDE_TEXT))],
+    ['marks the chat from its row', new Set(Object.keys(MARKS_FROM_ITS_ROW))],
     ['not yet classified', NOT_YET_CLASSIFIED],
   ];
 
@@ -344,7 +353,7 @@ describe('every tool the engine can build is classified by where its result come
 
   it('CONTROL: names no tool the engine cannot build', async () => {
     const all = new Set([...await everyToolTheEngineCanBuild(), ...BUILTIN_TOOL_NAMES]);
-    const named = [...Object.keys(MARKS_ITS_RESULT), ...Object.keys(NO_OUTSIDE_TEXT), ...NOT_YET_CLASSIFIED];
+    const named = [...Object.keys(MARKS_ITS_RESULT), ...Object.keys(NO_OUTSIDE_TEXT), ...Object.keys(MARKS_FROM_ITS_ROW), ...NOT_YET_CLASSIFIED];
     expect(named.filter(n => !all.has(n))).toEqual([]);
   });
 
@@ -355,6 +364,15 @@ describe('every tool the engine can build is classified by where its result come
       // Comments left out, so a mention in one is not counted as a call.
       const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
       expect(code.match(/\bwrapUntrustedData\(/g)?.length ?? 0, `wrap calls in ${file}`).toBe(wraps);
+    }
+  });
+
+  it('a tool counted as marking the chat from its row is defined in its file, which marks the chat from that row', () => {
+    for (const [name, file] of Object.entries(MARKS_FROM_ITS_ROW)) {
+      const source = readFileSync(join(SRC, file), 'utf8');
+      expect(source.includes(`name: '${name}'`), `${name} is defined in ${file}`).toBe(true);
+      const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      expect(/workflowReadsForeign\([^)]*\)\) agent\.noteUntrustedData\?\.\(\)/.test(code), `${file} marks the chat from the row`).toBe(true);
     }
   });
 });

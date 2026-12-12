@@ -101,7 +101,7 @@ describe('planOfTrigger', () => {
   beforeEach(() => { _resetPipelineStore(); });
 
   const history = (authorship: unknown): RunHistory => ({
-    getPlannedPipeline: () => undefined,
+    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
     getWorkflowAuthorship: () => authorship,
   }) as unknown as RunHistory;
   const MANDATE_WF = { createdBy: 'mandate:eva@kanzlei.example', createdMandateId: 'M-EVA', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-10-01 00:00:00' };

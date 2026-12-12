@@ -9,6 +9,7 @@ import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { chatThreadOf } from './private-thread.js';
+import { heldTakenIn, instructionTakenIn } from './taken-in.js';
 
 interface UpdateWorkflowInput {
   workflow_id?: string | undefined;
@@ -84,6 +85,17 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
     }
+    // What the chat had read before this call (or, when it is 'none', the mark held beside a
+    // workflow only this process holds). The save below records this, not the mark the next line
+    // sets from the workflow's own row: a workflow saved before the mark existed would otherwise be
+    // marked by its first edit, and its runs would change with it.
+    const takenIn = instructionTakenIn(agent, planned);
+    // What this call returns quotes the stored workflow (its name, step ids and tasks). Whether that
+    // is foreign depends on the workflow: one whose stored text may have come from outside marks
+    // the chat now, before anything of it is returned. That includes refusals that quote nothing
+    // of it, which errs on the safe side. One only this process holds is foreign when the chat
+    // that planned it had read something.
+    if (heldTakenIn(planned) !== undefined || runHistory.workflowReadsForeign(planned.id)) agent.noteUntrustedData?.();
     // Only SAVED workflows (templates) are editable. A one-shot plan_task
     // pipeline is a transient run, not a reusable playbook.
     if (planned.template !== true) {
@@ -239,7 +251,7 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'update_workflow_steps#change', kind: 'change', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
         // The chat the steps are rewritten in wrote its words too (`content-chats.ts`).
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent), takenIn), ifReturned);
       });
     } catch (err: unknown) {
       return `Error: Could not save the edited workflow: ${getErrorMessage(err)}`;

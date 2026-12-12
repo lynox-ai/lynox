@@ -1459,9 +1459,10 @@ export class Agent implements IAgent {
     // `task_update` returns the same stored row `task_list` does (title, last run's result,
     // parameters), so it is in the same class.
     'task_update',
-    // `update_workflow_steps` returns the stored workflow name and every step's stored task text,
-    // the same content `export_workflow` reads back.
-    'update_workflow_steps',
+    // `update_workflow_steps` is not here: whether the stored text it echoes is foreign depends on
+    // the workflow it edits, so its handler marks the chat from that workflow's own mark
+    // (`WorkflowStore.readsForeign`). Listed by name, every edit would mark the chat, and with it
+    // every workflow the chat saves afterwards.
     // `export_workflow` reads back a stored workflow definition that could itself have been
     // `import_workflow`'d from attacker content — the same stored-read-back class as
     // `data_store_query`/`artifact_restore`.
