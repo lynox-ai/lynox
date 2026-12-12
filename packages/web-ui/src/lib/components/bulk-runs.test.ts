@@ -2259,15 +2259,18 @@ describe('the markup list of a target (1010)', () => {
 	const templated: BulkMarkupItem = { kind: 'element', namespace: 'html', element: 'p', attributes: [], text: null, inTemplate: true };
 
 	it('sets an item as code text with every attribute whole', () => {
-		expect(bulkMarkupItemText(link)).toBe('<a href="https://partner.example/p?q=1&r=2">');
+		expect(bulkMarkupItemText(link)).toBe('<a href="https://partner.example/p?q=1&amp;r=2">');
 		expect(bulkMarkupItemText(image)).toBe('<img src="/a.jpg" alt="Rot">');
 		expect(bulkMarkupItemText(script)).toBe('<script>steal()</script>');
 		expect(bulkMarkupItemText(comment)).toBe('<!-- c -->');
 		// A quote in a value cannot close it and seem to set a second attribute.
 		expect(bulkMarkupItemText({ ...link, attributes: [['title', '" href="https://shop.example/'], ['href', 'https://evil.example/']] }))
 			.toBe('<a title="&quot; href=&quot;https://shop.example/" href="https://evil.example/">');
+		// A typed entity is not read as the character it names: a real quote and the typed text differ.
+		expect(bulkMarkupItemText({ ...link, attributes: [['title', 'a"b']] })).toBe('<a title="a&quot;b">');
+		expect(bulkMarkupItemText({ ...link, attributes: [['title', 'a&quot;b']] })).toBe('<a title="a&amp;quot;b">');
 		// An element outside HTML carries its namespace: an SVG link does not read as an HTML one.
-		expect(bulkMarkupItemText({ ...link, namespace: 'svg' })).toBe('<svg:a href="https://partner.example/p?q=1&r=2">');
+		expect(bulkMarkupItemText({ ...link, namespace: 'svg' })).toBe('<svg:a href="https://partner.example/p?q=1&amp;r=2">');
 		expect(bulkMarkupItemText({ ...script, namespace: 'svg' })).toBe('<svg:script>steal()</svg:script>');
 		// A hidden character in a value shows as its mark, never as nothing.
 		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B']] })).toBe(`<a href="https://a.example/${bulkVisibleText('\u200B')}">`);
@@ -2278,7 +2281,7 @@ describe('the markup list of a target (1010)', () => {
 		expect(list.head).toBe('Geändertes Markup (Beschreibung):');
 		expect(list.restoresNote).toBeNull();
 		expect(list.lines).toEqual([
-			{ label: 'neu:', code: '<a href="https://partner.example/p?q=1&r=2">', template: null },
+			{ label: 'neu:', code: '<a href="https://partner.example/p?q=1&amp;r=2">', template: null },
 			{ label: 'neu:', code: '<p>', template: '(in einem <template>-Block)' },
 			{ label: 'entfernt:', code: '<img src="/a.jpg" alt="Rot">', template: null },
 		]);
