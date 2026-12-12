@@ -511,12 +511,10 @@ function measureStaticPrefixTokens(): number {
 // one-column key that is not a subject column, and that rows carrying their own id get it. A table
 // made in chat without one cannot be changed by a bulk run, and the model learns that only here,
 // before it creates the table.
-// 2026-12-12: +69 (24216 → 24285, measured on main 2a73991d7 with this change, data-store.ts and
-// bulk.ts the only prefix files that differ) — `data_store_insert`'s description sends a change of
-// several existing rows to bulk_plan, also without a preview wish, and `bulk_plan`'s `source_file`
-// names a relative workspace path and says /tmp is refused. On a local engine one preset model wrote
-// such a change itself, without preview or approval, in 5 of 7 runs.
-const STATIC_PREFIX_BUDGET = 24285;
+// A run that holds bulk_plan gets `data_store_insert` with one more sentence (`insertMatchedToBulk`,
+// ~69 tokens). bulk_plan is flag-gated and not measured here, so neither is that sentence: a default
+// tenant does not pay it.
+const STATIC_PREFIX_BUDGET = 24216;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

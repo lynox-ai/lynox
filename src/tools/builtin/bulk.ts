@@ -76,6 +76,12 @@ export const NOTHING_TO_APPROVE_NOTE = 'Nothing in this run can be written, so t
 /** Whether a run is previewed and nothing in it can be written: no update, create or delete the
  *  owner kept, at least one invalid target, none taken out by the owner (they could put one back),
  *  and every verdict in. Approving such a run is refused (`nothing_to_apply`). */
+/** Whether a recorded run would write anything once approved. A run of only unchanged targets
+ *  cannot be approved (the ledger answers nothing_to_apply). */
+export function writesSomething(s: BulkRunStatus): boolean {
+  return s.changes.update + s.changes.create + s.changes.delete > 0;
+}
+
 export function nothingToApprove(s: BulkRunStatus): boolean {
   return s.phase === 'previewed' && s.list?.state !== 'pending'
     && s.changes.update + s.changes.create + s.changes.delete === 0
@@ -839,7 +845,10 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           ? 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you.'
           : 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you. ' +
             'Only the owner can approve it, outside this chat. Once approved, lynox writes it. bulk_status shows how far it got.',
-        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE, APPROVE_LABEL_NOTE, REPLY_FOR_USER_NOTE]),
+        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE]),
+        // A judged run waits for the owner to start judging, and a run that changes nothing cannot
+        // be approved: neither has an approving step to name or to wait for.
+        ...(judge === undefined && writesSomething(status) ? [APPROVE_LABEL_NOTE, REPLY_FOR_USER_NOTE] : []),
       ].join('\n');
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;

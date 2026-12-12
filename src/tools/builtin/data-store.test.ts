@@ -8,9 +8,12 @@ import {
   dataStoreInsertTool,
   dataStoreQueryTool,
   dataStoreListTool,
+  dataStoreInsertBulkTool,
+  INSERT_BULK_ROUTING_NOTE,
+  insertMatchedToBulk,
 } from './data-store.js';
 import { createToolContext } from '../../core/tool-context.js';
-import type { IAgent } from '../../types/index.js';
+import type { IAgent, ToolEntry } from '../../types/index.js';
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 
 const mockAgent = {
@@ -521,13 +524,41 @@ describe('DataStore tools', () => {
 });
 
 // A local engine run: asked to raise the prices of a category by 5 %, one model wrote the rows itself
-// in 5 of 7 runs, with no preview and no approval. The description sends a change of several
-// existing rows to bulk_plan.
-describe('data_store_insert description', () => {
-  it('sends a change of several existing rows to bulk_plan, also without a preview wish', () => {
-    const text = dataStoreInsertTool.definition.description;
-    expect(text).toContain('values in rows that already exist and more than one row changes, plan it with bulk_plan instead');
-    expect(text).toContain('even if they did not ask for a preview');
-    expect(text).toContain('approve it outside this chat');
+// in 5 of 7 runs, with no preview and no approval. A run that holds bulk_plan gets a data_store_insert
+// that sends a change of several existing rows there; a run without it keeps the plain one.
+describe('data_store_insert and bulk_plan', () => {
+  it('names bulk_plan only in the definition for a run that holds it', () => {
+    expect(dataStoreInsertTool.definition.description).not.toContain('bulk_plan');
+    expect(dataStoreInsertBulkTool.definition.description).toBe(`${dataStoreInsertTool.definition.description} ${INSERT_BULK_ROUTING_NOTE}`);
+    expect(INSERT_BULK_ROUTING_NOTE).toContain('values in rows that already exist and more than one row changes, plan it with bulk_plan instead');
+    expect(INSERT_BULK_ROUTING_NOTE).toContain('even if they did not ask for a preview');
+    expect(dataStoreInsertBulkTool.handler).toBe(dataStoreInsertTool.handler);
+    expect(dataStoreInsertBulkTool.undo).toBe(dataStoreInsertTool.undo);
+  });
+
+  it('swaps in the bulk definition when the tools hold bulk_plan', () => {
+    const bulkPlan = { definition: { name: 'bulk_plan' } } as unknown as ToolEntry;
+    const out = insertMatchedToBulk([dataStoreInsertTool as ToolEntry, bulkPlan]);
+    expect(out[0]).toBe(dataStoreInsertBulkTool);
+    expect(out[1]).toBe(bulkPlan);
+  });
+
+  it('swaps the plain definition back when the tools do not hold bulk_plan', () => {
+    const out = insertMatchedToBulk([dataStoreInsertBulkTool as ToolEntry, dataStoreQueryTool as ToolEntry]);
+    expect(out[0]).toBe(dataStoreInsertTool);
+  });
+
+  it('adds nothing when there is no data_store_insert, and leaves a foreign entry under that name', () => {
+    const bulkPlan = { definition: { name: 'bulk_plan' } } as unknown as ToolEntry;
+    const none = [dataStoreQueryTool as ToolEntry, bulkPlan];
+    expect(insertMatchedToBulk(none)).toBe(none);
+    const foreign = { definition: { name: 'data_store_insert', description: 'x' } } as unknown as ToolEntry;
+    expect(insertMatchedToBulk([foreign, bulkPlan])[0]).toBe(foreign);
+  });
+
+  it('never changes the shared definition', () => {
+    const before = dataStoreInsertTool.definition.description;
+    insertMatchedToBulk([dataStoreInsertTool as ToolEntry, { definition: { name: 'bulk_plan' } } as unknown as ToolEntry]);
+    expect(dataStoreInsertTool.definition.description).toBe(before);
   });
 });

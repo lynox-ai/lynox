@@ -459,6 +459,31 @@ describe('bulk_plan over data-store rows', () => {
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'loose', source_file: 'l.json' }, agent()))
       .toBe('Error: The target collection needs a single-column unique key to address its rows.');
   });
+
+  // The approving step and the reply note belong to a run the owner approves next: not to a judged
+  // run, whose first step is starting the judging, and not to a run that changes nothing.
+  it('names the approving button and asks for a plain reply only for a run that writes and has no judge', async () => {
+    seed();
+    writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
+    const writes = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent());
+    expect(writes).toContain(APPROVE_LABEL_NOTE);
+    expect(writes).toContain(REPLY_FOR_USER_NOTE);
+
+    writeFileSync(join(ws, 'same.json'), JSON.stringify([{ target: 'S2', after: { price: 10 } }]));
+    const same = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'same.json' }, agent());
+    expect(same).toContain('unchanged 1');
+    expect(same).not.toContain(APPROVE_LABEL_NOTE);
+    expect(same).not.toContain(REPLY_FOR_USER_NOTE);
+
+    writeFileSync(join(ws, 'judged.json'), JSON.stringify([{ target: 'S3' }, { target: 'S4' }]));
+    const judged = await bulkPlanAnswer({
+      target_system: 'data_store', target_collection: 'products', source_file: 'judged.json',
+      judge: { rule: 'raise the price by one', schema: { price: { type: 'number' } } },
+    } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
+    expect(judged).toMatch(/^Dry run recorded/);
+    expect(judged).not.toContain(APPROVE_LABEL_NOTE);
+    expect(judged).not.toContain(REPLY_FOR_USER_NOTE);
+  });
 });
 
 // A walk found the model sending the user to the run under a label and a menu the interface does
@@ -552,6 +577,9 @@ describe('where the user finds a planned run', () => {
     expect(started).toContain('External dry run recorded');
     expect(started).toContain('Only the owner can start and approve it, outside this chat.');
     expect(started).toContain(RUN_PLACE_NOTE);
+    // A shop run's first button writes one target, so the approving label is not named here.
+    expect(started).not.toContain(APPROVE_LABEL_NOTE);
+    expect(started).not.toContain(REPLY_FOR_USER_NOTE);
     writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'not a url', after: { price: '1' } }]));
     expect(await bulkPlanAnswer({ target_system: 'http', target_host: 'shop.example.com', source_file: 'bad.json' }, agent())).not.toContain(RUN_PLACE_NOTE);
   });

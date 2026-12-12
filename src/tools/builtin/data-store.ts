@@ -141,8 +141,7 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
   undo: 'restorable',
   definition: {
     name: 'data_store_insert',
-    description: 'Add or update rows in a data table. Cleans up duplicates automatically when a unique key is set. Max 1000 rows per call. ' +
-      'When the user asks you to change values in rows that already exist and more than one row changes, plan it with bulk_plan instead, even if they did not ask for a preview: they see each row\'s before and after and approve it outside this chat.',
+    description: 'Add or update rows in a data table. Cleans up duplicates automatically when a unique key is set. Max 1000 rows per call.',
     eager_input_streaming: true,
     input_schema: {
       type: 'object' as const,
@@ -195,6 +194,37 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
     }
   },
 };
+
+/** The sentence `data_store_insert` carries while bulk runs are on. On a local engine one preset
+ *  model wrote a user's change of several existing rows itself, without preview or approval, in
+ *  5 of 7 runs; with this sentence it planned a bulk run in 6 of 6. */
+export const INSERT_BULK_ROUTING_NOTE = 'When the user asks you to change values in rows that already exist and more than one row changes, ' +
+  'plan it with bulk_plan instead, even if they did not ask for a preview: they see each row\'s before and after and approve it outside this chat.';
+
+/** `data_store_insert` for a run that also holds bulk_plan: same handler, the description names
+ *  bulk_plan. Its own object; the shared definition above is never changed. */
+export const dataStoreInsertBulkTool: ToolEntry<InsertInput> = {
+  ...dataStoreInsertTool,
+  definition: {
+    ...dataStoreInsertTool.definition,
+    description: `${dataStoreInsertTool.definition.description} ${INSERT_BULK_ROUTING_NOTE}`,
+  },
+};
+
+/**
+ * A run's tools with `data_store_insert` matched to them: the definition that names bulk_plan when
+ * the run holds bulk_plan, the plain one when it does not. bulk_plan is there only while bulk runs
+ * are on, and a workflow step or a contained chat gets it only when it names it, so the sentence
+ * reaches no run that cannot follow it. Only the two builtin entries are swapped; any other entry
+ * under that name stays as it is. Returns the same array when nothing changes.
+ */
+export function insertMatchedToBulk(tools: readonly ToolEntry[]): ToolEntry[] {
+  const holdsBulkPlan = tools.some((t) => t.definition.name === 'bulk_plan');
+  const want: ToolEntry = (holdsBulkPlan ? dataStoreInsertBulkTool : dataStoreInsertTool) as ToolEntry;
+  const other: ToolEntry = (holdsBulkPlan ? dataStoreInsertTool : dataStoreInsertBulkTool) as ToolEntry;
+  if (!tools.includes(other)) return tools as ToolEntry[];
+  return tools.map((t) => (t === other ? want : t));
+}
 
 // === data_store_query ===
 

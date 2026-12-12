@@ -108,6 +108,7 @@ import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { resolveToolPath } from './workspace.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
 import { openResolvedRead, oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
+import { insertMatchedToBulk } from '../tools/builtin/data-store.js';
 import type {
   BetaMessageParam,
   BetaTool,
@@ -1810,7 +1811,8 @@ export class Agent implements IAgent {
     this.abortScope = config.abortScope ?? { members: new Set() };
     this.model = config.model;
     this.memory = config.memory ?? null;
-    this.tools = config.tools ?? [];
+    // data_store_insert names bulk_plan only in a run that holds it.
+    this.tools = insertMatchedToBulk(config.tools ?? []);
     this.onStream = config.onStream ?? null;
     this.onMessageCheckpoint = config.onMessageCheckpoint;
     this.onWireSnapshot = config.onWireSnapshot;
