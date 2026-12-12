@@ -2261,21 +2261,25 @@ describe('proseOpenCountLines — a hyphen before the number', () => {
 // One pass, measured as a ratio, not a wall-clock budget: the shape read 40,000 times must take
 // less than 8 times as long as 10,000 times (linear is 4, quadratic 16). A fixed 1,500 ms failed
 // on a busy shared box although the read was linear (the slowest shape takes about 1 s alone).
-// Best of three runs each, and the short run counts at least 10 ms, so a hiccup in a run of a few
-// milliseconds cannot fake a ratio.
-function bestOfThree(text: string): number {
-  let best = Infinity;
-  for (let i = 0; i < 3; i++) {
+// The short and long reads alternate, three of each, and the best of each side counts, so a load
+// change on the box hits both sides alike and a single pause drops out. The short side counts at
+// least 10 ms: for a shape whose 10,000 read is faster than that, the check is a fixed 80 ms bound
+// on the 40,000 read.
+function expectLinear(shape: string): void {
+  const shortText = shape.repeat(10_000);
+  const longText = shape.repeat(40_000);
+  const timed = (text: string): number => {
     const start = performance.now();
     proseOpenCountLines(text);
-    best = Math.min(best, performance.now() - start);
+    return performance.now() - start;
+  };
+  let short = Infinity;
+  let long = Infinity;
+  for (let i = 0; i < 3; i++) {
+    short = Math.min(short, timed(shortText));
+    long = Math.min(long, timed(longText));
   }
-  return best;
-}
-function expectLinear(shape: string): void {
-  const short = Math.max(bestOfThree(shape.repeat(10_000)), 10);
-  const long = bestOfThree(shape.repeat(40_000));
-  expect(long / short).toBeLessThan(8);
+  expect(long / Math.max(short, 10)).toBeLessThan(8);
 }
 
 describe('proseOpenCountLines — the markdown link strip and long mark runs', () => {
