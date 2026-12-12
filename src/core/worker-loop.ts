@@ -4647,7 +4647,7 @@ export class WorkerLoop {
     const reportNamed = (name: string | null): { lines: string[]; report: string } => {
       const originNotice = this.#originRefusedNotice(task, result.originRefusals ?? [], name);
       const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantNote] : []), ...(result.writeNotes ?? [])];
-      return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `• ${l}`).join('\n')}` : '' };
+      return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `\u2022 ${l}`).join('\n')}` : '' };
     };
     const { lines: grantLines, report: grantReport } = reportNamed(task.title);
     const success = result.status === 'completed';
@@ -4659,6 +4659,8 @@ export class WorkerLoop {
       // (repeating its other effects) and flip the trigger's status, on every instance.
       this.recordAndNotify(task, `${this.#notices().workflowCompleted(result.runId)}${grantReport}`, true, undefined, {
         resultNamed: () => `${this.#notices().workflowCompleted(result.runId)}${reportNamed(null).report}`,
+        // Every grant reads the refused sends with neither the plan's name nor the target.
+        refusedForGrants: () => this.#originRefusedNotice(task, result.originRefusals ?? [], null),
       });
       return;
     }
@@ -4865,7 +4867,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly toldOnLastAttempt?: true }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: () => string | null; readonly toldOnLastAttempt?: true }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4937,7 +4939,12 @@ export class WorkerLoop {
         // real halt is no finish, so it reads neutrally here, where it is told apart.
         const memberEnd: MemberEnd = finishedWithNote ? 'finished' : told.status === 'halted' ? 'ended' : memberEndOfStatus(told.status);
         const n = WORKER_NOTICES[lang];
-        void this.#notifyMemberEnd(message, withLines ? n.memberEndForMandates(memberEnd) : n.runEndForMandates(memberEnd), grantsTitle);
+        // A send the run refused is part of how it ended: after the fixed sentence, in lines that
+        // name neither the plan nor the target (`refusedForGrants`), so the way out reaches them too.
+        const refused = opts?.refusedForGrants?.() ?? null;
+        const ended = withLines ? n.memberEndForMandates(memberEnd) : n.runEndForMandates(memberEnd);
+        const forGrants = refused === null ? ended : `${ended}\n${refused.split('\n').map((l) => `\u2022 ${l}`).join('\n')}`;
+        void this.#notifyMemberEnd(message, forGrants, grantsTitle);
         if (withLines) return;
       } else {
         // Only the owner can take the way a reader's sentence names: no other device reads it.
