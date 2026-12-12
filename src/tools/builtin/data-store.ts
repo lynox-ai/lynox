@@ -51,7 +51,7 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
         unique_key: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Composite unique key for upsert. E.g. ["campaign", "date"] — inserts with matching key update instead.',
+          description: 'Composite unique key for upsert. E.g. ["campaign", "date"] — inserts with matching key update instead. Bulk runs need a one-column key, not a subject column: rows with their own id get it, e.g. ["sku"].',
         },
         scope: { type: 'string', description: 'Scope as "type:id" (e.g. "client:acme"). Default: project scope.' },
         description: { type: 'string', description: 'Human-readable description of the table' },
@@ -118,7 +118,11 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
 
         const colDesc = info.columns.map(c => `${c.name} (${c.type}${c.unique ? ', unique' : ''})`).join(', ');
         const ukDesc = info.uniqueKey ? ` | Unique key: [${info.uniqueKey.join(', ')}]` : '';
-        return `Created collection "${info.name}" with columns: ${colDesc}${ukDesc}. Scope: ${info.scopeType}${info.scopeId ? ':' + info.scopeId : ''}. Entities will be automatically linked for cross-referencing.`;
+        const keyCol = info.uniqueKey?.length === 1 ? info.columns.find(c => c.name === info.uniqueKey![0]) : undefined;
+        const bulkNote = keyCol && keyCol.type !== 'subject'
+          ? ''
+          : ' This table has no single-column key that is not a subject column, so a bulk run cannot change its rows: say so before offering a preview or an approval of such a change.';
+        return `Created collection "${info.name}" with columns: ${colDesc}${ukDesc}. Scope: ${info.scopeType}${info.scopeId ? ':' + info.scopeId : ''}. Entities will be automatically linked for cross-referencing.${bulkNote}`;
       });
     } catch (err) {
       return `Error working with data table: ${getErrorMessage(err)}`;

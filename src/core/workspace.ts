@@ -175,7 +175,10 @@ export function validatePath(filePath: string, operation: 'read' | 'write'): str
   // is mapped to the root first, then confined like any other (identity unless the root is external).
   const resolved = translateLegacyWorkspacePath(resolve(ws, filePath), resolveWorkspaceRoot());
   if (namesSidecarLabel(resolved)) {
-    throw new Error(`Path '${filePath}' is in the workspace, which is reached only through its open directory, not by name.`);
+    throw new Error(
+      `Path '${filePath}' is in the workspace, which is reached only through its open directory, not by name. ` +
+      'A relative path leads into this conversation\'s workspace: name a workspace file by its path in the workspace, e.g. \'data/report.csv\', not by an absolute path.',
+    );
   }
   let real: string;
   if (existsSync(resolved)) {
@@ -235,7 +238,8 @@ export function validatePath(filePath: string, operation: 'read' | 'write'): str
     : `${ws}, /tmp, ${realArtRoot}, and ${READ_ONLY_ROOTS.join(', ')}`;
   throw new Error(
     `Path '${filePath}' resolves to '${real}' which is outside allowed directories (${allowed}). ` +
-    `${operation === 'write' ? 'Write' : 'Read'} operations are restricted when workspace isolation is active.`,
+    `${operation === 'write' ? 'Write' : 'Read'} operations are restricted when workspace isolation is active. ` +
+    'A relative path leads into the workspace: name a workspace file by its path in the workspace, e.g. \'data/report.csv\'.',
   );
 }
 
