@@ -1,0 +1,232 @@
+import { describe, it, expect } from 'vitest';
+import { CLAIM_STEMS, CLAIM_UNIT, claimIdsOf, claimWordsIn } from './bulk-claim-words.js';
+import { claimExcerpts, numbersIn, placesOf, tokenKey, sourceTokensOf, targetUnsourced, CLAIM_EXCERPT_MAX } from './bulk-unsourced.js';
+import type { FieldUnsourced } from './bulk-unsourced.js';
+
+/** How many distinct claims these fields name. */
+const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.flatMap((f) => f.claims)).size;
+
+/** The marked words of a field, as the text has them. */
+function marked(text: string, f: { spans: [number, number][] } | undefined): string[] {
+  return (f?.spans ?? []).map(([a, b]) => text.slice(a, b));
+}
+
+describe('claimIdsOf', () => {
+  it('names each stem by every one of its forms, in either case and with a hyphen inside', () => {
+    for (const stem of CLAIM_STEMS) {
+      for (const form of stem.forms) {
+        expect(claimIdsOf(form), `${stem.id}: ${form}`).toContain(stem.id);
+        expect(claimIdsOf(form.toUpperCase()), `${stem.id}: ${form} upper`).toContain(stem.id);
+        if (form.length > 2) {
+          const hyphened = `${form.slice(0, 2)}-${form.slice(2)}`;
+          expect(claimIdsOf(hyphened), `${stem.id}: ${hyphened}`).toContain(stem.id);
+        }
+      }
+    }
+  });
+
+  it('reads an inflected word by the stem it starts with', () => {
+    expect(claimIdsOf('hochwertiger')).toEqual(['premium']);
+    expect(claimIdsOf('Hochwertigen')).toEqual(['premium']);
+    expect(claimIdsOf('nachhaltige')).toEqual(['sustainable']);
+    expect(claimIdsOf('waterproofed')).toEqual(['waterproof']);
+  });
+
+  it('reads a compound by each stem inside it that may stand there', () => {
+    expect(claimIdsOf('Bio-Baumwolle')).toEqual(['organic', 'cotton']);
+    expect(claimIdsOf('Edelstahlbecher')).toEqual(['stainless_steel']);
+    expect(claimIdsOf('federleicht')).toEqual(['lightweight']);
+    expect(claimIdsOf('Trinkglas')).toEqual(['glass']);
+    expect(claimIdsOf('Rindsleder')).toEqual(['leather']);
+  });
+
+  it('reads a short form only at the start of a word', () => {
+    // `bio`, `öko` and `eco` are shorter than a form that may stand inside a word.
+    expect(claimIdsOf('Mikrobiom')).toEqual([]);
+    expect(claimIdsOf('Teleskop')).toEqual([]);
+    expect(claimIdsOf('Bioladen')).toEqual(['organic']);
+  });
+
+  it('does not read a word that only contains a form by chance', () => {
+    expect(claimIdsOf('vielleicht')).toEqual([]);
+    expect(claimIdsOf('erleichtert')).toEqual([]);
+    expect(claimIdsOf('Erleichterung')).toEqual([]);
+    expect(claimIdsOf('federleichter')).toEqual(['lightweight']);
+    expect(claimIdsOf('vergleicht')).toEqual([]);
+    expect(claimIdsOf('Leichtsinn')).toEqual([]);
+    expect(claimIdsOf('Baumwolle')).toEqual(['cotton']);
+    expect(claimIdsOf('Glasur')).toEqual([]);
+    expect(claimIdsOf('ökonomisch')).toEqual([]);
+    expect(claimIdsOf('economy')).toEqual([]);
+    expect(claimIdsOf('Biografie')).toEqual([]);
+    expect(claimIdsOf('plastikfrei')).toEqual(['plastic_free']);
+    // Measured on real product texts: these were the words found by chance.
+    expect(claimIdsOf('kleinen')).toEqual([]);
+    expect(claimIdsOf('kristallinen')).toEqual([]);
+    expect(claimIdsOf('Leinentuch')).toEqual(['linen']);
+    expect(claimIdsOf('wollen')).toEqual([]);
+    expect(claimIdsOf('Schafschurwolle')).toEqual(['wool']);
+    expect(claimIdsOf('kinderleicht')).toEqual([]);
+    // "leicht" alone says "easy" as often as "light": not read.
+    expect(claimIdsOf('leicht')).toEqual([]);
+    expect(claimIdsOf('leichte')).toEqual([]);
+    expect(claimIdsOf('Brassica')).toEqual([]);
+    // A language's name is no origin: "Anleitung in Deutsch, Französisch, Italienisch".
+    for (const w of ['Französisch', 'Italienisch', 'japanisch', 'French', 'Italian', 'Deutsch', 'Englisch']) expect(claimIdsOf(w), w).toEqual([]);
+    expect(claimIdsOf('Italien')).toEqual(['italy']);
+    expect(claimIdsOf('Frankreich')).toEqual(['france']);
+  });
+
+  it('reads no word that is on no stem', () => {
+    for (const w of ['Kanne', 'blau', 'Becher', 'schön', 'praktisch', 'Liter', 'cup', 'blue']) expect(claimIdsOf(w), w).toEqual([]);
+  });
+});
+
+describe('claimWordsIn', () => {
+  it('names each claim word where it stands, the whole word with its hyphen, once per stem', () => {
+    const text = 'Ein hochwertiger Becher aus Bio-Baumwolle.';
+    const found = claimWordsIn(text);
+    expect(found.map((t) => [t.value, t.unit, text.slice(t.start, t.end)])).toEqual([
+      ['premium', CLAIM_UNIT, 'hochwertiger'],
+      ['organic', CLAIM_UNIT, 'Bio-Baumwolle'],
+      ['cotton', CLAIM_UNIT, 'Bio-Baumwolle'],
+    ]);
+  });
+
+  it('reads a word in markup as the page shows it, at its place in the raw text', () => {
+    const text = '<p>Aus <b>Edel&shy;stahl</b></p>';
+    const words = placesOf(text, true).filter((t) => t.unit === CLAIM_UNIT);
+    // A tag reads as a blank, so "Edel" and "stahl" are two words, and neither is on a stem.
+    expect(words).toEqual([]);
+    const plain = '<p>Aus <b>Edelstahl</b>, 1&nbsp;l</p>';
+    const found = placesOf(plain, true);
+    expect(found.map((t) => plain.slice(t.start, t.end))).toEqual(['Edelstahl', '1&nbsp;l']);
+  });
+});
+
+describe('a claim word in the new text', () => {
+  it('is marked when neither the before-image nor the read carries its stem in any form', () => {
+    const after = 'Hochwertiger Becher, spülmaschinenfest.';
+    const [f] = targetUnsourced('Becher', after, []);
+    expect(marked(after, f)).toEqual(['Hochwertiger', 'spülmaschinenfest']);
+    expect(f!.words).toEqual(f!.spans);
+    expect(f!.claims).toEqual(['dishwasher_safe|#w', 'premium|#w']);
+    expect(distinct([f!])).toBe(2);
+  });
+
+  it('is not marked where the run kept no read, while a number there still is', () => {
+    const after = 'Hochwertiger Becher, 300 ml.';
+    const [f] = targetUnsourced('Becher', after, null);
+    expect(f!.claims).toEqual(['300|ml']);
+    expect(marked(after, f)).toEqual(['300 ml']);
+    expect(f!.words).toBeUndefined();
+  });
+
+  it('names a word apart from a number, and a word of two stems at one place once', () => {
+    const after = 'Shirt aus Bio-Baumwolle, 200 g.';
+    const [f] = targetUnsourced('Shirt', after, []);
+    expect(marked(after, f)).toEqual(['Bio-Baumwolle', '200 g']);
+    expect(f!.words!.map(([a, b]) => after.slice(a, b))).toEqual(['Bio-Baumwolle']);
+    expect(f!.claims).toEqual(['200|g', 'cotton|#w', 'organic|#w']);
+    expect(distinct([f!])).toBe(3);
+  });
+
+  it('is not marked when the read carries the stem in another form', () => {
+    // The read says "hochwertige", the new text "hochwertiger": the same stem.
+    const source = sourceTokensOf({ description: 'Eine hochwertige Verarbeitung.' });
+    expect(source).toEqual(['premium|#w']);
+    expect(targetUnsourced('Becher', 'Hochwertiger Becher.', source)).toEqual([]);
+  });
+
+  it('is not marked when the before-image carries the stem in another form', () => {
+    expect(targetUnsourced({ title: 'Becher, nachhaltig' }, { title: 'Nachhaltiger Becher' }, [])).toEqual([]);
+  });
+
+  it('is carried across languages by its stem: "Baumwolle" read carries "cotton" written', () => {
+    const source = sourceTokensOf({ attributes: [{ name: 'Material', options: ['Baumwolle'] }] });
+    expect(targetUnsourced('Shirt', 'Cotton shirt', source)).toEqual([]);
+  });
+
+  it('marks a compound for the stem nothing carries, and not for the one the read carries', () => {
+    const source = sourceTokensOf({ material: 'Baumwolle' });
+    const after = 'Shirt aus Bio-Baumwolle';
+    const [f] = targetUnsourced('Shirt', after, source);
+    expect(f!.claims).toEqual(['organic|#w']);
+    expect(marked(after, f)).toEqual(['Bio-Baumwolle']);
+  });
+
+  it('is carried by a word of a tag or a type the read holds, never by a field name', () => {
+    expect(targetUnsourced('Becher', 'Veganer Becher', sourceTokensOf({ tags: ['vegan'] }))).toEqual([]);
+    expect(marked('Veganer Becher', targetUnsourced('Becher', 'Veganer Becher', sourceTokensOf({ vegan: true }))[0])).toEqual(['Veganer']);
+  });
+});
+
+describe('the words the list shows for a claim word', () => {
+  it('shows a word up to the most whole', () => {
+    expect(claimExcerpts('Eine Kanne aus Bio-Baumwolle.', false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: 'Bio-Baumwolle' }]);
+    // 61 characters: past the old cut at 60, whole now, its form at the end.
+    const word = `${'x'.repeat(52)}baumwolle`;
+    expect([...word]).toHaveLength(61);
+    expect(claimExcerpts(`Aus ${word}.`, false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: word }]);
+  });
+
+  it('keeps the form that names the stem whole in a word past the most, cut around it', () => {
+    // 61 letters before the form: a cut at the start alone would show none of it.
+    const word = `${'a'.repeat(CLAIM_EXCERPT_MAX + 1)}baumwolle${'b'.repeat(200)}`;
+    const [e] = claimExcerpts(`Aus ${word}.`, false, ['cotton|#w']);
+    expect(e!.excerpt).toContain('baumwolle');
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e!.excerpt.startsWith('…')).toBe(true);
+    expect(e!.excerpt.endsWith('…')).toBe(true);
+  });
+
+  it('keeps a form at the very end of a long word, and one at its start', () => {
+    const end = claimExcerpts(`${'x'.repeat(500)}recycelt`, false, ['recycled|#w'])[0]!.excerpt;
+    expect(end.endsWith('recycelt')).toBe(true);
+    expect([...end].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    const start = claimExcerpts(`Bio${'x'.repeat(500)}`, false, ['organic|#w'])[0]!.excerpt;
+    expect(start.startsWith('Bio')).toBe(true);
+    expect([...start].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+  });
+
+  it('counter: a form whose last letter carries more marks than the bound stays within the most', () => {
+    const word = `Patent${'\u0301'.repeat(300)}`;
+    const [e] = claimExcerpts(word, false, ['patented|#w']);
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e!.excerpt.startsWith('Patent')).toBe(true);
+    expect(e!.excerpt.endsWith('…')).toBe(true);
+  });
+
+  it('counter: a form inside a word, its last letter carrying more marks than the bound, stays within the most', () => {
+    const word = `xxxBaumwoll${'\u0303'.repeat(300)}`;
+    const [e] = claimExcerpts(word, false, ['cotton|#w']);
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e!.excerpt.startsWith('…Baumwoll')).toBe(true);
+    expect(e!.excerpt.endsWith('…')).toBe(true);
+  });
+
+  it('finds the form in a word whose letters are written as a letter and a combining mark', () => {
+    // `geprüft` with `u` and U+0308: the word is read as one with `ü`, and so is its form's place.
+    const word = `${'x'.repeat(150)}gepru\u0308ft${'y'.repeat(150)}`;
+    const [e] = claimExcerpts(word, false, ['tested|#w']);
+    expect(e!.excerpt).toContain('gepru\u0308ft');
+    expect(e!.excerpt.startsWith('…') && e!.excerpt.endsWith('…')).toBe(true);
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+  });
+
+  it('counter: a word of ten thousand letters stays within the most', () => {
+    const word = `${'q'.repeat(5000)}nachhaltig${'q'.repeat(5000)}`;
+    const [e] = claimExcerpts(word, false, ['sustainable|#w']);
+    expect(e!.excerpt).toContain('nachhaltig');
+    expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+  });
+
+  it('counter: a long number keeps its start and its unit', () => {
+    const text = `Fasst ${'1'.repeat(300)} ml.`;
+    const ids = numbersIn(text).map(tokenKey);
+    expect(ids).toHaveLength(1);
+    const [e] = claimExcerpts(text, false, ids);
+    expect([...e.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
+    expect(e.excerpt.endsWith('ml')).toBe(true);
+  });
+});

@@ -63,6 +63,10 @@ async function planFiles(rows: { target: string; after: string }[], atomic = fal
 }
 
 function approve(runId: string, extra: { maxTargets?: number; now?: number } = {}): void {
+  // The owner's page showed every target: a new text's numbers no read carries hold the approval until then.
+  const total = ledger.getStatus(runId)?.total ?? 0;
+  ledger.markSeen(runId, Array.from({ length: total }, (_, i) => i));
+  ledger.ackUnsourced(runId, ledger.getPreview(runId).flatMap((t) => (t.unsourcedHash !== undefined ? [{ seq: t.seq, hash: t.unsourcedHash }] : [])));
   const out = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, ...extra });
   if (!out.ok) throw new Error(`approve refused: ${out.reason}`);
 }
@@ -2623,6 +2627,27 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect([...state.values()]).toEqual(['someone else', 'v1', 'v2']);
     expect(ledger.getStatus(undo.status.id)).toMatchObject({ phase: 'done', undone: 0 });
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'undone', undone: 3 });
+  });
+});
+
+describe('an undo and the marks for claims without a source', () => {
+  it('marks nothing on an undo, which writes back what the run read, and holds no approval for it', async () => {
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k000', before: { absent: false, value: 'Fasst 1 l.' }, after: 'Fasst 2 l.' }],
+    });
+    // The run itself marks the volume no read carries.
+    expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, of: 1 });
+    expect(ledger.getPreview(s.id)[0]!.unsourcedCount).toBe(1);
+    approve(s.id);
+    const { writer } = memory({ k000: 'Fasst 1 l.' });
+    expect((await runBulkEffect(s.id, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const undo = ledger.planUndo(s.id);
+    if (!undo.ok) throw new Error(undo.reason);
+    // The undo writes "1 l" back over "2 l": read, not invented.
+    expect(ledger.getPreview(undo.status.id)[0]!.unsourced).toBeUndefined();
+    expect(ledger.unsourcedCounts(undo.status.id)).toMatchObject({ targets: 0 });
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
   });
 });
 

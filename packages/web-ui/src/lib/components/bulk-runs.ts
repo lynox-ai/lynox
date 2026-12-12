@@ -18,7 +18,7 @@ export interface BulkI18n {
  *  set"). Every such act is the owner's alone (the routes refuse a mandate), so a mandate's
  *  session reads each in its `_mandate` form, which names the owner instead (ux U-111). */
 export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
-	'bulk.intro', 'bulk.deselect.taken_out',
+	'bulk.intro', 'bulk.deselect.taken_out', 'bulk.unsourced.over', 'bulk.unsourced.legend', 'bulk.unsourced.legend_unread', 'bulk.unsourced.legend_data', 'bulk.unsourced.legend_data_unread',
 	'bulk.skipped.products', 'bulk.skipped.targets', 'bulk.skipped.both_products', 'bulk.skipped.both_targets', 'bulk.skipped.taken_out',
 	'bulk.halt.probeRequired', 'bulk.halt.shopifyWriteOff', 'bulk.halt.costCap', 'bulk.halt.superseded', 'bulk.halt.discarded',
 	'bulk.halt.mandateEnded', 'bulk.halt.checksum', 'bulk.markup.restores_note', 'bulk.markup.restores_note_active',
@@ -170,6 +170,11 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  the engine drew and the ones it marked as different, with how many the page showed. Null where
 	 *  the run needs none, and on an engine without it. */
 	judgeSample?: BulkSampleBlock | null | undefined;
+	/** The targets the run writes that state a number nothing they read carries, of how many it
+	 *  writes, and whether it kept what it read (else the legend says it compared with the old text
+	 *  alone). `seen`: how many of those targets came on screen on the owner's page; the approval
+	 *  waits until all did or were taken out. Null where the run cannot be approved. */
+	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
@@ -1141,6 +1146,19 @@ export interface BulkTarget {
 	 *  than its before-image, where text may carry one and the page would not show it. Counted by
 	 *  the engine; the page marks every occurrence of each in that field ({@link bulkHiddenSegments}). */
 	hiddenAdds?: { field: string; codePoints: number[]; html?: true | undefined }[] | undefined;
+	/** Per changed text field: the numbers and measures its new value states that neither the
+	 *  before-image nor the target's read carries, with every place each stands in the value as
+	 *  {@link bulkRawText} gives it (UTF-16 offsets, end excluded). */
+	unsourced?: { field: string; spans: [number, number][]; words?: [number, number][] | undefined; claims: string[] }[] | undefined;
+	/** How many entries {@link unsourcedList} has, or past its most how many claims: the chip's number. */
+	unsourcedCount?: number | undefined;
+	/** Every claim without a source the target states, in the words the text shows (U-638): what the
+	 *  approval counts. Absent past the most a list shows ({@link unsourcedOver}). */
+	unsourcedList?: { ids: string[]; excerpt: string }[] | undefined;
+	/** What the page sends once the list came on screen; the engine takes it only for this list. */
+	unsourcedHash?: string | undefined;
+	/** Too many claims to list: the target is not approved while it is written. */
+	unsourcedOver?: true | undefined;
 	/** HTML fields not checked for hidden characters: too large or too complex to read. */
 	hiddenUnchecked?: string[] | undefined;
 	/** An undo's target that takes back a write never confirmed: of it, it is open whether the
@@ -2550,6 +2568,114 @@ export function bulkRawText(v: unknown): string {
 /** The code points a target's field adds that the preview marks; none for a field it does not name. */
 export function bulkHiddenAddsOf(target: Pick<BulkTarget, 'hiddenAdds'>, field: string): number[] {
 	return target.hiddenAdds?.find((h) => h.field === field)?.codePoints ?? [];
+}
+
+/** A piece of a new value: plain, or a number, measure or claim word nothing the run read carries;
+ *  a word (`word`) is marked in a shape of its own. */
+export type BulkClaimPiece = { text: string; unsourced?: true | undefined; word?: true | undefined };
+
+/** The places in a target's field that state a number nothing the run read carries. */
+export function bulkUnsourcedOf(target: Pick<BulkTarget, 'unsourced'>, field: string): [number, number][] {
+	return target.unsourced?.find((u) => u.field === field)?.spans ?? [];
+}
+
+/** Those of {@link bulkUnsourcedOf} that are a claim word. */
+export function bulkUnsourcedWordsOf(target: Pick<BulkTarget, 'unsourced'>, field: string): [number, number][] {
+	return target.unsourced?.find((u) => u.field === field)?.words ?? [];
+}
+
+/**
+ * `text` cut at the places `spans` name, each place a piece of its own. Places that overlap, run
+ * past the text or stand inside a surrogate pair are dropped, never shifted: a mark the engine
+ * did not compute is never shown. The pieces joined are `text`.
+ */
+export function bulkClaimPieces(text: string, spans: readonly (readonly [number, number])[], words: readonly (readonly [number, number])[] = []): BulkClaimPiece[] {
+	const isWord = new Set(words.map(([a, b]) => `${String(a)}:${String(b)}`));
+	const inside = (i: number): boolean => i > 0 && i < text.length
+		&& /[\uDC00-\uDFFF]/.test(text[i]!) && /[\uD800-\uDBFF]/.test(text[i - 1]!);
+	const out: BulkClaimPiece[] = [];
+	let at = 0;
+	for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
+		if (start < at || end <= start || end > text.length || inside(start) || inside(end)) continue;
+		if (start > at) out.push({ text: text.slice(at, start) });
+		out.push({ text: text.slice(start, end), unsourced: true, ...(isWord.has(`${String(start)}:${String(end)}`) ? { word: true as const } : {}) });
+		at = end;
+	}
+	if (at < text.length || out.length === 0) out.push({ text: text.slice(at) });
+	return out;
+}
+
+/** The places of one changed line of a target that is one text: the engine counts them in its changed
+ *  lines joined by a line break (`diff.added`); here they are moved into line `i`. A place across a
+ *  line break (a number, its unit on the next line) is marked on each line it reaches, cut to it. */
+export function bulkLineSpans(spans: readonly (readonly [number, number])[], lines: readonly string[], i: number): [number, number][] {
+	let at = 0;
+	for (let j = 0; j < i; j++) at += lines[j]!.length + 1;
+	const end = at + (lines[i]?.length ?? 0);
+	return spans.filter(([a, b]) => a < end && b > at).map(([a, b]): [number, number] => [Math.max(a, at) - at, Math.min(b, end) - at]);
+}
+
+/** The line under the filter: how many targets it shows. */
+export function bulkUnsourcedFilteredText(n: number, i18n: BulkI18n): string {
+	return n === 1 ? i18n.t('bulk.unsourced.filtered_one') : i18n.tf('bulk.unsourced.filtered', { n: String(n) });
+}
+
+/** A target's chip: how many numbers it states that nothing the run read carries; none at zero. */
+export function bulkUnsourcedChip(target: Pick<BulkTarget, 'unsourcedCount'>, i18n: BulkI18n): string | null {
+	const n = target.unsourcedCount ?? 0;
+	return n > 0 ? i18n.tf('bulk.unsourced.chip', { n: String(n) }) : null;
+}
+
+/** The approval's sentence: how many of the targets the run writes state such a number. None at zero. */
+export function bulkUnsourcedCountText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n, overTargets = 0): string | null {
+	if (counts === null || counts === undefined || counts.targets <= 0) return null;
+	// Every counted target past the most claims: none carries a mark, so the sentence does not say
+	// they are marked (U-638 N5). `overTargets` counts only loaded ones, so a page not yet loaded
+	// keeps the sentence.
+	const unmarked = overTargets >= counts.targets ? '_unmarked' : '';
+	if (counts.of === 1) return i18n.t(`bulk.unsourced.count_single${unmarked}`);
+	return i18n.tf(`${bulkOne('bulk.unsourced.count', counts.targets)}${unmarked}`, { x: String(counts.targets), y: String(counts.of) });
+}
+
+/** Under the approval's sentence: how many of the marked targets came on screen so far. None where
+ *  nothing is marked, or the engine did not count it. */
+export function bulkUnsourcedSeenText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
+	if (counts === null || counts === undefined || counts.targets <= 0 || typeof counts.seen !== 'number') return null;
+	return i18n.tf('bulk.unsourced.seen', { n: String(Math.min(counts.seen, counts.targets)), x: String(counts.targets) });
+}
+
+/** Under that: where more than half of the targets the run writes are marked, the way out is a sharper
+ *  rule and a new plan, not reading them one by one (U-638). */
+export function bulkUnsourcedManyText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
+	// Not for a run of one target: there, checking it or taking it out is the way.
+	return counts !== null && counts !== undefined && counts.of > 1 && counts.targets > 0 && counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
+}
+
+/** The button that takes every marked target out at once: the count is the sentence's. */
+export function bulkUnsourcedDeselectText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
+	if (counts === null || counts === undefined || counts.targets <= 0) return null;
+	return counts.targets === 1 ? i18n.t('bulk.unsourced.deselect_one') : i18n.tf('bulk.unsourced.deselect', { x: String(counts.targets) });
+}
+
+/** The marked targets the run still writes first, the rest after, each in its order. */
+export function bulkUnsourcedOrder<T extends { seq: number; unsourcedCount?: number | undefined; deselected?: boolean | undefined }>(targets: readonly T[]): T[] {
+	const marked = (t: T): boolean => (t.unsourcedCount ?? 0) > 0 && t.deselected !== true;
+	return [...targets.filter(marked), ...targets.filter((t) => !marked(t))];
+}
+
+/** The refusal of an approval while a marked target was not on screen: the engine's counts. */
+export function bulkUnsourcedRefusedText(block: unknown, i18n: BulkI18n): string {
+	const b = typeof block === 'object' && block !== null ? block as { seen?: unknown; targets?: unknown } : {};
+	const x = typeof b.targets === 'number' ? b.targets : 0;
+	const n = typeof b.seen === 'number' ? Math.min(b.seen, x) : 0;
+	return x === 1 ? i18n.t('bulk.approve.refused.unsourced_unseen_single') : i18n.tf('bulk.approve.refused.unsourced_unseen', { n: String(n), x: String(x) });
+}
+
+/** The legend's key: whether the run kept what it read, or compared with the old text alone; and
+ *  whether what it read is a shop's product data or other data (a file, a data store). */
+export function bulkUnsourcedLegendKey(counts: BulkRunDetailData['unsourced']): string {
+	const data = counts?.products === false ? '_data' : '';
+	return counts?.read === false ? `bulk.unsourced.legend${data}_unread` : `bulk.unsourced.legend${data}`;
 }
 
 /** Whether the engine counted a target's field as HTML, whose character references are marked too. */

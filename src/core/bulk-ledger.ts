@@ -16,7 +16,7 @@
  * approval arms.
  */
 import { isMailProviderTarget } from './bulk-mail-targets.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { EngineDb } from './engine-db.js';
 import type { UndoKind } from '../types/index.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
@@ -26,11 +26,12 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
+import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
-import { SHOPIFY_METAFIELD_NAMESPACE, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -1011,6 +1012,20 @@ export interface PreviewTarget {
   /** HTML fields whose before-image or after-state is past the reading bounds: not checked for
    *  hidden characters, named so the page says so instead of showing no mark. */
   hiddenUnchecked?: string[] | undefined;
+  /** Per changed text field an `update` or `create` target writes: the numbers and measures its
+   *  after-state states that neither its before-image nor the target's read carries
+   *  (`bulk-unsourced.ts`), with every place each stands. Not a refusal: the owner checks them. */
+  unsourced?: FieldUnsourced[] | undefined;
+  /** The chip's number: how many entries {@link unsourcedList} has, or, past
+   *  {@link UNSOURCED_CLAIMS_MAX}, how many distinct claims the target states. */
+  unsourcedCount?: number | undefined;
+  /** Every claim without a source the target states (U-638), each with the words the text shows for
+   *  it: what the approval counts, listed in full. Absent past {@link UNSOURCED_CLAIMS_MAX}. */
+  unsourcedList?: { ids: string[]; excerpt: string }[] | undefined;
+  /** The hash an acknowledgement of {@link unsourcedList} holds ({@link BulkLedger.ackUnsourced}). */
+  unsourcedHash?: string | undefined;
+  /** More than {@link UNSOURCED_CLAIMS_MAX} claims: no list, and no acknowledgement takes. */
+  unsourcedOver?: true | undefined;
   /** A target refused for `new_link_domain` (1010): the domain the refused link points to, as the
    *  check read it (ASCII, lower case, Punycode). Absent on a row recorded before it was kept. */
   linkDomain?: string | undefined;
@@ -1545,6 +1560,123 @@ export function unchangedFields(prior: Record<string, unknown>, after: Record<st
 export function classifyChange(before: BeforeImage, after: unknown, htmlFields: readonly string[] = []): BulkChange {
   if (before.absent) return 'create';
   return sameValue(before.value, after, htmlFields) ? 'unchanged' : 'update';
+}
+
+/** Whether a target's key is a WooCommerce product (`…/wp-json/wc/v3/products/<id>`, a site in a
+ *  subfolder and a closing slash too): what the preview's legend calls product data. */
+export function isWooProductKey(key: string): boolean {
+  try {
+    return /\/wp-json\/wc\/v3\/products\/\d+\/?$/.test(new URL(key).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** A target that is one text is shown by its changed lines ({@link diffTarget}): its places are
+ *  moved to count in those lines joined by a line break. A place in a line it leaves as it is
+ *  cannot be one (that line's numbers stand in the before-image), and is dropped all the same. A
+ *  place that reaches across the edge of the changed lines (a number at the end of the last one, its
+ *  unit on the next line left as it is) stays, cut to the changed lines: the number is new. */
+export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: TargetDiff, htmlFields: readonly string[] = []): FieldUnsourced[] {
+  if (typeof after !== 'string' || diff.kind !== 'text') return fields;
+  const lines = after.split('\n');
+  const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
+  const end = base + diff.added.join('\n').length;
+  return fields.flatMap((f) => {
+    if (f.field !== '') return [f];
+    const touches = ([a, b]: readonly [number, number]): boolean => a < end && b > base;
+    const cut = ([a, b]: readonly [number, number]): [number, number] => [Math.max(a, base) - base, Math.min(b, end) - base];
+    const kept = f.spans.filter(touches);
+    const spans = kept.map(cut);
+    const movedWords = (f.words ?? []).filter(touches).map(cut);
+    const words = movedWords.length > 0 ? { words: movedWords } : {};
+    const { words: _was, ...rest } = f;
+    // Places cut at the most a field names keep its count whole, as the field's own count does.
+    if (f.spans.length >= UNSOURCED_SPANS_MAX) return [{ ...rest, spans, ...words }];
+    // Otherwise the claims the places that stay hold, read as the engine read them: what the marks
+    // in these lines stand for. The approval and the list read every claim, not these.
+    const at = new Set(kept.map(([a, b]) => `${String(a)}:${String(b)}`));
+    // Only the claims the field named: a word the engine left out (no read kept) stays out here too.
+    const named = new Set(f.claims);
+    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))]
+      .filter((k) => named.has(k)).sort();
+    return claims.length === 0 ? [] : [{ ...rest, spans, ...words, claims }];
+  });
+}
+
+/** The most distinct claims without a source a target's list shows. Past it the target is not shown
+ *  as a list, and its approval waits until it is taken out (U-638). */
+export const UNSOURCED_CLAIMS_MAX = 100;
+
+/** The distinct claims a target states that nothing it read carries, sorted: what the approval
+ *  counts and the page lists, whatever places were kept to draw marks at. */
+export function claimIdsOf(found: readonly FieldUnsourced[]): string[] {
+  return [...new Set(found.flatMap((f) => f.claims))].sort();
+}
+
+/** The hash an acknowledgement of a target's list holds: of exactly these claims, bound to the run
+ *  and the target, so it acknowledges no other list. */
+export function unsourcedHash(runId: string, seq: number, ids: readonly string[]): string {
+  return createHash('sha256').update(`${runId}\u0000${String(seq)}\u0000${ids.join('\n')}`).digest('hex').slice(0, 32);
+}
+
+/** A target's list of claims without a source as the page shows it: each with the words the text
+ *  shows for it, claims a text shows as the same words (a word of two stems) in one entry. Every
+ *  claim of {@link claimIdsOf} is in it: one the text shows no words for stands as its key. */
+export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown, htmlFields: readonly string[] = []): { ids: string[]; excerpt: string }[] {
+  const out: { ids: string[]; excerpt: string }[] = [];
+  const at = new Map<string, number>();
+  const listed = new Set<string>();
+  const add = (id: string, excerpt: string): void => {
+    if (listed.has(id)) return;
+    listed.add(id);
+    const k = at.get(excerpt);
+    if (k === undefined) { at.set(excerpt, out.length); out.push({ ids: [id], excerpt }); } else out[k]!.ids.push(id);
+  };
+  for (const f of found) {
+    const value = f.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[f.field] : undefined;
+    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims)) add(e.id, e.excerpt);
+  }
+  for (const id of claimIdsOf(found)) add(id, id);
+  return out;
+}
+
+/** A text target's hunk widened to the whole lines its places reach, where one reaches past the
+ *  changed lines: a new number whose unit stands on the next line left as it was, or a number and a
+ *  unit lines a deletion joined (no changed line at all). The lines added in front and behind are the
+ *  same in the before-image and the after-state (the common prefix and suffix), so the hunk still
+ *  turns the one into the other; it only shows more. */
+export function widenToPlaces(diff: TargetDiff, after: unknown, fields: readonly FieldUnsourced[]): TargetDiff {
+  if (typeof after !== 'string' || diff.kind !== 'text') return diff;
+  const lines = after.split('\n');
+  const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
+  const end = base + diff.added.join('\n').length;
+  let lo = base;
+  let hi = end;
+  for (const f of fields) {
+    if (f.field !== '') continue;
+    for (const [a, b] of [...f.spans, ...(f.words ?? [])]) {
+      // With no changed line (base === end) this is a place across the point the deletion left.
+      if (a < end && b > base) { lo = Math.min(lo, a); hi = Math.max(hi, b); }
+    }
+  }
+  if (lo >= base && hi <= end) return diff;
+  // The lines `lo` and `hi - 1` stand in.
+  let from = 0;
+  let at = 0;
+  while (from < lines.length - 1 && at + lines[from]!.length < lo) { at += lines[from]!.length + 1; from++; }
+  let to = from;
+  let toAt = at;
+  while (to < lines.length - 1 && toAt + lines[to]!.length < hi) { toAt += lines[to]!.length + 1; to++; }
+  const first = Math.min(from, diff.from);
+  const last = Math.max(to + 1, diff.from + diff.added.length);
+  const tail = diff.from + diff.added.length;
+  return {
+    kind: 'text',
+    from: first,
+    removed: [...lines.slice(first, diff.from), ...diff.removed, ...lines.slice(tail, last)],
+    added: lines.slice(first, last),
+  };
 }
 
 /** The diff between a before-image and the planned after-state. Text is diffed by
@@ -2251,13 +2383,14 @@ export class BulkLedger {
       `SELECT seq, target_key, change, undo, before, after_planned, error, judged_at, deselected_at,
          (((applied_at IS NOT NULL AND found_unsent = 0) OR (applied_at IS NULL AND write_sent = 1 AND undone_at IS NULL)) AND ${WRITING_SQL}) AS written,
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
-         shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, refusal_detail
+         shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, refusal_detail, source_numbers
        FROM bulk_targets WHERE run_id = ?${opts.changed === true ? " AND change != 'unchanged' ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
     ).all(runId, Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
       deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
       context_secret_field: number | null; link_domain: string | null; target_title: string | null; refusal_detail: string | null;
+      source_numbers: string | null;
     }[];
     const run = this.runRow(runId);
     const external = externalHostOf(run?.target_system ?? '') !== null;
@@ -2266,6 +2399,7 @@ export class BulkLedger {
     const contextNames = judged ? this.judgeRuleOf(run!).context ?? [] : [];
     // An undo's list is what it restores: the HTML fields of the run its family started from.
     const htmlFields = this.htmlFieldsOf(runId);
+    const claimTypes = this.claimTypesOf(run);
     // The fields each target's diff and its sent-unchanged fields compare as HTML, as the run's own classification does
     // (`comparedAsHtml`): a description the store only re-serialised shows as no change.
     const compared = this.comparedAsHtml(runId);
@@ -2322,8 +2456,20 @@ export class BulkLedger {
       const hiddenFields = (r.change === 'update' || r.change === 'create') && after !== null ? targetHiddenAdds(prior, after, htmlFields) : [];
       const hiddenAdds = hiddenFields.filter((h) => h.unread !== true);
       const hiddenUnchecked = hiddenFields.filter((h) => h.unread === true).map((h) => h.field);
+      // Marked also on a target the owner took out (the page greys it), so a row on screen showed its
+      // marks whether or not it is written; the approval's sentence counts only those still written.
+      // Only for a run that writes the plan: an undo writes back the before-image it read.
+      const found = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
+        ? targetUnsourced(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+      // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
+      // the page: the row is stamped seen only with the claim underlined.
+      const shownDiff = widenToPlaces(diff, after, found);
+      // The marks drawn in the text are a help only: what the approval counts is the list.
+      const unsourced = found.length > 0 ? inChangedLines(found, after, shownDiff, htmlFields) : [];
+      const claimIds = claimIdsOf(found);
+      const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(found, after, htmlFields) : [];
       return {
-        seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff,
+        seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
         changedFields: undecided ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
         error: r.error, deselected: r.deselected_at !== null, written: r.written === 1, undone: r.undone === 1,
         // Only beside an error a target still to write can carry: what the page says about it.
@@ -2342,6 +2488,11 @@ export class BulkLedger {
         ...(shopMarkedAt !== undefined ? { shopMarkedAt } : {}),
         ...(hiddenAdds.length > 0 ? { hiddenAdds } : {}),
         ...(hiddenUnchecked.length > 0 ? { hiddenUnchecked } : {}),
+        ...(claimIds.length > 0 ? {
+          ...(unsourced.length > 0 ? { unsourced } : {}),
+          unsourcedCount: claimIds.length > UNSOURCED_CLAIMS_MAX ? claimIds.length : unsourcedList.length,
+          ...(claimIds.length > UNSOURCED_CLAIMS_MAX ? { unsourcedOver: true as const } : { unsourcedList, unsourcedHash: unsourcedHash(runId, r.seq, claimIds) }),
+        } : {}),
         ...(undoOpen.has(r.seq) ? { undoOpen: true as const } : {}),
       };
     });
@@ -2378,6 +2529,138 @@ export class BulkLedger {
       if (fields.some((f) => f.unread === true)) unchecked++;
     }
     return { adds, unchecked };
+  }
+
+  /** The numbers and measures a target's read held (`source_numbers`), or null where none was kept. */
+  private sourceNumbersOf(cell: string | null): string[] | null {
+    if (cell === null) return null;
+    const v = JSON.parse(this.engineDb.dec(cell)) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null;
+  }
+
+  /**
+   * How many targets the owner has not taken out state a number or measure that nothing they read
+   * carries ({@link PreviewTarget.unsourced}), of how many such targets the run writes: the sentence
+   * of an approval, so a mark among hundreds of targets is not left to be found. `read`: whether
+   * the run kept what its preview read for any target; a run read before that was kept compares
+   * with the before-image alone, and the page says so for the whole run. One pass, iterated, as
+   * {@link hiddenCounts}; a judged target without its verdict counts in neither number. `products`:
+   * whether the run writes a shop's products (a Shopify run, or a WooCommerce product among its
+   * targets), so the page says "product data" there and "data" for a file or a data store.
+   */
+  unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean; seen: number } {
+    const { seqs, of, read, products, seen } = this.unsourcedTargets(runId);
+    return { targets: seqs.length, of, read, products, seen };
+  }
+
+  /** Whether a marked target's list was on screen as it now stands: the owner's acknowledgement holds
+   *  the hash of exactly these claims, for this run and target. Never past {@link UNSOURCED_CLAIMS_MAX}. */
+  private unsourcedAcked(runId: string, seq: number, ids: readonly string[], ack: string | null): boolean {
+    return ack !== null && ids.length <= UNSOURCED_CLAIMS_MAX && this.engineDb.dec(ack) === unsourcedHash(runId, seq, ids);
+  }
+
+  /**
+   * Record that the list of claims without a source of each named target came on screen (U-638): for
+   * each, the hash the page showed beside the list. Kept only where it is the hash of the claims the
+   * target states now, for this run and target, and the list was shown in full (at most
+   * {@link UNSOURCED_CLAIMS_MAX}); any other is passed over. Only while the run waits for its approval.
+   */
+  ackUnsourced(runId: string, acks: readonly { seq: number; hash: string }[]): { ok: true; acked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } {
+    const db = this.engineDb.getDb();
+    return db.transaction((): { ok: true; acked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } => {
+      const run = this.runRow(runId);
+      if (!run) return { ok: false, reason: 'not_found' };
+      if (run.phase !== 'previewed' || run.kind !== 'apply') return { ok: false, reason: 'wrong_phase' };
+      const htmlFields = this.htmlFieldsOf(runId);
+      const claimTypes = this.claimTypesOf(run);
+      const judged = (run.judge_rule ?? null) !== null;
+      const read = db.prepare(`SELECT before, after_planned, judged_at, source_numbers FROM bulk_targets WHERE run_id = ? AND seq = ? AND change IN ('update', 'create')`);
+      const stamp = db.prepare(`UPDATE bulk_targets SET unsourced_ack = ? WHERE run_id = ? AND seq = ?`);
+      let acked = 0;
+      const done = new Set<number>();
+      for (const { seq, hash } of acks) {
+        if (done.has(seq)) continue;
+        done.add(seq);
+        const r = read.get(runId, seq) as { before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null } | undefined;
+        if (r === undefined || r.after_planned === null || (judged && r.judged_at === null)) continue;
+        const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+        const prior = before !== null && !before.absent ? before.value : null;
+        const ids = claimIdsOf(targetUnsourced(prior, shopifyClaimAfter(JSON.parse(this.engineDb.dec(r.after_planned)), claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields));
+        if (ids.length === 0 || ids.length > UNSOURCED_CLAIMS_MAX || hash !== unsourcedHash(runId, seq, ids)) continue;
+        acked += stamp.run(this.engineDb.enc(hash), runId, seq).changes;
+      }
+      return { ok: true, acked };
+    }).immediate();
+  }
+
+  /** The bound metafield types a target's after-state is checked by ({@link shopifyClaimAfter}): read
+   *  once per call, and the one place all three readers of the claims (the preview, the
+   *  acknowledgement, the approval) take them from. */
+  private claimTypesOf(run: RunRow | undefined): Readonly<Record<string, string>> | null {
+    return run === undefined ? null : this.metafieldTypesOfRow(run);
+  }
+
+  /** {@link unsourcedCounts} with the targets it counts, by `seq`: the marked ones the approval's
+   *  sentence names, and the ones {@link deselectUnsourced} takes out. */
+  private unsourcedTargets(runId: string): { seqs: number[]; of: number; read: boolean; products: boolean; seen: number } {
+    const runRow = this.runRow(runId);
+    // Only a run that writes its plan: an undo writes back the before-image it read.
+    if (runRow?.kind !== 'apply') return { seqs: [], of: 0, read: false, products: false, seen: 0 };
+    const judged = (runRow.judge_rule ?? null) !== null;
+    let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
+    const htmlFields = this.htmlFieldsOf(runId);
+    const claimTypes = this.claimTypesOf(runRow);
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT seq, target_key, before, after_planned, judged_at, source_numbers, unsourced_ack FROM bulk_targets
+       WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create') ORDER BY seq`,
+    ).iterate(runId) as IterableIterator<{ seq: number; target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null; unsourced_ack: string | null }>;
+    const seqs: number[] = [];
+    let seen = 0;
+    let of = 0;
+    let read = false;
+    for (const r of rows) {
+      if (r.after_planned === null || (judged && r.judged_at === null)) continue;
+      of++;
+      if (r.source_numbers !== null) read = true;
+      if (!products && isWooProductKey(this.engineDb.dec(r.target_key))) products = true;
+      const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const prior = before !== null && !before.absent ? before.value : null;
+      const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
+      // Every claim the text states that nothing it read carries, the list the page shows in full:
+      // never the places a mark is drawn at.
+      const ids = claimIdsOf(targetUnsourced(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields));
+      if (ids.length > 0) {
+        seqs.push(r.seq);
+        if (this.unsourcedAcked(runId, r.seq, ids, r.unsourced_ack)) seen++;
+      }
+    }
+    return { seqs, of, read, products, seen };
+  }
+
+  /**
+   * Take every target out of a previewed run that the approval's sentence counts as stating a claim
+   * nothing it read carries ({@link unsourcedCounts}), in one write: the owner's one act for all of
+   * them (U-638), each put back one by one as before ({@link reselectTarget}). Which targets is the
+   * engine's own reading at this moment, never a list the page sends. A compare-and-set on the
+   * checksum the owner saw, like {@link deselectTarget}; `taken` is how many it took out.
+   */
+  deselectUnsourced(runId: string, params: { checksum: string; now?: number | undefined }): { ok: true; checksum: string; taken: number } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'atomic_undo' | 'checksum' | 'not_writing' | 'purged' } {
+    const db = this.engineDb.getDb();
+    return db.transaction(() => {
+      const run = this.runRow(runId);
+      if (!run) return { ok: false as const, reason: 'not_found' as const };
+      if (run.purged_at !== null) return { ok: false as const, reason: 'purged' as const };
+      if (run.phase !== 'previewed') return { ok: false as const, reason: 'wrong_phase' as const };
+      if (run.kind === 'undo' && run.atomic === 1) return { ok: false as const, reason: 'atomic_undo' as const };
+      if (params.checksum !== this.computeChecksum(runId)) return { ok: false as const, reason: 'checksum' as const };
+      const { seqs } = this.unsourcedTargets(runId);
+      if (seqs.length === 0) return { ok: false as const, reason: 'not_writing' as const };
+      const at = new Date(params.now ?? Date.now()).toISOString();
+      const take = db.prepare(`UPDATE bulk_targets SET deselected_at = ? WHERE run_id = ? AND seq = ? AND ${WRITING_SQL}`);
+      let taken = 0;
+      for (const seq of seqs) taken += take.run(at, runId, seq).changes;
+      return { ok: true as const, checksum: this.computeChecksum(runId)!, taken };
+    }).immediate();
   }
 
   /**
@@ -3662,6 +3945,7 @@ export class BulkLedger {
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
     | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
+    | { ok: false; reason: 'unsourced_unseen'; unsourced: { seen: number; targets: number } }
     | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'nothing_to_apply' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
@@ -3695,6 +3979,12 @@ export class BulkLedger {
       if (params.marked === undefined) return { ok: false, reason: 'outliers_unknown' };
       const sample = this.sampleOf(runId, params.marked);
       if (sample.seen < sample.total) return { ok: false, reason: 'sample_unseen', sample };
+    }
+    // Nothing marked goes out unseen (U-638): every target the approval's sentence counts as stating
+    // a claim nothing it read carries came on screen on the owner's page, or the owner took it out.
+    if (run.kind === 'apply') {
+      const marked = this.unsourcedTargets(runId);
+      if (marked.seen < marked.seqs.length) return { ok: false, reason: 'unsourced_unseen', unsourced: { seen: marked.seen, targets: marked.seqs.length } };
     }
     // An atomic run capped below its size could only ever stop half written.
     if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
@@ -4422,6 +4712,10 @@ export class BulkLedger {
     /** The context C the same read answered (PRD shopify-preset §20.2 item 7): stored beside the
      *  image for the judge, never part of it — not compared, not diffed, not undone. */
     context?: Readonly<Record<string, unknown>>,
+    /** The numbers and measures the same read holds, in any field (`sourceTokensOf`,
+     *  bulk-unsourced.ts): stored beside the image as what the preview read, never as text, so the
+     *  preview can mark a number the new text states that the read carries nowhere. */
+    sourceNumbers?: readonly string[],
   ): boolean {
     const db = this.engineDb.getDb();
     const guard = `run_id = ? AND seq = ? AND change != 'invalid' AND before IS NULL
@@ -4457,11 +4751,12 @@ export class BulkLedger {
     const change = (this.runRow(runId)?.judge_rule ?? null) !== null ? 'update' : saved ? 'unchanged' : classifyChange(before, after, html);
     return db.transaction((): boolean => {
       const title = bulkTargetTitleCell(titleNow);
-      const stored = db.prepare(`UPDATE bulk_targets SET before = ?, change = ?, error = NULL, after_planned = ?, context = ?, target_title = ? WHERE ${guard}`)
+      const stored = db.prepare(`UPDATE bulk_targets SET before = ?, change = ?, error = NULL, after_planned = ?, context = ?, target_title = ?, source_numbers = ? WHERE ${guard}`)
         .run(
           this.engineDb.enc(JSON.stringify(before)), change, this.engineDb.enc(JSON.stringify(after)),
           context === undefined ? null : this.engineDb.enc(JSON.stringify(context)),
-          title === null ? null : this.engineDb.enc(title), runId, seq, runId,
+          title === null ? null : this.engineDb.enc(title),
+          sourceNumbers === undefined ? null : this.engineDb.enc(JSON.stringify(sourceNumbers)), runId, seq, runId,
         ).changes === 1;
       if (stored) this.noteConnection(runId, seq, 'read', via);
       return stored;
@@ -5146,7 +5441,7 @@ export class BulkLedger {
     const digestOf = db.prepare('UPDATE bulk_targets SET markup_key_hmac = ?, markup_values = ? WHERE run_id = ? AND seq = ?');
     const emptyTargets = db.prepare(
       `UPDATE bulk_targets SET target_key = ?, before = NULL, after_planned = NULL, after_actual = NULL, result = NULL,
-         context = NULL, link_domain = NULL, target_title = NULL, refusal_detail = NULL WHERE run_id = ?`,
+         context = NULL, link_domain = NULL, target_title = NULL, refusal_detail = NULL, source_numbers = NULL, unsourced_ack = NULL WHERE run_id = ?`,
     );
     // `rule_hash` is NOT NULL: emptied to ''. A digest over the emptied run's keys and values is
     // gone with them, and nothing compares against it any more: every act on the run is refused.

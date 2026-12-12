@@ -30,7 +30,7 @@ const readContract: CapabilityContract = {
   hostPatterns: [HOST], pathPatterns: ['/wp-json/wc/v3/products'], paramConstraints: {},
 };
 /** The target columns that hold content; each is NULL on an emptied target. */
-const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'refusal_detail'] as const;
+const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'refusal_detail', 'source_numbers', 'unsourced_ack'] as const;
 
 let dir: string;
 let engineDb: EngineDb;
@@ -110,6 +110,9 @@ describe('purgeIdleRuns: what goes', () => {
     const undo = plannedUndo(src);
     // The undo holds copies of the source's values: the family's contents are in both runs.
     expect(rawTargets(undo).some((t) => t['before'] !== null)).toBe(true);
+    // The numbers a read held and an acknowledged list of claims without a source go too.
+    db().prepare('UPDATE bulk_targets SET source_numbers = ?, unsourced_ack = ? WHERE run_id = ?').run(engineDb.enc(JSON.stringify(['1.5|l'])), engineDb.enc('a'.repeat(32)), src);
+    expect(rawTargets(src).every((t) => t['source_numbers'] !== null && t['unsourced_ack'] !== null)).toBe(true);
     // Viewing the runs is no activity: it reads, and the family is still emptied.
     ledger.getStatus(src); ledger.getPreview(src); ledger.listRuns(); ledger.getPreview(undo);
     expect(ledger.purgeIdleRuns(LATER())).toBe(2);
@@ -280,6 +283,7 @@ describe('an emptied run refuses', () => {
     expect(ledger.getPreview(src)).toEqual([]);
     expect(ledger.approve(previewed, { checksum })).toEqual({ ok: false, reason: 'purged' });
     expect(ledger.deselectTarget(previewed, 0, { checksum })).toEqual({ ok: false, reason: 'purged' });
+    expect(ledger.deselectUnsourced(previewed, { checksum })).toEqual({ ok: false, reason: 'purged' });
     expect(ledger.confirmProbe(src)).toEqual({ ok: false, reason: 'purged' });
   });
 });

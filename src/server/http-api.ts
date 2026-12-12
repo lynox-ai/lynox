@@ -1756,6 +1756,9 @@ export const BULK_FIRST_JUDGED_RUN =
 /** Why a judged run is not approved yet: its page has not shown the verdicts drawn for the owner to read. */
 export const BULK_SAMPLE_UNSEEN =
   `A judged run is approved once its page has shown ${String(JUDGED_SAMPLE_SIZE)} of its verdicts that lynox drew at random (all of them in a smaller run) and every verdict marked as different from the rest. Open the run and read them, then approve it.`;
+/** Why a run is not approved yet: a target its preview marks as stating a claim nothing it read carries has not been on screen. */
+export const BULK_UNSOURCED_UNSEEN =
+  'A run is approved once every target its preview marks as stating a claim lynox read nowhere has been on screen on its page, or was taken out. Open the run and look at them, or take them out, then approve it.';
 /** Why a judged run is not approved now: the marks of the verdicts that differ could not be read in time. */
 export const BULK_OUTLIERS_UNKNOWN =
   'lynox could not finish comparing this run\'s verdicts in time, so it cannot tell which ones you have to read. Try the approval again in a minute.';
@@ -11881,6 +11884,7 @@ export class LynoxHTTPApi {
       probe_required: [409, BULK_PROBE_REQUIRED],
       first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
       sample_unseen: [409, BULK_SAMPLE_UNSEEN],
+      unsourced_unseen: [409, BULK_UNSOURCED_UNSEEN],
       outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
@@ -12011,7 +12015,12 @@ export class LynoxHTTPApi {
       return held;
     };
 
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock }): void => {
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock; unsourced?: { seen: number; targets: number } }): void => {
+      if (out.reason === 'unsourced_unseen' && out.unsourced !== undefined) {
+        const [code, msg] = BULK_REFUSALS['unsourced_unseen']!;
+        errorResponse(res, code, msg, 'unsourced_unseen', { unsourced: out.unsourced });
+        return;
+      }
       if (out.reason === 'sample_unseen' && out.sample !== undefined) {
         const [code, msg] = BULK_REFUSALS['sample_unseen']!;
         errorResponse(res, code, msg, 'sample_unseen', { sample: out.sample });
@@ -12092,6 +12101,10 @@ export class LynoxHTTPApi {
           const hidden = actionable ? ledger.hiddenCounts(params['id']!) : null;
           return { hiddenAddsTargets: hidden?.adds ?? null, hiddenUncheckedTargets: hidden?.unchecked ?? null };
         })(),
+        // The targets that state a number or measure nothing they read carries, of the targets the
+        // run writes, and whether it kept what it read: the approval's sentence and the legend.
+        // Only while the run waits for its approval: the count reads every target, and the page polls.
+        unsourced: status.phase === 'previewed' ? ledger.unsourcedCounts(params['id']!) : null,
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
@@ -12473,12 +12486,29 @@ export class LynoxHTTPApi {
         return;
       }
       const raw = (body as Record<string, unknown> | null)?.['seqs'];
-      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
+      // And, beside the rows, the lists of claims without a source that came on screen, each with the
+      // hash the page showed beside it (U-638).
+      const rawAcks = (body as Record<string, unknown> | null)?.['acks'];
+      const isAck = (a: unknown): a is { seq: number; hash: string } => a !== null && typeof a === 'object'
+        && Number.isSafeInteger((a as Record<string, unknown>)['seq']) && ((a as Record<string, unknown>)['seq'] as number) >= 0
+        && typeof (a as Record<string, unknown>)['hash'] === 'string' && /^[0-9a-f]{32}$/.test((a as Record<string, unknown>)['hash'] as string);
+      if (rawAcks !== undefined && (!Array.isArray(rawAcks) || rawAcks.length === 0 || rawAcks.length > 500 || !rawAcks.every(isAck))) {
+        errorResponse(res, 400, '"acks" must be a list of 1 to 500 target numbers, each with the hash its list showed.');
+        return;
+      }
+      if (raw === undefined && rawAcks !== undefined) {
+        // Lists alone: no row to count as a verdict seen.
+      } else if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
         errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');
         return;
       }
-      const out = ledger.markSeen(params['id']!, raw as number[]);
+      const out = Array.isArray(raw) ? ledger.markSeen(params['id']!, raw as number[]) : { ok: true as const, marked: 0 };
       if (!out.ok) { refuse(res, out.reason); return; }
+      const acked = Array.isArray(rawAcks) ? ledger.ackUnsourced(params['id']!, rawAcks as { seq: number; hash: string }[]) : { ok: true as const, acked: 0 };
+      // A list acknowledged once the run no longer waits for its approval counts for nothing: the rows
+      // of the same report still do.
+      if (!acked.ok && acked.reason !== 'wrong_phase') { refuse(res, acked.reason); return; }
+      const ackedCount = acked.ok ? acked.acked : 0;
       // With whether the run is still held: the page lifts its cap once the run is confirmed. And,
       // where the approval needs it, how much of its sample the page showed (null while the marks are
       // not in; the page keeps what it had).
@@ -12486,8 +12516,11 @@ export class LynoxHTTPApi {
       const seenPhase = ledger.getStatus(params['id']!)?.phase;
       const sampleMarks = (seenPhase === 'previewed' || seenPhase === 'approved' || seenPhase === 'writing') && ledger.sampleRequired(params['id']!)
         ? ledger.markedVerdictsHeld(params['id']!) : undefined;
+      // And, while the run waits for its approval, how many of its marked targets' lists came on screen:
+      // read only when this report acknowledged one, since the count reads every target the run writes.
+      const unsourced = seenPhase === 'previewed' && ackedCount > 0 ? { seen: ledger.unsourcedCounts(params['id']!).seen } : null;
       jsonResponse(res, 200, {
-        marked: out.marked, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
+        marked: out.marked, unsourced, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
         sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
       });
     }, ownerOnly('mark verdicts of a bulk run as seen')));
@@ -12535,6 +12568,31 @@ export class LynoxHTTPApi {
         jsonResponse(res, 200, { checksum: out.checksum });
       }, ownerOnly(selected ? 'put a target back into a bulk run' : 'take a target out of a bulk run')));
     }
+
+    // Taking out every target the preview marks as stating a claim nothing it read carries, in one
+    // act (U-638). The engine decides which, from its own marks; the page sends only the checksum it saw.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/deselect-unsourced', async (_req, res, params, body) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
+      const checksum = checksumOf(body);
+      if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
+      const out = ledger.deselectUnsourced(params['id']!, { checksum });
+      if (!out.ok) {
+        if (out.reason === 'atomic_undo') {
+          const [status, message] = BULK_REFUSALS[out.reason]!;
+          errorResponse(res, status, message, out.reason);
+          return;
+        }
+        if (out.reason === 'not_writing') {
+          errorResponse(res, 409, 'No target of this run is marked now. Reload the run to see its current state.', 'none_marked');
+          return;
+        }
+        refuse(res, out.reason);
+        return;
+      }
+      jsonResponse(res, 200, { checksum: out.checksum, taken: out.taken });
+    }, ownerOnly('take the marked targets out of a bulk run')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (_req, res, params, body) => {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).

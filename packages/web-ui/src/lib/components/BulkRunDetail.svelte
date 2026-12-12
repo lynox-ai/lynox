@@ -21,7 +21,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage,
+		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
@@ -99,30 +99,45 @@
 	let seenTimer: ReturnType<typeof setTimeout> | null = null;
 	let seenObserver: IntersectionObserver | null = null;
 	let seenGone = false;
+	// The lists of claims without a source that came on screen (U-638), each with the hash shown beside
+	// it: reported apart from the rows, as the engine counts them apart.
+	const ackQueued = new Map<number, string>();
+	const ackSent = new Set<number>();
+	const ackEarly = new Map<number, string>();
 	// Each report's number: only the newest answer may set the count and the cap.
 	let seenAsked = 0;
 	function seenLater(): void {
-		if (!seenGone && seenTimer === null && seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
+		if (!seenGone && seenTimer === null && (seenQueued.size > 0 || ackQueued.size > 0)) seenTimer = setTimeout(() => void sendSeen(), 400);
 	}
 	async function sendSeen(): Promise<void> {
 		seenTimer = null;
 		const id = seenRun;
 		const seqs = [...seenQueued].slice(0, 500);
-		if (id === null || seqs.length === 0) return;
+		const acks = [...ackQueued].slice(0, 500).map(([seq, hash]) => ({ seq, hash }));
+		if (id === null || (seqs.length === 0 && acks.length === 0)) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
+		for (const { seq } of acks) { ackQueued.delete(seq); ackSent.add(seq); }
 		const asked = ++seenAsked;
-		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; confirmable?: boolean; sample?: unknown } } | null = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; confirmable?: boolean; sample?: unknown; unsourced?: { seen?: unknown } | null } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
-				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(seqs.length > 0 ? { seqs } : {}), ...(acks.length > 0 ? { acks } : {}) }),
 			});
 		} catch { r = null; }
 		if (r === null || !r.ok) {
-			// Lost, or the engine failed: the rows go with the page's next report, never on a timer of
-			// their own. Refused (a run no longer in a reporting phase): nothing of it is sent again.
-			// Only while the page still shows that run: another run's queue must not take its numbers.
-			if (seenRun === id && (r === null || r.status >= 500)) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); }
-			else if (seenRun === id) seenQueued.clear();
+			// Lost, turned away for now (429) or the engine failed: the rows and lists go with the page's
+			// next report, never on a timer of their own. Refused (a run no longer in a reporting phase):
+			// nothing of it is sent again, but a list that comes on screen again is reported again, so a
+			// refusal the run outgrew never holds its approval. Only while the page still shows that run:
+			// another run's queue must not take its numbers.
+			if (seenRun === id && (r === null || r.status >= 500 || r.status === 429)) {
+				for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); }
+				for (const { seq, hash } of acks) { ackSent.delete(seq); ackQueued.set(seq, hash); }
+			} else if (seenRun === id) {
+				seenQueued.clear();
+				ackQueued.clear();
+				for (const { seq } of acks) ackSent.delete(seq);
+			}
 			return;
 		}
 		// The engine says whether the run is still held, and whether its confirmation can count: the cap
@@ -136,6 +151,9 @@
 			run = { ...run, judgeSeen, ...(sample !== null && run.judgeSample ? { judgeSample: sample } : {}) };
 			if (lifted && maxTargets === judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
 		}
+		// How many of the marked targets came on screen, as the engine counts them for the approval.
+		const unsourcedSeen = r.body.unsourced?.seen;
+		if (asked === seenAsked && run?.id === id && run.unsourced && typeof unsourcedSeen === 'number') run = { ...run, unsourced: { ...run.unsourced, seen: unsourcedSeen } };
 		// Rows that came on screen while this report was out.
 		seenLater();
 	}
@@ -195,19 +213,32 @@
 	// run is the owner's confirmation, offered once every row came on screen (`confirmSeen`).
 	// The marks of a row that came on screen so far.
 	const SEEN_MARKS = ['start', 'name-end', 'values-end'] as const;
+	// The mark after a marked target's list of claims without a source: its own report, never a verdict's.
+	const UNSOURCED_LIST_MARK = 'unsourced-list';
 	const seenMarks = new Map<number, Set<string>>();
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
-		if (run === null || !run.judgeSeen) return;
+		// A judged run's verdicts, and the targets marked for claims without a source (U-638): the
+		// approval waits for both.
+		if (run === null || (!run.judgeSeen && !approving)) return;
 		const early = !isViewerKnown();
 		if (!early && !seenReports) return;
-		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); }
+		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); seenMarks.clear(); ackQueued.clear(); ackSent.clear(); ackEarly.clear(); }
+		// Rows are reported for a judged run's verdicts alone; a marked target's list on its own.
+		const judged = !!run.judgeSeen;
 		for (const e of entries) {
 			// A mark of a row the page no longer shows (another run's, answered late) says nothing.
 			if (!e.isIntersecting || !e.target.isConnected) continue;
 			const el = e.target as HTMLElement;
 			const seq = Number(el.dataset['seq']);
 			const mark = el.dataset['seenMark'];
-			if (!Number.isSafeInteger(seq) || mark === undefined || seenSent.has(seq)) continue;
+			if (!Number.isSafeInteger(seq) || mark === undefined) continue;
+			if (mark === UNSOURCED_LIST_MARK) {
+				// The list of a marked target came on screen: acknowledged with the hash shown beside it.
+				const hash = el.dataset['unsourcedHash'];
+				if (hash !== undefined && !ackSent.has(seq)) (early ? ackEarly : ackQueued).set(seq, hash);
+				continue;
+			}
+			if (!judged || seenSent.has(seq)) continue;
 			const marks = seenMarks.get(seq) ?? new Set<string>();
 			marks.add(mark);
 			seenMarks.set(seq, marks);
@@ -216,9 +247,13 @@
 		seenLater();
 	}
 	$effect(() => {
-		if (!isViewerKnown() || seenEarly.size === 0) return;
-		if (seenReports && run?.id === seenRun) for (const seq of seenEarly) if (!seenSent.has(seq)) seenQueued.add(seq);
+		if (!isViewerKnown() || (seenEarly.size === 0 && ackEarly.size === 0)) return;
+		if (seenReports && run?.id === seenRun) {
+			for (const seq of seenEarly) if (!seenSent.has(seq)) seenQueued.add(seq);
+			for (const [seq, hash] of ackEarly) if (!ackSent.has(seq)) ackQueued.set(seq, hash);
+		}
 		seenEarly.clear();
+		ackEarly.clear();
 		seenLater();
 	});
 	// Nothing is reported once the page is gone: the pending send and the watch end with it.
@@ -453,6 +488,11 @@
 	// long as it is what the page says: any other error that replaces it stands where errors stand.
 	let sampleRefusalText = $state('');
 	const sampleRefusal = $derived(sampleRefusalText !== '' && actionError === sampleRefusalText);
+	// Refused for a marked target not on screen (U-638): the refusal stands under the button row too,
+	// where the owner clicked; any other error stands where errors stand.
+	let unsourcedRefused = false;
+	let unsourcedRefusalText = $state('');
+	const unsourcedRefusal = $derived(unsourcedRefusalText !== '' && actionError === unsourcedRefusalText);
 	async function act(fn: (id: string) => Promise<string | null>): Promise<void> {
 		// While another run loads, the page still shows the one before: nothing it shows is sent
 		// for the run it opens. Each act is bound to the run it began on: every request names that
@@ -463,10 +503,13 @@
 		actionError = '';
 		sampleRefused = false;
 		sampleRefusalText = '';
+		unsourcedRefused = false;
+		unsourcedRefusalText = '';
 		try {
 			const refusal = await fn(id);
 			if (runId === id) {
 				sampleRefusalText = refusal !== null && sampleRefused ? refusal : '';
+				unsourcedRefusalText = refusal !== null && unsourcedRefused ? refusal : '';
 				if (refusal !== null) actionError = refusal;
 				else await load();
 				// Refused for its sample: the run is loaded again, whole, with the sample the engine
@@ -494,6 +537,7 @@
 		purged: 'bulk.purged.sentence',
 		first_judged_run: 'bulk.approve.refused.first_judged_run',
 		sample_unseen: 'bulk.approve.refused.sample_unseen',
+		unsourced_unseen: 'bulk.approve.refused.unsourced_unseen',
 		outliers_unknown: 'bulk.approve.refused.outliers_unknown',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
@@ -523,6 +567,13 @@
 		if (code === 'first_judged_run') {
 			const max = (r.body as { firstRun?: { max?: unknown } }).firstRun?.max;
 			return tf(key, { max: String(typeof max === 'number' ? max : run?.judgeSeen?.firstRunMax ?? 50) });
+		}
+		// The engine's count of the marked targets on screen, and the page shows it from here on.
+		if (code === 'unsourced_unseen') {
+			const block = (r.body as { unsourced?: { seen?: unknown } }).unsourced;
+			if (run?.unsourced && typeof block?.seen === 'number') run = { ...run, unsourced: { ...run.unsourced, seen: block.seen } };
+			unsourcedRefused = true;
+			return bulkUnsourcedRefusedText(block, view);
 		}
 		// The engine's count of the sample, and the page shows it from here on.
 		if (code === 'sample_unseen') {
@@ -600,6 +651,37 @@
 						const marked = await afterToggle(id, target.seq, deselect, r.body.checksum).catch(() => false);
 						if (!marked && runId === id) await load();
 					}
+				}
+			}
+		} catch {
+			if (runId === id) actionError = loadFailedText();
+		}
+		busy = false;
+	}
+
+	/** Take every target the preview marks for claims without a source out of the write in one act
+	 *  (U-638): the engine picks them from its own marks, against the checksum this page showed. Each
+	 *  comes back one by one, as after taking it out by hand. The page loads the run anew. */
+	async function deselectUnsourced(): Promise<void> {
+		if (run === null || run.id !== runId) return;
+		const id = runId;
+		busy = true;
+		actionError = '';
+		try {
+			if (!run.checksum) {
+				actionError = loadFailedText();
+			} else {
+				const r = await post(`/bulk/runs/${encodeURIComponent(id)}/deselect-unsourced`, { checksum: run.checksum });
+				if (runId === id) {
+					const code = r.body.code;
+					if (!r.ok && code !== undefined && BULK_DESELECT_REFUSALS.includes(code)) actionError = t(`bulk.deselect.refused.${code}`);
+					// Nothing left marked: another tab took them out; the run as it now is says so.
+					else if (!r.ok && code !== 'none_marked') actionError = refusalOf(r) ?? loadFailedText();
+					// Nothing marked is left to write: a filter on the marked ones would show only rows taken out.
+					if (r.ok || code === 'none_marked') unsourcedOnlyFor = null;
+					unmeasuredOk = false;
+					probeOk = false;
+					await load();
 				}
 			}
 		} catch {
@@ -914,7 +996,11 @@
 	const spreadKind = $derived(approving && run !== null && spreadShown?.run === run.id ? spreadShown.kind : null);
 	const spreadSeqs = $derived(bulkOutlierSpreadSeqs(approving ? run?.judgeOutliers : null, spreadKind));
 	const unfolded = $derived(showUnchanged ? listed : listed.filter((x) => x.change !== 'unchanged'));
-	const shownTargets = $derived(spreadSeqs === null ? unfolded : unfolded.filter((x) => spreadSeqs.has(x.seq)));
+	// Only the targets that state a number nothing the run read carries (U-532), for this run only.
+	let unsourcedOnlyFor = $state<string | null>(null);
+	const unsourcedOnly = $derived(approving && run !== null && unsourcedOnlyFor === run.id);
+	const spreadTargets = $derived(spreadSeqs === null ? unfolded : unfolded.filter((x) => spreadSeqs.has(x.seq)));
+	const shownTargets = $derived(unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
 	function toggleSpread(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		spreadShown = spreadKind === kind ? null : { run: run.id, kind };
@@ -958,6 +1044,27 @@
 	// turns grey with it, and it calls for no legend.
 	const hiddenMarked = $derived(run !== null && shownTargets.some((x) => (x.hiddenAdds?.length ?? 0) > 0 && !bulkAfterTakenBack(run!, x)));
 	const hiddenCount = $derived(run ? bulkHiddenCountText(run.hiddenAddsTargets, shopify, view) : null);
+	// Numbers a target states that nothing the run read carries (U-532): the legend under the list once
+	// a shown, not taken back target is marked; the sentence wherever the run is approved.
+	// Not for a target taken out of the write: nothing of it is approved.
+	// A target past the most claims carries no marks (U-638 N4): it does not bring up the legend.
+	const unsourcedMarked = $derived(approving && run !== null && shownTargets.some((x) => (x.unsourcedCount ?? 0) > 0 && x.unsourcedOver !== true && !bulkAfterTakenBack(run!, x) && x.deselected !== true));
+	// The counted targets past the most claims, among those loaded: none of them carries a mark.
+	const unsourcedOverTargets = $derived(targets.filter((x) => x.unsourcedOver === true && x.deselected !== true && (x.unsourcedCount ?? 0) > 0 && (x.change === 'update' || x.change === 'create')).length);
+	const unsourcedCount = $derived(run && approving ? bulkUnsourcedCountText(run.unsourced, view, unsourcedOverTargets) : null);
+	// The marks, their chip and their legend only while the run waits for its approval: they say what
+	// to check before approving, and an undo writes back what the run read (U-638).
+	// Past the most claims a list shows, the sentence stands for the list and the marks alike: a mark
+	// that stops at the hundredth place would make the places after it look sourced (U-638 N4).
+	const shownUnsourcedOf = (target: BulkTarget, field: string): [number, number][] => (approving && target.unsourcedOver !== true ? bulkUnsourcedOf(target, field) : []);
+	const shownUnsourcedWordsOf = (target: BulkTarget, field: string): [number, number][] => (approving && target.unsourcedOver !== true ? bulkUnsourcedWordsOf(target, field) : []);
+	// The refusal under the button row reads the count as it now is; once every marked target was on
+	// screen it has nothing left to say.
+	const unsourcedRefusalLive = $derived(run?.unsourced && run.unsourced.targets > 0 && (run.unsourced.seen ?? 0) < run.unsourced.targets ? bulkUnsourcedRefusedText(run.unsourced, view) : null);
+	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
+	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
+	// Every marked target out at once, where the owner takes targets out on this page (U-638).
+	const unsourcedDeselect = $derived(run && approving && takesOut && ownerActs ? bulkUnsourcedDeselectText(run.unsourced, view) : null);
 	const uncheckedCount = $derived(run ? bulkUncheckedCountText(run.hiddenUncheckedTargets, shopify, view) : null);
 	// A judged run's verdicts that differ from the rest of it: listed first, each with its reasons, and
 	// a line over the list that says this is a reading order, not a check (U-387).
@@ -968,7 +1075,8 @@
 	const sampleSeqs = $derived(new Set(sample?.seqs ?? []));
 	const sampleOpen = $derived(bulkSampleOpen(sample));
 	// The verdicts the approval waits for first (marked ones first among them), then the rest.
-	const orderedTargets = $derived(bulkSampleOrder(bulkOutlierOrder(shownTargets, outliers), sample));
+	// Read in this order (U-638): the sample, then the targets marked for claims without a source, then the rest.
+	const orderedTargets = $derived(bulkSampleOrder(approving ? bulkUnsourcedOrder(bulkOutlierOrder(shownTargets, outliers)) : bulkOutlierOrder(shownTargets, outliers), sample));
 	const outlierReasons = $derived(bulkOutlierReasonMap(outliers));
 	// While a sample is due the line over the list names it; otherwise the line on the marks alone.
 	const sampleLead = $derived(run !== null ? bulkSampleLeadText(sample, outliers, run.phase, view) : null);
@@ -1100,6 +1208,14 @@
      one: the word in the text, the kind and code point only in the label. -->
 {#snippet markedValue(text: string, codePoints: number[], html: boolean, takenBack = false)}
 	{#each bulkHiddenSegments(text, codePoints, view, html) as part, i (i)}{#if 'mark' in part}<span class="mx-0.5 inline-block rounded-full px-1.5 text-[11px] {takenBack ? 'bg-bg-muted text-text-subtle' : 'bg-warning/15 border border-warning/40 text-warning'}" title={part.label} aria-label={part.label} data-testid="bulk-hidden-mark">{part.mark}</span>{:else}{part.text}{/if}{/each}
+{/snippet}
+
+<!-- A target's new value with each number or measure nothing the run read carries marked in place
+     (U-532): its own mark, not the one of hidden characters, with the words for a screen reader
+     behind it; a hidden character inside or beside it is still marked as such. A claim word gets a
+     lighter mark, a dotted line alone (U-638): it is wrong more often than a number. -->
+{#snippet claimedValue(text: string, spans: [number, number][], codePoints: number[], html: boolean, takenBack = false, words: [number, number][] = [])}
+	{#each bulkClaimPieces(text, spans, words) as piece, j (j)}{#if piece.unsourced}<span class="{piece.word ? 'underline decoration-dotted decoration-2' : 'whitespace-nowrap rounded-[var(--radius-sm)] px-0.5 underline decoration-solid'} underline-offset-2 {takenBack ? 'decoration-text-subtle' : piece.word ? 'decoration-warning' : 'bg-warning/15 decoration-warning'}" title={view.t(bulkUnsourcedLegendKey(run?.unsourced))} data-testid="bulk-unsourced-mark">{@render markedValue(piece.text, codePoints, html, takenBack)}<span class="sr-only">{t('bulk.unsourced.mark')}</span></span>{:else}{@render markedValue(piece.text, codePoints, html, takenBack)}{/if}{/each}
 {/snippet}
 
 <!-- The markup a target's new value adds and removes in an HTML field (1010), as code text with
@@ -1311,6 +1427,15 @@
 					{#if hiddenMarked}
 						<p class="text-sm mb-2 text-text-muted" data-testid="bulk-hidden-legend">{t('bulk.hidden.legend')}</p>
 					{/if}
+					{#if approving && run !== null && (run.unsourced?.targets ?? 0) > 0}
+						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-unsourced-filter">
+							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							{t('bulk.unsourced.filter')}
+						</label>
+						{#if unsourcedOnly}
+							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-unsourced-filtered">{bulkUnsourcedFilteredText(shownTargets.length, view)}</p>
+						{/if}
+					{/if}
 					<!-- Said over the table itself: on a phone the box above is out of sight, and a reader in the table
 					     would take it for the whole run, which the approval is for (U-417). -->
 					<div aria-live="polite">
@@ -1353,6 +1478,9 @@
 											{#if target.hostRewrote && !target.shopAddedMarkup}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-bg-subtle border border-border text-text-muted')}" data-testid="bulk-host-rewrote">{t('bulk.target.host_rewrote')}</span>
 											{/if}
+											{#if approving && bulkUnsourcedChip(target, view)}
+												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-unsourced-chip">{bulkUnsourcedChip(target, view)}</span>
+											{/if}
 											{#if (target.seoEntityFields?.length ?? 0) > 0}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-seo-entity">{t('bulk.target.seo_entity')}</span>
 											{/if}
@@ -1385,7 +1513,7 @@
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
 														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
 														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></del>{/if}
-														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
+														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target), shownUnsourcedWordsOf(target, f.field))}{:else if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
 															<div class="text-xs text-text-subtle" data-testid="bulk-unchecked">{view.t(uncheckedNoteKey(target))}</div>
@@ -1394,7 +1522,7 @@
 												{/each}
 											{:else if target.diff.kind === 'text'}
 												<pre class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{#each target.diff.removed as line, i (i)}{#if bulkAfterTakenBack(run, target)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}<span class="text-text" data-testid="bulk-before">{bulkVisibleText(line)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">- {bulkVisibleText(line)}</del>{/if}
-{/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render markedValue(line, bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target))}</svelte:element>
+{/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(shownUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(shownUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
 {/each}</pre>
 											{/if}
 											{#if bulkShowsTargetError(target)}
@@ -1409,6 +1537,15 @@
 														{#if target.refusedValues.length > 1}<div class="mt-1 text-xs text-text-subtle" data-testid="bulk-refused-field">{@render fieldName(field, ':')}</div>{/if}
 														<BulkRefusedValue {value} codePoints={codePoints ?? []} />
 													{/each}
+												{/if}
+											{/if}
+											{#if approving && (target.unsourcedList !== undefined || target.unsourcedOver === true)}
+												<!-- Every claim without a source the target states, in words (U-638): what the approval counts. The marks in the text are a help. -->
+												{#if target.unsourcedOver === true}
+													<p class="mt-1 text-sm" data-testid="bulk-unsourced-over">{view.t('bulk.unsourced.over')}</p>
+												{:else if target.unsourcedList !== undefined}
+													<p class="mt-1 text-sm [overflow-wrap:anywhere]" data-testid="bulk-unsourced-list"><span class="text-warning">{t('bulk.unsourced.list')}</span>{#each target.unsourcedList as entry, i (entry.ids.join(' '))}{i > 0 ? ' · ' : ' '}<span data-testid="bulk-unsourced-entry" data-ids={entry.ids.join(' ')}>{entry.excerpt}</span>{/each}</p>
+													{#if target.unsourcedHash !== undefined}<span aria-hidden="true" class="block h-px" data-testid="bulk-unsourced-list-mark" data-seq={target.seq} data-seen-mark="unsourced-list" data-unsourced-hash={target.unsourcedHash} use:seenMark></span>{/if}
 												{/if}
 											{/if}
 											{#if target.deselected || (takesOut && writes(target))}
@@ -1430,6 +1567,9 @@
 							</tbody>
 						</table>
 					</div>
+					{#if unsourcedMarked}
+						<p class="text-sm mt-2 text-text-muted" data-testid="bulk-unsourced-legend">{view.t(bulkUnsourcedLegendKey(run?.unsourced))}</p>
+					{/if}
 					{#if foldedUnchanged > 0 && spreadKind === null}
 						<button type="button" class="{btnPlain} mt-2" onclick={showUnchangedTargets}>{tf(shopify ? bulkOne('bulk.preview.show_unchanged', foldedUnchanged) : bulkOne('bulk.preview.show_unchanged_targets', foldedUnchanged), { n: String(foldedUnchanged) })}</button>
 					{/if}
@@ -1705,6 +1845,15 @@
 					{#if hiddenCount}
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-hidden-count">{hiddenCount}</p>
 					{/if}
+					{#if unsourcedCount}
+						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-unsourced-count">{unsourcedCount}{unsourcedSeen ? ' ' : ''}{#if unsourcedSeen}<span data-testid="bulk-unsourced-seen">{unsourcedSeen}</span>{/if}</p>
+						{#if unsourcedMany}
+							<p class="text-sm" data-testid="bulk-unsourced-many">{unsourcedMany}</p>
+						{/if}
+						{#if unsourcedDeselect}
+							<button type="button" class="self-start text-sm rounded-[var(--radius-sm)] border border-border px-3 py-1.5 hover:bg-bg-muted disabled:opacity-50" disabled={busy} onclick={() => void deselectUnsourced()} data-testid="bulk-unsourced-deselect">{unsourcedDeselect}</button>
+						{/if}
+					{/if}
 					{#if uncheckedCount}
 						<p class="text-sm" data-testid="bulk-unchecked-count">{uncheckedCount}</p>
 					{/if}
@@ -1748,6 +1897,9 @@
 						</button>
 						<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 					</div>
+					{#if unsourcedRefusal && unsourcedRefusalLive}
+						<p class="text-sm text-danger" data-testid="bulk-action-error">{unsourcedRefusalLive}</p>
+					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
 					{:else}
@@ -1858,7 +2010,7 @@
 					{/if}
 				</div>
 			{/if}
-			{#if actionError && !sampleRefusal}
+			{#if actionError && !sampleRefusal && !unsourcedRefusal}
 				<p class="text-sm text-danger" data-testid="bulk-action-error">{#if actionError.includes(VALUE_OPEN)}<MarkedLine text={actionError} mono={false} />{:else}{actionError}{/if}</p>
 			{/if}
 		</section>

@@ -26,7 +26,7 @@ import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
 import { shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf } from './bulk-shopify.js';
-import { SHOPIFY_READ_DOCUMENTS } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_TYPES, SHOPIFY_METAFIELD_TYPES_SETTING, SHOPIFY_READ_DOCUMENTS, shopifyClaimAfter } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
@@ -175,7 +175,7 @@ let restore: () => void;
 const deps = (): BulkPreviewDeps =>
   ({ ledger, clientFor: workerClientFor, budget: new BulkHostBudget(100_000, 0), sleep: async () => {}, shopifyEnabled: () => true });
 
-function startedList(after: Record<string, unknown> = { [MATERIAL]: 'Wool', [DELIVERY]: '2026-12-24' }): string {
+function startedList(after: Record<string, unknown> = { [MATERIAL]: 'Beige', [DELIVERY]: '2026-12-24' }): string {
   const src = parseListSource(HOST, { form: 'shopify_metafields', after }, 'PATCH', scan);
   const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src) });
   if (!out.ok) throw new Error(out.reason);
@@ -279,8 +279,8 @@ describe('previewing a metafield run', () => {
     // What the apply grant will send: each set as its bound type, with the digest it read.
     const apply = ledger.shopifyApplyOf(id)!;
     expect(apply.writes).toEqual([
-      { form: 'shopify_product_metafields', op: 'set', gid: product(10), after: { [MATERIAL]: 'Wool', [DELIVERY]: '2026-12-24' }, types: { delivery_date: 'date', material: 'single_line_text_field' }, digests: { [MATERIAL]: digest('a'), [DELIVERY]: null } },
-      { form: 'shopify_product_metafields', op: 'set', gid: product(20), after: { [MATERIAL]: 'Wool', [DELIVERY]: '2026-12-24' }, types: { delivery_date: 'date', material: 'single_line_text_field' }, digests: { [MATERIAL]: null, [DELIVERY]: null } },
+      { form: 'shopify_product_metafields', op: 'set', gid: product(10), after: { [MATERIAL]: 'Beige', [DELIVERY]: '2026-12-24' }, types: { delivery_date: 'date', material: 'single_line_text_field' }, digests: { [MATERIAL]: digest('a'), [DELIVERY]: null } },
+      { form: 'shopify_product_metafields', op: 'set', gid: product(20), after: { [MATERIAL]: 'Beige', [DELIVERY]: '2026-12-24' }, types: { delivery_date: 'date', material: 'single_line_text_field' }, digests: { [MATERIAL]: null, [DELIVERY]: null } },
     ]);
   });
 
@@ -381,11 +381,11 @@ describe('applying a metafield run, and taking it back', () => {
   it('checks the definitions again, then sets each product\'s fields as their bound types against the digests it read', async () => {
     const id = await written();
     expect(ledger.getStatus(id)).toMatchObject({ applied: 2, failed: 0 });
-    expect(stored(10)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
     expect(mutations()[0]!.variables).toEqual({
       o: product(10), k0: 'delivery_date', t0: 'date', v0: '2026-12-24', d0: null,
-      k1: 'material', t1: 'single_line_text_field', v1: 'Wool', d1: digest('a'),
+      k1: 'material', t1: 'single_line_text_field', v1: 'Beige', d1: digest('a'),
     });
   });
 
@@ -487,7 +487,7 @@ describe('applying a metafield run, and taking it back', () => {
     const ten = mutations().filter((m) => m.variables['o'] === product(10));
     expect(ten.map((m) => m.query.includes('metafieldsDelete') ? 'delete' : 'set')).toEqual(['delete', 'set']);
     expect(ten[0]!.variables).toEqual({ o: product(10), k0: 'delivery_date' });
-    expect(ten[1]!.variables).toEqual({ o: product(10), k0: 'material', t0: 'single_line_text_field', v0: 'Cotton', d0: digestOf('Wool') });
+    expect(ten[1]!.variables).toEqual({ o: product(10), k0: 'material', t0: 'single_line_text_field', v0: 'Cotton', d0: digestOf('Beige') });
   });
 
   it('removes nothing whose digest is no longer the run\'s own, even with the same value', async () => {
@@ -495,7 +495,7 @@ describe('applying a metafield run, and taking it back', () => {
     s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('e') });
     await undone(id);
     expect(mutations().filter((m) => m.variables['o'] === product(20))).toEqual([]);
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
   });
 
   const is20 = (r: { variables: Record<string, unknown> }): boolean => Object.values(r.variables).includes(product(20));
@@ -546,7 +546,7 @@ describe('applying a metafield run, and taking it back', () => {
     const undo = await undone(id);
     expect(removalsOf20()).toHaveLength(2);
     expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 0 });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
   });
 
   it('halts the pass on a refused credential in the read after the wait, with no second removal', async () => {
@@ -566,7 +566,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(refused).toBe(true);
     expect(removalsOf20()).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, failed: 0, sentUnknown: 0 });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
   });
 
   it('halts the pass on a forbidden answer to the read after the wait as a refused read, as on any read, with no second removal', async () => {
@@ -591,7 +591,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(stored(20)).toEqual({});
     expect(removals10).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenRead, failed: 0, sentUnknown: 0 });
-    expect(stored(10)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
   });
 
   it('waits out a rate-limited removal on a target it also sets back, then removes its field and sets the other back once', async () => {
@@ -613,7 +613,7 @@ describe('applying a metafield run, and taking it back', () => {
     const undo = await undone(id);
     expect(removalsOf20()).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
     expect(s.products.get(20)!.metafields.get('delivery_date')).toEqual({ value: '2026-12-24', digest: digest('f') });
   });
 
@@ -634,7 +634,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(readLimited).toBe(true);
     expect(removalsOf20()).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 0 });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
     s.answer = undefined;
     s.requests.length = 0;
     expect(ledger.resume(undo, { checksum: ledger.computeChecksum(undo)! })).toMatchObject({ ok: true });
@@ -660,7 +660,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(unreadable).toBe(true);
     expect(removalsOf20()).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
   });
 
   it('waits out its own profile limit on a removal it never sent, reads the target again, and then removes its fields', async () => {
@@ -722,7 +722,7 @@ describe('applying a metafield run, and taking it back', () => {
     expect(ledger.getStatus(id)).toMatchObject({ applied: 2 });
     const undo = await undone(id);
     expect(mutations().filter((m) => m.variables['o'] === product(20))).toEqual([]);
-    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
     expect(stored(10)).toEqual({ material: 'Cotton' });
     // One conflict, and the undo is not halted for it.
     expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1, applied: 1 });
@@ -742,7 +742,7 @@ describe('applying a metafield run, and taking it back', () => {
     const id = await written();
     s.products.get(20)!.metafields.clear();
     s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digestOf('2026-12-24') });
-    s.products.get(20)!.metafields.set('material', { value: 'Wool', digest: digestOf('Wool') });
+    s.products.get(20)!.metafields.set('material', { value: 'Beige', digest: digestOf('Beige') });
     // Product 20 had neither field before the run: its undo removes both, sorted delivery_date, material.
     s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(20)
       ? new Response(JSON.stringify({ data: { metafieldsDelete: { deletedMetafields: [
@@ -811,10 +811,10 @@ describe('applying a metafield run, and taking it back', () => {
     const id = await written();
     s.beforeWrite = (query, variables) => {
       // Someone saves the material in the moment between the removal and the set.
-      if (query.includes('metafieldsSet') && variables['o'] === product(10)) s.products.get(10)!.metafields.set('material', { value: 'Wool', digest: digest('f') });
+      if (query.includes('metafieldsSet') && variables['o'] === product(10)) s.products.get(10)!.metafields.set('material', { value: 'Beige', digest: digest('f') });
     };
     const undo = await undone(id);
-    expect(stored(10)).toEqual({ material: 'Wool' });
+    expect(stored(10)).toEqual({ material: 'Beige' });
     expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1, conflicts: 0 });
     // A resume finds the removed field gone, not as the undo expects it: a conflict, left as it is,
     // and no second set is sent.
@@ -825,6 +825,107 @@ describe('applying a metafield run, and taking it back', () => {
     await apply(undo, 'bulk_undo');
     expect(mutations()).toEqual([]);
     expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
-    expect(stored(10)).toEqual({ material: 'Wool' });
+    expect(stored(10)).toEqual({ material: 'Beige' });
+  });
+});
+
+describe('the claims a metafield run states without a source', () => {
+  const approve = (id: string) => ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 });
+
+  it('marks a claim word a text metafield adds that nothing the read holds carries, and the approval waits for it', async () => {
+    fill();
+    const id = await previewed({ [MATERIAL]: 'Bio-Baumwolle', [DELIVERY]: '2026-12-24' });
+    // What the preview read is kept: the run is not compared with its before-images alone.
+    expect(ledger.unsourcedCounts(id)).toMatchObject({ targets: 2, of: 2, read: true, seen: 0 });
+    expect(ledger.getPreview(id).map((t) => t.unsourced?.map((u) => [u.field, u.claims]))).toEqual([
+      // Product 10's read holds cotton; product 20 has no material to carry it.
+      [[MATERIAL, ['organic|#w']]],
+      [[MATERIAL, ['cotton|#w', 'organic|#w']]],
+    ]);
+    expect(approve(id)).toMatchObject({ ok: false, reason: 'unsourced_unseen' });
+  });
+
+  it('takes a number from the title the read answered, never from a digest', async () => {
+    fill();
+    // A digest of digits only: read as a number anywhere in the answer, it would carry the one the text states.
+    const digits = '7'.repeat(64);
+    s.products.get(10)!.metafields.set('material', { value: 'Cotton', digest: digits });
+    s.products.set(30, { title: `Mug ${digits}`, metafields: new Map() });
+    const id = await previewed({ [MATERIAL]: `Nr. ${digits}`, [DELIVERY]: '2026-12-24' });
+    const marked = ledger.getPreview(id).map((t) => [t.key, t.unsourced?.map((u) => u.claims) ?? null]);
+    expect(marked).toEqual([
+      [product(10), [[`${digits}|`]]],
+      [product(20), [[`${digits}|`]]],
+      // The title the same read answered is a source.
+      [product(30), null],
+    ]);
+  });
+
+  it('does not check a field whose bound type is a setting: a weight is what the owner wrote into the run', async () => {
+    fill();
+    s.definitions.set('weight', [definition('weight', 'weight')]);
+    const id = await previewed({ 'metafield:custom.weight': '{"value":0.5,"unit":"kilograms"}' });
+    expect(ledger.metafieldTypesOf(id)).toEqual({ weight: 'weight' });
+    expect(ledger.unsourcedCounts(id)).toMatchObject({ targets: 0, of: 2 });
+    expect(ledger.getPreview(id).every((t) => t.unsourced === undefined)).toBe(true);
+    expect(approve(id)).toMatchObject({ ok: true });
+  });
+
+  it('takes the acknowledgement of a list without the setting beside it: the page, the count and the acknowledgement check the same fields', async () => {
+    fill();
+    s.definitions.set('weight', [definition('weight', 'weight')]);
+    const id = await previewed({ [MATERIAL]: 'Bio', 'metafield:custom.weight': '{"value":0.5,"unit":"kilograms"}' });
+    const shown = ledger.getPreview(id);
+    expect(shown.map((t) => t.unsourcedList?.flatMap((c) => c.ids))).toEqual([['organic|#w'], ['organic|#w']]);
+    expect(ledger.ackUnsourced(id, shown.map((t) => ({ seq: t.seq, hash: t.unsourcedHash! })))).toEqual({ ok: true, acked: 2 });
+    expect(ledger.unsourcedCounts(id)).toMatchObject({ targets: 2, seen: 2 });
+    expect(approve(id)).toMatchObject({ ok: true });
+  });
+});
+
+describe('shopifyClaimAfter', () => {
+  const field = (key: string): string => `metafield:custom.${key}`;
+
+  /** A value of each type a run may write, in the shape the store holds it. */
+  const SAMPLE: Readonly<Record<string, string>> = {
+    single_line_text_field: 'Bio', multi_line_text_field: 'Bio\nBaumwolle', number_integer: '-14', number_decimal: '10.4',
+    boolean: 'true', date: '2026-12-24', dimension: '{"value":25,"unit":"centimeters"}',
+    weight: '{"value":2.5,"unit":"kilograms"}', volume: '{"value":20,"unit":"milliliters"}',
+  };
+
+  it('leaves out every type that is a setting when its value has the setting\'s shape, and keeps every other type a run may write', () => {
+    for (const type of SHOPIFY_METAFIELD_TYPES) {
+      const kept = shopifyClaimAfter({ [field('x')]: SAMPLE[type], title: 't' }, { x: type });
+      expect([type, kept]).toEqual([type, SHOPIFY_METAFIELD_TYPES_SETTING.includes(type) ? { title: 't' } : { [field('x')]: SAMPLE[type], title: 't' }]);
+    }
+    expect(SHOPIFY_METAFIELD_TYPES.filter((t) => !SHOPIFY_METAFIELD_TYPES_SETTING.includes(t))).toEqual(['single_line_text_field', 'multi_line_text_field']);
+  });
+
+  it('takes a measure in any spelling of a one-word unit as a setting', () => {
+    for (const unit of ['kilograms', 'KILOGRAMS', 'cubic_meters', 'kg']) {
+      expect(shopifyClaimAfter({ [field('w')]: `{"value":0.5,"unit":"${unit}"}` }, { w: 'weight' })).toEqual({});
+    }
+  });
+
+  it.each([
+    ['a measure with a key beside value and unit', 'weight', '{"value":0.5,"unit":"kilograms","note":"klinisch bewiesen"}'],
+    ['a measure whose unit is a sentence', 'weight', '{"value":0.5,"unit":"kg, klinisch bewiesen"}'],
+    ['a measure whose value is no number', 'weight', '{"value":"0.5 bio","unit":"kg"}'],
+    ['a measure that is no object', 'dimension', '["value",25]'],
+    ['a measure that is no JSON', 'volume', '20 ml bio'],
+    ['a yes or no that is a word', 'boolean', 'ja, bio'],
+    ['a number with a word', 'number_integer', '14 bio'],
+    ['a decimal with a word', 'number_decimal', '10.4 bio'],
+    ['a date with a word', 'date', '2026-12-24 bio'],
+  ])('checks %s like any text', (_name, type, value) => {
+    expect(shopifyClaimAfter({ [field('x')]: value }, { x: type })).toEqual({ [field('x')]: value });
+  });
+
+  it('checks a type it does not know, a field whose type is not bound, and a run without bindings', () => {
+    expect(shopifyClaimAfter({ [field('x')]: 'v' }, { x: 'rich_text_field' })).toEqual({ [field('x')]: 'v' });
+    expect(shopifyClaimAfter({ [field('x')]: 'v' }, { y: 'weight' })).toEqual({ [field('x')]: 'v' });
+    expect(shopifyClaimAfter({ [field('x')]: 'v' }, null)).toEqual({ [field('x')]: 'v' });
+    // A bound name read from the object's own keys only.
+    expect(shopifyClaimAfter({ [field('constructor')]: 'v' }, {})).toEqual({ [field('constructor')]: 'v' });
   });
 });
