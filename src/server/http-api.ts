@@ -453,16 +453,15 @@ function shownTargets(contract: unknown): { documents: string[]; calendars: stri
 }
 
 /** Where a workflow may run, as the stamp says it: `anywhere` is a chat, a schedule and an agent in
- *  the background; `chat_and_schedule` a chat and a schedule; `chat` a chat and an agent in the
- *  background, and no schedule. */
+ *  the background; `chat_and_schedule` a chat and a schedule; `chat` a chat alone. */
 type StampRuns = 'anywhere' | 'chat_and_schedule' | 'chat';
 
 /**
  * Read from the rule every planning surface asks (`isSchedulableWorkflow`): an autonomous workflow
  * runs from a chat, on a schedule and from a background agent's `run_workflow`; an interactive one
  * that asks only through `ask_user` on a schedule too, where its questions reach the owner, but a
- * background agent's call refuses it (`run_workflow`); any other runs from a chat and no schedule,
- * and a background agent's `run_workflow` starts it once its stamp holds, as it does today.
+ * background agent's call refuses it (`run_workflow`); any other runs from a chat alone, and a
+ * background agent's `run_workflow` refuses it too, stamped or not.
  */
 function runsFrom(planned: PlannedPipeline): StampRuns {
   if (planned.mode === 'autonomous') return 'anywhere';
@@ -10413,9 +10412,9 @@ export class LynoxHTTPApi {
         // tool `task_create` puts any id on a cron without checking either — it
         // fails at fire time instead — so the honest claim is "cannot be
         // scheduled through the surface a person uses", not "cannot be
-        // scheduled".) `executePipeline` in pipeline.ts branches the same way and
-        // for the same reason; `WorkerLoop.executePipeline` does not need to,
-        // because its mode check is a standalone throw.
+        // scheduled".) `executePipelineById` in pipeline.ts needs no such branch: it
+        // refuses every interactive workflow to an autonomous caller before this
+        // check, and `WorkerLoop.executePipeline` throws on its mode on its own.
         // On `mode` being present: every producer sets it and the SQLite read
         // backfills it (`backfillPlannedPipelineDefaults`), but `getPipeline`'s
         // direct and prefix hits return the stored object untouched — so this is

@@ -3562,7 +3562,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.runs': { de: 'Läuft', en: 'Runs' },
 	'workflow_library.stamp.runs_anywhere': { de: 'aus dem Chat, geplant und von einem Agenten im Hintergrund', en: 'from a chat, on a schedule and by an agent in the background' },
 	'workflow_library.stamp.runs_chat_and_schedule': { de: 'aus dem Chat und geplant', en: 'from a chat and on a schedule' },
-	'workflow_library.stamp.runs_chat': { de: 'aus dem Chat und von einem Agenten im Hintergrund, nicht geplant', en: 'from a chat and by an agent in the background, not on a schedule' },
+	'workflow_library.stamp.runs_chat': { de: 'nur aus dem Chat', en: 'only from a chat' },
 	'workflow_library.stamp.asks': { de: 'Fragen', en: 'Questions' },
 	'workflow_library.stamp.asks_one': { de: 'Läuft er geplant, kann auch {name} seine Fragen beantworten; wer zuerst antwortet, lenkt den Lauf.', en: 'When it runs on a schedule, {name} can answer its questions too; whoever answers first steers the run.' },
 	// After asks_changed only (U-498): the line the box holds when no one besides the owner answers any more.
