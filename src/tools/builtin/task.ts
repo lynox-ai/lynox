@@ -1,11 +1,12 @@
-import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
+import { escalationRecordFor, type EscalationRecord } from '../../core/escalation-reader.js';
+import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerRecord, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
 import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
 import { describeTurnUntrusted, type UntrustedCause } from '../../core/untrusted-signals.js';
 import { logErrorChain } from '../../core/utils.js';
-import { OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
+import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { lastRunResultFor } from '../../core/member-connection-notes.js';
@@ -24,6 +25,8 @@ import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
+import { chatThreadOf } from './private-thread.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
 
@@ -144,6 +147,11 @@ export function triggerDetailLine(t: {
   status?: string | undefined;
   paused_at?: number | undefined;
   paused_for?: string | null | undefined;
+  /** The owner's own line on a reminder that reached none of their devices (`reminderDeliveryLine`). */
+  reminder_delivery?: string | undefined;
+  /** The plan's words are kept from this reader (`forChatReader`): its last run's text is not
+   *  shown and the line says nothing about it, not even that none was stored. */
+  words_hidden?: boolean | undefined;
 },
 // Reads the workflow of a completed plan that keeps its pause, to say whether its takeover comes
 // first (`pausedDoneWorkflow`). Without it the sentence names the condition instead.
@@ -159,6 +167,9 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
   // A paused plan says so first; it has no next run while it is paused (`plan-pause.ts`).
   const paused = isPaused(t);
   if (paused) parts.push(`PAUSED — ${pausedModelText(t, reader)}`);
+  // A reminder's run is recorded done whether or not it reached a device; the owner reads here,
+  // ahead of everything else, that it did not.
+  if (t.reminder_delivery !== undefined) parts.push(t.reminder_delivery);
   // `enabled` is a 0/1 column and ABSENT means enabled — the column defaults to
   // 1, so `=== 0` is the test, not falsiness. A todo has no such field at all.
   if (t.enabled === 0) parts.push('SCHEDULE OFF — it will not fire');
@@ -207,12 +218,14 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     // whose and where the owner reads it. A sentence lynox itself stores stays here.
     // Not yet for a run that also left lynox's lines on a connection it could not use (`fence`):
     // the result and its lines stay in the fenced block, so the owner still reads the lines.
-    const foreign = otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
+    // A plan whose words are kept from this reader says only how its last run ended and when.
+    const hiddenText = t.words_hidden === true;
+    const foreign = !hiddenText && otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
     withheld = foreign && otherRun !== undefined && !otherRun.fence;
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     if (foreign && !withheld) fenced = reason;
-    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
-      : fenced !== undefined ? 'its text is in the block below' : reason}`);
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}${hiddenText ? '' : `: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
+      : fenced !== undefined ? 'its text is in the block below' : reason}`}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
@@ -313,12 +326,12 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'stepReportedUnnamed', 'stepFailedUnnamed', 'stepDeclinedUnnamed', 'stepFailed',
   'stepFailedItem', 'stepDeclined', 'stepDeclinedItem', 'workflowRef', 'workflowReply',
   'workflowCompleted', 'workflowGone', 'eventReason', 'eventsNotRun', 'unknownEffect',
-  'watchChanged', 'watchFetchFailed', 'watchFetchReason',
+  'watchChanged', 'watchSeedLead', 'watchFetchFailed', 'watchFetchReason',
   'watchPolicyRefused',
   // A run that never started: the task's title, the budget's amounts, the times it names.
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
   'notRunTitle', 'capReached', 'ownCapReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
-  'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn',
+  'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn', 'sinceOn',
   // A run held by a locked tier: it names the tier.
   'slotLocked',
 ]);
@@ -408,11 +421,66 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
     owner);
 }
 
+/**
+ * Whether `agent`'s reader may not read the words of plan `t` (`planChatUnreadable`): the rule
+ * {@link forChatReader} lists by, and the one `task_update` refuses an edit of those words by. The
+ * owner reads every plan; a to-do is no plan. Fail-closed: what cannot be read hides the words.
+ */
+function planWordsHiddenFrom(agent: IAgent, t: { id: string; title: string }): boolean {
+  if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return false;
+  const plan = t as typeof t & { effect: TriggerRecord['effect']; pipeline_id?: string | undefined };
+  const ctx = agent.toolContext;
+  return planChatUnreadable(plan, ctx.runHistory, {
+    unreadable: (chats) => chatsReaderCannotRead(agent.principal, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+    gone: (chats) => chatsGone(ctx.threadStore, chats),
+  });
+}
+
+/**
+ * `t` as `agent` may read it: a plan whose words come from a chat that agent's reader may not read,
+ * or from a chat that is gone (`planChatUnreadable`, the rule of the trigger routes and the worker
+ * loop's pushes), is listed without them, as GET /api/triggers lists it (`withoutChatWords`): no
+ * title (`unsharedChatPlan` names it instead, as a push does), no instruction, no parameters, no
+ * last result (the line says only how its last run ended), no watched page. A completed paused
+ * plan's hint keeps its case, as the route keeps it without the name: the hint never names the
+ * workflow (`pausedDoneModelText`).
+ * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
+ * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
+ */
+export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
+  if (!planWordsHiddenFrom(agent, t)) return t;
+  // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run
+  // from it (`endedLabel`): blanked, a stop lynox made would read as the owner's.
+  const stored = (t as { last_run_result?: unknown }).last_run_result;
+  return {
+    ...t,
+    title: WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan,
+    description: '',
+    pipeline_params: undefined,
+    last_run_result: typeof stored === 'string' && LYNOX_STOP_RESULTS.has(stored) ? stored : undefined,
+    last_run_member_notes: undefined,
+    watch_config: undefined,
+    words_hidden: true,
+  };
+}
+
+/** {@link formatTaskLine} for `t` as `agent` may read it ({@link forChatReader}). */
+function formatTaskLineFor(
+  agent: IAgent,
+  t: Parameters<typeof formatTaskLine>[0] & { title: string },
+  suffix = '',
+  workflowReader?: PausedDoneWorkflowReader | null,
+): string {
+  // The completed paused plan's hint is read with the same reader for a hidden plan: it gives the
+  // case, so the model offers the right way out, and never the workflow's name.
+  return formatTaskLine(forChatReader(agent, t), taskReaderOf(agent), suffix, workflowReader);
+}
+
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
 // (TriggerRecord: neither) since v42 split them — priority/due_date are optional
 // so a trigger renders without them.
 function formatTaskLine(
-  t: { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined },
+  t: EscalationRecord & { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined; words_hidden?: boolean | undefined },
   // Callers used to append their own suffix to the RESULT of this function.
   // That was harmless while the result was one line; with a detail line it put
   // "— next run: …" underneath "workflow <id>", where it reads as a property of
@@ -432,7 +500,29 @@ function formatTaskLine(
   const prio = t.priority ? `[${t.priority.toUpperCase()}] ` : '';
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+  const delivery = t.effect === 'notify' ? reminderDeliveryLine(reader.escalation(t)) : undefined;
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+}
+
+/**
+ * What the owner reads on a reminder whose push reached none of their devices, from the record
+ * {@link escalationRecordFor} hands them (anyone else gets none, so reads nothing here).
+ * `undefined` for a reminder that was sent, or that has no record.
+ */
+export function reminderDeliveryLine(record: EscalationRecord | undefined): string | undefined {
+  if (record?.last_escalation_at === undefined) return undefined;
+  const when = ` (${clean(record.last_escalation_at).slice(0, 16)})`;
+  switch (record.last_escalation_outcome) {
+    case 'not_delivered':
+      switch (record.last_escalation_case) {
+        case 'no_subscription': return `REMINDER NOT DELIVERED${when}: none of the owner's devices is set up for push notifications, or their setup expired (Settings › Channels › Push notifications)`;
+        case 'send_failed': return `REMINDER NOT DELIVERED${when}: the push service did not accept it or could not be reached`;
+        default: return `REMINDER NOT DELIVERED${when}: none of the owner's devices received it`;
+      }
+    case 'no_channel': return `REMINDER NOT DELIVERED${when}: push notifications were not available on this instance`;
+    case 'unconfirmed': return `REMINDER RAISED, SENDING NOT CONFIRMED${when}: whether it went out is not known`;
+    default: return undefined;
+  }
 }
 
 function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined {
@@ -446,6 +536,8 @@ function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_not
  */
 interface TaskReader {
   readonly owner: () => boolean;
+  /** A trigger's last wakeup as this reader may read it (`escalationRecordFor`). */
+  readonly escalation: (t: EscalationRecord) => EscalationRecord | undefined;
   /** The sentence for the last run's end, by its stored status (`memberEndOfStatus`). */
   readonly forMandates: (status: string | null | undefined) => string;
   /** The language of lynox's own sentences in the listing (`withheldRunTextNote`). */
@@ -460,6 +552,7 @@ interface TaskReader {
 function taskReaderOf(agent: IAgent): TaskReader {
   return {
     owner: () => isOwnerPrincipal(agent.principal),
+    escalation: (t) => escalationRecordFor(t, agent.principal),
     forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
     language: agent.noticeLanguage ?? noticeLanguage(undefined),
     workflowAuthorship: workflowAuthorshipOf(agent),
@@ -738,6 +831,12 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
           : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
         ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
+        // The chat this is created from wrote the trigger's words: a person who may not read that
+        // chat does not read them (`content-chats.ts`, `planChatUnreadable`).
+        contentChat: chatThreadOf(agent),
+        // The model formulates the title and description here, whoever's turn asked for them: a
+        // turn the owner or a mandate typed still has the model write the words.
+        textBy: MODEL_TEXT_AUTHOR,
       };
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
@@ -783,7 +882,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         // cannot find is left, for the owner, to the manager, which stores the
         // task, and the worker, which reports the missing target at its tick.
         const { getPipeline } = await import('./pipeline.js');
-        const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory);
+        const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory, agent.principal);
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`). A
         // workflow this cannot find has no author to check, so a mandate's schedule on it is refused:
@@ -950,13 +1049,16 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
       // passes a scan of the written text alone. A TODO fires nothing and stays unscanned, as on
       // create.
       // Runs before the mandate mark below, so a refused edit changes nothing.
-      if (input.title !== undefined || input.description !== undefined) {
-        const target = managerRef.getTrigger(input.task_id, scopeFilter);
-        if (target) {
-          const scan = detectInjectionAttempt(`${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
-          if (scan.detected) {
-            return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
-          }
+      // A reader who may not read the plan's stored words (`planWordsHiddenFrom`) gets no scan of
+      // them: whether it matched would tell them something about those words. Their edit of the
+      // words is refused below, whatever the words hold.
+      const editsWords = input.title !== undefined || input.description !== undefined;
+      const wordsTarget = editsWords ? managerRef.getTrigger(input.task_id, scopeFilter) : undefined;
+      const wordsHidden = wordsTarget !== undefined && planWordsHiddenFrom(agent, wordsTarget);
+      if (wordsTarget !== undefined && !wordsHidden) {
+        const scan = detectInjectionAttempt(`${input.title ?? wordsTarget.title}\n${input.description ?? wordsTarget.description ?? ''}`);
+        if (scan.detected) {
+          return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
         }
       }
       // A mandate's change of a schedule — any field, the schedule, completion — takes the
@@ -975,6 +1077,10 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         return pausedTarget.status === 'completed'
           ? pausedDoneUpdateRefusal(pausedDoneWorkflow(pausedTarget, doneReader(agent)))
           : `Error: this plan is ${pausedModelText(pausedTarget)}. It cannot be changed until then.`;
+      }
+      // After the pause, so a paused plan answers this reader as it answers any reader of it.
+      if (wordsHidden) {
+        return "Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; they can ask the owner of this instance.";
       }
       return withInstanceWrite(agent, {
         site: 'task_update#change', kind: 'change', store: 'tasks',
@@ -996,7 +1102,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         if (input.status === 'completed') {
           const task = w.run('apply', () => managerRef.complete(input.task_id, scopeFilter, agent.principal, mark), ifNonNull);
           if (!task) return `Task not found: ${input.task_id}`;
-          return `Task completed: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), '', doneReader(agent))}`;
+          return `Task completed: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), '', doneReader(agent))}`;
         }
 
         const task = w.run('apply', () => managerRef.update(input.task_id, {
@@ -1013,6 +1119,11 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           // created here does (`instructionTakenIn`, the same rule); the manager records it only
           // with a title or description change.
           untrusted: instructionTakenIn(agent),
+          // The chat a rewrite of the title or description comes from wrote the trigger's words too.
+          contentChat: chatThreadOf(agent),
+          // The model wrote any new title or description, as on create; the manager records it
+          // only with a title or description change.
+          textBy: MODEL_TEXT_AUTHOR,
         }, scopeFilter, agent.principal, mark), ifNonNull);
         if (!task) return `Task not found: ${input.task_id}`;
         // A run's earlier rewrite keeps its tag after a later change in the owner's own turn: a
@@ -1032,7 +1143,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // (`trigger-store.ts`), so the row just edited may be held back again — and
         // this report is the only place that says so.
         // A mandate may change another mandate's schedule; the report reads it as the trigger list does.
-        return `Task updated: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
+        return `Task updated: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_update', e);
@@ -1133,7 +1244,8 @@ export const taskListTool: ToolEntry<TaskListInput> = {
     const limited = tasks.slice(0, input.limit ?? 20);
     if (limited.length === 0) return 'No tasks found.';
 
-    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent)));
+    // A plan whose words come from a chat this reader may not read is listed without them.
+    const lines = limited.map(t => formatTaskLineFor(agent, t, '', doneReader(agent)));
     if (tasks.length > limited.length) {
       lines.push(`... and ${tasks.length - limited.length} more`);
     }

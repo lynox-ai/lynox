@@ -29,7 +29,8 @@ let instance: 'managed' | 'self' | 'fail' = 'managed';
 let title = 'Rechnung an Meier schicken';
 
 const preview = () => ({
-	expect: 'digest-1', by: 'mandate@kanzlei.example', workflow: null, connections: [],
+	// Written by the model: the headings below are the ones that say so.
+	expect: 'digest-1', by: 'mandate@kanzlei.example', workflow: null, connections: [], text_by: 'lynox',
 	subject: {
 		id: 'r1', effect, source: 'cron', title, description: 'Run the full month-end close and mail it out',
 		schedule_cron: '0 9 * * 1', watch: null, pipeline_id: null, pipeline_params: null, model_tier: 'opus', wf: null,

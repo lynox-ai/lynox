@@ -139,7 +139,7 @@
 </script>
 
 <div class="p-6 max-w-4xl mx-auto">
-	<h1 class="text-xl font-light tracking-tight mb-4">{t('workflow.title')}</h1>
+	<h1 class="text-xl font-light tracking-tight mb-4">{t('workflow.runs_title')}</h1>
 
 	{#if error}
 		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>

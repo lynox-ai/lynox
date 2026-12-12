@@ -225,8 +225,8 @@ describe('scripts/stamp-canary-version.mjs', () => {
     expect(r.stderr).toMatch(/^stamp-canary-version: refusing/);
   });
 
-  it('refuses anything but the canary shape, a release version included, and writes nothing', () => {
-    for (const bad of ['2.19.0', '2.18.1-canary.0123ABCD', '2.18.1-canary.0123abc', '2.18.1-rc.1', '2.18.1-canary.0123abcd\n', '../x']) {
+  it('refuses anything but the canary or rc shape, a release version included, and writes nothing', () => {
+    for (const bad of ['2.19.0', '2.18.1-canary.0123ABCD', '2.18.1-canary.0123abc', '2.18.1-rc.0', '2.18.1-canary.0123abcd\n', '../x']) {
       const f = pkgFile();
       const before = readFileSync(f, 'utf8');
       const r = stamp(f, bad);
