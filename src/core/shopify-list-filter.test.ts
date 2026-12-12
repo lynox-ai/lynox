@@ -447,9 +447,12 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-preview.ts | if (isShopifyListForm(source.form)) throw new Error(\'a Shopi',
     // The product writer and the HTML fields of a product run: a filtered list writes products too.
     'core/bulk-external-writer.ts | const fields = htmlFieldsOfListForm(\'shopify\').filter((f) =>',
-    // The context a judge may read: a filtered list reads its products as every product list does.
-    'core/bulk-judge-rule.ts | if (form === \'shopify\' || form === \'shopify_filtered\') retur',
+    // The context a judge may read: a filtered list reads its products as every product list does,
+    // and a metafield run reads the same product texts beside its metafields.
+    'core/bulk-judge-rule.ts | if (form === \'shopify\' || form === \'shopify_filtered\' || for',
     'core/bulk-judge-rule.ts | if (form === \'shopify_media\') return [];',
+    // Whether a judge on this form decides metafields: only the metafield form's does.
+    'core/bulk-judge-rule.ts | return form === \'shopify_metafields\';',
     'core/bulk-ledger.ts | if (this.shopifyFormOfRun(run) === \'shopify_product\') for (c',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
@@ -477,8 +480,8 @@ describe('where the stored Shopify list form is read', () => {
     // The forms a planner may name, checked before parsing; the stored form is not one of them.
     'tools/builtin/bulk.ts | function isPlannerShopifyForm(form: unknown): form is typeof',
     'tools/builtin/bulk.ts | return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_',
-    // A judge on the planner's form: only the product form takes one.
-    'tools/builtin/bulk.ts | if (judgeInput !== undefined && form !== \'shopify\') throw ne',
+    // A judge on the planner's form: the product form and the metafield form take one.
+    'tools/builtin/bulk.ts | if (judgeInput !== undefined && form !== \'shopify\' && form !',
     // The planner's form on a store whose connection may not run it: the image form where it may
     // not write files, either form where the connection cannot write at all, and the refusal says
     // which; the image form is named after a refused product plan only where it may run.

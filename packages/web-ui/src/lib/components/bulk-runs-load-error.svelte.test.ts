@@ -11,11 +11,11 @@ import { bulkLoadErrorKey, type BulkRun, type BulkRunDetailData, type BulkTarget
 // answer keeps the old one, and the list says it is empty only after it read the list.
 
 // A page store the tests can move: opening a run and coming back reloads the list in place.
-const LIST_URL = 'http://localhost/app/activity?tab=bulk';
+const LIST_URL = 'http://localhost/app/hub?section=bulk';
 const pageStore = vi.hoisted(() => ({ store: null as null | { set: (v: { url: URL }) => void; subscribe: unknown } }));
 vi.mock('$app/stores', async () => {
 	const { writable: w } = await import('svelte/store');
-	pageStore.store = w({ url: new URL('http://localhost/app/activity?tab=bulk') });
+	pageStore.store = w({ url: new URL('http://localhost/app/hub?section=bulk') });
 	return { page: pageStore.store };
 });
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));

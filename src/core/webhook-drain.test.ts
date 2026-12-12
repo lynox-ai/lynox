@@ -465,8 +465,8 @@ describe('the webhook drain', () => {
     runner.steps.value = [{ id: 'fetch', task: 'Fetch the order', tool: 'http_request', input_template: { method: 'GET', url: 'https://{{params.note}}/x' } }];
     // As the runner does: asks the check of the workflow it read, before anything runs.
     runner.run.mockImplementation(async (...args: unknown[]) => {
-      const opts = args[3] as { checkWorkflow?: (p: { steps: unknown[] }) => string | null };
-      const refused = opts.checkWorkflow?.({ steps: runner.steps.value }) ?? null;
+      const opts = args[3] as { checkWorkflow?: (p: { id: string; steps: unknown[] }) => string | null };
+      const refused = opts.checkWorkflow?.({ id: 'wf-orders', steps: runner.steps.value }) ?? null;
       return refused === null ? { ok: true, status: 'completed', runId: 'run-1' } : { ok: false, error: refused };
     });
     const t = sharedTrigger({ note: '/note' });
@@ -485,8 +485,8 @@ describe('the webhook drain', () => {
   it('checks the names the event\'s values were recorded under, not only the trigger\'s mapping now', async () => {
     runner.steps.value = [{ id: 'fetch', task: 'Fetch the order', tool: 'http_request', input_template: { method: 'GET', url: 'https://{{params.note}}/x' } }];
     runner.run.mockImplementation(async (...args: unknown[]) => {
-      const opts = args[3] as { checkWorkflow?: (p: { steps: unknown[] }) => string | null };
-      const refused = opts.checkWorkflow?.({ steps: runner.steps.value }) ?? null;
+      const opts = args[3] as { checkWorkflow?: (p: { id: string; steps: unknown[] }) => string | null };
+      const refused = opts.checkWorkflow?.({ id: 'wf-orders', steps: runner.steps.value }) ?? null;
       return refused === null ? { ok: true, status: 'completed', runId: 'run-1' } : { ok: false, error: refused };
     });
     const t = sharedTrigger();
@@ -504,8 +504,8 @@ describe('the webhook drain', () => {
       { id: 'call', task: 'Call it', tool: 'http_request', input_from: ['params '], input_template: { method: 'GET', url: '{{params .result}}' } },
     ];
     runner.run.mockImplementation(async (...args: unknown[]) => {
-      const opts = args[3] as { checkWorkflow?: (p: { steps: unknown[] }) => string | null };
-      const refused = opts.checkWorkflow?.({ steps: runner.steps.value }) ?? null;
+      const opts = args[3] as { checkWorkflow?: (p: { id: string; steps: unknown[] }) => string | null };
+      const refused = opts.checkWorkflow?.({ id: 'wf-orders', steps: runner.steps.value }) ?? null;
       return refused === null ? { ok: true, status: 'completed', runId: 'run-1' } : { ok: false, error: refused };
     });
     const t = sharedTrigger({ note: '/note' });
@@ -523,8 +523,8 @@ describe('the webhook drain', () => {
       { tool: '{{params.foo', id: '}}{{s1.x}}', task: 'Call it', input_from: ['s1'], input_template: { url: '{{s1.result}}' } },
     ];
     runner.run.mockImplementation(async (...args: unknown[]) => {
-      const opts = args[3] as { checkWorkflow?: (p: { steps: unknown[] }) => string | null };
-      const refused = opts.checkWorkflow?.({ steps: runner.steps.value }) ?? null;
+      const opts = args[3] as { checkWorkflow?: (p: { id: string; steps: unknown[] }) => string | null };
+      const refused = opts.checkWorkflow?.({ id: 'wf-orders', steps: runner.steps.value }) ?? null;
       return refused === null ? { ok: true, status: 'completed', runId: 'run-1' } : { ok: false, error: refused };
     });
     const t = sharedTrigger({ note: '/note' });
@@ -538,8 +538,8 @@ describe('the webhook drain', () => {
   it('CONTROL: a mapped value used only in task text runs', async () => {
     runner.steps.value = [{ id: 'fetch', task: 'Answer {{params.note}}', tool: 'http_request', input_template: { method: 'GET', url: 'https://shop.example/x' } }];
     runner.run.mockImplementation(async (...args: unknown[]) => {
-      const opts = args[3] as { checkWorkflow?: (p: { steps: unknown[] }) => string | null };
-      const refused = opts.checkWorkflow?.({ steps: runner.steps.value }) ?? null;
+      const opts = args[3] as { checkWorkflow?: (p: { id: string; steps: unknown[] }) => string | null };
+      const refused = opts.checkWorkflow?.({ id: 'wf-orders', steps: runner.steps.value }) ?? null;
       return refused === null ? { ok: true, status: 'completed', runId: 'run-1' } : { ok: false, error: refused };
     });
     const t = sharedTrigger({ note: '/note' });

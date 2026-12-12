@@ -35,7 +35,7 @@ import { shownLinkDomain, verdictTextRefusalOf } from './bulk-judge.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
 import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
+import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
 import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
@@ -356,9 +356,14 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
           const over = beforeOverFields(image.value, target.after);
           if ('invalid' in over) ledger.recordRead(runId, seq, over);
           // What the read holds is the fields' values and the title, never the raw answer: its
-          // digests are hex, and their digits would carry numbers the product states nowhere.
-          else ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title, undefined,
-            sourceTokensOf({ ...image.value, title: image.title }));
+          // digests are hex, and their digits would carry numbers the product states nowhere. A judged
+          // run's context comes from the same read, beside the before-image, never in it, and what it
+          // shows the judge counts as read.
+          else {
+            const context = contextOf(read.value);
+            ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title, context,
+              sourceTokensOf({ fields: image.value, title: image.title, context: context ?? null }));
+          }
         }
       }
       consecutive = 0;
@@ -642,6 +647,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (endpoint === null) return halt(BULK_HALT_REASONS.unavailable);
     const defClient = deps.clientFor(run!, undefined, { phase: 'definitions', fields });
     if (!defClient) return halt(BULK_HALT_REASONS.unavailable);
+    const judged = ledger.isJudgedRun(runId);
     const bindings: BulkMetafieldBinding[] = [];
     try {
       for (const field of fields) {
@@ -673,6 +679,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         if (read.kind !== 'ok') return halt(DEFINITION_READ_PASSES.has(read.kind) ? BULK_HALT_REASONS.unavailable : BULK_HALT_REASONS.contract);
         const binding = shopifyMetafieldDefinitionOf(read.value, key);
         if (binding === null) return halt(BULK_HALT_REASONS.metafieldDefinitionRefused);
+        // A judged run writes text only (`SHOPIFY_METAFIELD_JUDGE_TYPES`): stopped here, before any
+        // target is read or judged. The ledger refuses such a binding too.
+        if (judged && !isShopifyMetafieldJudgeType(binding.type)) return halt(BULK_HALT_REASONS.metafieldJudgeType);
         bindings.push(binding);
       }
     } finally {

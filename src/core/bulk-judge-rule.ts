@@ -20,6 +20,7 @@ import { htmlFieldsOfFormName } from './bulk-html.js';
 import { couldStandAsLiteral } from './bulk-literal.js';
 import { createHash } from 'node:crypto';
 import { isArtifactId, type ArtifactStore } from './artifact-store.js';
+import { SHOPIFY_METAFIELD_PAIRS_MAX, shopifyMetafieldKeyOf } from './shopify-graphql.js';
 
 /** A field name of F: one top-level name, as a list's id field is. */
 const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -192,9 +193,16 @@ export const SHOPIFY_CONTEXT_FIELDS: readonly string[] = Object.freeze([
  *  that takes no judge yet takes no context either. */
 export function contextFieldsOfListForm(form: unknown): readonly string[] | undefined {
   // A filtered product list (`shopify_filtered`) reads its products with the same document.
-  if (form === 'shopify' || form === 'shopify_filtered') return SHOPIFY_CONTEXT_FIELDS;
+  // A metafield list reads its products' texts beside their metafields (`SHOPIFY_METAFIELD_READ_DOCUMENTS`).
+  if (form === 'shopify' || form === 'shopify_filtered' || form === 'shopify_metafields') return SHOPIFY_CONTEXT_FIELDS;
   if (form === 'shopify_media') return [];
   return undefined;
+}
+
+/** Whether a judge on a list of this form decides metafields (`metafield:custom.<key>`), which
+ *  {@link normalizeJudgeRule} holds to their own rules (`metafields`). */
+export function judgesMetafieldsOfListForm(form: unknown): boolean {
+  return form === 'shopify_metafields';
 }
 
 /** Targets with a verdict a write can use: not invalid (before the judge or by its answer), and
@@ -325,7 +333,7 @@ function normalizeContext(
  */
 export function normalizeJudgeRule(
   input: unknown,
-  opts: { idField?: string | undefined; contextFields?: readonly string[] | undefined; htmlFields?: readonly string[] | undefined; source?: JudgeRuleSource | undefined } = {},
+  opts: { idField?: string | undefined; contextFields?: readonly string[] | undefined; htmlFields?: readonly string[] | undefined; source?: JudgeRuleSource | undefined; metafields?: boolean | undefined } = {},
 ): JudgeRule {
   if (!isPlainObject(input)) throw new BulkSourceError('judge must be an object with rule and schema.');
   const rule = input['rule'];
@@ -347,15 +355,33 @@ export function normalizeJudgeRule(
   if (names.length === 0 || names.length > JUDGE_MAX_FIELDS) {
     throw new BulkSourceError(`judge.schema must name 1–${String(JUDGE_MAX_FIELDS)} fields.`);
   }
+  // A metafield run decides only metafields, by the names its fixed form takes, and no more than
+  // one write of them holds.
+  if (opts.metafields === true && names.length > SHOPIFY_METAFIELD_PAIRS_MAX) {
+    throw new BulkSourceError(`judge.schema may decide at most ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields.`);
+  }
   const properties: Record<string, ExtractSchemaProperty> = {};
   for (const name of names) {
-    if (!FIELD_RE.test(name) || RESERVED_NAMES.has(name)) {
+    if (opts.metafields === true) {
+      const key = shopifyMetafieldKeyOf(name);
+      if (key === null) {
+        throw new BulkSourceError('judge.schema: on form shopify_metafields each field is a metafield of the store\'s own namespace, named metafield:custom.<key> (lower-case letters, digits and _).');
+      }
+      // The judge sees the key alone (`judgeModelView`), so the key is a top-level name of its answer.
+      if (RESERVED_NAMES.has(key)) {
+        throw new BulkSourceError('judge.schema: a judged metafield\'s key must not be __proto__, constructor or prototype.');
+      }
+    } else if (!FIELD_RE.test(name) || RESERVED_NAMES.has(name)) {
       throw new BulkSourceError('judge.schema: a field name must be one top-level name (letters, digits, _), not __proto__, constructor or prototype.');
     }
     if (opts.idField !== undefined && name === opts.idField) {
       throw new BulkSourceError('judge.schema must not decide the id field: the run could not check it reads back the target it listed.');
     }
     properties[name] = normalizeProperty(name, rawProps[name], opts.htmlFields?.includes(name) === true ? JUDGE_MAX_HTML : JUDGE_MAX_STRING);
+    // A judged metafield is written only as text (`SHOPIFY_METAFIELD_JUDGE_TYPES`).
+    if (opts.metafields === true && properties[name].type !== 'string') {
+      throw new BulkSourceError(`judge.schema.${name} must be type "string": a judged metafield is written as text.`);
+    }
   }
   const schema: ExtractSchema = { type: 'object', properties, required: names, additionalProperties: false };
   // An HTML field is bounded by its own maxLength (JUDGE_MAX_HTML); the other fields together by
@@ -376,11 +402,73 @@ export function normalizeJudgeRule(
   if (tier === undefined) throw new BulkSourceError('judge.tier must be fast, balanced or deep.');
   const context = normalizeContext(input['context'], names, opts.idField, opts.contextFields);
   const literal = normalizeLiteral(input['literal'], properties, context, opts.htmlFields ?? []);
+  if (opts.metafields === true) refuseMetafieldRule(names, context, literal);
   // Left out, never `undefined`: `canonicalJson` writes an undefined key as null, and the rule's
   // hash would change for every rule planned without a context.
   // The source only as the caller read it (`judgeRuleFromArtifact`), never from the input: a
   // planner that wrote one itself would claim a text it typed came from a saved artifact.
   return { rule, schema, tier, verdict: 'envelope2', ...(context !== undefined ? { context } : {}), ...(literal !== undefined ? { literal } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}) };
+}
+
+/**
+ * What a judge on metafields holds to beyond any rule: every field it decides is literal — a value
+ * only from the product's own data, found there word for word, never one the judge words — so it
+ * has a context to find it in; and no key of them is a name the context reads, so the judge, which
+ * sees each metafield by its key (`judgeModelNames`), is never shown one name for two fields.
+ */
+function refuseMetafieldRule(fields: readonly string[], context: readonly string[] | undefined, literal: readonly string[] | undefined): void {
+  const loose = fields.find((f) => literal?.includes(f) !== true);
+  if (loose !== undefined) {
+    throw new BulkSourceError(`judge.literal must name every metafield judge.schema decides, ${JSON.stringify(loose)} among them: a metafield is written only with a value found word for word in judge.context.`);
+  }
+  const keys = fields.map((f) => shopifyMetafieldKeyOf(f));
+  const shared = (context ?? []).find((c) => keys.includes(c));
+  if (shared !== undefined) {
+    throw new BulkSourceError(`judge.context names ${shared}, which is also the key of a metafield judge.schema decides: read another field as context, or plan the run without it.`);
+  }
+}
+
+/**
+ * The rule as the judge's model sees it, and the way back. A metafield is decided under its key
+ * (`material`), not its field (`metafield:custom.material`): a schema's property names are bounded
+ * by some providers, and the key is the name the store's owner gave it. Every other rule is its
+ * own view. Only the call is renamed — the rule stored, hashed and shown keeps the fields as
+ * planned, and a verdict is read back into them before anything else reads it.
+ */
+export interface JudgeModelView {
+  /** The rule with F, and its literal fields, under the names the model sees. */
+  rule: JudgeRule;
+  /** A record over F as the model is shown it. */
+  toModel(record: Record<string, unknown>): Record<string, unknown>;
+  /** A verdict's fields back under F's names. A name the view does not know stays as it came, so
+   *  a verdict that names a field outside F is still refused as one. */
+  fromModel(after: Record<string, unknown>): Record<string, unknown>;
+  /** The field of F a model name stands for, or null. */
+  fieldOf(name: string): string | null;
+}
+
+export function judgeModelView(rule: JudgeRule): JudgeModelView {
+  const fields = judgeFields(rule);
+  const keys = fields.map((f) => shopifyMetafieldKeyOf(f));
+  if (fields.length === 0 || keys.some((k) => k === null)) {
+    return { rule, toModel: (r) => r, fromModel: (a) => a, fieldOf: (n) => fields.includes(n) ? n : null };
+  }
+  const toKey = new Map(fields.map((f, i) => [f, keys[i]!]));
+  const toField = new Map(fields.map((f, i) => [keys[i]!, f]));
+  const rename = (record: Record<string, unknown>, map: ReadonlyMap<string, string>): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(record).map(([n, v]) => [map.get(n) ?? n, v]));
+  const schema: ExtractSchema = {
+    ...rule.schema,
+    properties: Object.fromEntries(Object.entries(rule.schema.properties).map(([n, p]) => [toKey.get(n) ?? n, p])),
+    ...(rule.schema.required !== undefined ? { required: rule.schema.required.map((n) => toKey.get(n) ?? n) } : {}),
+  };
+  const view: JudgeRule = { ...rule, schema, ...(rule.literal !== undefined ? { literal: rule.literal.map((n) => toKey.get(n) ?? n) } : {}) };
+  return {
+    rule: view,
+    toModel: (r) => rename(r, toKey),
+    fromModel: (a) => rename(a, toField),
+    fieldOf: (n) => toField.get(n) ?? null,
+  };
 }
 
 /** Whether a rule's verdict is the envelope `{ keep, after }`, in either version. */

@@ -211,6 +211,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'hub.automation.workflows': { de: 'Workflows', en: 'Workflows' },
 	'hub.automation.triggers': { de: 'Trigger', en: 'Triggers' },
 	'hub.automation.tasks': { de: 'Aufgaben', en: 'Tasks' },
+	'hub.automation.bulk': { de: 'Massenläufe', en: 'Bulk runs' },
+	// Shown once per browser tab when the former address of the Bulk runs tab of Activity leads here.
+	'hub.bulk_moved_toast': { de: 'Massenläufe findest du jetzt unter Automation.', en: 'Bulk runs are now under Automation.' },
 	// IA reorg final sweep (P6): `hub.automation.reminders` (reminders folded
 	// into the Triggers tab in P1) and `hub.automation.activity` (Activity tab
 	// stripped from the Hub in P2) retired — both had zero consumers left.
@@ -331,8 +334,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'nav.activity': { de: 'Aktivität & Kosten', en: 'Activity & Cost' },
 	'activity.tab.overview':  { de: 'Übersicht',  en: 'Overview' },
 	'activity.tab.history':   { de: 'Verlauf',    en: 'History' },
-	'activity.tab.workflows': { de: 'Workflows',  en: 'Workflows' },
-	'activity.tab.bulk':      { de: 'Massenläufe', en: 'Bulk runs' },
+	'activity.tab.workflows': { de: 'Workflow-Läufe', en: 'Workflow runs' },
 	// Bulk runs (PRD bulk-changes-reversible §3.9). The unmeasured note and its confirmation are the approved texts, word for word.
 	'bulk.title': { de: 'Massenläufe', en: 'Bulk runs' },
 	'bulk.chat.open_run': { de: 'Massenlauf öffnen', en: 'Open bulk run' },
@@ -908,6 +910,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.halt.storeClientMisnamed_before_check': { de: 'Bitte lynox im Chat, die Verbindung für {provider} anzupassen. Danach kannst du nachprüfen.', en: 'Ask lynox in the chat to fix the connection for {provider}. Then you can check again.' },
 	'bulk.halt.formCost': { de: 'Der Shop hat eine Abfrage als zu aufwendig abgelehnt.', en: 'The store refused a read as too costly.' },
 	'bulk.halt.metafieldDefinitionRefused': { de: 'Ein Metafeld dieses Laufs kann lynox nicht schreiben: Im Shop fehlt dafür eine passende Definition, oder sie hat sich seit der Freigabe geändert. lynox schreibt nur Produkt-Metafelder im Namespace {namespace} mit einfachem Typ wie Text, Zahl oder Datum. Der Lauf ist beendet. Prüf die Metafelder dieses Laufs in Shopify und plane ihn dann neu.', en: 'lynox cannot write a metafield of this run: the store has no fitting definition for it, or the definition has changed since approval. lynox writes only product metafields in the namespace {namespace} of a plain type such as text, number or date. The run has ended. Check this run\'s metafields in Shopify, then plan it again.' },
+	'bulk.halt.metafieldJudgeType': { de: 'Ein Metafeld dieses Laufs ist kein Textfeld. Ein Lauf, dessen Werte lynox aus den Produktdaten festlegt, schreibt nur Text-Metafelder (ein- oder mehrzeilig). Der Lauf ist beendet, bevor etwas gelesen oder geschrieben wurde. Plane ihn ohne dieses Metafeld neu, oder gib seinen Wert selbst vor.', en: 'A metafield of this run is not a text field. A run whose values lynox decides from the product data writes only text metafields (single-line or multi-line). The run ended before anything was read or written. Plan it again without this metafield, or give its value yourself.' },
 	'bulk.halt.metafieldDefinitionRefused_undo': { de: 'Die Rücknahme kann ein Metafeld nicht schreiben: Im Shop fehlt dafür eine passende Definition, oder sie hat sich seit dem Lauf geändert. lynox schreibt nur Produkt-Metafelder im Namespace {namespace} mit einfachem Typ wie Text, Zahl oder Datum. Stell die Definition in Shopify wieder her und starte die Rücknahme dann neu, auf der {link}, den sie zurücknimmt.', en: 'The undo cannot write a metafield: the store has no fitting definition for it, or the definition has changed since the run. lynox writes only product metafields in the namespace {namespace} of a plain type such as text, number or date. Restore the definition in Shopify, then start the undo again from the {link} it undoes.' },
 	'bulk.halt.metafieldDefinitionRefused_undo_mandate': { de: 'Die Rücknahme kann ein Metafeld nicht schreiben: Im Shop fehlt dafür eine passende Definition, oder sie hat sich seit dem Lauf geändert. lynox schreibt nur Produkt-Metafelder im Namespace {namespace} mit einfachem Typ wie Text, Zahl oder Datum. Ist die Definition in Shopify wiederhergestellt, startet der Inhaber dieser Instanz die Rücknahme neu, auf der {link}, den sie zurücknimmt. Bitte den Inhaber darum.', en: 'The undo cannot write a metafield: the store has no fitting definition for it, or the definition has changed since the run. lynox writes only product metafields in the namespace {namespace} of a plain type such as text, number or date. Once the definition is restored in Shopify, the owner of this instance can start the undo again from the {link} it undoes. Ask the owner to do so.' },
 	'bulk.halt.shopifyWriteOff': { de: 'Änderungen per Massenlauf an Shopify-Shops sind auf dieser Instanz ausgeschaltet. Der Lauf ist angehalten. Sobald sie wieder eingeschaltet sind, kannst du ihn hier fortsetzen.', en: 'Bulk changes to Shopify stores are not enabled on this instance. The run is stopped. Once they are enabled again, you can continue it here.' },
@@ -1468,6 +1471,8 @@ const translations: Record<string, Record<Locale, string>> = {
 
 	// Workflows
 	'workflow.title': { de: 'Workflows', en: 'Workflows' },
+	// The run list under Activity & Cost: named like its tab, so it is not read as the definitions under Automation.
+	'workflow.runs_title': { de: 'Workflow-Läufe', en: 'Workflow runs' },
 	'workflow.empty': { de: 'Noch keine Workflows ausgeführt.', en: 'No workflows executed yet.' },
 	'workflow.empty_hint': { de: 'Starte einen Workflow per Chat.', en: 'Start a workflow via chat.' },
 	'workflow.steps': { de: 'Schritte', en: 'steps' },
@@ -2503,7 +2508,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.bulk_read.media': { de: 'Alt-Text eines Produktbilds', en: 'Alt text of a product image' },
 	'access_trail.bulk_read.products_list': { de: 'Liste der Produkte (nur Kennungen)', en: 'List of products (ids only)' },
 	'access_trail.bulk_read.media_list': { de: 'Liste der Produktmedien (Kennungen und Medientyp)', en: 'List of product media (ids and media type)' },
-	'access_trail.bulk_read.metafields': { de: 'Metafelder eines Produkts: Titel, Schlüssel, Wert und seine Prüfsumme', en: 'Metafields of a product: title, key, value and its checksum' },
+	'access_trail.bulk_read.metafields': { de: 'Angaben eines Produkts und seine Metafelder: Titel, Beschreibung, Produkttyp, Anbieter, Tags, SEO-Texte, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', en: 'Details of a product and its metafields: title, description, product type, vendor, tags, SEO texts, and for each metafield its key, its value and the value\'s checksum' },
 	'access_trail.bulk_read.metafield_definition': { de: 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', en: 'Definition of a metafield: namespace, key, type and what it applies to' },
 	'access_trail.technical_details': { de: 'Technische Angaben', en: 'Technical details' },
 	'access_trail.read.approvals': { de: 'Mails zur Freigabe', en: 'Emails awaiting approval' },

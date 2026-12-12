@@ -44,7 +44,7 @@ import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwa
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
-import { planOfTrigger, stampFromRow } from './plan-stamp.js';
+import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
@@ -2704,7 +2704,13 @@ export class WorkerLoop {
               // agents on it, so it has a stop handle — set at the hand-over.
               entry.readsSignal = true;
               this.#stopIfStarterEnded(entry, starter, task.id);
-              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event);
+              // The confirmation this plan was read with, whenever the run acts for a mandate (with a
+              // list or without): its principal and its list come from that read, so the runner
+              // refuses a copy of the workflow confirmed since (`stampedWorkflowRefusal`). The
+              // owner's own run acts for nobody else and reads the copy it finds. Every run also
+              // hands on whom the plan's read acts for (`plan.of`): the runner refuses a copy that
+              // acts for another since (`authorshipMovedRefusal`), in either direction.
+              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, entry.planOf !== undefined ? stampedWf : undefined, { of: plan.of });
               break;
             case 'run_agent':
               // Consent gate (triggers-consent) — DEFENSE-IN-DEPTH backstop to the
@@ -2773,10 +2779,10 @@ export class WorkerLoop {
         // held to the stamp they were written with: a stamp moved since the snapshot this run was
         // leased from, or a workflow confirmed again since the stamp, leaves none.
         let stamp: readonly StampEntry[] | null = null;
+        const stampedWf = (plan as { workflowConfirmedAt?: string | null }).workflowConfirmedAt ?? null;
         if (entry.planOf !== undefined) {
           const row = this.engine.getRunHistory?.()?.getTriggerStampConnections?.(task.id);
-          const wf = (plan as { workflowConfirmedAt?: string | null }).workflowConfirmedAt ?? null;
-          if (row !== undefined && row.confirmedAt === (task.confirmed_at ?? null)) stamp = stampFromRow(row.stampConnections, row.confirmedAt, wf);
+          if (row !== undefined && row.confirmedAt === (task.confirmed_at ?? null)) stamp = stampFromRow(row.stampConnections, row.confirmedAt, stampedWf);
         }
         // Outermost, so every request of the run — whichever effect, whichever plan — notes a
         // refused member connection where `#recordRun` and the notification read it.
@@ -4311,6 +4317,7 @@ export class WorkerLoop {
   /** Execute a pipeline task — always orchestrated via the DAG engine (D9). */
   private async executePipeline(
     task: TriggerRecord, starter: RequestPrincipal | undefined, ownerStop: AbortSignal, event?: SlotEvent,
+    stampedWf?: string | null, readOf?: { readonly of: RequestPrincipal | undefined },
   ): Promise<void> {
     const runAs = this.#runAs(task.id, starter);
     // What the run is handed for a stop: the OWNER'S signal (`ActiveTask.ownerStop`), not
@@ -4520,10 +4527,16 @@ export class WorkerLoop {
       // reference the stored text would: a moved reference becomes a run name, never `params`.
       // Only an id or an `input_from` entry outside the shape, whose text no run substitutes into,
       // is read as its run name there.
-      ...(event !== undefined ? { checkWorkflow: (p: PlannedPipeline) => {
+      // Asked of the copy the runner executes: for a run that acts for a mandate, that copy must
+      // carry the confirmation its plan was read with (`stampedWorkflowRefusal`), and for every
+      // dispatched run it must act for whom the plan's read named (`authorshipMovedRefusal`).
+      checkWorkflow: (p: PlannedPipeline) => {
+        const moved = stampedWorkflowRefusal(p, stampedWf)
+          ?? (readOf === undefined ? null : authorshipMovedRefusal(task, p, this.engine.getRunHistory() ?? null, readOf.of));
+        if (moved !== null || event === undefined) return moved;
         const where = mappedValueOutsideTaskText(runStepIds(p.steps, stepRunNames(p.steps)), event.mappedNames);
         return where === null ? null : `${EVENT_MAPPING_REFUSED} ${where}`;
-      } } : {}),
+      },
       stopSignal: ownerStop,
       abortScope: scope,
       // The run's id is set here when it may ask: its questions and its thread carry it.
@@ -4592,6 +4605,25 @@ export class WorkerLoop {
         : this.#notices().workflowRefUnresolved(result.unresolvedRefStep!);
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: told, runId: result.runId });
       this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true });
+      return;
+    }
+
+    // The owner confirmed the workflow again between the plan's read and the runner's
+    // (`stampedWorkflowRefusal`): an expected state, not a fault, so nothing goes to Bugsink. Recorded
+    // as a failure, so a one-shot is tried again and reads the new confirmation, and is told once,
+    // after its last attempt; a schedule runs at its next time, a webhook trigger at its next event.
+    // The record keeps the sentence above; the owner is told the table's, in their language, for
+    // the trigger's kind (a schedule or a watch runs again by itself, the way `recordTaskRun` tells
+    // them apart; a webhook trigger at its next event; a one-shot is not tried again).
+    if (!result.ok && result.error === STAMPED_WORKFLOW_MOVED) {
+      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: STAMPED_WORKFLOW_MOVED, runId: result.runId });
+      if (task.schedule_cron || task.watch_config) {
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainScheduled, { toldOnLastAttempt: true });
+      } else if (task.source === 'webhook') {
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainEvent, { toldOnLastAttempt: true });
+      } else {
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainOnce, { toldOnLastAttempt: true });
+      }
       return;
     }
 
@@ -4841,7 +4873,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly toldOnLastAttempt?: true }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4854,10 +4886,14 @@ export class WorkerLoop {
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
       // end or to tell: nothing was booked here, and nothing is told from here either.
-      if (this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined).displaced) {
+      const recorded = this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined);
+      if (recorded.displaced) {
         logDisplaced(task);
         return;
       }
+      // `toldOnLastAttempt`: told only when no retry comes, as a thrown failure is (the catch's
+      // `willRetry`); a one-shot that is tried again tells its end once, after its last attempt.
+      if (opts?.toldOnLastAttempt === true && recorded.retry) return;
     }
 
     // Told as it was recorded (`#recordRun` adds the same lines), and once: a schedule that

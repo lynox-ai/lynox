@@ -1135,6 +1135,21 @@ describe('bulk_plan with a Shopify source', () => {
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
   });
 
+  it('takes a judge on the metafield form, with the metafields it decides as the planned template', async () => {
+    vi.stubEnv(FLAG, '1');
+    try {
+      expect(await plan({ source_list: { form: 'shopify_metafields' }, judge: {
+        rule: 'Take the material from the tags.', schema: { 'metafield:custom.material': { type: 'string', maxLength: 50 } },
+        context: ['tags'], literal: ['metafield:custom.material'],
+      } })).toMatch(/List dry run recorded/);
+      const id = (engineDb.getDb().prepare('SELECT id FROM bulk_runs').get() as { id: string }).id;
+      expect(ledger.getListRun(id)!.source).toMatchObject({ after: { 'metafield:custom.material': null } });
+      expect(ledger.getJudgeRuleForOwner(id)).toMatchObject({ context: ['tags'], literal: ['metafield:custom.material'] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('refuses a write method', async () => {
     vi.stubEnv(FLAG, '1');
     try {

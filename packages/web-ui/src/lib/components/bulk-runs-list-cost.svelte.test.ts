@@ -8,7 +8,7 @@ import type { BulkRun } from './bulk-runs.js';
 // The runs list names a run's cost as the run's own page does: the amount, then „USD“ (U-339). A run
 // that spent nothing, or an older engine that sends no cost, reads „–“.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

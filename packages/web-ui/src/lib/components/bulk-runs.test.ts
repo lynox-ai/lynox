@@ -1155,7 +1155,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
+		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
@@ -1693,6 +1693,23 @@ describe('going on from a run that halted', () => {
 			}
 		}
 		expect(BULK_METAFIELD_NAMESPACE).toBe('custom');
+		expect(bulkResumeKind(w(k))).toBeNull();
+	});
+
+	// A judged metafield run halts before it reads when a field it decides is not text: the same
+	// sentence in every phase, no slot to fill, no writing on.
+	it('says a judged run\'s halt on a metafield that is not text in the page\'s own words in every phase, and offers no writing on', () => {
+		const k = 'metafieldJudgeType';
+		const words = {
+			de: 'Ein Metafeld dieses Laufs ist kein Textfeld. Ein Lauf, dessen Werte lynox aus den Produktdaten festlegt, schreibt nur Text-Metafelder (ein- oder mehrzeilig). Der Lauf ist beendet, bevor etwas gelesen oder geschrieben wurde. Plane ihn ohne dieses Metafeld neu, oder gib seinen Wert selbst vor.',
+			en: 'A metafield of this run is not a text field. A run whose values lynox decides from the product data writes only text metafields (single-line or multi-line). The run ended before anything was read or written. Plan it again without this metafield, or give its value yourself.',
+		};
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			expect(t[`bulk.halt.${k}`]).toBe(words[lang]);
+			for (const phase of ['planned', 'previewed', 'approved', 'writing', 'aborted', 'done'] as const) {
+				expect([lang, phase, bulkHaltCause(any(k, { phase, haltReason: BULK_HALT_REASONS[k] }), true, null, i)]).toEqual([lang, phase, words[lang]]);
+			}
+		}
 		expect(bulkResumeKind(w(k))).toBeNull();
 	});
 
