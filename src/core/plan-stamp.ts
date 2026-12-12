@@ -181,6 +181,24 @@ export function stampedWorkflowRefusal(planned: { readonly confirmedAt?: string 
 }
 
 /**
+ * Whom the run acts for comes from the same read as its confirmation (`planOfTrigger`). A mandate's
+ * change between that read and the runner's, confirmed by the owner in between, would run the
+ * mandate's steps for whom the earlier read named: the owner, with the owner's tools. So the runner
+ * asks, on the copy it executes, whom that copy acts for now, and refuses a copy that acts for
+ * another than the dispatch read (`readOf`, undefined for the owner). A workflow whose authorship
+ * cannot be read is refused too.
+ */
+export function authorshipMovedRefusal(
+  task: TriggerRecord, planned: { readonly id: string }, runHistory: RunHistory | null, readOf: RequestPrincipal | undefined,
+): string | null {
+  const a = runHistory?.getWorkflowAuthorship(planned.id);
+  if (a === undefined) return STAMPED_WORKFLOW_MOVED;
+  const now = planMembers(planMandate(planAuthorshipOf(task)), planMandate(planAuthorshipOfWorkflow(a))).of;
+  const tag = (p: RequestPrincipal | undefined): string => (p === undefined ? 'owner' : principalTag(p));
+  return tag(now) === tag(readOf) ? null : STAMPED_WORKFLOW_MOVED;
+}
+
+/**
  * The list a run may use, read back from the column: null unless the stored value is well formed,
  * was written with the stamp the trigger carries now (`confirmedAt`), and, for a workflow
  * schedule, with the confirmation the workflow carries now (`workflowConfirmedAt`).

@@ -44,7 +44,7 @@ import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwa
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
-import { planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
+import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
@@ -2707,8 +2707,10 @@ export class WorkerLoop {
               // The confirmation this plan was read with, whenever the run acts for a mandate (with a
               // list or without): its principal and its list come from that read, so the runner
               // refuses a copy of the workflow confirmed since (`stampedWorkflowRefusal`). The
-              // owner's own run acts for nobody else and reads the copy it finds.
-              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, entry.planOf !== undefined ? stampedWf : undefined);
+              // owner's own run acts for nobody else and reads the copy it finds. Every run also
+              // hands on whom the plan's read acts for (`plan.of`): the runner refuses a copy that
+              // acts for another since (`authorshipMovedRefusal`), in either direction.
+              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, entry.planOf !== undefined ? stampedWf : undefined, { of: plan.of });
               break;
             case 'run_agent':
               // Consent gate (triggers-consent) — DEFENSE-IN-DEPTH backstop to the
@@ -4315,7 +4317,7 @@ export class WorkerLoop {
   /** Execute a pipeline task — always orchestrated via the DAG engine (D9). */
   private async executePipeline(
     task: TriggerRecord, starter: RequestPrincipal | undefined, ownerStop: AbortSignal, event?: SlotEvent,
-    stampedWf?: string | null,
+    stampedWf?: string | null, readOf?: { readonly of: RequestPrincipal | undefined },
   ): Promise<void> {
     const runAs = this.#runAs(task.id, starter);
     // What the run is handed for a stop: the OWNER'S signal (`ActiveTask.ownerStop`), not
@@ -4526,9 +4528,11 @@ export class WorkerLoop {
       // Only an id or an `input_from` entry outside the shape, whose text no run substitutes into,
       // is read as its run name there.
       // Asked of the copy the runner executes: for a run that acts for a mandate, that copy must
-      // carry the confirmation its plan was read with (`stampedWorkflowRefusal`).
+      // carry the confirmation its plan was read with (`stampedWorkflowRefusal`), and for every
+      // dispatched run it must act for whom the plan's read named (`authorshipMovedRefusal`).
       checkWorkflow: (p: PlannedPipeline) => {
-        const moved = stampedWorkflowRefusal(p, stampedWf);
+        const moved = stampedWorkflowRefusal(p, stampedWf)
+          ?? (readOf === undefined ? null : authorshipMovedRefusal(task, p, this.engine.getRunHistory() ?? null, readOf.of));
         if (moved !== null || event === undefined) return moved;
         const where = mappedValueOutsideTaskText(runStepIds(p.steps, stepRunNames(p.steps)), event.mappedNames);
         return where === null ? null : `${EVENT_MAPPING_REFUSED} ${where}`;

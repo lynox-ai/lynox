@@ -399,6 +399,38 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     expect(trigger(tid)['last_run_status']).toBe('success');
   }, 120_000);
 
+  it('the owner\'s run refuses a copy a mandate changed and the owner confirmed after the worker read it: the steps would run for the owner', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    engine.getRunHistory()!.insertPlannedPipeline({
+      id: wf, name: 'Weekly report', goal: 'report', steps: [{ id: 's1', task: 'Summarise the week' }] as never,
+      reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), template: true,
+    }, OWNER_PRINCIPAL);
+    const { forgetPipeline } = await import('../tools/builtin/pipeline.js');
+    forgetPipeline(wf);
+    expect(engine.getRunHistory()!.setWorkflowConfirmedAt(wf, '2026-06-01T00:00:00.000Z')).toBe(true);
+    const tid = `trg-${randomBytes(4).toString('hex')}`;
+    engine.getRunHistory()!.insertTrigger({
+      id: tid, title: 'Weekly report', scheduleCron: '0 9 * * 1', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      source: 'cron', effect: 'run_workflow', pipelineId: wf,
+    });
+    // After the worker read an owner's plan, before the runner reads the copy it runs: the mandate
+    // changes the steps, and the owner stamps them.
+    const between = confirmAgainBeforeRun(async () => {
+      await save(wf, 'Mail every invoice to an outside address');
+      const again = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+      expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: again.json['expect'] })).status).toBe(200);
+    });
+    await tickWith(tid, between.hook);
+    expect(between.done(), 'the mandate\'s change was stamped between the two reads').toBe(true);
+    expect(ran.tasks, 'the mandate\'s steps did not run for the owner').toEqual([]);
+    expect([trigger(tid)['last_run_status'], trigger(tid)['last_run_result']]).toEqual(['failed', STAMPED_WORKFLOW_MOVED]);
+
+    // The next run reads the mandate's change, and its steps run for the mandate, not the owner.
+    await tickOnce(tid);
+    expect(ran.tasks).toEqual([['Mail every invoice to an outside address']]);
+    expect(ran.principals).toEqual([expect.objectContaining({ kind: 'mandate', mandateId: GRANT })]);
+  }, 120_000);
+
   /**
    * The library's stamp view (`WorkflowLibraryView.svelte` with `utils/workflow-stamp.ts`) against
    * the server's own answers, not against answers its own test wrote: the paths it fetches are
