@@ -31,7 +31,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...wrapped, default: wrapped };
 });
 
-const { constants, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import('node:fs');
+const { constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 const { resetShellIsolationForTest, setShellIsolationForTest, WORKSPACE_LABEL } = await import('./shell-isolation.js');
@@ -110,6 +110,15 @@ describe('in shell sidecar mode nothing below /workspace is reached by name (D3)
     await batchFilesTool.handler({ pattern: '*.txt', directory: outside, operation: 'transform', find: 'old', replace: 'new' }, agent);
     expect(readFileSync(join(outside, 'x.txt'), 'utf8')).toBe('new');
     expect(touched.join(' ; ')).toBe('');
+  });
+
+  it('a write by the label\'s absolute path is refused with the relative path as the way, and that way writes the file', async () => {
+    const answer = await writeFileTool.handler({ path: `${WORKSPACE_LABEL}/report.csv`, content: 'a,b\n' }, agent).then(String, String);
+    expect(answer).toContain('A relative path leads into this conversation\'s workspace');
+    expect(answer).toContain('\'report.csv\'');
+    expect(existsSync(join(tree, 'report.csv'))).toBe(false);
+    await writeFileTool.handler({ path: 'report.csv', content: 'a,b\n' }, agent);
+    expect(readFileSync(join(tree, 'ctx1', 'report.csv'), 'utf8')).toBe('a,b\n');
   });
 
   it('another context\'s path, or the label itself, is refused without a lookup by name', async () => {

@@ -175,7 +175,10 @@ export function validatePath(filePath: string, operation: 'read' | 'write'): str
   // is mapped to the root first, then confined like any other (identity unless the root is external).
   const resolved = translateLegacyWorkspacePath(resolve(ws, filePath), resolveWorkspaceRoot());
   if (namesSidecarLabel(resolved)) {
-    throw new Error(`Path '${filePath}' is in the workspace, which is reached only through its open directory, not by name.`);
+    throw new Error(
+      `Path '${filePath}' is in the workspace, which is reached only through its open directory, not by name. ` +
+      `A relative path leads into this conversation's workspace: name the file as '${basename(filePath)}', not by its absolute path.`,
+    );
   }
   let real: string;
   if (existsSync(resolved)) {
