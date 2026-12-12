@@ -38,7 +38,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { normalizeHostForMatch } from './shopify-host.js';
-import { isRetargetingHeaderName } from './outbound-write.js';
+import { isRetargetingHeaderName, readsAsContentType } from './outbound-write.js';
 
 /** Headers that carry a credential, any of which a pass must account for. */
 export const STORE_CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
@@ -157,9 +157,9 @@ function asksPersisted(text: string): boolean {
 /** The `Content-Type` values a credential request may send, as `http.ts` lets a connected write send them. */
 const JSON_CONTENT_TYPES: ReadonlySet<string> = new Set(['application/json', 'application/json; charset=utf-8']);
 
-/** The `Content-Type` values `headers` sends, any spelling of the name. */
+/** The `Content-Type` values `headers` sends, any spelling of the name a server may read as it. */
 function contentTypesOf(headers: Record<string, string>): string[] {
-  return Object.entries(headers).filter(([name]) => name.trim().toLowerCase() === 'content-type').map(([, value]) => value);
+  return Object.entries(headers).filter(([name]) => readsAsContentType(name)).map(([, value]) => value);
 }
 
 /** `value` without ASCII spaces and tabs at its ends: a no-break space is sent as written, as in `http.ts`. */

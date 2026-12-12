@@ -50,18 +50,41 @@ function headerKey(raw: string): string {
 }
 
 /**
- * The values of every header a server may read as the Content-Type ({@link headerKey}), as sent.
+ * A header name by its letters and digits alone, in lower case. A proxy or a CGI bridge in
+ * front of the server may map other spellings of a name onto one (`Content.Type`, `Content Type`,
+ * `ContentType`), so a name is read as the header its letters and digits spell, whatever stands
+ * between them.
+ */
+function headerLetters(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** {@link OVERRIDE_HEADERS} as {@link headerLetters} reads them. */
+const OVERRIDE_HEADER_LETTERS: ReadonlySet<string> = new Set([...OVERRIDE_HEADERS].map(headerLetters));
+
+/** Whether a server may read a header of this name as the request's Content-Type, any spelling. */
+export function readsAsContentType(raw: string): boolean {
+  return headerLetters(raw) === 'contenttype';
+}
+
+/** Whether a server may read a header of this name as a method override, any spelling. */
+function readsAsOverride(raw: string): boolean {
+  return OVERRIDE_HEADER_LETTERS.has(headerLetters(raw));
+}
+
+/**
+ * The values of every header a server may read as the Content-Type ({@link readsAsContentType}), as sent.
  * One sent under another spelling (`Content_Type`) only adds readings: a server may take it or the
  * transport's own Content-Type, so where a reading would be left out for a type, it is left out
  * only when no such spelling is sent ({@link contentTypeAliased}).
  */
 function contentTypeValues(headers: Readonly<Record<string, string>> | undefined): string[] {
-  return Object.entries(headers ?? {}).filter(([name]) => headerKey(name) === 'content-type').map(([, value]) => value);
+  return Object.entries(headers ?? {}).filter(([name]) => readsAsContentType(name)).map(([, value]) => value);
 }
 
 /** Whether a header a server may read as the Content-Type is sent under another spelling than `content-type`. */
 function contentTypeAliased(headers: Readonly<Record<string, string>> | undefined): boolean {
-  return Object.keys(headers ?? {}).some((name) => headerKey(name) === 'content-type' && name.trim().toLowerCase() !== 'content-type');
+  return Object.keys(headers ?? {}).some((name) => readsAsContentType(name) && name.trim().toLowerCase() !== 'content-type');
 }
 
 /**
@@ -414,7 +437,7 @@ export type BodyReadings = string | readonly string[];
 function overrideCandidates(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
   const candidates: string[] = [];
   for (const [name, value] of Object.entries(headers)) {
-    if (OVERRIDE_HEADERS.has(headerKey(name))) candidates.push(value);
+    if (readsAsOverride(name)) candidates.push(value);
   }
   // Every query a receiving server may read (`urlQueryStrings`: a `%3F` in the path that a proxy
   // decodes included), each split every way a server may split it (`queryReadings`): one that
@@ -507,7 +530,7 @@ export function isRetargetingHeaderName(raw: string): boolean {
  */
 export function isRequestShapingHeaderName(raw: string): boolean {
   const name = headerKey(raw);
-  return OVERRIDE_HEADERS.has(name) || isRetargetingHeaderName(name) || name === 'content-type' || name === 'content-encoding';
+  return readsAsOverride(raw) || isRetargetingHeaderName(name) || readsAsContentType(raw) || name === 'content-encoding';
 }
 
 /** The first header the request sets that re-targets it away from its URL, by its name. */

@@ -267,6 +267,10 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       { 'Content-Type': 'application/x-www-form-urlencoded' },
       { 'Content-Type': 'application/json', 'content-type': 'application/json' },
       { 'Content-Type': ' application/json' },
+      // A second spelling a proxy or a CGI bridge may map onto Content-Type is a second type.
+      { 'Content-Type': 'application/json', Content_Type: 'application/x-www-form-urlencoded' },
+      { 'Content-Type': 'application/json', 'Content.Type': 'application/x-www-form-urlencoded' },
+      { 'Content-Type': 'application/json', ContentType: 'application/json' },
     ]) {
       await expect(post(GRAPHQL, document, headers), JSON.stringify(headers)).rejects.toThrow(ONE_JSON);
     }
