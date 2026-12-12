@@ -441,6 +441,10 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
       if (renewal === 'renewed') {
         onRefused?.();
         answer = await sendOnce(method, url, body, signal, onSend, maxBytes, graphql, {});
+      } else if (renewal === 'erasing') {
+        // The connection is being erased: the run halts by that name, as on the attach's refusal.
+        onRefused?.();
+        return { kind: 'store_refused', reason: 'connectionErasing' };
       } else if (renewal === 'client-misnamed' || renewal === 'dead' || renewal === 'ineligible') {
         onRefused?.();
         return { kind: 'reconnect', why: renewal === 'client-misnamed' ? 'client-misnamed' : 'ended' };

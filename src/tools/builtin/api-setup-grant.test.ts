@@ -5088,7 +5088,7 @@ describe('api_setup replies that speak of the stop', () => {
     // unreadable entry, a release): each line that answers "the run was stopped" also notes it.
     const { readFileSync } = await import('node:fs');
     const lines = readFileSync(new URL('./api-setup.ts', import.meta.url), 'utf8').split('\n').filter((l) => /the run was stopped before the (question was asked|owner could be asked)/.test(l));
-    expect(lines.length).toBe(5);
+    expect(lines.length).toBe(6);
     for (const l of lines) expect(l, l.trim()).toContain('noteOwnStopSentence()');
   });
 });

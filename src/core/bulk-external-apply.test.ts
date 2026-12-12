@@ -126,7 +126,7 @@ function serve(s: Shop): () => void {
 
 const url = (i: number | string): string => `https://${HOST}/products/${String(i)}`;
 
-function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; rateLimitFreesInMs?: () => number | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
+function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; rateLimitFreesInMs?: () => number | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed' | 'erasing'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
   return externalClient({
     contract: opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url)),
     hostPolicy: createToolContext({}),
@@ -1085,6 +1085,37 @@ describe('applying an external run', () => {
         }
       });
     }
+
+    it('a 401 whose renewal says the connection is being erased answers store_refused connectionErasing, sent once and reported refused once', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 401 });
+      const restore = serve(s);
+      try {
+        const c = client({ renew: async () => 'erasing' as const });
+        const refused: number[] = [];
+        expect(await c.write(url(0), 'PATCH', { price: '13.00' }, undefined, undefined, () => { refused.push(1); })).toEqual({ kind: 'store_refused', reason: 'connectionErasing' });
+        expect(refused).toEqual([1]);
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+
+    it('a run whose attach is refused because the connection is being erased halts with that reason, nothing sent', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const ok = client();
+        const runId = await approvedRun([0, 1].map((i) => ({ target: url(i), after: { price: '15' } })), ok);
+        const c = client({ refuse: 'connectionErasing' });
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.connectionErasing, applied: 0 });
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(0);
+      } finally {
+        restore();
+      }
+    });
 
     for (const [why, reason] of [['ended', 'storeAccessEnded'], ['client-misnamed', 'storeClientMisnamed']] as const) {
       it(`a store connection that has to be connected again (${why}) halts the run with its own reason, nothing sent, resumable`, async () => {

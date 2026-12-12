@@ -47,7 +47,7 @@ export const STORE_REFRESH_WINDOW_MS = 60 * 1000;
 /** What the refresh needs of its caller: the stores the attach holds, and who is asking. */
 export interface StoreRefreshContext {
   /** With the instance's network policy: a refresh goes out only where the policy lets a request out. */
-  readonly toolContext: Pick<ToolContext, 'apiStore' | 'exactClearance' | 'storeBindingDigest' | 'shellIsolation' | 'networkPolicy' | 'allowedHosts' | 'allowedWildcards' | 'enforceHttps'> & Partial<Pick<ToolContext, 'auditLog'>>;
+  readonly toolContext: Pick<ToolContext, 'apiStore' | 'exactClearance' | 'storeBindingDigest' | 'shellIsolation' | 'networkPolicy' | 'allowedHosts' | 'allowedWildcards' | 'enforceHttps'> & Partial<Pick<ToolContext, 'auditLog' | 'containment'>>;
   readonly secretStore: NonNullable<IAgent['secretStore']>;
   readonly principal: RequestPrincipal | undefined;
   readonly runId?: string | undefined;
@@ -56,7 +56,9 @@ export interface StoreRefreshContext {
 /**
  * `renewed`: new tokens are stored and bound. `not-run`: nothing was sent, or nothing came back
  * that changes the connection; the stored token stays as it was. `dead`: the store refused the
- * refresh or its answer could not be kept, and the connection has to be made again.
+ * refresh or its answer could not be kept, and the connection has to be made again. `erasing`: the
+ * connection is being erased (`containment-erasure.ts`); nothing was sent, or what came back was
+ * not stored, and the request halts as on `dead`.
  */
 /**
  * `ineligible`: the connection itself cannot be renewed as it stands (its binding does not hold over
@@ -64,7 +66,7 @@ export interface StoreRefreshContext {
  * the vault). Nothing was sent and nothing was changed; connecting the store again is what helps.
  * `not-run` is every other refresh that did not run: a passing cause, or one outside the connection.
  */
-export type StoreRefreshOutcome = 'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed';
+export type StoreRefreshOutcome = 'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed' | 'erasing';
 
 /**
  * The refusal for a store connection whose client is not under the preset's own vault names: its
@@ -123,6 +125,19 @@ export function holdStoreRefreshForTests(profileId: string): () => void {
   const held = new Promise<StoreRefreshOutcome>((r) => { release = () => { refreshesInFlight.delete(profileId); r('not-run'); }; });
   refreshesInFlight.set(profileId, held);
   return release;
+}
+
+/**
+ * How many connects of `profileId` are between {@link beginStoreConnect} and
+ * {@link endStoreConnect} right now. The erasure of the connection waits until this is 0.
+ */
+export function storeConnectsInFlight(profileId: string): number {
+  return connectsInFlight.get(profileId) ?? 0;
+}
+
+/** The refresh of `profileId` running right now, if one is: the erasure of the connection awaits it. */
+export function storeRefreshInFlight(profileId: string): Promise<StoreRefreshOutcome> | undefined {
+  return refreshesInFlight.get(profileId);
 }
 
 /** How many profiles a connect holds against a refresh right now. For tests. */
@@ -353,6 +368,12 @@ export async function storeRefreshPassFor(profileId: string, ctx: StoreRefreshCo
 export function refreshStoreToken(profileId: string, trigger: 'due' | 'unauthorized', ctx: StoreRefreshContext): Promise<StoreRefreshOutcome> {
   const running = refreshesInFlight.get(profileId);
   if (running !== undefined) return running;
+  // A connection being erased gets no new token (`containment-erasure.ts`); its callers halt on
+  // this as on `dead`. Asked before the window, so it is never answered from an earlier refresh.
+  if (connectionErasing(profileId, ctx)) {
+    logLine(profileId, 'not started: this store connection is being erased');
+    return Promise.resolve('erasing');
+  }
   if ((connectsInFlight.get(profileId) ?? 0) > 0) {
     logLine(profileId, 'not started: a connect of this store is completing');
     return Promise.resolve('not-run');
@@ -458,6 +479,11 @@ function connectionStillEnded(profileId: string, ctx: StoreRefreshContext): bool
   return profile !== undefined && typeof profile.oauth_grant?.store_binding !== 'string';
 }
 
+/** Whether an open erasure mark names this connection (`Containment.erasing`, fail-closed). */
+function connectionErasing(profileId: string, ctx: StoreRefreshContext): boolean {
+  return ctx.toolContext.containment?.erasing({ kind: 'api', connectionId: profileId }) === true;
+}
+
 function logLine(profileId: string, what: string): void {
   process.stderr.write(`[lynox:store] token refresh for api_profile "${profileId}" ${what}\n`);
 }
@@ -466,7 +492,7 @@ function logLine(profileId: string, what: string): void {
  * The one line every refresh that ran ends with, for the owner and a bulk run as for a mandate:
  * profile, outcome and a fixed reason. Never a token, a body or the store's answer.
  */
-function outcomeLine(profileId: string, outcome: 'ok' | 'not-run' | 'ineligible' | 'dead' | 'scope-mismatch' | 'cas-lost' | 'client-misnamed', trigger: 'due' | 'unauthorized', why: string): void {
+function outcomeLine(profileId: string, outcome: 'ok' | 'not-run' | 'ineligible' | 'dead' | 'scope-mismatch' | 'cas-lost' | 'client-misnamed' | 'erasing', trigger: 'due' | 'unauthorized', why: string): void {
   logLine(profileId, `outcome=${outcome} (${trigger}): ${why}`);
 }
 
@@ -578,6 +604,12 @@ async function runRefresh(profileId: string, trigger: 'due' | 'unauthorized', ct
   if (profile === undefined) {
     outcomeLine(profileId, 'not-run', trigger, 'the profile was removed while the refresh was out; nothing was stored');
     return 'not-run';
+  }
+  // A mark set while the refresh was out: the new token is dropped, not stored. Asked here, in the
+  // block that does not yield, so a mark set after this read finds the token stored and recorded.
+  if (connectionErasing(profileId, ctx)) {
+    outcomeLine(profileId, 'erasing', trigger, 'the connection is being erased; the new token was not stored');
+    return 'erasing';
   }
   // An answer that names a scope must name the one granted; one that names none leaves the
   // granted scope as it was (a refresh cannot widen what the app was granted).
