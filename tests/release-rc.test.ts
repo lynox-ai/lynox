@@ -85,7 +85,7 @@ describe('scripts/rc-version.sh', () => {
 
   it('the next minor, patch or major after the highest reachable release is the rc base', () => {
     const { dir } = releaseRepo();
-    for (const [branch, want] of [['release/2.22.0', '2.22.0'], ['release/2.21.2', '2.21.2'], ['release/3.0.0', '3.0.0']] as const) {
+    for (const [branch, want] of [['release/2.22.0', '2.22.0'], ['release/3.0.0', '3.0.0']] as const) {
       const r = rcVersion(dir, PUBLISHED, branch);
       expect(r, branch).toMatchObject({ status: 0, out: want });
       expect(`${r.out}-rc.1`).toMatch(PRO_RC_TAG_RE);
@@ -96,13 +96,19 @@ describe('scripts/rc-version.sh', () => {
 
   it('a release that is not the next step is refused, above and below', () => {
     const { dir } = releaseRepo();
-    // 9.0.0 would sort above every floor; 2.23.0 skips a minor; 2.21.3 skips a patch; 2.22.1 is no
-    // step from 2.21.1; 2.20.0 is an older line, not the one that shipped.
-    for (const branch of ['release/9.0.0', 'release/2.23.0', 'release/2.21.3', 'release/2.22.1', 'release/2.20.0', 'release/1.0.0']) {
+    // 9.0.0 would sort above every floor; 2.23.0 skips a minor; 2.22.1 is no step from 2.21.1;
+    // 2.20.0 is an older line, not the one that shipped.
+    for (const branch of ['release/9.0.0', 'release/2.23.0', 'release/2.22.1', 'release/2.20.0', 'release/1.0.0']) {
       const r = rcVersion(dir, PUBLISHED, branch);
       expect(r.status, branch).toBe(1);
       expect(r.out, branch).toBe('');
       expect(r.err, branch).toMatch(/does not follow v2\.21\.1/);
+    }
+    // on the shipped line 2.21, every branch but release/2.21.0 is refused
+    for (const branch of ['release/2.21.1', 'release/2.21.2', 'release/2.21.3']) {
+      const r = rcVersion(dir, PUBLISHED, branch);
+      expect(r.status, branch).toBe(1);
+      expect(r.err, branch).toMatch(/its rcs come from release\/2\.21\.0 only/);
     }
   });
 
@@ -113,11 +119,16 @@ describe('scripts/rc-version.sh', () => {
     // only X.Y.0 maps to the hotfix: release/2.21.1 would compute the same rc version as release/2.21.0,
     // and two branches are not serialized, so it is refused
     expect(rcVersion(dir, PUBLISHED, 'release/2.21.1')).toMatchObject({ status: 1, out: '' });
-    expect(rcVersion(dir, PUBLISHED, 'release/2.21.1').err).toMatch(/does not follow v2\.21\.1/);
-    // the branch for the next patch itself still prepares it
-    expect(rcVersion(dir, PUBLISHED, 'release/2.21.2')).toMatchObject({ status: 0, out: '2.21.2' });
-    // before the line's first release, the branch prepares its own version
-    expect(rcVersion(dir, ['v2.21.0'], 'release/2.21.1')).toMatchObject({ status: 0, out: '2.21.1' });
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.1').err).toMatch(/its rcs come from release\/2\.21\.0 only/);
+    // once the line has shipped, release/2.21.0 is its only rc source: release/2.21.2 would compute
+    // the same 2.21.2 as release/2.21.0 and race it for the same rc number
+    const twin = rcVersion(dir, PUBLISHED, 'release/2.21.2');
+    expect(twin).toMatchObject({ status: 1, out: '' });
+    expect(twin.err).toMatch(/line 2\.21 has shipped \(v2\.21\.1\); its rcs come from release\/2\.21\.0 only/);
+    // the same with only v2.21.0 shipped: release/2.21.0 gives 2.21.1, release/2.21.1 is refused
+    expect(rcVersion(dir, ['v2.21.0'], 'release/2.21.0')).toMatchObject({ status: 0, out: '2.21.1' });
+    expect(rcVersion(dir, ['v2.21.0'], 'release/2.21.1').status).toBe(1);
+    // a line that has not shipped: release/2.22.0 prepares its own version (first test above)
     // package.json does not count: a hand bump on the branch changes nothing
     commit(dir, 'bumped by hand', '2.21.5');
     expect(rcVersion(dir, PUBLISHED, 'release/2.21.0')).toMatchObject({ status: 0, out: '2.21.2' });
@@ -357,9 +368,9 @@ describe('release-rc.yml', () => {
     git(dir, 'checkout', '-q', '--detach');
     git(dir, 'branch', '-D', 'release/2.22.0');
     const gone = runMeta(dir, ghReleases(API), dockerRegistry([]).script, 'release/2.22.0', old);
-    expect(gone.status).not.toBe(0);
+    expect(gone.status).toBe(0);
     expect(gone.outputs['rc_version']).toBeUndefined();
-    expect(gone.stdout).toMatch(/::error::could not read the head of release\/2\.22\.0/);
+    expect(gone.stdout).toMatch(/::notice::.* is no longer the head of release\/2\.22\.0/);
   });
 
   it('a stale run ends with the notice before anything else is asked, even when the rest would fail', () => {
@@ -438,12 +449,19 @@ describe('release-rc.yml', () => {
     expect(readFileSync(reg.log, 'utf8')).toBe('');
   });
 
-  it('a hostile branch name is refused, not run', () => {
+  it('a hostile branch name is never run and builds nothing', () => {
     const { dir } = releaseRepo();
     const marker = join(root, `pwned-${counter++}`);
+    // origin holds no such head: the run ends at the head check, nothing is executed or built
     const r = runMeta(dir, ghReleases(API), dockerRegistry([]).script, `release/2.22.0$(touch ${marker})`);
-    expect(r.status).not.toBe(0);
+    expect(r.outputs['rc_version']).toBeUndefined();
     expect(() => readFileSync(marker)).toThrow();
+    // and as the head of a real branch (no space, so a valid ref name), rc-version.sh refuses it
+    const name = 'release/2.22.0$(id)';
+    git(dir, 'branch', name);
+    const real = runMeta(dir, ghReleases(API), dockerRegistry([]).script, name);
+    expect(real.status).not.toBe(0);
+    expect(real.outputs['rc_version']).toBeUndefined();
   });
 
   it('runs on a push to release/** only: no dispatch, no other trigger', () => {

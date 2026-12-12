@@ -78,11 +78,13 @@ jobs:
           # A commit that is no longer the branch head gets no rc: its number would sort above the
           # head's. Checked first, so a stale run always ends the same way. ls-remote matches a ref by
           # its tail (a branch `x/refs/heads/release/…` would be listed too), so the ref is compared
-          # exactly, and exactly one line must match.
+          # exactly (passed through the environment, so awk does not process escapes in it). A failing
+          # ls-remote stops the step (pipefail); an empty answer means the branch is gone, which is a
+          # stale run too; more than one line cannot be a single head.
           HEAD_NOW=$(git ls-remote --heads origin "refs/heads/${REF_NAME}" \
-            | awk -v r="refs/heads/${REF_NAME}" '$2 == r { print $1 }')
-          if [ -z "$HEAD_NOW" ] || [ "$(printf '%s\n' "$HEAD_NOW" | wc -l)" -ne 1 ]; then
-            echo "::error::could not read the head of ${REF_NAME} from origin; no rc image"
+            | WANT_REF="refs/heads/${REF_NAME}" awk '$2 == ENVIRON["WANT_REF"] { print $1 }')
+          if [ -n "$HEAD_NOW" ] && [ "$(printf '%s\n' "$HEAD_NOW" | wc -l)" -ne 1 ]; then
+            echo "::error::origin lists more than one head for ${REF_NAME}; no rc image"
             exit 1
           fi
           if [ "$HEAD_NOW" != "$GITHUB_SHA" ]; then
