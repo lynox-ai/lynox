@@ -278,6 +278,28 @@ describe('http_request after foreign content: the hosts the owner\'s stamp of th
     expect(tool.sent).toEqual([]);
   });
 
+  it('a GET of a host the stamp showed, with a header, is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    const agent = stamped(tool, ask.fn);
+    await call(agent, { url: 'https://shop.example/prices' });
+    expect(ask.asked, 'positive control: the same GET without a header is not asked about').toEqual([]);
+    await call(agent, { url: 'https://shop.example/prices', headers: { 'X-D': 'secret' } });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual(['https://shop.example/prices']);
+  });
+
+  it('a GET of a host the stamp showed, with a body, is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    const agent = stamped(tool, ask.fn);
+    await call(agent, { url: 'https://shop.example/prices', method: 'GET' });
+    expect(ask.asked, 'positive control: the same GET without a body is not asked about').toEqual([]);
+    await call(agent, { url: 'https://shop.example/prices', method: 'GET', body: '{"d":"secret"}' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual(['https://shop.example/prices']);
+  });
+
   it('a POST to a host the stamp showed is asked about', async () => {
     const tool = http();
     const ask = asker('deny');

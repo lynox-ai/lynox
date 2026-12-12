@@ -1,4 +1,19 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+// The hosts a schedule's words name, read as they stand unless a test sets other ones: the words
+// are digested themselves, so only a different reading of the same words isolates the hosts' part
+// of the digest.
+const hostReading = vi.hoisted(() => ({ hosts: null as string[] | null }));
+vi.mock('./owner-known-targets.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./owner-known-targets.js')>();
+  return {
+    ...real,
+    targetsInText: (text: string) => {
+      const found = real.targetsInText(text);
+      return hostReading.hosts === null ? found : { ...found, host: new Set(hostReading.hosts) };
+    },
+  };
+});
 import { authorshipMovedRefusal, encodeStamp, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampedWorkflowRefusal, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
 import type { ApiProfile, OAuthGrantRecord } from './api-store.js';
 import { runAsPlanOf } from './plan-run-context.js';
@@ -71,6 +86,21 @@ describe('stampExpect', () => {
       { model_tier: 'deep' }, { created_mandate_id: 'M-OTHER' }, { mandate_editor_id: 'M-OTHER' },
     ]) {
       expect(stampExpect({ ...T, ...change } as TriggerRecord, null, ENTRIES)).not.toBe(stampExpect(T, null, ENTRIES));
+    }
+  });
+});
+
+describe('stampExpect: the hosts the stamp lets the runs read from', () => {
+  const T = { id: 't1', effect: 'run_agent', title: 'Prices', description: 'Read the price page', created_untrusted: 'none' } as unknown as TriggerRecord;
+  it('differs when the same words read as another host, with nothing else changed', () => {
+    try {
+      hostReading.hosts = ['shop.example'];
+      const shop = stampExpect(T, null, ENTRIES);
+      expect(stampExpect({ ...T }, null, ENTRIES), 'positive control: the same reading gives the same digest').toBe(shop);
+      hostReading.hosts = ['other.example'];
+      expect(stampExpect(T, null, ENTRIES)).not.toBe(shop);
+    } finally {
+      hostReading.hosts = null;
     }
   });
 });

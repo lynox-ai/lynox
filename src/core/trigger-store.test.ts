@@ -861,4 +861,16 @@ describe('the hosts an owner\'s stamp showed (confirmed_hosts)', () => {
       expect(JSON.stringify(store.getById('h'))).not.toContain('confirmed_hosts');
     });
   });
+
+  it('no trigger list hands out the hosts, by field or by value', () => {
+    withStore((store) => {
+      stamped(store);
+      const listed = store.listFiltered();
+      expect(listed.map((t) => t.id), 'positive control: the stamped plan is listed').toEqual(['h']);
+      expect(listed[0]!.confirmed_at, 'positive control: the stamp itself is read').toBe(STAMPED);
+      expect(listed[0]).not.toHaveProperty('confirmed_hosts');
+      // The hosts as stored: their value nowhere in the record, under any name.
+      expect(Object.values(listed[0]!).filter((v) => typeof v === 'string' && v.includes('["shop.example"]'))).toEqual([]);
+    });
+  });
 });

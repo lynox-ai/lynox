@@ -293,13 +293,6 @@ const TRIGGER_READ_COLS =
  * Optional columns map `null → undefined` (the legacy cast types them
  * `string | undefined`; both mean "absent" and every consumer treats them so).
  */
-/**
- * The stored lines of a last run; a malformed or empty value is none, never a throw. A run end
- * stores its lines as an array, each read as it was recorded, so a line that holds `\n• ` itself
- * stays one line. The entry the v80 migration split off a result (`{"migrated": …}`) holds every
- * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
- * line by line, and read back joined it is the same text.
- */
 /** The stored hosts of an owner's stamp (`confirmed_hosts`): host names only, none when unreadable. */
 function parseConfirmedHosts(raw: string | null): string[] | null {
   if (raw === null) return null;
@@ -311,6 +304,13 @@ function parseConfirmedHosts(raw: string | null): string[] | null {
   } catch { return null; }
 }
 
+/**
+ * The stored lines of a last run; a malformed or empty value is none, never a throw. A run end
+ * stores its lines as an array, each read as it was recorded, so a line that holds `\n• ` itself
+ * stays one line. The entry the v80 migration split off a result (`{"migrated": …}`) holds every
+ * line after the first, joined as recorded: it alone is read as those lines, so a repeat compares
+ * line by line, and read back joined it is the same text.
+ */
 function memberNotesOf(raw: string | null): { last_run_member_notes?: string[] } {
   if (raw === null) return {};
   try {

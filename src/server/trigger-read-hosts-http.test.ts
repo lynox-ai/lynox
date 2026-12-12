@@ -139,7 +139,8 @@ describe('the hosts an owner\'s stamp of an agent plan carries (real engine)', (
   });
 
   it('a confirm with the preview\'s expect is refused once the plan\'s mark moved, and once its hosts moved', async () => {
-    // Created by the owner's browser session: no mark, and stamped; an edit takes the stamp off.
+    // Created by the owner's browser session: no mark, and stamped. The changes below are written
+    // to the row directly and leave the stamp standing, so only the preview's expect can refuse them.
     const made = await request('POST', '/api/tasks', owner(), { title: 'Mark plan', description: 'Read https://shop.example/prices', scheduleCron: '0 9 * * 1' });
     const id = made.json['id'] as string;
     const preview = await request('GET', `/api/tasks/${id}/stamp-preview`, owner());
@@ -158,11 +159,12 @@ describe('the hosts an owner\'s stamp of an agent plan carries (real engine)', (
     expect(again.json['code']).toBe('changed');
   });
 
-  it('the digest moves with the hosts and with their mark alone', () => {
+  it('the digest moves with the words that name the hosts and with the hosts\' mark alone', () => {
     const t = { id: 'd', effect: 'run_agent', source: 'cron', title: 'Prices', description: 'Read https://shop.example/prices', created_untrusted: 'none' } as unknown as TriggerRecord;
     const marked = { ...t, created_untrusted: 'conversation' } as TriggerRecord;
     expect(stampHostsFor(marked), 'positive control: the mark is read').toEqual([{ host: 'shop.example', afterTaint: true }]);
     expect(stampExpect(marked, null, [])).not.toBe(stampExpect(t, null, []));
+    // The words are digested themselves; the hosts alone, with the same words, in plan-stamp.test.ts.
     expect(stampExpect({ ...t, description: 'Read https://other.example/prices' } as TriggerRecord, null, [])).not.toBe(stampExpect(t, null, []));
   });
 

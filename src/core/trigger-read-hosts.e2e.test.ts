@@ -197,12 +197,21 @@ describe('a session run given the stamp\'s hosts', { timeout: 60_000 }, () => {
     await engine.init();
     try {
       const session = engine.createSession({ seedTaint: true });
-      await session.run('read the prices', { triggerId: 'plan-prices', confirmedReadHosts: ['shop.example'] });
+      // The shell's hosts as the agent reads them: the plan's instruction counts as the owner's and
+      // names one host, so the reader must be there and read it before its answer counts.
+      const shellHosts = (): string[] => {
+        const ownerKnown = session.getAgent()?.ownerKnown;
+        expect(ownerKnown?.typedHosts, 'positive control: the agent reads the owner\'s typed hosts').toBeTypeOf('function');
+        const hosts = ownerKnown!.typedHosts!();
+        expect(hosts, 'positive control: the host the owner typed is there').toContain('typed.example');
+        return hosts;
+      };
+      await session.run('read the prices', { triggerId: 'plan-prices', ownerInstruction: 'read the prices on typed.example', confirmedReadHosts: ['shop.example'] });
       expect(session.getAgent()?.confirmedReadHosts?.has('shop.example')).toBe(true);
-      expect(session.getAgent()?.ownerKnown?.typedHosts?.() ?? []).not.toContain('shop.example');
+      expect(shellHosts()).not.toContain('shop.example');
       session._recreateAgent({});
       expect(session.getAgent()?.confirmedReadHosts?.has('shop.example'), 'a rebuilt agent keeps them').toBe(true);
-      expect(session.getAgent()?.ownerKnown?.typedHosts?.() ?? []).not.toContain('shop.example');
+      expect(shellHosts()).not.toContain('shop.example');
       await session.run('thanks');
       expect(session.getAgent()?.confirmedReadHosts).toBeUndefined();
     } finally {

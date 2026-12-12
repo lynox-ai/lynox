@@ -5499,16 +5499,18 @@ export class Agent implements IAgent {
 
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
-  private _ownerKnownVerdict(target: SendTarget, asRead = false): OwnerKnownVerdict {
+  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false): OwnerKnownVerdict {
     // A read only: the host of a connected API the owner chose (`ApiStore.readKnownHosts`). A send
     // never asks this, so a profile cannot make a send's target known.
     if (asRead && target.kind === 'host' && this._readKnownHosts().has(target.value)) return 'known';
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
-    // A read only: a host the owner was shown when stamping this run's schedule. A send to it keeps
-    // asking, and a shell command does not reach it (the shell reads the owner's typed hosts only).
-    if (asRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
+    // A plain read only (no headers, no body: `ToolEntry.readAddress`): a host the owner was shown
+    // when stamping this run's schedule. The text that named it may have come from outside content,
+    // so a read that could carry data in its headers or body keeps asking, as a send to it does. A
+    // shell command does not reach it (the shell reads the owner's typed hosts only).
+    if (asRead && plainRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
     // A document a create call in this conversation made: no outside text chose its ID
     // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
     if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
@@ -5610,6 +5612,8 @@ export class Agent implements IAgent {
     let writing = false;
     // Checked as a read: the latch made the address a target. Its question and refusals say "read".
     let asRead = false;
+    // A read without headers or body (`ToolEntry.readAddress` names its address).
+    let plainRead = false;
     let carried = false;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
@@ -5641,6 +5645,7 @@ export class Agent implements IAgent {
           // not written by the model (what it can still carry: `SearchResultAddresses`).
           asRead = true;
           const address = tool.readAddress?.(tc.input) ?? null;
+          plainRead = address !== null;
           if (address !== null && this.searchResultAddresses.has(address)) return {};
           // An address that carries another one is asked about whatever its host: a service that
           // fetches it sends the read on to an address nobody here can name for sure.
@@ -5666,7 +5671,7 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     }
     if (targets.length === 0) return { origin: { known: [], allKnown: false } };
-    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead) }));
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
     // A document or a spreadsheet this conversation read, written to after foreign content
