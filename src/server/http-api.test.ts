@@ -16340,6 +16340,16 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('answers a run and its targets with 404 without the not_found code when bulk runs are off', async () => {
+      // The run page reads `not_found` as a run that is gone; bulk runs switched off must not read so.
+      bulkHolder.ledger = null;
+      for (const path of ['/api/bulk/runs/x', '/api/bulk/runs/x/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status, path).toBe(404);
+        expect(((await res.json()) as { code?: string }).code, path).toBeUndefined();
+      }
+    });
+
     it('needs a logged-in session', async () => {
       const id = planRun();
       const res = await fetch(`${baseUrl}/api/bulk/runs/${id}/approve`, {
