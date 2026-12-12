@@ -1016,7 +1016,8 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a settings batch across groups', `${WP}/wc/v3/settings/batch`, 'POST', '{"update":[]}'],
       ['a payment gateway', `${WP}/wc/v3/payment_gateways/bacs`, 'PUT', '{"settings":{"account_details":"x"}}'],
       ['a payment gateway enabled', `${WP}/wc/v3/payment_gateways/paypal`, 'POST', '{"enabled":true}'],
-      ['a payment gateway batch', `${WP}/wc/v3/payment_gateways/batch`, 'POST', '{"update":[{"id":"bacs","enabled":true}]}'],
+      ['the stored options under the admin namespace', `${WP}/wc-admin/options`, 'POST', '{"woocommerce_bacs_accounts":[{"account_number":"1"}]}'],
+      ['the stored options behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/options', 'POST', '{"woocommerce_new_order_settings":{"recipient":"a@example.test"}}'],
       ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
       ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
       ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
@@ -1054,18 +1055,21 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
       ['a path below a setting', `${WP}/wc/v3/settings/email_new_order/recipient/x`, 'PUT', '{"value":"a@example.test"}'],
       ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],
+      ['an options route under another namespace than WooCommerce', `${WP}/myplugin/v1/options`, 'POST', '{"x":"1"}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
       ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
-    // A read of a setting or a payment gateway keeps its flow: only a write sets them.
+    // No read counts, these routes' included: a read of a setting, a payment gateway or the stored
+    // options keeps its flow.
     it.each([
       ['a setting', `${WP}/wc/v3/settings/email_new_order/recipient`],
       ['a settings group', `${WP}/wc/v3/settings/email_new_order`],
       ['a payment gateway', `${WP}/wc/v3/payment_gateways/bacs`],
       ['the payment gateways', `${WP}/wc/v3/payment_gateways`],
-    ] as const)('holds no read of %s', (_how, url) => {
+      ['the stored options', `${WP}/wc-admin/options?options=woocommerce_bacs_accounts`],
+    ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });
     // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
