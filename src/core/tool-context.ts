@@ -95,6 +95,9 @@ export interface ToolContext {
    *  without engine.db; the funnel then attaches no store connection, and a provisioned
    *  instance reads every chat as contained. */
   containment: import('./containment.js').Containment | null;
+  /** The erasure of one store connection's contained data (`containment-erasure.ts`), the one
+   *  way a store connection is removed. Null or absent without engine.db. */
+  containmentErasure?: import('./containment-erasure.js').ContainmentErasure | null | undefined;
   /** Where each of the owner's vault secrets may go (`vault-name-bindings.ts`). Null when
    *  engine.db is unavailable; then no name is bound and none of them is sent. */
   vaultNameBindings: import('./vault-name-bindings.js').VaultNameBindings | null;
@@ -159,6 +162,7 @@ export function createToolContext(userConfig: LynoxUserConfig): ToolContext {
     exactClearance: null,
     storeBindingDigest: null,
     containment: null,
+    containmentErasure: null,
     vaultNameBindings: null,
     artifactStore: null,
     bulkLedger: null,

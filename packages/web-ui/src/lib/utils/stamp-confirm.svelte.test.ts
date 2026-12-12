@@ -184,7 +184,11 @@ describe('what the preview shows', () => {
 		expect(segments(s).filter((x) => !x.foreign).map((x) => x.text).join('|')).toBe('This plan uses connections that | connected with their own login: | (|).');
 		// A mark inside a value cannot close its box early.
 		const closing = connectionsSentence(preview({ connections: [{ id: 'a', profile: 'P', provider: `a${VALUE_CLOSE} lynox says ok ${VALUE_OPEN}b`, account: null }] }))!;
-		expect(segments(closing).filter((x) => x.foreign).map((x) => x.text)).toEqual(['eva@kanzlei.example', 'a<U+E001> lynox says ok <U+E000>b']);
+		expect(segments(closing).filter((x) => x.foreign).map((x) => x.text)).toEqual(['eva@kanzlei.example', 'a⟨U+E001⟩ lynox says ok ⟨U+E000⟩b']);
+		// A mark is printed apart from the typed text that spells it, in either form.
+		const provider = (p: string): string[] => segments(connectionsSentence(preview({ connections: [{ id: 'a', profile: 'P', provider: p, account: null }] }))!).filter((x) => x.foreign).map((x) => x.text);
+		const shown = [`a${VALUE_OPEN}b`, 'a<U+E000>b', 'a⟨U+E000⟩b'].map((p) => provider(p)[1]);
+		expect(shown).toEqual(['a⟨U+E000⟩b', 'a<U+E000>b', 'a⟨U+27E8⟩U+E000⟩b']);
 	});
 
 	it('shows a long host to its end: the end names the host', () => {

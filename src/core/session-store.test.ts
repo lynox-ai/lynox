@@ -12,6 +12,8 @@ function makeMockSession(): Session {
   return {
     sessionId: `mock-session-${sessionCounter}`,
     _isMockSession: true,
+    loadMessages: vi.fn(),
+    setSkipMemoryExtraction: vi.fn(),
   } as unknown as Session;
 }
 
@@ -82,6 +84,21 @@ describe('SessionStore', () => {
       expect(engine.createSession).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: 'thread-legacy', model: 'balanced' }),
       );
+    });
+
+    it('loads a thread with no messages too, so its record of outside content is read', () => {
+      const store = new SessionStore();
+      const threadStore = {
+        getThread: vi.fn().mockReturnValue({ id: 'thread-empty', title: 't', model_tier: 'balanced', context_id: null, summary: null, skip_extraction: 0 }),
+        getMessages: vi.fn().mockReturnValue([]),
+      };
+      const engine = {
+        createSession: vi.fn().mockImplementation(() => makeMockSession()),
+        getThreadStore: vi.fn().mockReturnValue(threadStore),
+      } as unknown as Engine;
+      const session = store.getOrCreate('thread-empty', engine) as unknown as { loadMessages: ReturnType<typeof vi.fn> };
+      expect(threadStore.getMessages, 'positive control: the resume path ran').toHaveBeenCalled();
+      expect(session.loadMessages).toHaveBeenCalledWith([]);
     });
 
     it('passes a canonical tier through unchanged on resume', () => {

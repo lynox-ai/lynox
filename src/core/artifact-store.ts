@@ -5,13 +5,13 @@
  * the user wants to keep beyond the chat session. Stored as JSON index +
  * individual content files in ~/.lynox/artifacts/.
  */
-import { dirname, join, resolve } from 'node:path';
-import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync, existsSync, readdirSync, type Stats } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { getLynoxDir } from './config.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
-  closeAnchor, listDir, openAnchor, openRead, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
+  closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
   WorkspaceAccessError, type WorkspaceAnchor,
 } from './workspace-fd.js';
 import { creatingUmask } from './workspace-rel.js';
@@ -40,11 +40,6 @@ export interface ArtifactMeta {
   createdAt: string;
   updatedAt: string;
   threadId: string;
-  /** The run with no chat whose save made this version (`AllowedTargets.runId`): the artifact may
-   *  show as links what that run opened. Set by every save from such a run, and dropped by any
-   *  other save and by an edit through the file tools, so the set belongs to whoever wrote the
-   *  content last. Absent otherwise. */
-  runId?: string;
   /** Bumped on every save AND on every external edit (file tools / bash)
    *  detected by reconcile(). Legacy entries without it normalize to 1. */
   version: number;
@@ -135,7 +130,9 @@ export class ArtifactVersionRefusedError extends Error {
  * component below it opened without following links: a link put into the directory (by bash, say)
  * is neither written through nor read through, and a folder above it swapped for a link later
  * does not move the store. The handle is opened again only when the directory was deleted (the
- * erasure removes it), and then by the path resolved when the store was made. On Linux this needs
+ * erasure removes it), and then from a second handle, held on the folder it was in, so a folder
+ * above swapped for a link meanwhile is not followed either. Sizes and times are read through the
+ * handle as well. On Linux this needs
  * /proc, as the workspace does. A platform without that kind of open (Windows) uses names, as
  * before.
  */
@@ -147,21 +144,38 @@ export class ArtifactStore {
   private readonly anchorDir: string;
   /** The held handle; null where the platform has none. */
   private anchor: WorkspaceAnchor | null;
+  /** A handle on the folder the directory is in, held to make the directory again after a
+   *  deletion; null where the platform has none, or where that folder cannot be opened (off
+   *  Linux a folder opens only with read permission): a deleted directory is then refused. */
+  private readonly parent: WorkspaceAnchor | null;
 
   constructor(dir?: string) {
     this.dir = dir ?? join(getLynoxDir(), 'artifacts');
     mkdirSync(this.dir, { recursive: true });
     this.anchorDir = realpathSync(this.dir);
-    this.anchor = this.openStoreAnchor();
+    ({ parent: this.parent, anchor: this.anchor } = this.openStoreAnchors());
     this.indexPath = join(this.dir, 'index.json');
     this.loadIndex();
   }
 
-  private openStoreAnchor(): WorkspaceAnchor | null {
+  /**
+   * The folder handle, and the directory opened below it, so the two are the same folder and its
+   * child: a folder on the way swapped between two opens by name would part them. Where the
+   * folder cannot be opened, the directory is opened by its resolved name, without a folder handle.
+   */
+  private openStoreAnchors(): { parent: WorkspaceAnchor | null; anchor: WorkspaceAnchor | null } {
+    let parent: WorkspaceAnchor;
     try {
-      return openAnchor(this.anchorDir);
+      parent = openAnchor(dirname(this.anchorDir));
     } catch (err) {
-      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') return null;
+      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') return { parent: null, anchor: null };
+      if ((err as NodeJS.ErrnoException).code !== 'EACCES') throw err;
+      return { parent: null, anchor: openAnchor(this.anchorDir) };
+    }
+    try {
+      return { parent, anchor: openSubAnchor(parent, basename(this.anchorDir)) };
+    } catch (err) {
+      closeAnchor(parent);
       throw err;
     }
   }
@@ -191,13 +205,23 @@ export class ArtifactStore {
   }
 
   /**
-   * Open the directory again, then let go of the old handle. If the open fails, the old handle
-   * stays held — its directory is still gone, so the next use tries again and fails the same
-   * way, never on a closed descriptor that may have been handed out again.
+   * Make and open the directory again below the held folder handle, its name opened without
+   * following a link, then let go of the old handle. A folder handle whose own folder is gone
+   * is refused, not made again by name. If the open fails, the old handle stays held — its
+   * directory is still gone, so the next use tries again and fails the same way, never on a
+   * closed descriptor that may have been handed out again.
    */
   private reopen(old: WorkspaceAnchor): void {
-    mkdirSync(this.anchorDir, { recursive: true });
-    const next = openAnchor(this.anchorDir);
+    if (this.parent === null) throw new Error(`${this.anchorDir} is gone, and there is no handle on its folder to make it again from`);
+    let next: WorkspaceAnchor;
+    try {
+      next = ensureSubAnchor(this.parent, basename(this.anchorDir), 0o777 & ~creatingUmask());
+    } catch (err) {
+      // A kernel error is said by the directory's path, not by the process handle path it went through.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!(err instanceof WorkspaceAccessError) && typeof code === 'string') throw errnoError(code, this.anchorDir, err);
+      throw err;
+    }
     this.anchor = next;
     closeAnchor(old);
   }
@@ -209,8 +233,9 @@ export class ArtifactStore {
    */
   forgetAll(): void {
     this.index = [];
-    // The handle is opened again on its next use: its directory is gone (see liveAnchor).
-    mkdirSync(this.dir, { recursive: true });
+    // The handle is opened again on its next use: its directory is gone (see liveAnchor). Only
+    // a store without one makes it here, by name.
+    if (this.anchor === null) mkdirSync(this.dir, { recursive: true });
   }
 
   /**
@@ -234,6 +259,18 @@ export class ArtifactStore {
   /** Read a file below the directory; a link on the way is refused, not followed. */
   private readRel(rel: string): Buffer {
     return this.atDir(rel, anchor => readFileAt(anchor, rel), () => readFileSync(join(this.dir, rel)));
+  }
+
+  /**
+   * lstat of an entry below the directory, through the handle: a link at it is reported as one,
+   * and a link on the way, or an entry gone, gives null. Sizes and times read so are the store's.
+   */
+  private statRel(rel: string): Stats | null {
+    try {
+      return this.atDir(rel, anchor => lstatAt(anchor, rel), () => lstatSync(join(this.dir, rel)));
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -323,10 +360,11 @@ export class ArtifactStore {
 
   private loadIndex(): void {
     try {
-      if (existsSync(this.indexPath)) {
-        const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as ArtifactMeta[];
-        // Normalize legacy entries that predate the `version` field.
-        this.index = raw.map(m => ({ ...m, version: m.version ?? 1 }));
+      if (this.statRel('index.json') !== null) {
+        const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as Array<ArtifactMeta & { runId?: unknown }>;
+        // Normalize legacy entries that predate the `version` field. A `runId` an older version
+        // wrote here is dropped: which run saved a version is kept in run history.
+        this.index = raw.map(({ runId: _legacyRunId, ...m }) => ({ ...m, version: m.version ?? 1 }));
       }
     } catch {
       this.index = [];
@@ -345,33 +383,38 @@ export class ArtifactStore {
     let changed = false;
 
     for (const meta of this.index) {
-      let p: string;
-      try { p = this.contentPath(meta.id); } catch { continue; }
-      if (!existsSync(p)) continue;
-      const mtimeMs = statSync(p).mtimeMs;
+      try { this.contentPath(meta.id); } catch { continue; }
+      const st = this.statRel(`${meta.id}.html`);
+      if (st === null || !st.isFile()) continue;
+      const mtimeMs = st.mtimeMs;
       const indexedMs = Date.parse(meta.updatedAt);
       // 1s tolerance: our own writeFileSync sets mtime ~= updatedAt.
       if (Number.isFinite(indexedMs) && mtimeMs > indexedMs + 1000) {
         meta.updatedAt = new Date(mtimeMs).toISOString();
+        // A new version: which run saved a version is noted per version (`RunHistory.recordArtifactRun`),
+        // so text edited outside a save reads no run's links.
         meta.version += 1;
-        // Edited outside a save: no run wrote this text, so it reads no run's links.
-        delete meta.runId;
         changed = true;
       }
     }
 
     // Adopt orphan content files (well-formed `<id>.html`) dropped in directly.
     let entries: string[];
-    try { entries = readdirSync(this.dir); } catch { entries = []; }
+    try {
+      entries = this.atDir(
+        '',
+        anchor => listDir(anchor, '').filter(e => e.exactName).map(e => e.name),
+        () => readdirSync(this.dir),
+      );
+    } catch { entries = []; }
     for (const f of entries) {
       if (!f.endsWith('.html')) continue;
       const id = f.slice(0, -'.html'.length);
       if (!SAFE_ID.test(id) || this.index.some(a => a.id === id)) continue;
       // A regular file with one name only: a link named like an artifact is not adopted as one,
       // nor a file whose other name may be outside (get() would not read it).
-      let st: ReturnType<typeof lstatSync>;
-      try { st = lstatSync(join(this.dir, f)); } catch { continue; }
-      if (!st.isFile() || st.nlink > 1) continue;
+      const st = this.statRel(f);
+      if (st === null || !st.isFile() || st.nlink > 1) continue;
       const iso = new Date(st.mtimeMs).toISOString();
       this.index.push({
         id, title: id, description: '', type: 'html',
@@ -454,9 +497,8 @@ export class ArtifactStore {
     const out: Array<{ version: number; bytes: number; savedAt: string }> = [];
     for (const n of this.listVersionNumbers(id).sort((a, b) => b - a)) {
       // Listed as a regular file through the handle; gone since, it is left out.
-      let st: ReturnType<typeof lstatSync>;
-      try { st = lstatSync(this.versionPath(id, n)); } catch { continue; }
-      if (!st.isFile()) continue;
+      const st = this.statRel(this.versionRel(id, n));
+      if (st === null || !st.isFile()) continue;
       out.push({ version: n, bytes: st.size, savedAt: new Date(st.mtimeMs).toISOString() });
     }
     return out;
@@ -499,7 +541,7 @@ export class ArtifactStore {
     return p;
   }
 
-  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; runId?: string; id?: string }): Artifact {
+  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; id?: string }): Artifact {
     // In the store, so every way that saves (the gallery route, a restore, a later caller) is
     // held to it, before anything is written: an update cannot replace a real document with it.
     // The same test as the "lost on save" mark: content no larger than the placeholder leaves.
@@ -510,48 +552,10 @@ export class ArtifactStore {
     const now = new Date().toISOString();
 
     if (existing) {
-      // Update existing artifact. Snapshot the prior content to a one-level
-      // backup BEFORE overwriting so an accidental full-rewrite is recoverable
-      // (2026-06-04: a later session clobbered a good version with no
-      // trace). Best-effort — a missing/unreadable prior file never blocks.
-      const previousVersion = existing.version;
-      let previousBytes = 0;
-      let backupPath = '';
       // The content file is opened, and a link or a second name refused, before anything else:
       // a refused save leaves the entry and the version ring as they were.
       this.contentPath(existing.id); // validates the id
-      const { fd, created } = this.openContent(`${existing.id}.html`);
-      // A file made just now holds nothing to back up.
-      if (!created) {
-        try {
-          const prev = this.readArtifactRel(`${existing.id}.html`).toString('utf-8');
-          previousBytes = Buffer.byteLength(prev, 'utf-8');
-          // Snapshot the version being replaced into the history ring (supersedes
-          // the old single .bak — now up to MAX_VERSIONS recoverable steps).
-          backupPath = this.snapshotVersion(existing.id, previousVersion, prev);
-        } catch { /* no prior content to back up */ }
-      }
-
-      this.fillContent(fd, `${existing.id}.html`, opts.content);
-      existing.title = opts.title || existing.title;
-      existing.description = opts.description ?? existing.description;
-      existing.type = opts.type ?? existing.type;
-      if (opts.runId !== undefined) existing.runId = opts.runId;
-      else delete existing.runId;
-      existing.updatedAt = now;
-      existing.version += 1;
-      this.saveIndex();
-
-      const newBytes = Buffer.byteLength(opts.content, 'utf-8');
-      const overwrite: ArtifactOverwrite = {
-        previousVersion,
-        previousBytes,
-        newBytes,
-        backupPath,
-        // Shrank to under half the prior size → likely a destructive rewrite.
-        significant: previousBytes > 0 && newBytes < previousBytes * 0.5,
-      };
-      return { ...existing, content: opts.content, overwrite };
+      return this.update(existing, this.openContent(`${existing.id}.html`), opts, now, false);
     }
 
     // Create new artifact. If the caller supplied an `id` we couldn't find
@@ -568,14 +572,72 @@ export class ArtifactStore {
       createdAt: now,
       updatedAt: now,
       threadId: opts.threadId ?? '',
-      ...(opts.runId !== undefined ? { runId: opts.runId } : {}),
       version: 1,
     };
     this.contentPath(id); // validates the id
-    this.fillContent(this.openContent(`${id}.html`).fd, `${id}.html`, opts.content);
+    const opened = this.openContent(`${id}.html`);
+    // A file already stood under this name, one the index does not hold (written by the file
+    // tools after the index was read, say): it is taken in as version 1 and replaced like any
+    // update, so its content is kept as a version and the save says it replaced something.
+    if (!opened.created) {
+      // Made when the file was last written, as reconcile() dates a file it adopts.
+      const st = opened.fd !== null ? fstatSync(opened.fd) : this.statRel(`${id}.html`);
+      if (st !== null) meta.createdAt = new Date(st.mtimeMs).toISOString();
+      return this.update(meta, opened, opts, now, true);
+    }
+    this.fillContent(opened.fd, `${id}.html`, opts.content);
     this.index.push(meta);
     this.saveIndex();
     return { ...meta, content: opts.content };
+  }
+
+  /**
+   * Replace the content of `existing` through the file {@link openContent} opened: its prior
+   * content snapshotted into the version ring first, then the new written, the entry bumped and
+   * the index saved. `adopt`: the entry is not in the index yet and is added with the save.
+   */
+  private update(
+    existing: ArtifactMeta,
+    { fd, created }: { fd: number | null; created: boolean },
+    opts: { title: string; content: string; type?: ArtifactType; description?: string },
+    now: string,
+    adopt: boolean,
+  ): Artifact {
+    // Snapshot the prior content to the version ring BEFORE overwriting so an
+    // accidental full-rewrite is recoverable (2026-06-04: a later session
+    // clobbered a good version with no trace). Best-effort — a missing or
+    // unreadable prior file never blocks.
+    const previousVersion = existing.version;
+    let previousBytes = 0;
+    let backupPath = '';
+    // A file made just now holds nothing to back up.
+    if (!created) {
+      try {
+        const prev = this.readArtifactRel(`${existing.id}.html`).toString('utf-8');
+        previousBytes = Buffer.byteLength(prev, 'utf-8');
+        backupPath = this.snapshotVersion(existing.id, previousVersion, prev);
+      } catch { /* no prior content to back up */ }
+    }
+
+    this.fillContent(fd, `${existing.id}.html`, opts.content);
+    existing.title = opts.title || existing.title;
+    existing.description = opts.description ?? existing.description;
+    existing.type = opts.type ?? existing.type;
+    existing.updatedAt = now;
+    existing.version += 1;
+    if (adopt) this.index.push(existing);
+    this.saveIndex();
+
+    const newBytes = Buffer.byteLength(opts.content, 'utf-8');
+    const overwrite: ArtifactOverwrite = {
+      previousVersion,
+      previousBytes,
+      newBytes,
+      backupPath,
+      // Shrank to under half the prior size → likely a destructive rewrite.
+      significant: previousBytes > 0 && newBytes < previousBytes * 0.5,
+    };
+    return { ...existing, content: opts.content, overwrite };
   }
 
   get(id: string): Artifact | null {
@@ -594,14 +656,14 @@ export class ArtifactStore {
 
   /** An artifact's title, without reading its content: what the owner's access log names a read
    *  of it by (`nameReads`). Undefined for an id that is not an artifact id, that the index has
-   *  not, or whose file is missing. (A read also refuses a link or a file with a second name;
-   *  this does not, and names such an artifact by its own title.) No `reconcile()`: a page of the log
+   *  not, or with nothing under its file's name. (A read also refuses a link, even one that leads
+   *  nowhere, or a file with a second name; this does not, and names such an artifact by its own
+   *  title.) No `reconcile()`: a page of the log
    *  can ask this for hundreds of rows, and opening the log must not write the index. */
   titleOf(id: string): string | undefined {
-    let path: string;
-    try { path = this.contentPath(id); } catch { return undefined; }
+    try { this.contentPath(id); } catch { return undefined; }
     const meta = this.index.find(a => a.id === id);
-    if (meta === undefined || !existsSync(path)) return undefined;
+    if (meta === undefined || this.statRel(`${id}.html`) === null) return undefined;
     return meta.title;
   }
 
@@ -616,8 +678,9 @@ export class ArtifactStore {
    *  than a placeholder can leave is not read at all. */
   private isLostOnSave(id: string): boolean {
     try {
-      const p = this.contentPath(id);
-      if (statSync(p).size > LOST_ON_SAVE_MAX_BYTES) return false;
+      this.contentPath(id); // validates the id
+      const st = this.statRel(`${id}.html`);
+      if (st === null || st.size > LOST_ON_SAVE_MAX_BYTES) return false;
       return containsEvictionMarker(this.readArtifactRel(`${id}.html`).toString('utf-8'));
     } catch {
       return false;

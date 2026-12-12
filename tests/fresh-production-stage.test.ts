@@ -1,5 +1,5 @@
 /**
- * Staging and canary images build their production stage fresh on the scan build, as
+ * Staging, canary and release-candidate images build their production stage fresh on the scan build, as
  * release.yml does.
  *
  * A cached apt layer keeps the Debian package versions of whichever build first wrote
@@ -21,12 +21,12 @@ const lastStage = (): string => {
   return stages[stages.length - 1]!;
 };
 
-describe.each(['staging.yml', 'canary-build.yml'])('%s', (name) => {
+describe.each(['staging.yml', 'canary-build.yml', 'release-rc.yml'])('%s', (name) => {
   const wf = parseYaml(file(`.github/workflows/${name}`)) as Workflow;
   const steps = Object.values(wf.jobs).flatMap((j) => j.steps ?? []);
   const builds = steps.filter((s) => s.uses?.startsWith('docker/build-push-action@'));
   const scan = builds.filter((s) => s.with?.['load'] === true);
-  // staging.yml pushes by digest through `outputs`, the canary with `push: true`: the push build is the other one.
+  // staging.yml pushes by digest through `outputs`, the canary and the rc with `push: true`: the push build is the other one.
   const push = builds.filter((s) => s.with?.['load'] !== true);
 
   it('has one scan build and one push build, the scan first', () => {
