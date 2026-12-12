@@ -521,8 +521,8 @@ describe('image tag seam', () => {
   });
 
   it('only release-rc.yml names the rc shape: no other workflow can write an rc tag by mistake', () => {
-    // The control plane lets an `-rc.` tag run on test instances only; that holds only while the
-    // release-branch workflow is the one that writes this shape.
+    // The control plane runs an `-rc.` tag on test instances by its shape alone, so the shape must
+    // come only from the release-branch workflow.
     const naming = workflowFiles().filter((f) => /-rc\./.test(readFileSync(resolve(workflowDir, f), 'utf8')));
     expect(naming).toEqual(['release-rc.yml']);
   });

@@ -14,11 +14,12 @@ name: Release Candidate Image
 # goes to older code.
 # The image reports `<x.y.z>-rc.<n>` as its version (Dockerfile, scripts/stamp-canary-version.mjs).
 #
-# Which instances accept an rc tag is the control plane's decision: test instances only.
-# A change to the tag shape has to change both sides. This workflow
-# runs only on a push to `release/**`, never on a dispatch, so an rc tag cannot be built from
-# another ref by this workflow. It guards against a mistake, not against whoever can push a
-# release branch or change this file (the release path's own trust, as for canary-build.yml).
+# Which instances accept an rc tag is the control plane's decision: test instances only. A change
+# to the tag shape has to change the control plane and the copies in tests/cross-repo-conventions
+# and tests/release-rc. This workflow runs only on a push to `release/**`, never on a dispatch, so
+# an rc tag cannot be built from another ref by this workflow. It guards against a mistake, not
+# against whoever can push a release branch or change this file (the release path's own trust, as
+# for canary-build.yml).
 # It never touches a running instance.
 #
 # Security note on inputs: github.ref_name / github.sha are read into env vars and never

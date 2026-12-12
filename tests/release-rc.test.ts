@@ -21,8 +21,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'scripts/rc-version.sh');
 const STAMP = join(ROOT, 'scripts/stamp-canary-version.mjs');
 
-// The control plane's rc tag shape and its general tag checks. Copied, so a change to the shape
-// has to change both sides.
+// The control plane's rc tag shape and its general tag checks, copied from the control plane: a
+// change to any of them there has to be made here too.
 const PRO_RC_TAG_RE = /^\d+\.\d+\.\d+-rc\.\d+$/;
 const PRO_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
 const PRO_VALID_VERSION_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
