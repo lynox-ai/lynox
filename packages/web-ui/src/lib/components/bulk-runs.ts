@@ -124,6 +124,9 @@ export interface BulkRun {
 	listForm?: string | null | undefined;
 	/** A judged run whose rule decides an HTML field (detail only). */
 	judgesHtml?: boolean | undefined;
+	/** A run given its targets one by one, every one of which, as the engine stores them, is a
+	 *  WooCommerce product (detail only; absent on an older engine). */
+	wooProductsOnly?: boolean | undefined;
 	/** The most different targets the approval lets the write reach; null before an approval. */
 	maxTargets: number | null;
 	/** Targets that failed in any pass; null for a run approved before this was counted. */
@@ -1217,11 +1220,12 @@ export interface BulkFieldMarkupChange {
 /** An element or comment as code text, every attribute with its whole value (sec-core M3: a
  *  rewrite must not hide what a link points to). Never markup: the page sets it as text. Hidden
  *  characters show as their marks (`bulkVisibleText`). A `"` in a value shows as `&quot;`, so a
- *  value cannot close its quote and seem to set a second attribute; an element outside HTML
+ *  value cannot close its quote and seem to set a second attribute, and a `&` as `&amp;`, so a
+ *  typed `&quot;` does not read as a quote; an element outside HTML
  *  carries its namespace (`svg:a`), so an SVG link does not read as an HTML one. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
 	if (item.kind === 'comment') return bulkVisibleText(`<!--${item.text ?? ''}-->`);
-	const attrs = item.attributes.map(([name, value]) => ` ${name}="${value.replaceAll('"', '&quot;')}"`).join('');
+	const attrs = item.attributes.map(([name, value]) => ` ${name}="${value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"`).join('');
 	const name = item.namespace === 'html' ? item.element : `${item.namespace}:${item.element}`;
 	const open = `<${name}${attrs}>`;
 	return bulkVisibleText(item.text === null ? open : `${open}${item.text}</${name}>`);
@@ -1321,7 +1325,7 @@ export function bulkTargetLabel(targetSystem: string, target: { key: string }, i
 /** A WooCommerce product's id, read from its address only when the address is exactly a product
  *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed); null for anything else. */
 const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
-function bulkWooProductId(key: string): string | null {
+export function bulkWooProductId(key: string): string | null {
 	let path: string;
 	try { path = new URL(key).pathname; } catch { return null; }
 	// Leading zeros are not part of the id WooCommerce shows and writes (`products/0011` is product 11).
@@ -1390,12 +1394,22 @@ const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
 /** Whether a field belongs to a WooCommerce product, decided for each address on its own: the address
  *  is exactly a product's. A run that writes a product and a category labels the product's fields and
  *  keeps the category's raw, and nothing the page has loaded changes how a field already shown reads.
- *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) only
- *  the run's list form says so; a run given its products one by one keeps them raw there, the safe
- *  side, as no list without an address may depend on the targets a page has loaded. WooCommerce runs
- *  on the shop's own host, so the host cannot tell. */
-export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined): boolean {
-	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce';
+ *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) the
+ *  run's list form says so, or for a run given its targets one by one the engine's word that every
+ *  target it stores is a product (`productsOnly`), all or none. Never the targets a page has loaded:
+ *  no list without an address may depend on them. WooCommerce runs on the shop's own host, so the
+ *  host cannot tell. */
+export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined, productsOnly: boolean | undefined = false): boolean {
+	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce' || productsOnly === true;
+}
+
+/** The WooCommerce fields that hold a price: the shop keeps them as text, and the owner reads an amount. */
+const WOOCOMMERCE_AMOUNT_FIELDS: ReadonlySet<string> = new Set(['regular_price', 'sale_price']);
+
+/** Whether a field's shape reads as an amount: a price of a WooCommerce product, decided as its label
+ *  is ({@link bulkIsWooRun}), never by the field's name alone on another host. */
+export function bulkFieldIsAmount(host: string | null, field: string, woo: boolean): boolean {
+	return woo && !bulkIsShopifyHost(host) && WOOCOMMERCE_AMOUNT_FIELDS.has(field);
 }
 
 /** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
@@ -1456,7 +1470,7 @@ export function bulkSecretInContextKey(shopify: boolean, dataStore: boolean): st
  *  "one of:" here: its values are the planner's text and are shown one by one by
  *  {@link bulkFieldChoices}, each in its own box, so a quote inside a value cannot end it. A shape
  *  the page does not know says nothing rather than showing the schema as JSON. */
-export function bulkFieldShapeText(shape: unknown, i18n: BulkI18n, locale = 'en-GB'): string | null {
+export function bulkFieldShapeText(shape: unknown, i18n: BulkI18n, locale = 'en-GB', amount = false): string | null {
 	if (typeof shape !== 'object' || shape === null) return null;
 	const s = shape as Record<string, unknown>;
 	// Numbers as the UI language writes them (32’000, 0.0000001), never as JavaScript prints them (1e-7).
@@ -1471,11 +1485,13 @@ export function bulkFieldShapeText(shape: unknown, i18n: BulkI18n, locale = 'en-
 	switch (s['type']) {
 		case 'string': {
 			if (bulkFieldChoices(s) !== null) return i18n.t('bulk.shape.choice');
+			// A price kept as text ({@link bulkFieldIsAmount}) reads as an amount, its bounds as the text's.
+			const kind = amount ? 'amount' : 'text';
 			const max = num(s['maxLength']);
-			if (max === null) return i18n.t('bulk.shape.text');
+			if (max === null) return i18n.t(`bulk.shape.${kind}`);
 			const min = num(s['minLength']);
-			if (min === null || s['minLength'] === 0) return i18n.tf('bulk.shape.text_max', { max });
-			return min === max ? i18n.tf('bulk.shape.text_exact', { n: max }) : i18n.tf('bulk.shape.text_range', { min, max });
+			if (min === null || s['minLength'] === 0) return i18n.tf(`bulk.shape.${kind}_max`, { max });
+			return min === max ? i18n.tf(`bulk.shape.${kind}_exact`, { n: max }) : i18n.tf(`bulk.shape.${kind}_range`, { min, max });
 		}
 		case 'number':
 		case 'integer': {

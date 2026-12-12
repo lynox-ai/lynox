@@ -886,7 +886,7 @@ describe('the markup a target changes (1010)', () => {
 		await render();
 		const blocks = target.querySelectorAll('[data-testid="bulk-markup"]');
 		expect(blocks, 'one list, for the target that changes markup').toHaveLength(1);
-		expect(codes(blocks[0]!)).toEqual(['<a href="https://evil.example/x?a=1&b=2">', '<img src="/a.jpg">']);
+		expect(codes(blocks[0]!)).toEqual(['<a href="https://evil.example/x?a=1&amp;b=2">', '<img src="/a.jpg">']);
 		expect(blocks[0]!.textContent).toContain(t('bulk.markup.added'));
 		expect(blocks[0]!.textContent).toContain(t('bulk.markup.removed'));
 		// Code text, not markup: no link to the domain, no image.
