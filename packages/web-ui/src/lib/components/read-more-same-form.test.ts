@@ -38,7 +38,7 @@ function frameOf(source: string, marker: string): string {
 	return sortedClass(m![1]!);
 }
 
-describe('the two scrolling boxes keep one form', () => {
+describe('the two stepping boxes keep one form', () => {
 	const field = form(FIELD, 'data-prompt-fade bind:this=\\{fade\\}', 'data-prompt-read-more');
 	const rule = form(RULE, 'data-testid="bulk-rule-fade" bind:this=\\{fade\\}', 'data-testid="bulk-rule-read-more"');
 	// Where the fade sits and what it fades into differ: the rule's box has a border and its own
