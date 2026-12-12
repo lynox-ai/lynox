@@ -68,7 +68,7 @@ function readString(s: string, i: number): [number, string[]] {
 }
 
 /** Reads an expression from `s[i]` up to the `}` that closes it, counting the brackets in
- *  between and skipping over string contents. Returns the index past that `}` and the class
+ *  between and skipping over string contents and comments. Returns the index past that `}` and the class
  *  names the expression holds: the words of every string and template literal, and every
  *  unquoted key of an object literal (`{ prose: on }`, `{ prose }`). Any other identifier is
  *  a variable, not a class. */
@@ -79,6 +79,12 @@ function readExpression(s: string, i: number): [number, string[]] {
 	let j = i;
 	while (j < s.length) {
 		const c = s[j]!;
+		if (c === '/' && (s[j + 1] === '/' || s[j + 1] === '*')) {
+			const close = s[j + 1] === '/' ? '\n' : '*/';
+			const end = s.indexOf(close, j + 2);
+			j = end === -1 ? s.length : end + close.length;
+			continue;
+		}
 		if (c === '"' || c === "'" || c === '`') {
 			const [end, inner] = readString(s, j);
 			names.push(...inner);
@@ -221,6 +227,11 @@ describe('typography classes in the web UI', () => {
 		expect(classTokens("<div class={{ prose: on, 'prose-invert': dark }}></div>")).toEqual(['prose', 'prose-invert']);
 		expect(classTokens('<div class={[a, { prose }]}></div>')).toEqual(['prose']);
 		expect(classTokens("<div class={[{ a: x }, 'prose']}></div>")).toEqual(['a', 'prose']);
+		expect(classTokens("<div class={[ // don't {\n 'prose' ]}></div>")).toEqual(['prose']);
+		expect(classTokens("<div class={[/* { ' */ 'prose-sm']}></div>")).toEqual(['prose-sm']);
+		expect(classTokens("<div class={'font-[\\'Inter\\'] prose'}></div>")).toEqual(["font-['Inter']", 'prose']);
+		expect(classTokens('<div class={{ prose, a }}></div>')).toEqual(['prose', 'a']);
+		expect(classTokens('<div class="a ${x} b"></div>')).toEqual(['a', 'b']);
 		expect(classTokens("<div class={x ? prose : 'b'}></div>")).toEqual(['b']);
 		const arbitrary = "[&_p]:prose-sm prose-headings:font-['Inter'] prose-pre:grid-cols-[1fr,2fr]";
 		expect(classTokens(`<div class="${arbitrary}"></div>`)).toEqual(arbitrary.split(' '));
