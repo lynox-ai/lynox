@@ -7,7 +7,7 @@ import { RunHistory } from './run-history.js';
 import { AuditLog, newCorrelationId, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
-import { buildTrail, nameReads, readSegmentAsSent, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
 
 const EVA = { email: 'eva@kanzlei.example', display: 'Eva Muster', mandateId: 'TEST-GRANT-EVA' };
 
@@ -475,6 +475,7 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
     workflow: (id) => { asked.push(id); return id === 'abc' ? { id: 'abc', name: 'Workflow abc' } : undefined; },
     artifact: (id) => { asked.push(id); return id === 'abc' ? 'Artefakt abc' : undefined; },
     subject: (id) => { asked.push(id); return id === 'abc' ? 'Eintrag abc' : undefined; },
+    contact: (name) => name === 'Anna',
   };
   const rowOf = (action: string, path: string, phase = 'read'): TrailEvent => {
     const target = requestPathTarget(new URL(`http://h${path}`).pathname, [], readSegmentAsSent(action));
@@ -921,22 +922,51 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
   it('names a workflow by its name', () => {
     expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w-1'))).toBe('Wochenbericht');
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w-1/steps'))).toBe('Wochenbericht');
-    // The run route takes the start of an id and reads the run it finds: named so. The steps route
-    // reads by the exact id only, so a run whose id merely starts so was not read: no name.
-    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBe('Wochenbericht');
+    // Both routes read a person with access's run by the exact id only, so a run whose id merely
+    // starts so was not read: no name.
+    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBeUndefined();
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w/steps'))).toBeUndefined();
   });
 
-  it('names a contact by the name in its route, and a file by its path, without a lookup', () => {
+  it('names a contact by the name in its route only where the CRM knows that exact name, asking no other store', () => {
+    const asked: string[] = [];
+    const other: string[] = [];
+    const known = (names: string[]): TrailNames => ({
+      thread: (id) => { other.push(id); return undefined; }, mail: (id) => { other.push(id); return undefined; },
+      workflow: (id) => { other.push(id); return undefined; },
+      artifact: (id) => { other.push(id); return undefined; }, subject: (id) => { other.push(id); return undefined; },
+      contact: (name) => { asked.push(name); return names.includes(name); },
+    });
+    const deals = (seg: string): TrailEvent => event('GET /api/crm/contacts/:name/deals', `/api/crm/contacts/${seg}/deals`);
+    const crm = known(['Anna Muster', 'Anna  Keller']);
+    expect(nameOf(deals('Anna%20Muster'), crm)).toBe('Anna Muster');
+    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), crm)).toBe('Anna Muster');
+    // A known name that does not show as written (two spaces) is still the contact read.
+    expect(nameOf(deals('Anna%20%20Keller'), crm)).toBe('Anna Keller');
+    // Names that only show like a known one: a zero-width space, a combining grapheme joiner, a
+    // variation selector, another normal form, a Cyrillic letter, a space at the end. Not known: no name.
+    asked.length = 0;
+    for (const odd of ['Anna%E2%80%8B%20Muster', 'Anna%CD%8F%20Muster', 'Anna%EF%B8%8F%20Muster', '%D0%90nna%20Muster', 'Anna%20Muster%20']) {
+      expect(nameOf(deals(odd), crm), odd).toBeUndefined();
+    }
+    expect(nameOf(deals('M%C3%BCller'), known(['Mu\u0308ller']))).toBeUndefined();
+    // The lookup is asked for the name exactly as the handler reads it.
+    expect(asked).toContain('Anna\u200b Muster');
+    // No lookup, or one that throws: no name.
+    expect(nameOf(deals('Anna%20Muster'), { thread: () => undefined, mail: () => undefined, workflow: () => undefined })).toBeUndefined();
+    expect(nameOf(deals('Anna%20Muster'), { ...crm, contact: () => { throw new Error('crm down'); } })).toBeUndefined();
+    // A masked address is not a name, even where the CRM would answer for the placeholder.
+    expect(nameOf(deals('<address>'), known(['<address>']))).toBeUndefined();
+    // No other store was asked for any of these.
+    expect(other).toEqual([]);
+  });
+
+  it('names a file by its path, without a lookup', () => {
     const none: TrailNames = { thread: () => { throw new Error('asked'); }, mail: () => { throw new Error('asked'); }, workflow: () => { throw new Error('asked'); } };
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/Anna%20Muster/deals'), none)).toBe('Anna Muster');
-    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), none)).toBe('Anna Muster');
     expect(nameOf(event('GET /api/files/read', '/api/files/read?path=docs%2Fangebot.md'), none)).toBe('docs/angebot.md');
     expect(nameOf(event('GET /api/files/download', '/api/files/download?path=a.pdf'), none)).toBe('a.pdf');
     // Only the `path` value names the file, wherever it stands in the query.
     expect(nameOf(event('GET /api/files/read', '/api/files/read?other=x&path=a.md'), none)).toBe('a.md');
-    // A masked address is not a name.
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/<address>/deals'), none)).toBeUndefined();
     expect(nameOf(event('GET /api/files/read', '/api/files/read'), none)).toBeUndefined();
   });
 
@@ -1004,3 +1034,121 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
   });
 });
 
+describe('nameReads: a product read of a bulk run, by the title its run stored', () => {
+  const HOST = 'shop.example.myshopify.com';
+  const titles: Record<string, Record<string, string>> = { 'run-1': { 'gid://shopify/Product/7': 'Teekanne Blau' } };
+  const asked: string[] = [];
+  const names: TrailNames = {
+    thread: () => undefined, mail: () => undefined, workflow: () => undefined,
+    bulkTarget: (runId, key) => { asked.push(`${runId} ${key}`); return titles[runId]?.[key]; },
+  };
+  const read = (target: string, runId: string | null = 'run-1'): TrailEvent =>
+    ({ kind: 'event', id: `event:${target}`, action: 'bulk:read', target, phase: 'read', at: '2026-11-29T10:00:00.000Z', person: { email: null, display: null, mandateId: null }, ...(runId === null ? {} : { runId }) });
+  const nameOf = (e: TrailEvent, n: TrailNames = names): string | undefined => (nameReads([e], n)[0] as TrailEvent).name;
+
+  it('the row of a bulk read carries its run, and no other row with a run does', () => {
+    const rows = [
+      row({ action: 'bulk:read', phase: 'read', correlation_id: newCorrelationId(), run_id: 'run-1', target: `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7` }),
+      // Other rows that carry a run id: a route's read, a refused read, a non-read event, and a step.
+      row({ action: 'GET /api/threads/:id', phase: 'read', correlation_id: newCorrelationId(), run_id: 'run-1', target: '/api/threads/t-1' }),
+      row({ action: 'GET /api/inbox/items/:id', phase: 'refused', correlation_id: newCorrelationId(), run_id: 'run-1', target: '/api/inbox/items/m-1' }),
+      row({ action: 'bulk:approve', phase: 'approved', correlation_id: newCorrelationId(), run_id: 'run-1', target: `host=${HOST}` }),
+      row({ action: 'instance:write', phase: 'attempt', correlation_id: newCorrelationId(), run_id: 'run-1', target: 'x' }),
+    ];
+    const entries = buildTrail(rows, quiet) as (TrailEvent | TrailStep)[];
+    expect(entries).toHaveLength(5);
+    expect((entries.find((e) => e.action === 'bulk:read') as TrailEvent).runId).toBe('run-1');
+    const others = entries.filter((e) => e.action !== 'bulk:read');
+    expect(others.map((e) => e.action).sort()).toEqual(['GET /api/inbox/items/:id', 'GET /api/threads/:id', 'bulk:approve', 'instance:write']);
+    for (const e of others) expect(e, e.action).not.toHaveProperty('runId');
+  });
+
+  it('collects the product keys a page asks the ledger for, by run, and no other read', () => {
+    const product = (gid: string): string => `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read ${gid}`;
+    const keys = bulkReadKeys([
+      read(product('gid://shopify/Product/7')),
+      read(product('gid://shopify/Product/7')),
+      read(product('gid://shopify/Product/9')),
+      read(product('gid://shopify/Product/1'), 'run-2'),
+      read(product('gid://shopify/Product/5'), null),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/4`),
+    ]);
+    expect(new Map([...keys].map(([run, set]) => [run, [...set].sort()]))).toEqual(new Map([
+      ['run-1', ['gid://shopify/Product/4', 'gid://shopify/Product/7', 'gid://shopify/Product/9']],
+      ['run-2', ['gid://shopify/Product/1']],
+    ]));
+  });
+
+  it('names a product read by its stored title, asked with the run and the product key', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
+    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+  });
+
+  it('names a read of a product\'s metafields by the same stored title, asked with the run and the product key', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
+    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+  });
+
+  it('names no list read, no image read and no REST read, and asks the ledger nothing for them', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_list`))).toBeUndefined();
+    expect(nameOf(read(`GET api.example.com/v3/items/<key>`))).toBeUndefined();
+    expect(asked).toEqual([]);
+  });
+
+  it('gives no name for a product the run holds no title for, a read without its run, a ledger that throws, or none', () => {
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/8`))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`, null))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), { ...names, bulkTarget: () => { throw new Error('ledger closed'); } })).toBeUndefined();
+    const { bulkTarget: _gone, ...without } = names;
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), without)).toBeUndefined();
+    // A row of another form (a stray word after the key) names nothing either.
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7 extra`))).toBeUndefined();
+  });
+
+  it('shows a product title like any name: one line, cut at the most', () => {
+    const odd: TrailNames = { ...names, bulkTarget: () => `Tee\nkanne ${'x'.repeat(200)}` };
+    const shown = nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), odd)!;
+    expect(shown.startsWith('Tee kanne ')).toBe(true);
+    expect([...shown]).toHaveLength(TRAIL_NAME_MAX);
+  });
+});
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+  it('stores the mark on the attempt and shows only that step as not named', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trail-unnamed-'));
+    const db = new EngineDb(join(dir, 'engine.db'));
+    try {
+      const log = new AuditLog(db.getDb());
+      const principal: RequestPrincipal = { kind: 'mandate', ...EVA };
+      const write = (id: string, targetNamed: boolean | undefined): void => {
+        const c = newCorrelationId();
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'attempt', ...(targetNamed !== undefined ? { targetNamed } : {}) });
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'returned' });
+      };
+      write('doc-not-named-01', false);
+      write('doc-named-000001', true);
+      write('doc-before-mark1', undefined);
+      const stored = db.getDb().prepare("SELECT target, target_named FROM audit_log WHERE phase = 'attempt' ORDER BY id").all();
+      expect(stored).toEqual([
+        { target: 'google_docs replace document=doc-not-named-01', target_named: 0 },
+        { target: 'google_docs replace document=doc-named-000001', target_named: 1 },
+        { target: 'google_docs replace document=doc-before-mark1', target_named: null },
+      ]);
+      const { rows, complete } = readTrailPage(db.getDb(), { limit: 50 });
+      const steps = buildTrail(rows, quiet, { complete }).filter((e): e is TrailStep => e.kind === 'step');
+      const marked = steps.filter((s) => s.unnamed === true).map((s) => s.target);
+      expect(marked).toEqual(['google_docs replace document=doc-not-named-01']);
+      expect(steps).toHaveLength(3);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

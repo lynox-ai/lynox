@@ -1,5 +1,5 @@
 /**
- * The canary image build reads the build cache that staging.yml writes on every main
+ * The canary and the release-candidate image builds read the build cache that staging.yml writes on every main
  * push, and writes none of its own.
  *
  * Unscoped, a canary looked in the default scope and found nothing: every stage ran
@@ -22,8 +22,8 @@ const read = (name: string): Workflow =>
 const buildSteps = (wf: Workflow): Step[] =>
   Object.values(wf.jobs).flatMap((j) => j.steps ?? []).filter((s) => s.uses?.startsWith('docker/build-push-action@'));
 
-describe('canary image build cache', () => {
-  const canary = buildSteps(read('canary-build.yml'));
+describe.each(['canary-build.yml', 'release-rc.yml'])('%s image build cache', (name) => {
+  const canary = buildSteps(read(name));
 
   it('has the scan build and the push build', () => {
     expect(canary).toHaveLength(2);

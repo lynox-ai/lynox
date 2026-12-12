@@ -279,14 +279,15 @@ describe('a profile in the API store', () => {
 			const cards = heads.map((h) => h.closest('.rounded-\\[var\\(--radius-md\\)\\]'));
 			const inCards = cards.flatMap((c) => (c === null ? [] : [c, ...c.querySelectorAll('*')]));
 			// The scan reaches the five cards, and inside them the names, the chips with their own title
-			// (the provider's among them), the chat buttons with theirs and the delete buttons.
+			// (the provider's among them), the chat buttons with their name in view (their text is read with
+			// the page's) and the delete buttons with their label.
 			expect(heads, 'the card heads').toHaveLength(5);
 			expect(cards.filter((c) => c !== null), 'the cards around the heads').toHaveLength(5);
 			expect(inCards.filter((e) => e.matches('[data-profile-name], [data-testid="api-auth-chip"][title]')), 'names and titled chips in the cards').toHaveLength(8);
 			expect(inCards.filter((e) => e.matches('[data-testid="api-auth-chip"]') && e.getAttribute('title')?.includes('Shopify')), 'the provider\'s chip').toHaveLength(1);
 			expect(inCards.filter((e) => e.matches('[data-testid="preset-client-form"]')), 'the app form of the provider\'s card').toHaveLength(1);
-			expect(inCards.filter((e) => e.matches('button[title][aria-label]:not([aria-expanded])')), 'the chat buttons').toHaveLength(5);
-			expect(inCards.filter((e) => e.matches('button[aria-label]:not([title])')), 'the delete buttons').toHaveLength(5);
+			expect(inCards.filter((e) => e.matches('button[data-testid="api-manage-in-chat"]')), 'the chat buttons').toHaveLength(5);
+			expect(inCards.filter((e) => e.matches('button[data-testid="api-delete"][aria-label]')), 'the delete buttons').toHaveLength(5);
 			for (const e of inCards) for (const x of texts) {
 				expect(e.getAttribute('title') ?? '', 'a title in a card').not.toContain(x);
 				expect(e.getAttribute('aria-label') ?? '', 'a label in a card').not.toContain(x);

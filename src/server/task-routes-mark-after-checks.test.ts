@@ -114,15 +114,16 @@ describe('the task routes mark a helper\'s change of a schedule only once it pas
     expect([owner.status, owner.json['error']], 'the owner reads the same, not "Task not found"').toEqual([400, 'This is a scheduled plan, not a to-do: it has no priority. Nothing was changed.']);
   });
 
-  it('a helper\'s completion and its switch still mark the schedule', async () => {
+  it('a helper\'s completion still marks the schedule; switching it off does not', async () => {
     seed('mark-done');
     const done = await ask('POST', '/api/tasks/mark-done/complete', mandateCookie, {});
     expect(done.status).toBe(200);
     expect(row('mark-done')).toEqual(marked);
+    // Switching is no authorship of the owner's plan (plan-switch-foreign.test.ts).
     seed('mark-off');
     const off = await ask('PATCH', '/api/tasks/mark-off', mandateCookie, { enabled: false });
     expect(off.status).toBe(200);
-    expect(row('mark-off')).toEqual(marked);
+    expect(row('mark-off')).toEqual(untouched);
   });
 
   it('control: the owner\'s valid change keeps the stamp and names no editor', async () => {

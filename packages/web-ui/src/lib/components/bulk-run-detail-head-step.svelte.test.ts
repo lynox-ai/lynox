@@ -12,7 +12,7 @@ import { bulkHaltSuffixKey, bulkStep, type BulkRunDetailData, type BulkTarget } 
 // „Abgebrochen“, or „Ersetzt“ where a newer run took its place. A run that ended before its
 // approval marks no step: the page does not know whether it was ever previewed.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

@@ -36,6 +36,8 @@ const SEO_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obje
   // A filtered list holds the same products, written with the same document.
   shopify_filtered: SHOPIFY_PRODUCT_SEO_FIELDS,
   shopify_media: Object.freeze([]),
+  // A metafield of `custom` is the owner's own data, not the product's SEO title or description.
+  shopify_metafields: Object.freeze([]),
   woocommerce: Object.freeze([]),
 });
 

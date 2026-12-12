@@ -25,6 +25,7 @@ const VIEWS = {
 	whole: () => import('./WholeValue.svelte'),
 	line: () => import('./MarkedLine.svelte'),
 	store: () => import('./ApiStoreView.svelte'),
+	watch: () => import('./WatchAddress.svelte'),
 } as const;
 async function draw(which: keyof typeof VIEWS, props: Record<string, unknown>): Promise<HTMLElement> {
 	const { default: View } = await VIEWS[which]();
@@ -103,6 +104,57 @@ describe('a hyphen stays with its neighbours', () => {
 		const pieces = el.querySelectorAll('span.inline-block > span.inline-block');
 		expect(pieces).toHaveLength(3);
 		for (const piece of pieces) expect(piece.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+	});
+
+	it('holds the Unicode hyphen and the minus sign like a hyphen, and leaves the dash between words free', () => {
+		const hy = String.fromCodePoint(0x2010);
+		const minus = String.fromCodePoint(0x2212);
+		const dash = String.fromCodePoint(0x2013);
+		expect(hyphenGlued(`Lager${hy}Nord`)).toEqual([{ text: 'Lager', glued: false }, { text: `${hy}N`, glued: true }, { text: 'ord', glued: false }]);
+		// At a line's end the minus sign would part the number from its sign.
+		expect(hyphenGlued(`Saldo ${minus}120`)).toEqual([{ text: 'Saldo ', glued: false }, { text: `${minus}1`, glued: true }, { text: '20', glued: false }]);
+		expect(hyphenGlued(`a-${hy}b`)).toEqual([{ text: 'a', glued: false }, { text: `-${hy}b`, glued: true }]);
+		expect(hyphenGlued(`Mo${dash}Fr`)).toEqual([{ text: `Mo${dash}Fr`, glued: false }]);
+		// Also beside a hyphen that is held: the dash stays free in the same text.
+		expect(hyphenGlued(`x-y Mo${dash}Fr`)).toEqual([{ text: 'x', glued: false }, { text: '-y', glued: true }, { text: ` Mo${dash}Fr`, glued: false }]);
+	});
+
+	it('leaves a hyphen free before a character too long to hold in one line, and holds one up to that length', () => {
+		const zwj = String.fromCodePoint(0x200d);
+		const man = String.fromCodePoint(0x1f468);
+		const four = [man, String.fromCodePoint(0x1f469), String.fromCodePoint(0x1f467), String.fromCodePoint(0x1f466)].join(zwj);
+		expect(four.length).toBe(11);
+		expect(hyphenGlued(`x-${four}`)).toEqual([{ text: 'x', glued: false }, { text: `-${four}`, glued: true }]);
+		const twelve = `e${String.fromCodePoint(0x301).repeat(11)}`;
+		expect(twelve.length).toBe(12);
+		expect(hyphenGlued(`x-${twelve}y`)).toEqual([{ text: 'x', glued: false }, { text: `-${twelve}`, glued: true }, { text: 'y', glued: false }]);
+		const marked = `e${String.fromCodePoint(0x301).repeat(12)}`;
+		expect(hyphenGlued(`x-${marked}y`)).toEqual([{ text: `x-${marked}y`, glued: false }]);
+	});
+
+	it('holds a hyphen in a value of a confirmation together with the letter after it, as text', async () => {
+		const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'kunden-crm.example' }, { kind: 'frame', text: '?' }]);
+		const box = new DOMParser().parseFromString(html, 'text/html').querySelector('bdi[data-foreign-value]')!;
+		expect(box.textContent).toBe('kunden-crm.example');
+		expect(glued(box)).toEqual(['-c']);
+		expect(everyHyphenHeld(box)).toBe(true);
+		// What a value carries stays text: markup in it is escaped inside the glued element too.
+		const forged = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a-<b>x</b>' }, { kind: 'frame', text: '?' }]);
+		const fb = new DOMParser().parseFromString(forged, 'text/html').querySelector('bdi[data-foreign-value]')!;
+		expect(fb.textContent).toBe('a-<b>x</b>');
+		expect(fb.querySelector('b')).toBeNull();
+		expect(glued(fb)).toEqual(['-<']);
+		// The glued element holds the escaped text, as every other part of the value.
+		expect(forged).toContain('<span data-hyphen-glued class="whitespace-nowrap">-&lt;</span>');
+		expect(forged).not.toContain('-<</span>');
+	});
+
+	it('holds a hyphen in a watched page\'s address, in its host and its path', async () => {
+		const el = await draw('watch', { host: 'https://preise.lieferant-beispiel.ch', rest: '/heiz-oel' });
+		expect(el.textContent).toBe('https://preise.lieferant-beispiel.ch/heiz-oel');
+		expect(glued(el)).toEqual(['-b', '-o']);
+		expect(everyHyphenHeld(el)).toBe(true);
 	});
 
 	it('leaves a value in a sentence as it was unless asked to hold its hyphens', async () => {

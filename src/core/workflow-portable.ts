@@ -26,6 +26,7 @@ import { stripUntrustedSeparators } from './sanitize.js';
 import { detectInjectionAttempt } from './data-boundary.js';
 import { SECRET_REF_PATTERN, isInfraSecret } from './secret-store.js';
 import { isOverbroadHostPattern } from './glob.js';
+import { isLiteralCalendarId, isLiteralDocumentId } from './send-target.js';
 
 /**
  * Version of the SHARE ENVELOPE shape itself — the outer container
@@ -211,6 +212,8 @@ export interface PortableImportResult {
   /** True when the inbound contract requested a match-(nearly)-anything host
    *  grant (fleet-wide egress intent) — a caution signal for the consent surface. */
   inboundContractOverbroad: boolean;
+  /** How many fixed targets of the inbound contract were not in ID form, so not shown. */
+  inboundTargetsUnshown: number;
   /** True when the sanitised prose still resembles a prompt-injection payload —
    *  surfaced as a caution in the consent step (the block echo is independently
    *  scanned by `scanToolResult`). */
@@ -228,6 +231,21 @@ const EnvelopeSchema = z.object({
 
 /** The methods a portable contract may name, the same six the `http_request` schema offers; which of them only read is answered by `isReadMethod` (core/outbound-write.ts), never by this list. */
 const HTTP_METHOD_VALUES = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as const;
+
+/** The longest ID, or part of a calendar ID before its `@`, an imported contract's consent names. */
+const SHOWN_ID_MAX = 64;
+/** A spreadsheet ID the consent names: in its one form and no longer than a real one. */
+function isShownDocumentId(id: string): boolean {
+  return id.length <= SHOWN_ID_MAX && isLiteralDocumentId(id);
+}
+/** A calendar ID the consent names: in its normal form, never `primary`, its name no longer than a real one. */
+function isShownCalendarId(id: string): boolean {
+  return id.lastIndexOf('@') <= SHOWN_ID_MAX && isLiteralCalendarId(id);
+}
+/** An ID as the consent shows it: its first six and last four characters, so no sentence fits. */
+function shortId(id: string): string {
+  return id.length <= 12 ? id : `${id.slice(0, 6)}…${id.slice(-4)}`;
+}
 
 /** Best-effort shape of an inbound contract — parsed for the consent render only
  *  (never stored), so it is lenient: a malformed contract does not fail the
@@ -249,6 +267,13 @@ const InboundContractSchema = z.object({
       }),
     )
     .default({}),
+  // Fixed spreadsheets and calendars a reviewed grant named: rendered so the consent says they were
+  // requested too, never imported.
+  // Short and few: a grant names at most a handful, each an ID; only IDs in ID form are shown.
+  targets: z.object({
+    documents: z.array(z.string().max(254)).max(10).default([]),
+    calendars: z.array(z.string().max(254)).max(10).default([]),
+  }).optional(),
 });
 
 // The optional model/thinking/effort/role HINTS are deliberately NOT modelled
@@ -480,6 +505,8 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
   // A3 — parse the inbound contract best-effort for the consent render (never stored).
   let inboundContract: CapabilityContract | undefined;
   let inboundContractOverbroad = false;
+  let inboundTargetsUnshown = 0;
+  let inboundTargetIds: string[] = [];
   if (c.capabilityContract !== undefined) {
     const parsedContract = InboundContractSchema.safeParse(c.capabilityContract);
     if (parsedContract.success) {
@@ -493,7 +520,15 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
         ...raw,
         hostPatterns: raw.hostPatterns.map(sanitiseProse),
         pathPatterns: raw.pathPatterns.map(sanitiseProse),
+        ...(raw.targets !== undefined ? { targets: { documents: raw.targets.documents.filter(isShownDocumentId).map(shortId), calendars: raw.targets.calendars.filter(isShownCalendarId).map(shortId) } } : {}),
       };
+      // The IDs are the sender's text: only ID-shaped ones are named, shortened; the rest are
+      // counted. Every one is scanned with the prose below, its separators read as spaces: an ID
+      // joins its words with `_`, `.` or `-`, and the scan reads words.
+      if (raw.targets !== undefined) {
+        inboundTargetsUnshown = raw.targets.documents.filter((id) => !isShownDocumentId(id)).length + raw.targets.calendars.filter((id) => !isShownCalendarId(id)).length;
+        inboundTargetIds = [...raw.targets.documents, ...raw.targets.calendars].map((id) => id.replace(/[_.\-+%#@]+/g, ' '));
+      }
     } else {
       // An unreadable contract cannot be rendered truthfully; flag over-broad so
       // the consent step warns rather than silently omitting an unknown grant.
@@ -508,6 +543,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
     content.reasoning,
     ...content.steps.map(s => s.task),
     ...content.parameters.map(p => p.description),
+    ...inboundTargetIds,
   ].join('\n');
   const injectionFlagged = detectInjectionAttempt(proseForScan).detected;
 
@@ -527,6 +563,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
     content,
     inboundContract,
     inboundContractOverbroad,
+    inboundTargetsUnshown,
     injectionFlagged,
     secretRefs,
   };

@@ -494,3 +494,55 @@ describe('the shell banner in a tab that stays open past an end', () => {
 		expect(shown()).toEqual([ENDED_LINE('acme.myshopify.com'), UNKNOWN_LINE('beta-shop.myshopify.com', '20. Januar 2099')]);
 	});
 });
+
+// A store whose reconnect the engine refuses after the sign-in whatever it carries (`connect_off`):
+// neither the banner nor the APIs row offers it, both say why in its place.
+describe('a store whose reconnect the engine would refuse, whatever it carries', () => {
+	const AGAIN = 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet, darum kannst du den Shop gerade nicht neu verbinden. Einschalten kann sie nur das lynox-Team.';
+	const SELF = 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt. Diese Instanz wird selbst betrieben, deshalb lässt sich hier kein Konto verbinden.';
+
+	it('the banner, switched off: the sentence in place of "Erneut verbinden"', async () => {
+		setLocale('de');
+		serve('owner', [shop('a', 'acme.myshopify.com', soonIso, { connect_off: 'switched_off' })]);
+		await render('banner');
+		expect(q('store-access-reconnect')).toBeNull();
+		expect(text(q('store-access-connect-off'))).toBe(AGAIN);
+	});
+
+	it('the banner, self-hosted: the self-hosting sentence', async () => {
+		setLocale('de');
+		serve('owner', [shop('a', 'acme.myshopify.com', soonIso, { connect_off: 'self_hosted' })]);
+		await render('banner');
+		expect(q('store-access-reconnect')).toBeNull();
+		expect(text(q('store-access-connect-off'))).toBe(SELF);
+	});
+
+	it('the APIs row, switched off: the sentence in place of "Erneut verbinden"', async () => {
+		setLocale('de');
+		serve('owner', [shop('a', 'acme.myshopify.com', soonIso, { connect_off: 'switched_off' })]);
+		await render('apis');
+		expect(q('api-reconnect')).toBeNull();
+		expect(text(q('api-connect-off'))).toBe(AGAIN);
+	});
+
+	it('the APIs row, a mandate not allowed to reconnect, switched off: not theirs, as before', async () => {
+		setLocale('de');
+		serve('mandate', [shop('a', 'acme.myshopify.com', soonIso, { connect_off: 'switched_off', reader_may_connect: false })]);
+		await render('apis');
+		expect(q('api-reconnect-not-yours')).not.toBeNull();
+		expect(q('api-connect-off')).toBeNull();
+	});
+
+	it('CONTROL: without the field both keep "Erneut verbinden"', async () => {
+		setLocale('de');
+		serve('owner', [shop('a', 'acme.myshopify.com', soonIso)]);
+		await render('banner');
+		expect(text(q('store-access-reconnect'))).toBe('Erneut verbinden');
+		expect(q('store-access-connect-off')).toBeNull();
+		unmount(component!);
+		component = undefined;
+		await render('apis');
+		expect(text(q('api-reconnect'))).toBe('Erneut verbinden');
+		expect(q('api-connect-off')).toBeNull();
+	});
+});

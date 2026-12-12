@@ -90,12 +90,13 @@
 	});
 
 	async function openArtifact(meta: ArtifactMeta, fromChat = false) {
-		const full = await getArtifact(meta.id);
+		let failure: unknown;
+		const full = await getArtifact(meta.id, (cause) => { failure = cause; });
 		if (full) {
 			openedFromChat = fromChat;
 			selected = full;
 		} else {
-			addToast(loadFailedText(), 'error');
+			addToast(loadFailedText(failure), 'error');
 		}
 	}
 
@@ -367,7 +368,7 @@
 				</div>
 			{:else if selected.type === 'markdown'}
 				<div class="p-6 overflow-auto h-full bg-bg">
-					<article class="prose prose-invert max-w-3xl mx-auto">
+					<article class="max-w-3xl mx-auto">
 						{#await linkPolicyOfArtifact(selected)}
 							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={selected.content} />
 						{:then policy}

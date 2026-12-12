@@ -83,9 +83,10 @@ async function render(): Promise<void> {
 }
 
 const sentence = (): Element | null => target.querySelector('[data-testid="bulk-probe-explain"]');
-/** The whole sentence as the probe template says it, with the target text given and the host and field filled in. */
+/** The whole sentence as the probe template says it, with the target text given and the host and field filled in:
+ *  on a WooCommerce run the field by the shop's own name for it (U-597), on Shopify's by its own name. */
 const expected = (targetText: string, host = HOST): string =>
-	tf('bulk.probe.explain', { target: targetText, provider: host, host, field: 'regular_price' });
+	tf('bulk.probe.explain', { target: targetText, provider: host, host, field: host === HOST ? t('bulk.field.woocommerce.regular_price') : 'regular_price' });
 
 describe('bulkProbeTarget', () => {
 	it('names a target with a title by it, a WooCommerce product with its id, a Shopify one without', () => {
@@ -235,5 +236,88 @@ describe('the probe sentence (U-550)', () => {
 		const text = sentence()?.textContent ?? '';
 		expect(text).toContain(bulkVisibleText('Kanne \u202Egnirts\u202C'));
 		expect(text).not.toMatch(/[\u202E\u202C]/);
+	});
+});
+
+// The targets table names a WooCommerce product as the probe sentence does: by the name its read
+// answered, in the name box, with its id below; its address only where the read answered no name.
+describe('the targets table', () => {
+	const row = (seq: number): Element | null => target.querySelector(`[data-testid="bulk-target-row"][data-seq="${String(seq)}"]`);
+	const rows = (): Element[] => [...target.querySelectorAll('[data-testid="bulk-target-row"]')];
+
+	it('names a WooCommerce product by its name in the box, with its id below, not by its address', async () => {
+		targets = [wooTarget('Teekanne Gusseisen 0,8 l', KEY, 1), wooTarget('Becher', `https://${HOST}/wp-json/wc/v3/products/0012`, 2)];
+		await render();
+		expect(rows()).toHaveLength(2);
+		expect(rows().map((r) => r.querySelector('[data-testid="bulk-target-title"]')?.textContent)).toEqual(['Teekanne Gusseisen 0,8 l', 'Becher']);
+		expect(rows().map((r) => r.querySelector('[data-testid="bulk-target-woo-id"]')?.textContent)).toEqual([tf('bulk.target.woo_id', { n: '11' }), tf('bulk.target.woo_id', { n: '12' })]);
+		expect(row(1)?.querySelector('[data-testid="bulk-target-key"]')).toBeNull();
+		expect(row(1)?.textContent).not.toContain('/wp-json/');
+		// The id stands below the name, on a line of its own, and breaks inside where a line is too short.
+		const id = row(1)?.querySelector('[data-testid="bulk-target-woo-id"]');
+		const title = row(1)?.querySelector('[data-testid="bulk-target-title"]');
+		expect(id?.classList.contains('block')).toBe(true);
+		expect(id?.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+		// The name stands in the name box, as a Shopify title does.
+		expect(title?.classList.contains('inline-block')).toBe(true);
+		expect(title !== null && title !== undefined && id !== null && id !== undefined && (title.compareDocumentPosition(id) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+	});
+
+	it('shows the address where the read answered no name', async () => {
+		targets = [wooTarget(undefined, KEY, 1), wooTarget('   ', `https://${HOST}/wp-json/wc/v3/products/12`, 2)];
+		await render();
+		expect(rows().map((r) => r.querySelector('[data-testid="bulk-target-key"]')?.textContent)).toEqual([KEY, `https://${HOST}/wp-json/wc/v3/products/12`]);
+		expect(target.querySelector('table [data-testid="bulk-target-woo-id"]')).toBeNull();
+		expect(target.querySelector('table [data-testid="bulk-target-title"]')).toBeNull();
+	});
+
+	it('keeps the address of a target that is not a product, even with a name', async () => {
+		const category = `https://${HOST}/wp-json/wc/v3/products/categories/3`;
+		const variation = `https://${HOST}/wp-json/wc/v3/products/11/variations/3`;
+		targets = [wooTarget('Kannen', category, 1), wooTarget('Kanne rot', variation, 2)];
+		await render();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-key"]')?.textContent).toBe(category);
+		expect(row(2)?.querySelector('[data-testid="bulk-target-key"]')?.textContent).toBe(variation);
+		expect(target.querySelector('table [data-testid="bulk-target-title"]')).toBeNull();
+		expect(target.querySelector('table [data-testid="bulk-target-woo-id"]')).toBeNull();
+	});
+
+	it('names a WooCommerce product an undo deletes by its name, with its id below, not by its address', async () => {
+		run = makeRun({ kind: 'undo', phase: 'previewed', undone: 0, sourceRunId: 'r0', total: 1, applied: 0, haltReason: null, haltKey: null, probe: null,
+			changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [{ ...wooTarget('Teekanne Gusseisen 0,8 l', KEY, 1), change: 'delete', diff: { kind: 'none' } } as BulkTarget];
+		await render();
+		const list = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement;
+		expect(list?.querySelector('[data-testid="bulk-target-title"]')?.textContent).toBe('Teekanne Gusseisen 0,8 l');
+		expect(list?.querySelector('[data-testid="bulk-target-woo-id"]')?.textContent).toBe(tf('bulk.target.woo_id', { n: '11' }));
+		expect(list?.querySelector('[data-testid="bulk-target-key"]')).toBeNull();
+		expect(list?.textContent).not.toContain('/wp-json/');
+	});
+
+	it('shows a name as text, its hidden characters visible', async () => {
+		targets = [wooTarget('Kanne <b>Set</b> \u202Egnirts\u202C', KEY, 1)];
+		await render();
+		const title = row(1)?.querySelector('[data-testid="bulk-target-title"]');
+		expect(title?.querySelector('b')).toBeNull();
+		expect(title?.textContent).toBe(bulkVisibleText('Kanne <b>Set</b> \u202Egnirts\u202C'));
+		expect(title?.textContent).not.toMatch(/[\u202E\u202C]/);
+	});
+
+	it('names a Shopify product with a blank title by its number, as the probe sentence does, without an empty box', async () => {
+		run = makeRun({ targetSystem: `http:${SHOP}`, probe: { key: 'gid://shopify/Product/42', fields: ['regular_price'] } });
+		targets = [wooTarget('   ', 'gid://shopify/Product/42', 1)];
+		await render();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-title"]')).toBeNull();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-admin"]')?.textContent).toContain(tf('bulk.target.product', { n: '42' }));
+		expect(sentence()?.textContent).toBe(expected(tf('bulk.target.product', { n: '42' }), SHOP));
+	});
+
+	it('control: a Shopify product keeps its admin link and shows no id line', async () => {
+		run = makeRun({ targetSystem: `http:${SHOP}`, probe: { key: 'gid://shopify/Product/42', fields: ['regular_price'] } });
+		targets = [wooTarget('Kanne Gusseisen', 'gid://shopify/Product/42', 1)];
+		await render();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-title"]')?.textContent).toBe('Kanne Gusseisen');
+		expect(row(1)?.querySelector('[data-testid="bulk-target-admin"]')).not.toBeNull();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-woo-id"]')).toBeNull();
 	});
 });

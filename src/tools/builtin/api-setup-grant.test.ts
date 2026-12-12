@@ -1088,6 +1088,9 @@ describe('api_setup update on a profile the boot held back', () => {
     const keep = connected('BEXIO_CLIENT_SECRET');
     keep.auth!.oauth!.client_id_key = 'BEXIO_CLIENT_ID';
     delete keep.oauth_grant;
+    // On the provider's API host as well: a save puts a profile on a provider nowhere else.
+    keep.base_url = 'https://api.bexio.com/2.0';
+    keep.custom_endpoint_ack = { ...ACK, hosts: ['api.bexio.com', 'auth.bexio.com'] };
 
     const saved = await apiSetupTool.handler({ action: 'update', profile: keep }, agent) as string;
 
@@ -5085,7 +5088,7 @@ describe('api_setup replies that speak of the stop', () => {
     // unreadable entry, a release): each line that answers "the run was stopped" also notes it.
     const { readFileSync } = await import('node:fs');
     const lines = readFileSync(new URL('./api-setup.ts', import.meta.url), 'utf8').split('\n').filter((l) => /the run was stopped before the (question was asked|owner could be asked)/.test(l));
-    expect(lines.length).toBe(5);
+    expect(lines.length).toBe(6);
     for (const l of lines) expect(l, l.trim()).toContain('noteOwnStopSentence()');
   });
 });
@@ -5120,6 +5123,29 @@ describe('fetch_token — only a revocation verdict writes a provider record (T2
     await fetchToken(makeAgent(store, vaultWithRefresh()));
     expect(store.get('crm-api')?.oauth_grant?.state).toBe('revoked');
     expect(records().map((r) => r.kind)).toEqual(['erasure']);
+  });
+
+  it('the reply names the scheduled erasure with both dates of its record', async () => {
+    const { store, records } = await setup();
+    tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
+    const reply = await fetchToken(makeAgent(store, vaultWithRefresh()));
+    const rec = records()[0] as { holdUntil?: string | null; deadline?: string };
+    const holdDay = rec.holdUntil!.slice(0, 10);
+    const deadlineDay = rec.deadline!.slice(0, 10);
+    expect(reply).toContain(`no earlier than ${holdDay} and no later than ${deadlineDay}`);
+    expect(reply).toContain('lynox will delete part of what it exchanged with the provider over this connection from the history of the runs');
+    // The owner's run: the owner may cancel, so the reply says the user can stop it.
+    expect(reply).toContain(`The user can stop this before ${holdDay} by connecting the profile again and signing in to the provider.`);
+    expect(reply).not.toContain('The owner of this instance can stop this');
+    expect(reply).not.toMatch(/will delete[^.]*revoked/);
+  });
+
+  it('a refusal that writes a closing record names no erasure in the reply', async () => {
+    const { store, records } = await setup();
+    tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
+    const reply = await fetchToken(makeAgent(store, vaultWithRefresh('rt-typed-in-later')));
+    expect(records().map((r) => r.kind)).toEqual(['closing']);
+    expect(reply).not.toMatch(/will delete|stop this/);
   });
 
   it('a working exchange after the refusal cancels the held erasure, and the audit row names the run\'s principal', async () => {

@@ -53,9 +53,9 @@ const CASES = [
   { tool: 'drive', action: 'create', run: (a: IAgent) => createDriveTool(auth).handler({ action: 'create_doc', file_name: 'Notes' } as never, a) },
   { tool: 'drive', action: 'move', run: (a: IAgent) => createDriveTool(auth).handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Destination_0123456789' } as never, a) },
   { tool: 'drive', action: 'share', run: (a: IAgent) => createDriveTool(auth).handler({ action: 'share', file_id: 'f1', email: 'bob@example.com', role: 'writer' } as never, a) },
-  { tool: 'sheets', action: 'overwrite', run: (a: IAgent) => createSheetsTool(auth).handler({ action: 'write', spreadsheet_id: 's1', range: 'A1:B2', values: [['1']] } as never, a) },
-  { tool: 'sheets', action: 'append', run: (a: IAgent) => createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 's1', range: 'A1', values: [['1']] } as never, a) },
-  { tool: 'sheets', action: 'format', run: (a: IAgent) => createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 's1', requests: [{}] } as never, a) },
+  { tool: 'sheets', action: 'overwrite', run: (a: IAgent) => createSheetsTool(auth).handler({ action: 'write', spreadsheet_id: 'S1_0123456789', range: 'A1:B2', values: [['1']] } as never, a) },
+  { tool: 'sheets', action: 'append', run: (a: IAgent) => createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'S1_0123456789', range: 'A1', values: [['1']] } as never, a) },
+  { tool: 'sheets', action: 'format', run: (a: IAgent) => createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'S1_0123456789', requests: [{}] } as never, a) },
   { tool: 'calendar', action: 'create', run: (a: IAgent) => createCalendarTool(auth).handler({ action: 'create_event', summary: 'Review', start: '2026-11-21T09:00:00Z', end: '2026-11-21T10:00:00Z' } as never, a) },
   { tool: 'calendar', action: 'update', run: (a: IAgent) => createCalendarTool(auth).handler({ action: 'update_event', event_id: 'e1', summary: 'Moved' } as never, a) },
   { tool: 'calendar', action: 'delete', run: (a: IAgent) => createCalendarTool(auth).handler({ action: 'delete_event', event_id: 'e1' } as never, a) },
@@ -88,7 +88,7 @@ describe('Google writes go ahead on the `confirm` key only', () => {
 
   it('an append is asked as an append: nothing it says is an overwrite', async () => {
     const seen: Seen = {};
-    await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 's1', range: 'A1', values: [['1']] } as never, agent('cancel', seen));
+    await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'S1_0123456789', range: 'A1', values: [['1']] } as never, agent('cancel', seen));
     expect(seen.question).toContain('Add rows to range “A1”');
     // "Nothing is overwritten" is the one mention, and it says the opposite of an overwrite.
     expect(seen.question).not.toMatch(/^Overwrite|replace/i);
@@ -100,7 +100,7 @@ describe('Google writes go ahead on the `confirm` key only', () => {
     expect(seen.question).toBe('Termin e1 löschen\nDas lässt sich nicht rückgängig machen.');
     await createDriveTool(auth).handler({ action: 'share', file_id: 'f1', email: 'bob@example.com', role: 'writer' } as never, agent('cancel', seen, 'de'));
     expect(seen.question).toBe('Datei f1 für bob@example.com freigeben, als writer?');
-    await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 's1', range: 'A1', values: [['1']] } as never, agent('cancel', seen, 'de'));
-    expect(seen.question).toBe('Zeilen zum Bereich „A1“ in Tabelle s1 hinzufügen? Es wird nichts überschrieben.');
+    await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'S1_0123456789', range: 'A1', values: [['1']] } as never, agent('cancel', seen, 'de'));
+    expect(seen.question).toBe('Zeilen zum Bereich „A1“ in Tabelle S1_0123456789 hinzufügen? Es wird nichts überschrieben.');
   });
 });

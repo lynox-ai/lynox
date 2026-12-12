@@ -12,7 +12,7 @@ import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 // The bulk page opens a run from the address (`?run=<id>`); the list is the address without it.
-const appPage = vi.hoisted(() => ({ url: 'http://localhost/app/activity?tab=bulk' }));
+const appPage = vi.hoisted(() => ({ url: 'http://localhost/app/hub?section=bulk' }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: { subscribe: (fn: (v: { url: URL }) => void) => readable({ url: new URL(appPage.url) }).subscribe(fn) } };
@@ -340,7 +340,7 @@ describe('a page whose answer never comes', () => {
 		let n = 0;
 		const base = (globalThis.fetch as unknown as (u: string) => Promise<Response>);
 		vi.stubGlobal('fetch', vi.fn(async (url: string) => (String(url).endsWith('/config') ? configTry(++n) : base(url))));
-		appPage.url = `http://localhost/app/activity?tab=bulk${page === 'bulkRun' ? '&run=r1' : ''}`;
+		appPage.url = `http://localhost/app/hub?section=bulk${page === 'bulkRun' ? '&run=r1' : ''}`;
 		const { default: Page } = await pages[page]();
 		component = mount(Page, { target, props: page === 'memory' ? { hasDurableMemory: true } : {} });
 		const advance = async (ms: number): Promise<void> => { await vi.advanceTimersByTimeAsync(ms); flushSync(); };

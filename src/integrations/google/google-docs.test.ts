@@ -61,7 +61,7 @@ describe('google_docs tool', () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({
-          documentId: 'doc1',
+          documentId: 'Doc1_0123456789',
           title: 'My Document',
           body: {
             content: [
@@ -99,7 +99,7 @@ describe('google_docs tool', () => {
         }),
       });
 
-      const result = await tool.handler({ action: 'read', document_id: 'doc1' }, createMockAgent());
+      const result = await tool.handler({ action: 'read', document_id: 'Doc_0123456789' }, createMockAgent());
 
       expect(result).toContain('My Document');
       expect(result).toContain('# Hello World');
@@ -165,7 +165,7 @@ describe('google_docs tool', () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({
-          documentId: 'doc1',
+          documentId: 'Doc1_0123456789',
           title: 'Existing Doc',
           body: {
             content: [{
@@ -181,12 +181,12 @@ describe('google_docs tool', () => {
       // batchUpdate
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ documentId: 'doc1', replies: [] }),
+        json: async () => ({ documentId: 'Doc1_0123456789', replies: [] }),
       });
 
       const result = await tool.handler({
         action: 'append',
-        document_id: 'doc1',
+        document_id: 'Doc1_0123456789',
         content: 'New appended text',
       }, createMockAgent());
 
@@ -203,14 +203,14 @@ describe('google_docs tool', () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({
-          documentId: 'doc1',
+          documentId: 'Doc1_0123456789',
           replies: [{}],
         }),
       });
 
       const result = await tool.handler({
         action: 'replace',
-        document_id: 'doc1',
+        document_id: 'Doc1_0123456789',
         find: 'old text',
         replace_with: 'new text',
       }, createMockAgent('Yes'));
@@ -224,16 +224,30 @@ describe('google_docs tool', () => {
 
       let result = await tool.handler({
         action: 'replace',
-        document_id: 'doc1',
+        document_id: 'Doc1_0123456789',
       }, createMockAgent('Yes'));
       expect(result).toContain('"find" is required');
 
       result = await tool.handler({
         action: 'replace',
-        document_id: 'doc1',
+        document_id: 'Doc1_0123456789',
         find: 'something',
       }, createMockAgent('Yes'));
       expect(result).toContain('"replace_with" is required');
+    });
+  });
+
+  // The handler holds the check itself, for a call that reaches it without the agent's
+  // `refusesUnasked`: nothing is read or written under an ID that is not a bare file ID.
+  describe('an ID that is not a bare file ID, called straight', () => {
+    it.each([
+      ['append', { action: 'append' as const, document_id: '../Other_0123456789', content: 'x' }],
+      ['replace', { action: 'replace' as const, document_id: 'Doc1_0123456789?x=1', find: 'a', replace_with: 'b' }],
+    ])('%s refuses it and sends nothing', async (_name, input) => {
+      const tool = createDocsTool(() => createMockAuth());
+      const result = await tool.handler(input, createMockAgent('Allow'));
+      expect(result).toMatch(/^Not written: the document ID of this call is not a bare Google file ID/);
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 

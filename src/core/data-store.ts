@@ -1458,6 +1458,22 @@ export class DataStore {
     this.db.close();
   }
 
+  /**
+   * Whether `collection` holds a record whose `column` is exactly `value`: existence only, no field
+   * of it read (`SELECT 1`). False for a collection or a column that does not exist. For a reader
+   * that may learn that such a record is there, never what it says (the owner's access log).
+   */
+  holdsValue(collection: string, column: string, value: string): boolean {
+    // Both go into the query's text: only names of the stored form, whatever the metadata holds.
+    if (!COLLECTION_NAME_RE.test(collection) || !VALID_COLUMN_NAME_RE.test(column)) return false;
+    const info = this._getCollectionMeta(collection);
+    if (!info) return false;
+    const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
+    if (!columns.some((c) => c.name === column)) return false;
+    const sql = `SELECT 1 FROM "ds_${collection}" WHERE "${column}" = ? LIMIT 1`;
+    return this.db.prepare(sql).get(value) !== undefined;
+  }
+
   // === Private Helpers ===
 
   private _getCollectionMeta(name: string): {
