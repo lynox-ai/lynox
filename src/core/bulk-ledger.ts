@@ -866,7 +866,7 @@ const MARKUP_VALUE_ANY = '*';
 interface MarkupValues { fp: string; all?: true; fields?: Record<string, string> }
 
 /** The answer to an act on an emptied run, and its page's sentence in English. */
-export const BULK_PURGED_REFUSAL = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be undone or continued.';
+export const BULK_PURGED_REFUSAL = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be taken back or continued.';
 
 /**
  * The last activity of the family under root `?`, as a julian day, or null without one. Every
