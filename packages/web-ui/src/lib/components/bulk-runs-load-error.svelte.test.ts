@@ -340,6 +340,8 @@ describe('a run the engine no longer holds', () => {
 		expect(bulkRunLoadErrorKey(500, 'not_found')).toBe('common.load_failed');
 		expect(bulkRunLoadErrorKey(429, null)).toBe('common.rate_limited');
 		expect(bulkRunLoadErrorKey(null, null)).toBe('common.load_failed');
+		// An emptied run still exists: the engine refuses its targets with 409 and `purged`, never as gone.
+		expect(bulkRunLoadErrorKey(409, 'purged')).toBe('common.load_failed');
 	});
 
 	it('reads as worded, in German and in English', () => {

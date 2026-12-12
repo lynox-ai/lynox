@@ -16062,6 +16062,18 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('answers an emptied run as there, never with the not_found code a gone run gets', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const run = await jsonFetch(`/api/bulk/runs/${id}`);
+        expect(run.status).toBe(200);
+        expect(await run.json()).toMatchObject({ purged: true });
+        const targets = await jsonFetch(`/api/bulk/runs/${id}/targets?offset=0&limit=1`);
+        expect(targets.status).toBe(409);
+        expect(((await targets.json()) as { code?: string }).code).toBe('purged');
+      });
+
       it('refuses a page of a spread line\'s hosts of an emptied run with the sentence', async () => {
         repayRateWindow();
         const id = writtenRun();
