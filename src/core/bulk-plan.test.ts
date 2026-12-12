@@ -260,6 +260,8 @@ describe('BulkLedger', () => {
     if (!out.ok) throw new Error(out.reason);
     expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
     expect(ledger.getStatus(previews[0]!)).toBeNull();
+    // The undo names the plan its planning dropped, for the owner's page.
+    expect(out.dropped.map((d) => d.id)).toEqual([previews[0]]);
     expect(ledger.getStatus(extra)?.phase).toBe('previewed');
   });
 
@@ -269,6 +271,7 @@ describe('BulkLedger', () => {
     const out = ledger.planUndo(src);
     if (!out.ok) throw new Error(out.reason);
     expect(ledger.getStatus(previews[1]!), 'the discarded run went').toBeNull();
+    expect(out.dropped.map((d) => d.id), 'the undo names the run that went, and only it').toEqual([previews[1]]);
     expect(ledger.getStatus(previews[0]!)?.phase, 'the oldest preview stays').toBe('previewed');
     expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
   });
@@ -278,6 +281,7 @@ describe('BulkLedger', () => {
     const out = ledger.planUndo(src);
     if (!out.ok) throw new Error(out.reason);
     expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS + 1);
+    expect(out.dropped).toEqual([]);
     expect(ledger.getStatus(previews[0]!)?.phase).toBe('previewed');
   });
 
