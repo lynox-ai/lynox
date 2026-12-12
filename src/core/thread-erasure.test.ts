@@ -72,7 +72,8 @@ function seedChat(t: string): Seeded {
   snapshot(child);
   writeFileSync(join(env['LYNOX_DEBUG_WIRE_SINK']!, `wire-${run}-t0-1.json`), MARK);
   writeFileSync(join(env['LYNOX_DEBUG_WIRE_RAW_SINK']!, `raw-${child}-t1-2.json`), MARK);
-  recordExecutedState(`wf-${t}`, { originThreadId: t } as never);
+  // Recorded by a retry from another chat: only the workflow's id joins it to this chat.
+  recordExecutedState(`wf-${t}`, { originThreadId: `retry-of-${t}` } as never);
   return { run, child, pipeline, question: pipeline, prompt, stepPrompt };
 }
 
