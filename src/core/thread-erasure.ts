@@ -15,6 +15,7 @@ import type Database from 'better-sqlite3';
 import { existsSync, lstatSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { getLynoxDir } from './config.js';
+import { processErrorText } from './error-egress.js';
 import { blankRunHistoryRows, reachedRunHistory } from './connection-erasure.js';
 import type { ContainedSink, ContainedSinkCtx, ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
 import { rawWireSinkDir, wireSinkDir } from './wire-capture.js';
@@ -89,6 +90,8 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
       // pointing at a transcript that is gone. Each store is marked on its own; a failure in
       // either fails the sink, and running it again marks what is left (a marked row keeps its
       // stamp). Also while durable memory is off: entries seeded while it was on are still held.
+      // The stores' own error text goes back to the owner as the route answered it before (a
+      // lock, an I/O error, an engine.db that did not open: no chat content is in it).
       name: 'memory-source',
       target: { kind: 'own', store: 'knowledge' },
       async erase(ctx: ContainedSinkCtx): Promise<number> {
@@ -167,7 +170,7 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
         const failed: string[] = [];
         for (const session of new Set([...ctx.containerIds.threads, ...ctx.containerIds.pipelines])) {
           try { promptStore.withdrawForDeletedThread(session, true); } catch (err: unknown) {
-            failed.push(`${session.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+            failed.push(`${session.slice(0, 8)}: ${processErrorText(err)}`);
           }
         }
         if (failed.length > 0) throw new ContainedSinkError(failed);
@@ -202,7 +205,7 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
             names = readdirSync(dir);
           } catch (err: unknown) {
             if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
-            failed.push(`${prefix}: ${err instanceof Error ? err.message : String(err)}`);
+            failed.push(`${prefix}: ${processErrorText(err)}`);
             continue;
           }
           const runs = new Set(ctx.containerIds.runs.map((r) => `${prefix}-${(r || 'norun').replace(/[^A-Za-z0-9_-]/g, '_')}-t`));
@@ -210,7 +213,7 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
             const at = name.lastIndexOf('-t');
             if (at < 0 || !runs.has(name.slice(0, at + 2))) continue;
             try { unlinkSync(join(dir, name)); } catch (err: unknown) {
-              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') failed.push(`${prefix}: ${err instanceof Error ? err.message : String(err)}`);
+              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') failed.push(`${prefix}: ${processErrorText(err)}`);
             }
           }
         }
@@ -336,5 +339,5 @@ function unionIds(a: ContainedSinkIds, b: ContainedSinkIds): ContainedSinkIds {
 
 function partsOf(err: unknown): string[] {
   if (err instanceof ContainedSinkError) return [...err.parts];
-  return [err instanceof Error ? err.message : String(err)];
+  return [processErrorText(err)];
 }
