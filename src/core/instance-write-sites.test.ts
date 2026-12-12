@@ -229,6 +229,8 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   'tools/builtin/update-workflow.ts|forgetPipeline': 'evicts the volatile module cache',
   'tools/builtin/plan-task.ts|debitInRunHelperCost': 'metering of the planner\'s own helper call, not an entry',
   'tools/builtin/api-setup.ts|debitInRunHelperCost': 'metering of the bootstrap extraction\'s helper call, not an entry',
+  'tools/builtin/api-setup.ts|storeRemovalSupportText': 'a text, not a write: the name only starts with `store`',
+  'tools/builtin/api-setup.ts|storeUnreadableText': 'a text, not a write: the name only starts with `store`',
   'tools/builtin/api-setup.ts|purgeRecordedTokens': 'through the passed apiStore and secretStore: inside api_setup#delete; and after a fetch_token exchange whose profile was deleted meanwhile (fetch_token has its own outward pair, no site)',
 };
 

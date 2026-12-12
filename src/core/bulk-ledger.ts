@@ -567,6 +567,8 @@ export const BULK_HALT_REASONS = {
   // sent, and the same request would be refused again, so the run has to be planned again.
   storeRequestRefused: 'lynox did not send a request of this run to the store: it does not let a request of this form through to Shopify',
   shopifyNoApiVersion: 'a setting for Shopify is missing in lynox; lynox has to fix this',
+  // The store connection is being erased (`containment-erasure.ts`): nothing more goes out through it.
+  connectionErasing: 'the store connection is being erased, so nothing more is sent through it',
   // Fixed like every reason: the fields are named in the outcome's summary, not here.
   consentOutdated: 'the Shopify connection does not yet let lynox change a field this run writes; nothing was written in this call',
   // Asked is what the person confirmed when connecting (`shopifyProductWriteAccess`).

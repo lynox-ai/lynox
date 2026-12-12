@@ -51,6 +51,7 @@ import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled, mayCancelProviderErasure } from '../../core/connection-erasure.js';
+import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -2247,6 +2248,53 @@ function autonomousDeleteRefusal(id: unknown): string {
 }
 
 /**
+ * The delete of a store connection: the erasure of what its containers hold
+ * (`containment-erasure.ts`), started here and not awaited. Refused while that is switched off,
+ * and for anyone but the owner, and asked before every start, also where no profile is stored.
+ * The answer names the erasure's id.
+ */
+async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProfile | undefined): Promise<string> {
+  if (!containmentErasureEnabled()) return `Error: ${storeRemovalSupportText()}`;
+  if (!isOwnerPrincipal(agent.principal)) return `Error: ${STORE_REMOVAL_OWNER_ONLY_TEXT}`;
+  const erasure = agent.toolContext?.containmentErasure;
+  if (!erasure) return `Error: store connection "${id}" was not removed: this engine has no database to record its erasure in. Nothing was changed.`;
+  // Asked before every start, also for an id no settings are stored under: the erasure deletes the
+  // chats and runs that hold what the connection read.
+  if (!agent.promptUser) {
+    return `Blocked: removing store connection "${id}" needs the user's confirmation, and no interactive prompt is available here. Nothing was deleted.`;
+  }
+  const promptUser = agent.promptUser;
+  const runSignal = agent.runSignal;
+  const said = API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'];
+  const word = toolWordFrame('api_setup', agent.dialogLanguage ?? 'en');
+  let question: ReturnType<typeof said.eraseHeldOnly>;
+  if (existing) {
+    let host = '';
+    try { host = new URL(existing.base_url).hostname; } catch { /* no host to name */ }
+    const tokens = recordedWrites(existing).length;
+    const loses = tokens > 0 ? said.losesTokens(tokens) : said.losesSettings;
+    question = said.deleteProfile(word, singleLine(String(existing.name)), id, host, loses);
+  } else {
+    question = said.eraseHeldOnly(word, singleLine(id));
+  }
+  const answer = await inSessionPromptChain(agent.sessionCounters, () => runSignal?.aborted
+    ? Promise.resolve(null)
+    : promptUser(pv`${question}`, consentOptions('guard'), consentMeta('guard')));
+  if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
+  const outcome = decideConsent('guard', answer);
+  if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
+  const begun = erasure.begin(id);
+  switch (begun.kind) {
+    case 'off': return `Error: ${storeRemovalSupportText()}`;
+    case 'refused': return `Error: ${begun.text}`;
+    case 'unreadable': return `Error: ${storeUnreadableText()} (record ${begun.id})`;
+    case 'existing': return `The erasure of store connection "${id}" is already under way (erasure ${begun.id}). Nothing new was started.`;
+    case 'started': return `Started erasing store connection "${id}" (erasure ${begun.id}): what lynox read from the store is being erased, and the connection goes once that is done. Tell the user the erasure has started.`;
+    case 'not_store': return `Error: "${id}" is not a store connection any more. Nothing was changed; ask for the delete again.`;
+  }
+}
+
+/**
  * Everything a new profile may do, in the fields and the order of {@link securityChanges}, each
  * as it is (no arrow from nothing). For a create that has nothing stored to be compared with but
  * whose secrets may already go to its addresses: there no other question names its grant.
@@ -3428,6 +3476,13 @@ ${draftJson}
       // Before the question: a delete that would have to leave a token behind is not asked about.
       const blocked = existing ? apiStore.deleteRefusal(existing, agent.secretStore, isOwnerPrincipal(agent.principal) ? 'owner' : 'other') : null;
       if (blocked !== null) return `Error: ${blocked}`;
+      // A store connection is removed only by erasing what its containers hold
+      // (`containment-erasure.ts`): refused while that is switched off, and only the owner's. An
+      // entry under its id that the boot could not read is not deleted either; the erasure records
+      // it as one lynox support has to erase.
+      if (isStoreProfileId(apiStore, agent.toolContext?.containment ?? null, id)) {
+        return eraseStoreConnection(agent, id, existing);
+      }
       // An entry the boot could not read holds every name it carries until it is deleted
       // (`unreadableHolds`); a delete frees them all, and whose they are cannot be told. Only the
       // owner, asked like any other delete.

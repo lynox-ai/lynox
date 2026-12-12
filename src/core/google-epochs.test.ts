@@ -742,9 +742,9 @@ describe('Google epochs', () => {
         DELETE FROM schema_version WHERE version >= 85;`);
       expect(raw.prepare('SELECT MAX(version) AS v FROM schema_version').get()).toEqual({ v: 84 });
     };
-    // After the reopen: v85 to v92 are recorded again, and v85's tables are back.
+    // After the reopen: v85 to v93 are recorded again, and v85's tables are back.
     const expectRanAgain = (): void => {
-      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }, { version: 92 }]);
+      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }, { version: 88 }, { version: 89 }, { version: 90 }, { version: 91 }, { version: 92 }, { version: 93 }]);
       expect(raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connection_epochs', 'connection_epoch_grants') ORDER BY name`).all())
         .toEqual([{ name: 'connection_epoch_grants' }, { name: 'connection_epochs' }]);
     };
