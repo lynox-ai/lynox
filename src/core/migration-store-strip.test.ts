@@ -221,6 +221,25 @@ describe('a migration import drops store connections', () => {
     damaged[kind].check(names, after?.oauth_grant);
   });
 
+  it.each([
+    ['oauth key field', { type: 'oauth2', oauth: { client_id_key: { toString: 1 }, client_secret_key: 'C_CSECRET' } }],
+    ['basic-auth key field', { type: 'basic', username_key: { toString: 1 }, password_key: 'C_CSECRET' }],
+  ])('a kept profile with an object, not a name, in its %s does not stop the restore', (_label, auth) => {
+    const src = tmp(); const dst = tmp();
+    mkdirSync(join(src, 'apis'));
+    const crm = { ...plainProfile, auth };
+    writeFileSync(join(src, 'apis', 'crm.json'), JSON.stringify(crm));
+    writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
+    seedVault(src, SRC_KEY, SECRETS);
+    let result: ImportVerification | undefined;
+    expect(() => { result = migrate(src, dst); }).not.toThrow();
+    expect(result?.reconnectStores).toEqual(['shop-acme']);
+    // The restore ran to its end: the vault landed and the store beside the profile was stripped.
+    const names = vaultNames(dst);
+    expect(names, 'the vault landed').toContain('S_CID');
+    expect(names).not.toContain(accessTokenKey('shop-acme'));
+  });
+
   /**
    * A symbolic link in `apis/`, or `apis/` itself one, is never written through: the file it
    * points to, outside the data dir, stays byte for byte. It is still read, as the boot reads it,

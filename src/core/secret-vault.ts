@@ -74,6 +74,39 @@ interface CountRow {
   c: number;
 }
 
+/** The `vault_meta` row that proves which key a vault was written with. */
+const KEY_CHECK_META = 'key_check';
+/** What the check row holds once decrypted; anything else is another key's. */
+const KEY_CHECK_PLAINTEXT = 'lynox-vault-key-check-v1';
+
+/**
+ * The sentence an operator reads when lynox stops because its vault key does not open the vault
+ * on disk (U-329). It names the directory to copy, the way back (the right key) and, for a key
+ * that is lost, what starting over costs and how to do it by hand: lynox deletes nothing itself,
+ * and the moved files open again with the original key.
+ */
+export function vaultKeyMismatchText(dataDir: string): string {
+  return `lynox does not start: LYNOX_VAULT_KEY does not open the existing vault (vault.db in ${dataDir}). ` +
+    'The vault was written with a different key, and lynox does not write to a vault under a different key. ' +
+    'Set LYNOX_VAULT_KEY to the key the vault was created with and start lynox again. ' +
+    'If that key is lost, the secrets in this vault cannot be recovered. To start over with an empty vault, ' +
+    'stop lynox, move vault.db, vault.db-wal and vault.db-shm out of the data directory, and start again: ' +
+    'lynox then creates a new vault under the current key, and every stored secret (API keys, tokens, ' +
+    'connections) has to be entered again. Keep the moved files: if the original key turns up, they open ' +
+    'with it again.';
+}
+
+/**
+ * The vault on disk was written with another key than the one loaded. Thrown before anything is
+ * written to it, so the vault stays as it was and opens again under its own key.
+ */
+export class VaultKeyMismatchError extends Error {
+  constructor(dataDir: string) {
+    super(vaultKeyMismatchText(dataDir));
+    this.name = 'VaultKeyMismatchError';
+  }
+}
+
 /**
  * Encrypted SQLite vault for secrets.
  *
@@ -84,36 +117,13 @@ interface CountRow {
 export class SecretVault {
   private readonly db: Database.Database;
   private readonly derivedKey: Buffer;
+  /** True when this open found no salt: it creates the vault (or races another open that does). */
+  private saltCreated = false;
 
   constructor(options?: VaultOptions | undefined) {
     const dbPath = options?.path ?? getVaultDbPath();
 
-    // Ensure directory exists
-    const dir = join(dbPath, '..');
-    ensureDirSync(dir);
-
-    this.db = new Database(dbPath);
-
-    // Set restrictive permissions on vault DB file
-    try { chmodSync(dbPath, FILE_MODE_PRIVATE); } catch { /* best-effort — may fail on some filesystems */ }
-
-    this.db.pragma('journal_mode = WAL');
-    // Same wait as the other stores: without it the erasure's checkpoint reports
-    // `busy` the instant another connection reads, instead of waiting it out.
-    this.db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
-    zeroDeletedContent(this.db);
-
-    // Set restrictive permissions on WAL journal files
-    for (const suffix of ['-wal', '-shm']) {
-      const journalPath = `${dbPath}${suffix}`;
-      if (existsSync(journalPath)) {
-        try { chmodSync(journalPath, FILE_MODE_PRIVATE); } catch { /* best-effort */ }
-      }
-    }
-
-    this._migrate();
-
-    // Derive encryption key
+    // The key first: without one nothing is opened, so no connection is left behind by the throw.
     const passphrase = options?.masterKey ?? process.env['LYNOX_VAULT_KEY'];
     if (!passphrase) {
       throw new Error(
@@ -121,42 +131,126 @@ export class SecretVault {
       );
     }
 
-    // Warn about weak keys (low entropy)
-    const entropy = estimateKeyEntropy(passphrase);
-    if (entropy < MIN_KEY_ENTROPY_BITS) {
-      process.stderr.write(
-        `⚠ Vault key has low entropy (~${Math.round(entropy)} bits, minimum ${MIN_KEY_ENTROPY_BITS} recommended). ` +
-        `Generate a strong key: openssl rand -base64 48\n`,
-      );
-    }
+    // Ensure directory exists
+    const dir = join(dbPath, '..');
+    ensureDirSync(dir);
 
-    const salt = this._getOrCreateSalt();
-    // Use hash of passphrase as cache key to avoid keeping plaintext in memory
-    const passphraseHash = createHash('sha256').update(passphrase).digest('hex');
-    const cacheKey = `${dbPath}:${passphraseHash}:${salt.toString('hex')}`;
-    let canonical = _derivedKeyCache.get(cacheKey);
-    if (!canonical) {
-      canonical = pbkdf2Sync(
-        passphrase,
-        salt,
-        PBKDF2_ITERATIONS,
-        CRYPTO_KEY_LENGTH,
-        PBKDF2_DIGEST,
-      );
-      _derivedKeyCache.set(cacheKey, canonical);
+    this.db = new Database(dbPath);
+    // From here on every throw closes the connection (catch below).
+    let key: Buffer | undefined;
+    try {
+      // Set restrictive permissions on vault DB file
+      try { chmodSync(dbPath, FILE_MODE_PRIVATE); } catch { /* best-effort — may fail on some filesystems */ }
+
+      this.db.pragma('journal_mode = WAL');
+      // Same wait as the other stores: without it the erasure's checkpoint reports
+      // `busy` the instant another connection reads, instead of waiting it out.
+      this.db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+      zeroDeletedContent(this.db);
+
+      // Set restrictive permissions on WAL journal files
+      for (const suffix of ['-wal', '-shm']) {
+        const journalPath = `${dbPath}${suffix}`;
+        if (existsSync(journalPath)) {
+          try { chmodSync(journalPath, FILE_MODE_PRIVATE); } catch { /* best-effort */ }
+        }
+      }
+
+      this._migrate();
+
+      // Warn about weak keys (low entropy)
+      const entropy = estimateKeyEntropy(passphrase);
+      if (entropy < MIN_KEY_ENTROPY_BITS) {
+        process.stderr.write(
+          `⚠ Vault key has low entropy (~${Math.round(entropy)} bits, minimum ${MIN_KEY_ENTROPY_BITS} recommended). ` +
+          `Generate a strong key: openssl rand -base64 48\n`,
+        );
+      }
+
+      const salt = this._getOrCreateSalt();
+      // Use hash of passphrase as cache key to avoid keeping plaintext in memory
+      const passphraseHash = createHash('sha256').update(passphrase).digest('hex');
+      const cacheKey = `${dbPath}:${passphraseHash}:${salt.toString('hex')}`;
+      let canonical = _derivedKeyCache.get(cacheKey);
+      if (!canonical) {
+        canonical = pbkdf2Sync(
+          passphrase,
+          salt,
+          PBKDF2_ITERATIONS,
+          CRYPTO_KEY_LENGTH,
+          PBKDF2_DIGEST,
+        );
+        _derivedKeyCache.set(cacheKey, canonical);
+      }
+      // Hold a PER-INSTANCE copy of the key — never the cached Buffer itself.
+      // The cache is shared across every SecretVault opened on the same
+      // (dbPath, passphrase, salt); if instances shared one Buffer, close()'s
+      // fill(0) — or a transient rotateVault()/migration-export vault closing —
+      // would zero the key material out from under a still-live vault, silently
+      // corrupting every subsequent encrypt/decrypt. The cache retains the
+      // canonical key for the process lifetime (its whole point: skip the
+      // 600K-iteration PBKDF2 on re-open) — so unlike before, the cached copy is
+      // never scrubbed. That is an accepted tradeoff: the passphrase it derives
+      // from already lives in process.env for the whole process, so an attacker
+      // who can read process memory can re-derive the key regardless.
+      key = Buffer.from(canonical);
+      this.derivedKey = key;
+
+      // Before anything is written: is this the key the vault was written with? A mismatch
+      // throws, so no entry, marker or check row lands under a foreign key.
+      this._checkKey(dir);
+    } catch (err) {
+      // Whatever throws after the file is open (the key check, a migration, the salt, a busy
+      // database) closes the connection and clears the key copy, so nothing is left behind.
+      key?.fill(0);
+      this.db.close();
+      throw err;
     }
-    // Hold a PER-INSTANCE copy of the key — never the cached Buffer itself.
-    // The cache is shared across every SecretVault opened on the same
-    // (dbPath, passphrase, salt); if instances shared one Buffer, close()'s
-    // fill(0) — or a transient rotateVault()/migration-export vault closing —
-    // would zero the key material out from under a still-live vault, silently
-    // corrupting every subsequent encrypt/decrypt. The cache retains the
-    // canonical key for the process lifetime (its whole point: skip the
-    // 600K-iteration PBKDF2 on re-open) — so unlike before, the cached copy is
-    // never scrubbed. That is an accepted tradeoff: the passphrase it derives
-    // from already lives in process.env for the whole process, so an attacker
-    // who can read process memory can re-derive the key regardless.
-    this.derivedKey = Buffer.from(canonical);
+  }
+
+  /**
+   * The key check. A vault carries one encrypted row in `vault_meta` that only its own key opens.
+   * - The row is there: it must decrypt to the expected text, otherwise the key is foreign.
+   * - No row yet (a new vault, or one written before the check existed): it is written only when
+   *   every stored entry decrypts, which includes an empty vault. When none does, the key is
+   *   foreign. When some do and some do not, the vault already holds entries under two keys: no
+   *   row is written, because it would fix whichever key is loaded now as the right one, and the
+   *   start goes on as before with the count of entries that do not decrypt.
+   */
+  private _checkKey(dataDir: string): void {
+    const row = this.db.prepare('SELECT value FROM vault_meta WHERE key = ?').get(KEY_CHECK_META) as { value: Buffer } | undefined;
+    if (row) {
+      if (this._openKeyCheck(row.value) !== KEY_CHECK_PLAINTEXT) throw new VaultKeyMismatchError(dataDir);
+      return;
+    }
+    const total = this.size;
+    const failed = this.undecryptableCount();
+    if (total > 0 && failed === total) throw new VaultKeyMismatchError(dataDir);
+    if (failed > 0) return;
+    // An empty vault written before the check existed tells nothing about its key: pinning it to
+    // whichever key opens it first would refuse the right key later. It gets its row on the first
+    // open that finds an entry under the key; a vault created by this open gets it now.
+    if (total === 0 && !this.saltCreated) return;
+    const { encrypted, iv, authTag } = this._encrypt(KEY_CHECK_PLAINTEXT);
+    // Two processes may open a vault without a row at once. The first row stands; the second open
+    // checks against it like any later one.
+    this.db.prepare('INSERT OR IGNORE INTO vault_meta (key, value) VALUES (?, ?)').run(KEY_CHECK_META, Buffer.concat([iv, authTag, encrypted]));
+    const stored = this.db.prepare('SELECT value FROM vault_meta WHERE key = ?').get(KEY_CHECK_META) as { value: Buffer } | undefined;
+    if (!stored || this._openKeyCheck(stored.value) !== KEY_CHECK_PLAINTEXT) throw new VaultKeyMismatchError(dataDir);
+  }
+
+  /** The decrypted check row, or null when it does not decrypt under the loaded key. */
+  private _openKeyCheck(value: Buffer): string | null {
+    if (value.length <= CRYPTO_IV_LENGTH + CRYPTO_TAG_LENGTH) return null;
+    try {
+      return this._decrypt(
+        value.subarray(CRYPTO_IV_LENGTH + CRYPTO_TAG_LENGTH),
+        value.subarray(0, CRYPTO_IV_LENGTH),
+        value.subarray(CRYPTO_IV_LENGTH, CRYPTO_IV_LENGTH + CRYPTO_TAG_LENGTH),
+      );
+    } catch {
+      return null;
+    }
   }
 
   private _migrate(): void {
@@ -187,11 +281,19 @@ export class SecretVault {
 
     if (row) return row.salt;
 
-    const salt = randomBytes(SALT_LENGTH);
+    // Two processes may create the same new vault at once: the first salt stands, and the second
+    // open derives its key from that one instead of failing on the duplicate. Both found no salt,
+    // so both count as the vault's first open: each writes or checks the key-check row, and one
+    // under another key is refused rather than left unpinned.
     this.db.prepare(
-      "INSERT INTO vault_meta (key, value) VALUES ('pbkdf2_salt', ?)",
-    ).run(salt);
-    return salt;
+      "INSERT OR IGNORE INTO vault_meta (key, value) VALUES ('pbkdf2_salt', ?)",
+    ).run(randomBytes(SALT_LENGTH));
+    this.saltCreated = true;
+    const stored = this.db.prepare(
+      "SELECT value as salt FROM vault_meta WHERE key = 'pbkdf2_salt'",
+    ).get() as SaltRow | undefined;
+    if (!stored) throw new Error('Vault salt could not be read back after it was written.');
+    return stored.salt;
   }
 
   private _encrypt(plaintext: string): { encrypted: Buffer; iv: Buffer; authTag: Buffer } {
@@ -442,10 +544,15 @@ export class SecretVault {
     let db: Database.Database | undefined;
     let newVault: SecretVault | undefined;
     try {
-      // Delete old salt so a new one is generated for the new key
+      // Delete old salt so a new one is generated for the new key, and the old key's check row
+      // with it: the new vault writes its own on open, while it is still empty. In one
+      // transaction, so a vault never holds the new salt next to the old key's check.
       db = new Database(dbPath);
-      db.prepare("DELETE FROM vault_meta WHERE key = 'pbkdf2_salt'").run();
-      db.prepare('DELETE FROM vault_secrets').run();
+      const wipe = db;
+      wipe.transaction(() => {
+        wipe.prepare("DELETE FROM vault_meta WHERE key IN ('pbkdf2_salt', ?)").run(KEY_CHECK_META);
+        wipe.prepare('DELETE FROM vault_secrets').run();
+      })();
       db.close();
       db = undefined;
 

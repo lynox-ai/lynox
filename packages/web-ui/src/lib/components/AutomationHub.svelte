@@ -5,7 +5,10 @@
 	import TasksView from './TasksView.svelte';
 	import TriggersView from './TriggersView.svelte';
 	import WorkflowLibraryView from './WorkflowLibraryView.svelte';
+	import BulkRunsView from './BulkRunsView.svelte';
 	import { scrollFade } from '../utils/scroll-fade.js';
+	import { addToast } from '../stores/toast.svelte.js';
+	import { BULK_MOVED_NOTE } from '../stores/planned-bulk-run.js';
 
 	// PRD-IA-V2 P2-PR-D — Activity tab stripped. AutomationHub is now Builder-only.
 	// `/app/hub?section=activity*` is redirected SSR-side by
@@ -18,7 +21,16 @@
 	// (Library). The separate `library` tab is retired — its `?section=library`
 	// URL rewrites to `workflows` (back-compat $effect below). The run-list moved
 	// to Activity & Cost (`/app/activity?tab=workflows`).
-	type Tab = 'workflows' | 'triggers' | 'tasks';
+	// Bulk runs moved here from Activity & Cost: they are planned and approved work, not a cost view.
+	// Their former address (`/app/activity?tab=bulk`) leads here (`routes/app/activity/+page.ts`).
+	type Tab = 'workflows' | 'triggers' | 'tasks' | 'bulk';
+
+	// The note marked by the former address: shown here, once, in the interface's language.
+	$effect(() => {
+		if (typeof sessionStorage === 'undefined' || sessionStorage.getItem(BULK_MOVED_NOTE) !== 'pending') return;
+		sessionStorage.setItem(BULK_MOVED_NOTE, 'shown');
+		addToast(t('hub.bulk_moved_toast'), 'info', 6000);
+	});
 
 	// `?section=` (not `?tab=`) is intentional — historic collision-avoidance
 	// with the embedded ActivityHub which used `?tab=`. Now that Activity is
@@ -30,7 +42,7 @@
 	// below (1-release grace; cleanup later).
 	const tab = $derived<Tab>(((): Tab => {
 		const p = $page.url.searchParams.get('section');
-		if (p === 'triggers' || p === 'tasks') return p;
+		if (p === 'triggers' || p === 'tasks' || p === 'bulk') return p;
 		if (p === 'reminders') return 'triggers'; // back-compat: reminders are agent-triggers
 		if (p === 'library') return 'workflows';  // back-compat: Library folded into the Workflows tab
 		return 'workflows';
@@ -62,6 +74,8 @@
 		// Drop any stale inner `?tab=` (left over from when an Activity tab
 		// lived here) so the URL doesn't carry state from the previous IA.
 		url.searchParams.delete('tab');
+		// An open bulk run belongs to the Bulk runs section only.
+		url.searchParams.delete('run');
 		void goto(url.pathname + url.search, { replaceState: true, keepFocus: true, noScroll: true });
 	}
 
@@ -69,6 +83,7 @@
 		{ id: 'workflows', labelKey: 'hub.automation.workflows' },
 		{ id: 'triggers', labelKey: 'hub.automation.triggers' },
 		{ id: 'tasks', labelKey: 'hub.automation.tasks' },
+		{ id: 'bulk', labelKey: 'hub.automation.bulk' },
 	];
 </script>
 
@@ -87,8 +102,12 @@
 			<WorkflowLibraryView />
 		{:else if tab === 'triggers'}
 			<TriggersView />
-		{:else}
+		{:else if tab === 'tasks'}
 			<TasksView />
+		{:else}
+			<!-- Bulk runs and merged contacts; a run opens in place under `&run=<id>`. Owns its own
+				 states and padding. -->
+			<BulkRunsView />
 		{/if}
 	</div>
 </div>

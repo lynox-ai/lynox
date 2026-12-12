@@ -101,11 +101,12 @@ describe('a question without a consent kind that runs past its box', () => {
 		expect(files.filter((f) => readFileSync(join(SRC, f), 'utf-8').includes('data-prompt-markdown')).map((f) => f.replace(/\\/g, '/'))).toEqual(['lib/components/ChatView.svelte']);
 	});
 
-	it('the box scrolls and cuts nothing off any other way', () => {
-		const cls = boxTag().match(/\bclass="([^"]*)"/)![1]!.split(/\s+/);
-		expect(cls).toContain('max-h-64');
-		expect(cls).toContain('overflow-y-auto');
-		expect(cls.filter((c) => /(^|:)(overflow-hidden|overflow-y-hidden|overflow-clip|truncate|line-clamp-|hidden$|invisible|h-0$|max-h-0)/.test(c))).toEqual([]);
+	it('the box scrolls until read more opens it, and cuts nothing off any other way', () => {
+		const raw = boxTag().match(/\bclass="([^"]*)"/)![1]!;
+		// Closed it scrolls; opened ("read more") it has no height cap and no scrolling of its own.
+		expect(raw).toContain("{questionOpen ? '' : 'max-h-64 overflow-y-auto scrollbar-thin'}");
+		const cls = raw.replace(/\{[^}]*\}/g, ' ').split(/\s+/);
+		expect(cls.filter((c) => /(^|:)(overflow-hidden|overflow-y-hidden|overflow-clip|truncate|line-clamp-|hidden$|invisible|h-0$|max-h|overflow-y-auto)/.test(c))).toEqual([]);
 	});
 
 	it('the fade sits on the box, in a frame of its own, only while lines lie below', () => {
@@ -136,6 +137,6 @@ describe('a question without a consent kind that runs past its box', () => {
 		const card = permissionCard();
 		const afterFrame = card.slice(card.indexOf('{/if}', card.indexOf('data-prompt-fade')) + '{/if}'.length);
 		expect(afterFrame).toMatch(/^\s*<\/div>\s*\{#if questionBelow > 0\}\s*<div class="flex shrink-0 justify-end pt-1">\s*<button data-prompt-read-more type="button" onclick=\{readOnQuestion\} [^>]*>\{questionBelowLabel\} <span aria-hidden="true">↓<\/span><\/button>\s*<\/div>\s*\{\/if\}/);
-		expect(CHATVIEW).toContain("questionBelow === 1 ? t('chat.prompt_read_more_one') : tf('chat.prompt_read_more', { n: String(questionBelow) })");
+		expect(CHATVIEW).toContain("questionBelow === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(questionBelow) })");
 	});
 });

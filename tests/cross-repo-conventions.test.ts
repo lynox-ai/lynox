@@ -76,7 +76,14 @@ const PUBLISHED_TAGS = {
 const CANARY_TAG_PREFIXES = ['branch-', 'sha-'] as const;
 
 /** Workflows allowed to push a tagged image, and the channel each one is. */
-const PUBLISHING_WORKFLOWS = ['release.yml', 'staging.yml', 'canary-build.yml'] as const;
+const PUBLISHING_WORKFLOWS = ['release.yml', 'staging.yml', 'canary-build.yml', 'release-rc.yml'] as const;
+
+/**
+ * The release-candidate channel (release-rc.yml) publishes `<x.y.z>-rc.<n>` and `sha-<short>`.
+ * Unlike a canary tag, the control plane DOES match this form: it lets this tag shape run on test
+ * instances only. Copied, so a change to the shape has to change both sides.
+ */
+const PRO_RC_TAG_RE = /^\d+\.\d+\.\d+-rc\.\d+$/;
 
 /** Substitutions used to expand the source tag forms into the strings above. */
 const TAG_EXPANSION = {
@@ -498,6 +505,26 @@ describe('image tag seam', () => {
       .join('\n');
     const built = [...meta.matchAll(/[A-Z_]+_TAG="([a-z]+-)\$\{?[A-Z_]/g)].map((m) => m[1]!);
     expect([...new Set(built)].sort()).toEqual([...CANARY_TAG_PREFIXES].sort());
+  });
+
+  it('release-rc builds the rc form the control plane matches, and a sha tag', () => {
+    // Like the canary, the tags resolve at run time; what is checkable is the shell that builds them,
+    // expanded with sample values and held against the control plane's own rc shape.
+    const meta = stepsOf('release-rc.yml')
+      .map(({ step }) => step.run ?? '')
+      .join('\n');
+    const rc = /RC_VERSION="(\$\{BASE\}-rc\.\$\{N\})"/.exec(meta)?.[1];
+    expect(rc, 'release-rc.yml no longer builds RC_VERSION from BASE and N').toBeDefined();
+    expect(rc!.replace('${BASE}', '2.22.0').replace('${N}', '1')).toMatch(PRO_RC_TAG_RE);
+    const built = [...meta.matchAll(/[A-Z_]+_TAG="([a-z]+-)\$\{?[A-Z_]/g)].map((m) => m[1]!);
+    expect([...new Set(built)]).toEqual(['sha-']);
+  });
+
+  it('only release-rc.yml names the rc shape: no other workflow can write an rc tag by mistake', () => {
+    // The control plane runs an `-rc.` tag on test instances by its shape alone, so the shape must
+    // come only from the release-branch workflow.
+    const naming = workflowFiles().filter((f) => /-rc\./.test(readFileSync(resolve(workflowDir, f), 'utf8')));
+    expect(naming).toEqual(['release-rc.yml']);
   });
 
   it('every publishing channel names the one image the control plane pulls', () => {

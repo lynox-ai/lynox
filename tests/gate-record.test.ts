@@ -3103,6 +3103,21 @@ describe('gate-record — `delta:` names the range its round covered', () => {
     }
   });
 
+  it('a range error on the filed form quotes the line as written and asks for the same word', () => {
+    expect(deltaRangeErrors({ from: A, to: A, head: H, tip: T, git: graph(), word: 'filed privately' })[0])
+      .toContain(`\`delta: filed privately on ${A}..${A}\` is an empty range`);
+    expect(errs(A, A)[0]).toContain(`\`delta: clean on ${A}..${A}\` is an empty range`);
+  });
+
+  it('a last round whose findings were all filed reads `filed privately on <from>..<to>`, with no count', () => {
+    expect(DELTA_RANGE.exec('filed privately on e91555e4..35644af2')?.slice(1)).toEqual(['e91555e4', '35644af2']);
+    for (const v of ['filed on e91555e4..35644af2', 'filed privately', 'filed privately on e91555e4..35644af2 (filed: 2)',
+      'filed: 2 on e91555e4..35644af2', 'filed publicly on e91555e4..35644af2', 'filed later on e91555e4..35644af2', 'Filed privately on e91555e4..35644af2', 'filed  privately on e91555e4..35644af2',
+      'findings filed privately on e91555e4..35644af2', 'clean on e91555e4..35644af2 (filed: 2)', 'filed privately or clean on e91555e4..35644af2']) {
+      expect(DELTA_RANGE.test(v), v).toBe(false);
+    }
+  });
+
   it('what it cannot read it refuses: no head, no tip, a shallow checkout, a commit it lacks, a git error', () => {
     expect(errs(A, H, graph(), '')[0]).toContain('no `--head`');
     expect(errs(A, H, graph(), H, '')[0]).toContain('no `--base-tip`');
@@ -3131,13 +3146,16 @@ describe('gate-record — `delta:` names the range its round covered', () => {
 
   it('evaluate holds a branch under the rule to the range, and hands the range to the check', () => {
     const seen: string[][] = [];
-    const strict = { predates: false, check: (f: string, t: string) => { seen.push([f, t]); return []; } };
+    const strict = { predates: false, check: (f: string, t: string, w?: string) => { seen.push(w === 'clean' ? [f, t] : [f, t, String(w)]); return []; } };
     const bare = evaluate({ body: record({ ux: 'reviewed U-001' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
     expect(bare.ok).toBe(false);
     expect(bare.errors.join('\n')).toContain('must read `clean on <from>..<to>`');
     const ranged = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'clean on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
     expect(ranged.errors ?? []).toEqual([]);
     expect(seen).toEqual([['e91555e4', 'abc1234d']]);
+    const filed = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'filed privately on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: strict });
+    expect(filed.errors ?? []).toEqual([]);
+    expect(seen).toEqual([['e91555e4', 'abc1234d'], ['e91555e4', 'abc1234d', 'filed privately']]);
     const refused = evaluate({ body: record({ ux: 'reviewed U-001', delta: 'clean on e91555e4..abc1234d' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: { predates: false, check: () => ['nope'] } });
     expect(refused.errors).toContain('nope');
   });
@@ -3624,7 +3642,7 @@ describe('gate-record CLI — `main` hands the `security:` model transition to e
   const SEC_FILE = SEC[0];
 
   /** A repo whose base carries `script` as the gate-record script, and a head that changes a security path. */
-  function run(script: string, security: string): { code: number; out: string } {
+  function run(script: string, security: string, delta = 'clean'): { code: number; out: string } {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-gr-secm-'));
     try {
       git(dir, 'init', '--quiet', '--initial-branch=main');
@@ -3643,7 +3661,7 @@ describe('gate-record CLI — `main` hands the `security:` model transition to e
       const head = git(dir, 'rev-parse', 'HEAD');
       const body = ['## S', '', '```gate-record', `head: ${head}`,
         'gates: code-review, security, delta', 'review: 1 opus round, no findings', `security: ${security}`,
-        `delta: clean on ${base}..${head}`, 'mutations: 3 killed, 0 survived',
+        `delta: ${delta} on ${base}..${head}`, 'mutations: 3 killed, 0 survived',
         'ux: not user-facing — a test fixture', 'closes: none', '```', ''].join('\n');
       writeFileSync(join(dir, 'body.txt'), body, 'utf-8');
       writeFileSync(join(dir, 'files.txt'), `${SEC_FILE}\n`, 'utf-8');
@@ -3667,6 +3685,14 @@ describe('gate-record CLI — `main` hands the `security:` model transition to e
     expect(none.out).toContain('names no model');
     const opus = run(CURRENT, 'own round (opus), no findings');
     expect(opus.code, opus.out).toBe(0);
+  }, 60_000);
+
+  it('`delta: filed privately on <from>..<to>` passes end to end; a count in its place fails', () => {
+    const filed = run(CURRENT, 'own round (opus), no findings', 'filed privately');
+    expect(filed.code, filed.out).toBe(0);
+    const counted = run(CURRENT, 'own round (opus), no findings', 'filed: 2');
+    expect(counted.code, counted.out).toBe(1);
+    expect(counted.out).toContain('filed privately on <from>..<to>');
   }, 60_000);
 
   it('a base from before the rule: no model owed, and the run says so', () => {

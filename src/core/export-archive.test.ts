@@ -121,6 +121,8 @@ describe('the export command (a real engine data dir, a separate process)', () =
     db.prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run('t-url', `https://x.example/?q=${forms.quotedUrl}`);
     db.prepare(`INSERT INTO workflow_grants (id, workflow_id, contract_json, accepted_by, accepted_at, checksum, binding, trigger_id, cron, bound_params_json, after_untrusted)
       VALUES ('g1', 'w1', '{}', 'owner', '2026-11-09', ?, 'b', 'tr', '* * * * *', '{}', 0)`).run(keyedChecksum);
+    db.prepare(`INSERT INTO triggers (id, title, source, effect, created_by, text_by) VALUES ('tr-text', 'Weekly', 'cron', 'run_agent', ?, ?)`)
+      .run('mandate:helper@example.invalid', 'mandate:helper@example.invalid');
     engine.close();
 
     const history = new RunHistory(join(dir, 'history.db'), vaultKey);
@@ -248,6 +250,12 @@ describe('the export command (a real engine data dir, a separate process)', () =
     const part = manifest.stores.find(s => s.store === 'engine.db')!.tables.find(t => t.table === 'threads')!;
     expect(part.undecryptable).toBe(1);
     expect(manifest.may_be_incomplete).toBe(true);
+  });
+
+  it('carries who wrote a plan\'s text as it carries who created the plan, in the same row', () => {
+    const triggers = readJsonl(join(out, 'stores', 'engine.db', 'triggers.jsonl'));
+    const row = triggers.find((t) => t['id'] === 'tr-text');
+    expect(row).toMatchObject({ created_by: 'mandate:helper@example.invalid', text_by: 'mandate:helper@example.invalid' });
   });
 
   it('strips a keyed digest column', () => {

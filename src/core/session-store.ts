@@ -151,13 +151,13 @@ export class SessionStore {
           model: normalizeTier(thread.model_tier) ?? opts?.model,
         });
 
-        // Load messages: verbatim if short, summary + recent if long
-        if (messages.length > 0) {
-          const toLoad = messages.length <= VERBATIM_THRESHOLD
-            ? messages
-            : buildResumeContext(thread, messages);
-          session.loadMessages(toLoad);
-        }
+        // Load messages: verbatim if short, summary + recent if long. Also with none: the load
+        // reads the thread's record of outside content, which a thread with no message the model
+        // sees can still hold (a turn whose run failed), so the gates that read it start armed.
+        const toLoad = messages.length === 0 || messages.length <= VERBATIM_THRESHOLD
+          ? messages
+          : buildResumeContext(thread, messages);
+        session.loadMessages(toLoad);
 
         // Apply per-thread extraction toggle
         if (thread.skip_extraction) {

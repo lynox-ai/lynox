@@ -8,7 +8,7 @@ import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
 import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, BULK_PHASE_NOT_KEPT, BULK_REQUEST_TIMEOUT_MS, bulkFailureLimit } from './bulk-ledger.js';
 import type { PlannedTarget } from './bulk-ledger.js';
-import { BulkSecretError, BulkWriterHalt, bulkWriterFor, runBulkEffect, workspaceWriter, type BulkRunTrail, type TargetWriter } from './bulk-apply.js';
+import { BulkSecretError, BulkWriteConflict, BulkWriterHalt, bulkWriterFor, runBulkEffect, workspaceWriter, type BulkRunTrail, type TargetWriter } from './bulk-apply.js';
 import { TriggerStore } from './trigger-store.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { WORKER_NOTICES } from './worker-notices.js';
@@ -64,6 +64,10 @@ async function planFiles(rows: { target: string; after: string }[], atomic = fal
 }
 
 function approve(runId: string, extra: { maxTargets?: number; now?: number } = {}): void {
+  // The owner's page showed every target: a new text's numbers no read carries hold the approval until then.
+  const total = ledger.getStatus(runId)?.total ?? 0;
+  ledger.markSeen(runId, Array.from({ length: total }, (_, i) => i));
+  ledger.ackUnsourced(runId, ledger.getPreview(runId).flatMap((t) => (t.unsourcedHash !== undefined ? [{ seq: t.seq, hash: t.unsourcedHash }] : [])));
   const out = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, ...extra });
   if (!out.ok) throw new Error(`approve refused: ${out.reason}`);
 }
@@ -176,7 +180,7 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
       getToolContext: () => ({ containment: null }),
       getBulkLedger: () => ledger,
       getDataStore: () => store,
-      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
       getUserConfig: () => ({}),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -226,7 +230,7 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
       getToolContext: () => ({ containment: null }),
       getBulkLedger: () => ledger,
       getDataStore: () => store,
-      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
       getUserConfig: () => ({}),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -266,7 +270,7 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
       getToolContext: () => ({ containment: null }),
       getBulkLedger: () => ledger,
       getDataStore: () => store,
-      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
       getUserConfig: () => ({}),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -319,7 +323,7 @@ async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ sta
     getToolContext: () => ({ containment: null }),
     getBulkLedger: () => ledger,
     getDataStore: () => store,
-    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
     getMandateEnds: () => null,
@@ -525,6 +529,83 @@ describe('approval checks (§7 g)', () => {
     expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('refused');
     expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
     expect(state.get('k000')).toBe('v0');
+  });
+
+  /** A pass that starts 5 s before the approval of a 3-target run expires, on a clock that moves
+   *  3 s with every write: its own budget (60 s) would let it write all three. */
+  function passNearExpiry(atomic: boolean, onWrite: (runId: string, at: number) => void = () => {}) {
+    const { runId, initial } = recordMemoryRun(3, { atomic });
+    const approvedAt = Date.now();
+    approve(runId, { now: approvedAt });
+    const expiresAt = Date.parse(ledger.getRunForApply(runId)!.expiresAt!);
+    const mem = memory(initial);
+    let wrote = 0;
+    const clock = (): number => expiresAt - 5_000 + wrote * 3_000;
+    const writtenAt: number[] = [];
+    const writer: TargetWriter = {
+      read: (key) => mem.writer.read(key),
+      async write(key, after) {
+        writtenAt.push(clock());
+        wrote++;
+        onWrite(runId, clock());
+        return mem.writer.write(key, after);
+      },
+    };
+    return { runId, initial, state: mem.state, expiresAt, writtenAt, deps: effectDeps(writer, clock) };
+  }
+
+  it('a pass begun shortly before the approval expires sends nothing after it and halts on the expiry', async () => {
+    const { runId, state, expiresAt, writtenAt, deps } = passNearExpiry(false);
+    const out = await runBulkEffect(runId, 'bulk_apply', deps);
+    expect(out.status).toBe('halted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    // The owner's line names the expiry too, not the time budget.
+    expect(out.summary.startsWith(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.expired))).toBe(true);
+    expect(writtenAt).toHaveLength(2);
+    expect(writtenAt.every((at) => at <= expiresAt)).toBe(true);
+    expect(state.get('k002')).toBe('v2');
+  });
+
+  it('an atomic pass reaching the approval expiry rolls back rather than writing on', async () => {
+    const { runId, initial, state, expiresAt, writtenAt, deps } = passNearExpiry(true);
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('aborted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.atomicTimeRolledBack);
+    // Two forward writes, both before the expiry; the two after it only took them back.
+    expect(writtenAt).toHaveLength(4);
+    expect(writtenAt.slice(0, 2).every((at) => at <= expiresAt)).toBe(true);
+    expect(writtenAt.slice(2).every((at) => at > expiresAt)).toBe(true);
+    expect([...state.values()]).toEqual(Object.values(initial));
+  });
+
+  it('a resume during the pass renews the approval, and the pass writes on under it', async () => {
+    let resumed = false;
+    const { runId, state, deps } = passNearExpiry(false, (id, at) => {
+      if (resumed) return;
+      resumed = true;
+      expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, now: at }).ok).toBe(true);
+    });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('done');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'w2']);
+  });
+
+  it('an expiry that stops reading as a date during the pass halts it on the expiry, no further target written', async () => {
+    const { runId, state, writtenAt, deps } = passNearExpiry(false, (id) => {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET expires_at = ? WHERE id = ?').run('not a date', id);
+    });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('halted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    expect(writtenAt).toHaveLength(1);
+    expect([...state.values()]).toEqual(['w0', 'v1', 'v2']);
+  });
+
+  it('an approval whose expiry does not read as a date is refused as expired, nothing written', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    engineDb.getDb().prepare('UPDATE bulk_runs SET expires_at = ? WHERE id = ?').run('not a date', runId);
+    const { writer, state } = memory(initial);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('refused');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
   });
 
   it('stops at the approved maximum', async () => {
@@ -1438,7 +1519,7 @@ async function stopMidWrite(n: number, holdAt: string, opts: { atomic?: boolean;
     getToolContext: () => ({ containment: null }),
     getBulkLedger: () => ledger,
     getDataStore: () => store,
-    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
     getMandateEnds: () => null,
@@ -1493,7 +1574,7 @@ async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?:
     ...(opts.byOperator === undefined ? {} : { bulkOffByOperator: () => opts.byOperator }),
     ...(opts.language === undefined ? {} : { config: { language: opts.language } }),
     getDataStore: () => store,
-    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
     getMandateEnds: () => null,
@@ -1641,7 +1722,7 @@ describe('bulk runs turned off by the lynox team while a run waits between ticks
       getBulkLedgerSwitchedOff: () => (on ? null : ledger),
       bulkOffByOperator: () => !on,
       getDataStore: () => store,
-      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
       getUserConfig: () => ({}),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -2630,6 +2711,27 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect([...state.values()]).toEqual(['someone else', 'v1', 'v2']);
     expect(ledger.getStatus(undo.status.id)).toMatchObject({ phase: 'done', undone: 0 });
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'undone', undone: 3 });
+  });
+});
+
+describe('an undo and the marks for claims without a source', () => {
+  it('marks nothing on an undo, which writes back what the run read, and holds no approval for it', async () => {
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k000', before: { absent: false, value: 'Fasst 1 l.' }, after: 'Fasst 2 l.' }],
+    });
+    // The run itself marks the volume no read carries.
+    expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, of: 1 });
+    expect(ledger.getPreview(s.id)[0]!.unsourcedCount).toBe(1);
+    approve(s.id);
+    const { writer } = memory({ k000: 'Fasst 1 l.' });
+    expect((await runBulkEffect(s.id, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const undo = ledger.planUndo(s.id);
+    if (!undo.ok) throw new Error(undo.reason);
+    // The undo writes "1 l" back over "2 l": read, not invented.
+    expect(ledger.getPreview(undo.status.id)[0]!.unsourced).toBeUndefined();
+    expect(ledger.unsourcedCounts(undo.status.id)).toMatchObject({ targets: 0 });
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
   });
 });
 
@@ -3655,7 +3757,7 @@ describe('§7(i) before-images reach no model context', () => {
       getToolContext: () => ({ containment: null }),
       getBulkLedger: () => ledger,
       getDataStore: () => store,
-      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+      getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p), getContentChats: (): string[] => [] }),
       getUserConfig: () => ({}),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -4077,6 +4179,27 @@ describe('the head counts after a write', () => {
     const s = ledger.getStatus(runId)!;
     expect(s.heads).toEqual({ ...none, deselected: 1, written: 2, conflict: 1, failed: 1 });
     expect(sum(s.heads)).toBe(s.total);
+  });
+
+  // A host that refuses a write because the target moved on since the run read it (a Shopify
+  // metafield's digest or type) wrote nothing: the target is a conflict, never a failure that
+  // counts toward the run's failure rules.
+  it('a write the host refuses as stale counts as a conflict, and the run goes on', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    const inner = memory(initial).writer;
+    const stale: TargetWriter = {
+      read: (k, f) => inner.read(k, f),
+      async write(key, after, onSend) {
+        if (key === 'k001' || key === 'k002' || key === 'k003') throw new BulkWriteConflict();
+        return inner.write(key, after, onSend);
+      },
+    };
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(stale))).status).toBe('done');
+    const s = ledger.getStatus(runId)!;
+    // Three in a row would halt a run as failures; as conflicts they do not.
+    expect(s.heads).toEqual({ ...none, written: 1, conflict: 3 });
+    expect([s.haltReason, s.failed]).toEqual([null, 0]);
   });
 
   it('a target two loops raced on, written by one and found in conflict by the other, counts as written', async () => {

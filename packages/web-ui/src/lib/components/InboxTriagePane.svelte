@@ -217,7 +217,7 @@
 							{t('inbox.reading_body_missing')}
 						</p>
 					{:else}
-						<article class="prose prose-sm max-w-none">
+						<article class="max-w-none">
 							<MarkdownRenderer links={FOREIGN_MAIL} content={full.body.md} streaming={false} />
 						</article>
 					{/if}
@@ -243,6 +243,7 @@
 			<button
 				type="button"
 				onclick={() => void archive()}
+				title={t('inbox.hide_mailbox_note')}
 				class="rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1.5 text-[12px] text-text-muted hover:text-text"
 			>
 				{t('inbox.action_archive')}

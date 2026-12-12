@@ -132,7 +132,7 @@
 					{#if isOpen}
 						<div class="border-t border-border px-3 py-3">
 							{#if msg.bodyMd}
-								<article class="prose prose-sm max-w-none text-[13px]">
+								<article class="max-w-none text-[13px]">
 									<MarkdownRenderer links={FOREIGN_MAIL} content={msg.bodyMd} streaming={false} />
 								</article>
 							{:else if msg.snippet}

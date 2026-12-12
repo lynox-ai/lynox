@@ -96,6 +96,31 @@ export function linesBelow(lineBoxes: readonly { top: number; bottom: number }[]
 }
 
 /**
+ * How far one "read more" scrolls a box whose lines are elements of their own, from each line's
+ * box, the box's top and inner height and the height of its fade: on to the first line not wholly
+ * seen above the fade, so it stands whole at the top after and no line is only ever seen cut or
+ * under the fade. A line that already starts at or above the top (one long line wrapped over many
+ * screen lines) is read on by whole screen lines, counted from its own top. Without such a line,
+ * by the box's height less the fade, at least one line.
+ *
+ * The confirmation's field computes the same step in its own script, which stays apart from this
+ * module on purpose; `read-more-same-form.test.ts` holds the two equal.
+ */
+export function readOnLineStep(lineBoxes: readonly { top: number; bottom: number }[], boxTop: number, clientHeight: number, fadeHeight: number, lineHeight: number): number {
+	const seenTo = boxTop + clientHeight - fadeHeight;
+	let step = 0;
+	for (const line of lineBoxes) {
+		if (line.bottom > seenTo + 0.5) {
+			step = line.top - boxTop;
+			if (step < 0.5) step += Math.max(1, Math.floor((seenTo - line.top + 0.5) / lineHeight)) * lineHeight;
+			break;
+		}
+	}
+	if (step < 0.5) step = Math.max(lineHeight, clientHeight - Math.max(lineHeight, fadeHeight));
+	return step;
+}
+
+/**
  * How far the content of a scrolled box reaches below its visible part, in pixels, for a box whose
  * lines are not elements of their own (rendered markup). Measured where the content ends — the
  * bottom of its last element, `contentBottom` — so a trailing margin, which scrolls but holds no

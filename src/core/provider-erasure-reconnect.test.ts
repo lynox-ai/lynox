@@ -72,6 +72,139 @@ const cancelRows = (): AuditRow[] => db.getDb().prepare("SELECT actor_kind, acto
 const trailOf = (): string => { const t = store.trailIdOf('shop'); expect(t).toMatch(/^apf_[0-9a-f]{16}$/); return t!; };
 const notices = (now: Date): readonly erasure.ProviderNotice[] => erasure.providerNotices(db.getDb(), now);
 
+describe('a profile a mandate wrote: its token endpoint is no source of a revocation', () => {
+  // A profile a mandate wrote may name a token endpoint the mandate chose, which can refuse any
+  // token at will. Its refusal writes a closing record, whoever connected the grant.
+  const written = (): ApiProfile => ({ ...profile(), created_by: 'mandate:helper@example.com' });
+
+  it('the mandate\'s grant refused: a closing record, and no notice of an erasure', () => {
+    store.save(written());
+    const b = reconnectAs(HELPER);
+    expect(markRevoked()).toBe('closing');
+    expect(providerRecords().map((r) => [r.revokedGrant, r.kind])).toEqual([[b, 'closing']]);
+    expect(notices(new Date())).toEqual([]);
+  });
+
+  it('the owner\'s grant refused: a closing record, and no notice of an erasure', () => {
+    store.save(written());
+    const a = reconnectAs(OWNER_PRINCIPAL);
+    expect(markRevoked()).toBe('closing');
+    expect(providerRecords().map((r) => [r.revokedGrant, r.kind])).toEqual([[a, 'closing']]);
+    expect(notices(new Date())).toEqual([]);
+  });
+
+  it('a profile the owner wrote, a mandate\'s grant refused: an erasure, which that mandate cancels inside the hold', () => {
+    store.save(profile());
+    const b = reconnectAs(HELPER);
+    expect(markRevoked()).toBe('erasure');
+    expect(notices(new Date()).map((x) => x.connectionId)).toEqual(['shop']);
+    reconnectAs(HELPER);
+    expect(stateOf(b)).toBe('cancelled');
+  });
+});
+
+describe('a profile the owner adopted from a mandate: its token endpoint stays the mandate\'s', () => {
+  // An adoption takes the mandate's name off the profile but leaves the token endpoint it chose.
+  // The adopting save marks it, and the mark holds until the owner saves another endpoint.
+  const oauth = (tokenUrl: string): ApiProfile => ({ ...profile(), auth: { type: 'oauth2', vault_keys: ['SHOP_KEY'], oauth: { token_url: tokenUrl } } });
+  const adopted = (): void => {
+    expect(store.save({ ...oauth('https://shop.example/token'), created_by: 'mandate:helper@example.com' }).ok).toBe(true);
+    reconnectAs(HELPER);
+    const { created_by: _author, ...owners } = store.get('shop')!;
+    expect(store.save(owners, undefined, { endpointFromMandate: true }).ok).toBe(true);
+    expect(store.get('shop')!.created_by).toBeUndefined();
+    expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+  };
+
+  it('a refusal through the endpoint it kept writes a closing record, and no notice of an erasure', () => {
+    adopted();
+    expect(markRevoked()).toBe('closing');
+    expect(providerRecords().map((r) => r.kind)).toEqual(['closing']);
+    expect(notices(new Date())).toEqual([]);
+  });
+
+  it('a save of another part of the profile keeps the mark, and a refusal still writes a closing record', () => {
+    adopted();
+    expect(store.save({ ...store.get('shop')!, description: 'edited by the owner' }).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+    expect(markRevoked()).toBe('closing');
+  });
+
+  it('a save without the mark in its input keeps it while the endpoint is the same', () => {
+    adopted();
+    const { endpoint_from_mandate: _mark, ...input } = store.get('shop')!;
+    expect(store.save(input).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+  });
+
+  it('the owner\'s save of another token endpoint drops the mark, and a refusal then writes an erasure', () => {
+    adopted();
+    expect(store.save({ ...store.get('shop')!, auth: oauth('https://login.shop.example/token').auth }).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+    expect(markRevoked()).toBe('erasure');
+  });
+
+  it('an adopting save that brings another token endpoint stores the owner\'s choice: no mark, and a refusal writes an erasure', () => {
+    expect(store.save({ ...oauth('https://shop.example/token'), created_by: 'mandate:helper@example.com' }).ok).toBe(true);
+    reconnectAs(HELPER);
+    const { created_by: _author, ...owners } = store.get('shop')!;
+    expect(store.save({ ...owners, auth: oauth('https://login.shop.example/token').auth }, undefined, { endpointFromMandate: true }).ok).toBe(true);
+    expect(store.get('shop')!.created_by).toBeUndefined();
+    expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+    expect(markRevoked()).toBe('erasure');
+  });
+
+  // A mandate's profile the boot held back carries no grant the ledger keeps, so the grant
+  // decisions treat its save as new; the mark still reads the token endpoint the profile itself holds.
+  describe('a mandate\'s profile the boot held back, then the owner\'s update', () => {
+    const MINTED = 'SHOP_MINTED';
+    const mandates = (secretKey: string): ApiProfile => ({
+      ...profile(), created_by: 'mandate:helper@example.com',
+      auth: { type: 'oauth2', vault_keys: ['SHOP_KEY', secretKey], oauth: { token_url: 'https://shop.example/token', client_id_key: 'SHOP_KEY', client_secret_key: secretKey } },
+    });
+    /** Another profile whose exchange wrote MINTED: a profile reading it as its client secret is held back. */
+    const minter = (): ApiProfile => ({
+      ...profile(), id: 'minter', base_url: 'https://minter.example',
+      auth: { type: 'oauth2', vault_keys: ['MINTER_KEY'], oauth: { token_url: 'https://minter.example/token' } },
+      oauth_grant: { written: [{ name: MINTED, fp: 'fp-minted' }] },
+    });
+    const heldBack = (): ApiProfile => {
+      expect(store.register(minter())).toBe(true);
+      expect(store.register(mandates(MINTED))).toBe(false);
+      expect(store.get('shop')).toBeUndefined();
+      const held = store.storedProfile('shop')!;
+      expect(held.created_by).toBe('mandate:helper@example.com');
+      expect(held.oauth_grant?.grant_id).toBeUndefined();
+      // The owner's update, as `api_setup` saves it: the author removed, the client secret moved
+      // off the minted name, and the mark asked for since the stored profile is a mandate's.
+      const { created_by: _author, ...owners } = mandates('SHOP_SECRET');
+      return owners;
+    };
+
+    it('with the same token endpoint keeps it the mandate\'s, and a refusal writes a closing record', () => {
+      expect(store.save(heldBack(), undefined, { endpointFromMandate: true }).ok).toBe(true);
+      expect(store.get('shop')!.created_by).toBeUndefined();
+      expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+      expect(markRevoked()).toBe('closing');
+      expect(notices(new Date())).toEqual([]);
+    });
+
+    it('with another token endpoint stores the owner\'s choice: no mark, and a refusal writes an erasure', () => {
+      const owners = heldBack();
+      const moved = { ...owners, auth: { ...owners.auth!, oauth: { ...owners.auth!.oauth!, token_url: 'https://login.shop.example/token' } } };
+      expect(store.save(moved, undefined, { endpointFromMandate: true }).ok).toBe(true);
+      expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+      expect(markRevoked()).toBe('erasure');
+    });
+  });
+
+  it('control: on a profile the owner wrote, a mark in the input is not stored, and a refusal writes an erasure', () => {
+    expect(store.save({ ...oauth('https://shop.example/token'), endpoint_from_mandate: true }).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+    expect(markRevoked()).toBe('erasure');
+  });
+});
+
 describe('who may cancel by a new consent', () => {
   it('the owner on a grant a mandate connected cancels', () => {
     store.save(profile());

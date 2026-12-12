@@ -4,10 +4,11 @@ import { chatThreadOf } from './private-thread.js';
 import { stripHidden } from '../../core/hidden-text.js';
 import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '../../orchestrator/run-source.js';
 import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
-import { GateExpiredError, GateRejectedError } from '../../types/orchestration.js';
+import { GateExpiredError, GateSkippedError, GateRejectedError } from '../../types/orchestration.js';
 import { shownRunStepId, storedSteps } from '../../orchestrator/step-id.js';
 import { OWNER_PRINCIPAL, setUpByOther, shownMandate, type ShownMandate } from '../../core/request-principal.js';
 import { workflowAuthorshipFor } from '../../core/foreign-marks.js';
+import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor } from '../../core/plan-chat-words.js';
 import { otherRunTextBlock, setUpByPhrase } from '../../core/other-run-text.js';
 
 interface DiagnoseInput {
@@ -123,6 +124,7 @@ function shownError(error: string, at: { run: boolean; stepIds: readonly string[
   for (const id of at.stepIds) {
     if (at.run && recordedBy.some(by => by !== id)) continue;
     if (error === new GateExpiredError(id).message) return { text: `Gate timed out for step ${step(id)}`, quoted: false };
+    if (error === new GateSkippedError(id).message) return { text: `Gate skipped for step ${step(id)}: the run had already ended`, quoted: false };
     const rejected = new GateRejectedError(id).message;
     if (error === rejected) return { text: `Gate rejected step ${step(id)}`, quoted: false };
     if (error.startsWith(`${rejected}: `)) {
@@ -159,12 +161,19 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
     if (!runHistory) return 'Error: Run history is not available.';
     if (!input.run_id) return 'Error: run_id is required.';
 
-    const run = runHistory.getPipelineRun(input.run_id);
+    // A person with access names a run by its whole id, and reads it only where they may read the
+    // chat it started from and the chats its workflows ran from (`runUnreadableFor`), before this
+    // chat is contained for it.
+    const reader = agent.principal ?? OWNER_PRINCIPAL;
+    const run = runHistory.getPipelineRun(input.run_id, reader);
     if (!run) return `Error: Run "${input.run_id}" not found.`;
+    const tc = agent.toolContext;
+    if (runUnreadableFor(reader, { history: runHistory, containment: tc.containment, threads: tc.threadStore }, run.id)) {
+      return `Error: ${RUN_NOT_SHARED_REFUSAL}`;
+    }
     // A run started from a contained chat carries that chat's data: this chat is contained
     // too before anything of the run is shown, or nothing is shown.
     const origin = runHistory.getPipelineRunOrigin(run.id);
-    const tc = agent.toolContext;
     if (origin && threadIsContained(tc.containment, origin)) {
       try {
         containThreadFrom({ containment: tc.containment, threadStore: tc.threadStore }, origin, chatThreadOf(agent));
@@ -193,7 +202,7 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
     // reads the record as task_list does (`workflowAuthorshipFor`): a plan another mandate set up
     // or changed says "someone you let in", never that mandate's address.
     const workflowId = run.workflow_id;
-    const principal = agent.principal ?? OWNER_PRINCIPAL;
+    const principal = reader;
     const maker: PlanMaker = workflowId ? planMakerOf(() => workflowAuthorshipFor(runHistory.getWorkflowAuthorship(workflowId), principal)) : { kind: 'owner' };
 
     // Someone else's plan, or one whose maker cannot be read: every recorded text goes into one
