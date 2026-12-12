@@ -38,6 +38,12 @@ describe('the field reading refuses what it does not read', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'PUT', part(name), MULTIPART)).toBe(true);
   });
 
+  it('reads a plain form or query meta_data as an entry not read', () => {
+    expect(outboundEffectOfWrite(ORDER, 'PUT', 'meta_data=x', FORM)?.field).toBe('meta_data');
+    expect(outboundEffectOfWrite(`${ORDER}?meta_data=x`, 'PUT', undefined)?.field).toBe('meta_data');
+    expect(isOutboundEffectFieldWrite(`${SHOP}/wp-json/wc/v3/coupons/5`, 'PUT', 'meta_data=x', FORM)).toBe(false);
+  });
+
   it('counts every field on a product too, by the table\'s own first field', () => {
     expect(outboundEffectOfWrite(`${PRODUCT}?note.x=1`, 'PUT', undefined)?.field).toBe('stock_status');
   });
