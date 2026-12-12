@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
@@ -611,13 +612,15 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
     name: 'bulk_plan',
     description:
       'Dry-run a change to many targets at once: record, per target, its current state and the state the change would produce — without writing anything. ' +
-      'Targets and new states come from a source you prepared: a JSON or CSV file in the workspace (rows with a "target" field and either an "after" field or the new column values), or a data-store collection holding such rows. ' +
+      'Use it when the user asks for one change to many rows, files or records (lower every price of a category, set a field on all products), whether or not they mention a preview: plan the run, do not write the rows yourself. ' +
+      'Targets and new states come from a source you prepared: a JSON or CSV file in the workspace, named by its relative path (rows with a "target" field and either an "after" field or the new column values), or a data-store collection holding such rows. The collection that changes is not its own source: its rows have no "target" field. ' +
       'target_system "workspace": each target is a file path, "after" its full new text. target_system "data_store": each target is a key value of target_collection\'s unique key, the other fields the new column values. ' +
       'target_system "http": each target is the https URL of one JSON resource on target_host, "after" a JSON object of the fields to set (text, number, true/false or null — no lists or nested objects); once the user starts it, the engine reads every target in the background with the host\'s stored API credential, so the counts are final only once bulk_status shows phase previewed. Only one external dry run reads at a time. ' +
       'Or, for target_system "http", source_list: a list on target_host the engine reads itself, page by page — every element it lists gets the one "after" given, written with write_method to <path>/<id of the element>. ' +
       'The list is read only after the user starts the run, with the host\'s stored API credential; what it holds is never shown to you. ' +
       'Elements can be missed when the list changes while it is read, and the number of targets is known only once it is read. ' +
       'You get back counts only. The user reviews the per-target before/after and approves the run outside this chat — you cannot apply it. ' +
+      'A preview, an approval in lynox, "atomic" and an undo exist only for a run this tool recorded: without one, promise none of them. ' +
       'atomic: true when the targets only make sense together — the run is then written whole or rolled back, and can only be undone whole. ' +
       'judge: instead of giving each target\'s new values, give a rule and the fields it decides; a model then decides the values per target, after the user started the run with a spend limit. ' +
       'With judge, the run\'s preview is the only one: do not write new values, sample texts or character counts for the targets into the chat, before or after planning — the judge decides its own values. Say which targets, which fields and which rule the run has, and that the user sees each new value in the run\'s preview. ' +
@@ -698,7 +701,11 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       let sourceUntrusted: boolean;
       if (input.source_file !== undefined) {
         const path = bulkFileKey(input.source_file);
-        if (path === null) throw new BulkSourceError('The source file must be inside the workspace.');
+        if (path === null) {
+          throw new BulkSourceError(
+            `The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. '${basename(input.source_file)}'.`,
+          );
+        }
         let image: ReturnType<typeof readBulkKey>;
         try {
           image = readBulkKey(path, BULK_MAX_SOURCE_BYTES);
