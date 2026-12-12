@@ -212,6 +212,24 @@ describe('a run that stops part way is finished from its record', () => {
     expect(record(id).phase).toBe('history_done');
   });
 
+  it('a question chat opened after the memory stores were done is marked by the next attempt too', async () => {
+    containedChat('t-x', X);
+    const engineSink: ContainedSink = { name: 'engine-rows', target: { kind: 'tx', db: 'engine' }, erase: () => 0 };
+    const registry = sinks([engineSink]);
+    const e = erasureWith(registry);
+    e.seams.afterStage = (_id, stage) => { if (stage === 'engine') throw new Error('crash'); };
+    const id = await begin(e);
+    expect(JSON.parse(record(id).sinks_json)).toMatchObject({ 'memory-source': { state: 'done' }, 'engine-rows': { state: 'done' } });
+    // Between the attempts a workflow of the chat still going asked a question.
+    history.insertPipelineRun({ id: 'wfrun-after', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 't-x', workflowId: 'wf-after' });
+    threads.createThread('wfrun-after', { title: 'questions' });
+    marked = [];
+    await erasureWith(registry).runOnce(id);
+    expect(marked).toEqual(['t-x', 'wfrun-after']);
+    expect(threads.getThread('wfrun-after')).toBeUndefined();
+    expect(record(id).phase).toBe('history_done');
+  });
+
   it('a question chat the chat opened between two attempts is erased by the second', async () => {
     containedChat('t-x', X);
     memoryFails = true;

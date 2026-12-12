@@ -7977,9 +7977,18 @@ export class LynoxHTTPApi {
       if (!requireService(res, runHistory, 'Run history')) return;
       const principal = this._principalOf(_req);
       const kept = new Set<string>();
-      const admit = (p: string): boolean => isOwnerPrincipal(principal)
-        || [threadStore.getThread(p), ...this._liveRunRows(p)].every((row) => ownedBy(row, principal));
-      const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
+      // Decided once per question chat for this request, as the chat's own check is: the ids are
+      // read twice, and a chat admitted by the first read is erased, not reported as kept.
+      const admitted = new Map<string, boolean>();
+      const admit = (p: string): boolean => {
+        let ok = admitted.get(p);
+        if (ok === undefined) {
+          ok = isOwnerPrincipal(principal) || [threadStore.getThread(p), ...this._liveRunRows(p)].every((row) => ownedBy(row, principal));
+          admitted.set(p, ok);
+        }
+        return ok;
+      };
+      const { eraseThreads, threadErasureIds, ErasureReachError } = await import('../core/thread-erasure.js');
       const erased = await eraseThreads(
         engine.getContainedSinks(),
         { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
@@ -7991,6 +8000,11 @@ export class LynoxHTTPApi {
           error: 'The chat was not deleted: marking what was learned in it as coming from a deleted chat ran into an error.',
           failed: erased.failed.map(f => maskForClient(f)),
         });
+        return;
+      }
+      if (!erased.ok && erased.stage === 'reach' && erased.error instanceof ErasureReachError) {
+        process.stderr.write(`[lynox:thread-delete] Not deleted, thread ${id.slice(0, 8)} reaches ${erased.error.reachedChats} chats through its workflows' question chats\n`);
+        jsonResponse(res, 500, { error: 'The chat was not deleted: through its workflows it reaches more question chats than one delete takes. Delete some of those chats first.' });
         return;
       }
       if (!erased.ok) {

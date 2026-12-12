@@ -395,8 +395,9 @@ export class ContainmentErasure {
    * before anything is deleted. Every attempt walks again and adds what it finds to the recorded
    * ids, twice (before the own sinks and before the transactions): a chat still going between two
    * attempts may have reached more, and the recorded set never shrinks, so a sink that already
-   * deleted its rows gets the same ids again. A sink already `done` is not run again; the run stops
-   * with its mark set while any sink is `pending`.
+   * deleted its rows gets the same ids again. A sink already `done` is not run again, unless the
+   * ids grew since the attempt before: then every sink runs over all of them, since a sink done
+   * before never saw the new ones. The run stops with its mark set while any sink is `pending`.
    */
   private async erase(id: string): Promise<void> {
     const row = this.read(id);
@@ -405,8 +406,8 @@ export class ContainmentErasure {
     if (row === undefined || registry === null || historyDb === null) return;
     const sinks = this.readSinks(id);
     const allDone = registry.names().every((n) => sinks[n]?.state === 'done');
-    if (allDone && phaseNo(row.phase) >= phaseNo('history_done')) return;
     const { eraseThreads, threadErasureIds, unionIds } = await import('./thread-erasure.js');
+    const before = this.readDerived(id);
     // Read, joined with what the record holds, and recorded before any sink runs.
     const derive = (): ContainedSinkIds => {
       const fresh = threadErasureIds(historyDb, row.containers.threads, row.containers.bulkRuns);
@@ -415,7 +416,14 @@ export class ContainmentErasure {
       this.deps.db.prepare('UPDATE containment_erasures SET derived_json = ? WHERE id = ?').run(JSON.stringify(derived), id);
       return derived;
     };
-    const done = new Set(Object.entries(sinks).filter(([, v]) => v.state === 'done').map(([k]) => k));
+    let first: ContainedSinkIds;
+    try { first = derive(); } catch {
+      process.stderr.write(`[lynox] containment erasure ${id}: the reach step stopped; the mark stays and the next attempt resumes it\n`);
+      return;
+    }
+    const grew = before !== null && (Object.keys(first) as Array<keyof ContainedSinkIds>).some((k) => first[k].some((v) => !before[k].includes(v)));
+    if (!grew && allDone && phaseNo(row.phase) >= phaseNo('history_done')) return;
+    const done = grew ? new Set<string>() : new Set(Object.entries(sinks).filter(([, v]) => v.state === 'done').map(([k]) => k));
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
       for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count };

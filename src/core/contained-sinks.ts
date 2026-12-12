@@ -8,7 +8,7 @@
  * the containers were contained.
  *
  * Where a sink runs:
- * - `tx` sinks run inside one transaction per database (history.db, then engine.db), so a
+ * - `tx` sinks run inside one transaction per database (engine.db, then history.db), so a
  *   failure leaves that database as it was;
  * - `own` sinks run before those, on the store's own handle: the running instance's
  *   connection, never a second one opened on the same file;

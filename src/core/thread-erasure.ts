@@ -264,8 +264,13 @@ export interface ThreadErasureOptions {
   readonly onStage?: ((stage: 'own' | 'engine' | 'history', sinks: readonly ContainedSinkOutcome[], ids: ContainedSinkIds) => void) | undefined;
 }
 
-/** How far {@link threadErasureIds} follows question chats before it refuses. */
-export const QUESTION_CHAT_REACH = { rounds: 64, chats: 10_000 } as const;
+/**
+ * How many chats {@link threadErasureIds} takes, question chats included, before it refuses. The
+ * depth of a chain is not bounded on its own: each round takes at least one new chat, so `chats`
+ * bounds the rounds too, and a chain of a user's own question chats cannot refuse a delete before
+ * it is that long.
+ */
+export const QUESTION_CHAT_REACH = { chats: 10_000 } as const;
 
 /** The question chats reached go further than {@link QUESTION_CHAT_REACH}: nothing is erased. */
 export class ErasureReachError extends Error {
@@ -280,8 +285,8 @@ export interface QuestionChatReach {
   readonly admit?: ((questionChatId: string) => boolean) | undefined;
   /** The question chats refused by `admit`: they stay, and are not followed. */
   readonly kept?: Set<string> | undefined;
-  /** Bounds; {@link QUESTION_CHAT_REACH} unless given. */
-  readonly limit?: { readonly rounds: number; readonly chats: number } | undefined;
+  /** The bound; {@link QUESTION_CHAT_REACH} unless given. */
+  readonly limit?: { readonly chats: number } | undefined;
 }
 
 /**
@@ -289,14 +294,16 @@ export interface QuestionChatReach {
  * runs they made or reached in history.db, and the workflows executed. A workflow run reached
  * that has a chat of its own (its question chat, whose id is the run's) is one of the chats: its
  * own turns and what they reached are followed too, until nothing new is found. A cycle ends
- * there, since a chat is taken once. More than `limit` throws {@link ErasureReachError} instead
- * of erasing a part.
+ * there, since a chat is taken once. More chats than `limit` throws {@link ErasureReachError}
+ * instead of erasing a part. A question chat the caller keeps (`admit` refused it) is left out of
+ * the workflow runs too, so a question waiting in it is not withdrawn: the chat stays usable. The
+ * content its workflow wrote stems from the deleted chat and is blanked with it.
  */
 export function threadErasureIds(historyDb: Database.Database, threadIds: readonly string[], bulkRuns: readonly string[] = [], reach: QuestionChatReach = {}): ContainedSinkIds {
   const limit = reach.limit ?? QUESTION_CHAT_REACH;
   const threads = new Set(threadIds);
   const chatsAmong = historyDb.prepare('SELECT id FROM threads WHERE id IN (SELECT value FROM json_each(?))');
-  for (let round = 0; ; round += 1) {
+  for (;;) {
     const reached = reachedRunHistory(historyDb, [...threads]);
     const fresh = (chatsAmong.all(JSON.stringify(reached.pipelines)) as Array<{ id: string }>)
       .map((r) => r.id).filter((p) => !threads.has(p) && reach.kept?.has(p) !== true).sort();
@@ -306,9 +313,10 @@ export function threadErasureIds(historyDb: Database.Database, threadIds: readon
       return false;
     });
     if (admitted.length === 0) {
-      return { threads: [...threads].sort(), bulkRuns: [...bulkRuns], runs: reached.runs, pipelines: reached.pipelines, workflows: reached.workflows };
+      const pipelines = reached.pipelines.filter((p) => reach.kept?.has(p) !== true);
+      return { threads: [...threads].sort(), bulkRuns: [...bulkRuns], runs: reached.runs, pipelines, workflows: reached.workflows };
     }
-    if (round + 1 >= limit.rounds || threads.size + admitted.length > limit.chats) throw new ErasureReachError(threads.size + admitted.length);
+    if (threads.size + admitted.length > limit.chats) throw new ErasureReachError(threads.size + admitted.length);
     for (const p of admitted) threads.add(p);
   }
 }
@@ -317,8 +325,10 @@ export function threadErasureIds(historyDb: Database.Database, threadIds: readon
  * Run every registered sink for `ctx`, in the order own → engine → history → after the commits.
  * Each transaction runs all its sinks or none. `options.done` skips what a run finished before.
  * The chats are deleted in the last transaction, so a failure before it leaves them there to be
- * erased again, and every sink can run twice: an engine sink that ran before a history failure
- * runs again on the next attempt, with the same ids or more.
+ * erased again, and every sink can run twice. When the ids read before the transactions hold more
+ * than the first read (a workflow still going opened a question chat), the own sinks run again over
+ * all of them, and nothing counts as done any more: every sink runs over the grown set. After
+ * {@link GROWTH_PASSES} reads that still grew, the erasure stops at `reach` with every chat there.
  */
 export async function eraseThreads(
   registry: ContainedSinkRegistry,
@@ -328,11 +338,11 @@ export async function eraseThreads(
 ): Promise<ThreadErasureResult> {
   const read = (): ContainedSinkIds => (typeof input.containerIds === 'function' ? input.containerIds() : input.containerIds);
   const done = options.done ?? new Set<string>();
-  const sinks = registry.all().filter((s) => !done.has(s.name));
+  let sinks = registry.all().filter((s) => !done.has(s.name));
   const outcomes: ContainedSinkOutcome[] = [];
   let ctx: ContainedSinkCtx;
   try {
-    ctx = { kind: input.kind, connectionId: input.connectionId, containerIds: read() };
+    ctx = { kind: input.kind, connectionId: input.connectionId, containerIds: unionIds(NO_CONTAINED_IDS, read()) };
     for (const s of sinks) await s.prepare?.();
   } catch (err: unknown) {
     return { ok: false, stage: 'reach', sinks: outcomes, failed: [], error: err, ids: NO_CONTAINED_IDS };
@@ -349,10 +359,34 @@ export async function eraseThreads(
   }
   const ownFailed = outcomes.filter((o) => o.state === 'failed');
   if (ownFailed.length > 0) return { ok: false, stage: 'own', sinks: outcomes, failed: ownFailed.flatMap((o) => o.failed ?? []), ids: ctx.containerIds };
-  if (typeof input.containerIds === 'function') {
-    try { ctx = { ...ctx, containerIds: unionIds(ctx.containerIds, read()) }; } catch (err: unknown) {
+  for (let pass = 0; typeof input.containerIds === 'function'; pass += 1) {
+    let next: ContainedSinkIds;
+    try { next = unionIds(ctx.containerIds, read()); } catch (err: unknown) {
       return { ok: false, stage: 'reach', sinks: outcomes, failed: [], error: err, ids: ctx.containerIds };
     }
+    const grew = !sameIds(next, ctx.containerIds);
+    ctx = { ...ctx, containerIds: next };
+    if (!grew) break;
+    if (pass + 1 >= GROWTH_PASSES) {
+      return { ok: false, stage: 'reach', sinks: outcomes, failed: [], error: new Error('the chats kept reaching more while they were erased'), ids: ctx.containerIds };
+    }
+    // Every sink runs over the grown set, a sink a run finished before included: each erases by id
+    // and can run again.
+    sinks = [...registry.all()];
+    for (const s of sinks) await s.prepare?.();
+    for (const s of sinks) {
+      if (s.target.kind !== 'own') continue;
+      let outcome: ContainedSinkOutcome;
+      try {
+        outcome = { name: s.name, state: 'done', count: await (s as Extract<ContainedSink, { target: { kind: 'own' } }>).erase(ctx) };
+      } catch (err: unknown) {
+        outcome = { name: s.name, state: 'failed', count: 0, failed: partsOf(err) };
+      }
+      const at = outcomes.findIndex((o) => o.name === s.name);
+      if (at >= 0) outcomes[at] = outcome; else outcomes.push(outcome);
+    }
+    const failedAgain = outcomes.filter((o) => o.state === 'failed');
+    if (failedAgain.length > 0) return { ok: false, stage: 'own', sinks: outcomes, failed: failedAgain.flatMap((o) => o.failed ?? []), ids: ctx.containerIds };
   }
   options.onStage?.('own', outcomes, ctx.containerIds);
 
@@ -383,6 +417,14 @@ export async function eraseThreads(
     }
   }
   return { ok: true, sinks: outcomes, ids: ctx.containerIds };
+}
+
+/** How often {@link eraseThreads} reads the ids again while they still grow. */
+export const GROWTH_PASSES = 3;
+
+function sameIds(a: ContainedSinkIds, b: ContainedSinkIds): boolean {
+  const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((v, i) => v === y[i]);
+  return same(a.threads, b.threads) && same(a.bulkRuns, b.bulkRuns) && same(a.runs, b.runs) && same(a.pipelines, b.pipelines) && same(a.workflows, b.workflows);
 }
 
 /** Two id sets joined, each list sorted. */

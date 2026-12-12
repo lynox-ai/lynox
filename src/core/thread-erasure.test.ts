@@ -286,7 +286,7 @@ describe('the order, and what a failure leaves', () => {
     const r = new ContainedSinkRegistry();
     r.register({
       name: 'memory-slow', target: { kind: 'own', store: 'test' },
-      erase: async () => { late = history.insertRun({ sessionId: 'chat-a', taskText: MARK, modelTier: 'sonnet', modelId: 'm' }); return 0; },
+      erase: async () => { if (late === '') late = history.insertRun({ sessionId: 'chat-a', taskText: MARK, modelTier: 'sonnet', modelId: 'm' }); return 0; },
     });
     registerThreadContentSinks(r, stores());
     const result = await deleteChat('chat-a', r);
@@ -342,10 +342,9 @@ describe('question chats', () => {
       threads.createThread(p, { title: 'questions' });
       from = p;
     }
-    const limit = { rounds: 3, chats: 100 };
+    const limit = { chats: 4 };
     expect(() => threadErasureIds(history.getDb(), ['chat-a'], [], { limit })).toThrow(ErasureReachError);
-    expect(threadErasureIds(history.getDb(), ['chat-a'], [], { limit: { rounds: 5, chats: 100 } }).threads).toHaveLength(5);
-    expect(() => threadErasureIds(history.getDb(), ['chat-a'], [], { limit: { rounds: 5, chats: 4 } })).toThrow(ErasureReachError);
+    expect(threadErasureIds(history.getDb(), ['chat-a'], [], { limit: { chats: 5 } }).threads).toHaveLength(5);
     const result = await eraseThreads(registry(), { history: history.getDb(), engine: null }, {
       kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), ['chat-a'], [], { limit }),
     });
@@ -354,7 +353,7 @@ describe('question chats', () => {
     expect(marked).toEqual([]);
   });
 
-  it('keeps a question chat the caller does not admit, with what was said in it', async () => {
+  it('keeps a question chat the caller does not admit, with what was said in it and the question waiting there', async () => {
     const a = seedChat('chat-a');
     const turn = history.insertRun({ sessionId: a.question, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
     const kept = new Set<string>();
@@ -368,6 +367,51 @@ describe('question chats', () => {
     expect(threads.getThread(a.question)).toBeDefined();
     expect(taskText(turn)).toBe(MARK);
     expect(marked).toEqual(['chat-a']);
+    expect(result.ids.pipelines).not.toContain(a.question);
+    expect(prompts.getById(a.stepPrompt)).toMatchObject({ status: 'pending' });
+  });
+
+  it('a question chat opened while the memory stores were marked is marked too before it is deleted', async () => {
+    seedChat('chat-a');
+    const r = new ContainedSinkRegistry();
+    let opened = false;
+    r.register({
+      name: 'memory-slow', target: { kind: 'own', store: 'test' },
+      erase: async () => {
+        if (!opened) {
+          opened = true;
+          history.insertPipelineRun({ id: 'wfrun-mid', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 'chat-a', workflowId: 'wf-mid' });
+          threads.createThread('wfrun-mid', { title: 'questions' });
+        }
+        return 0;
+      },
+    });
+    registerThreadContentSinks(r, stores());
+    const result = await deleteChat('chat-a', r);
+    expect(result.ok).toBe(true);
+    expect(result.ids.threads).toContain('wfrun-mid');
+    expect(marked).toContain('wfrun-mid');
+    expect(threads.getThread('wfrun-mid')).toBeUndefined();
+  });
+
+  it('chats that keep reaching more while they are erased stop the delete with every chat there', async () => {
+    seedChat('chat-a');
+    const r = new ContainedSinkRegistry();
+    let n = 0;
+    r.register({
+      name: 'memory-busy', target: { kind: 'own', store: 'test' },
+      erase: async () => {
+        n += 1;
+        history.insertPipelineRun({ id: `wfrun-busy-${n}`, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 'chat-a', workflowId: `wf-busy-${n}` });
+        threads.createThread(`wfrun-busy-${n}`, { title: 'questions' });
+        return 0;
+      },
+    });
+    registerThreadContentSinks(r, stores());
+    const result = await deleteChat('chat-a', r);
+    expect(result).toMatchObject({ ok: false, stage: 'reach' });
+    expect(threads.getThread('chat-a')).toBeDefined();
+    expect(threads.getThread('wfrun-busy-1')).toBeDefined();
   });
 });
 

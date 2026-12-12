@@ -272,8 +272,11 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     rh.insertPipelineRun({ id: question, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: chat, workflowId: randomUUID() });
     ts.createThread(question, { title: 'questions', created_by: 'owner' });
     const turn = rh.insertRun({ sessionId: question, taskText: 'the answer, said in the question chat', modelTier: 'sonnet', modelId: 'm' });
+    const reclaim = vi.spyOn(api as unknown as { reclaimRunSlot: (id: string, why: string) => void }, 'reclaimRunSlot');
 
     const answer = await deleteChat(chat);
+    // The question chat's slot and session go with it, after the chat's own.
+    expect(reclaim.mock.calls).toEqual([[chat, 'thread_deleted'], [question, 'thread_deleted']]);
     expect(answer).toEqual({ status: 200, body: { ok: true } });
     expect(ts.getThread(chat)).toBeUndefined();
     expect(ts.getThread(question)).toBeUndefined();
@@ -295,8 +298,11 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
       mandate_id: 'TEST-MANDATE-2', mandate_expires_at: '2100-01-01T00:00:00.000Z',
     })!.token;
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const reclaim = vi.spyOn(api as unknown as { reclaimRunSlot: (id: string, why: string) => void }, 'reclaimRunSlot');
 
     const res = await fetch(`${baseUrl}/api/threads/${chat}`, { method: 'DELETE', headers: { cookie: `lynox_session=${token}` } });
+    // A kept chat's slot and session are left alone.
+    expect(reclaim.mock.calls).toEqual([[chat, 'thread_deleted']]);
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, kept: [{ threadId: question, reason: 'not_yours' }] });
