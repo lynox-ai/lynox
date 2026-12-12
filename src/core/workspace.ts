@@ -238,7 +238,8 @@ export function validatePath(filePath: string, operation: 'read' | 'write'): str
     : `${ws}, /tmp, ${realArtRoot}, and ${READ_ONLY_ROOTS.join(', ')}`;
   throw new Error(
     `Path '${filePath}' resolves to '${real}' which is outside allowed directories (${allowed}). ` +
-    `${operation === 'write' ? 'Write' : 'Read'} operations are restricted when workspace isolation is active.`,
+    `${operation === 'write' ? 'Write' : 'Read'} operations are restricted when workspace isolation is active. ` +
+    `A relative path leads into the workspace: for a workspace file, name it as '${basename(filePath)}'.`,
   );
 }
 
