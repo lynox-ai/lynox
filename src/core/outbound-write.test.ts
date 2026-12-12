@@ -1010,6 +1010,13 @@ describe('isOutboundEffectFieldWrite', () => {
     it.each([
       ['a refund', `${WP}/wc/v3/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
       ['a refund under an unversioned namespace', `${WP}/wc-analytics/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['an order mail recipient', `${WP}/wc/v3/settings/email_new_order/recipient`, 'PUT', '{"value":"a@example.test"}'],
+      ['a setting of a group an extension registers', `${WP}/wc/v3/settings/my_extension/api_url`, 'PUT', '{"value":"https://x.example"}'],
+      ['a settings batch of an email group', `${WP}/wc/v3/settings/email_new_order/batch`, 'POST', '{"update":[{"id":"recipient","value":"a@example.test"}]}'],
+      ['a settings batch across groups', `${WP}/wc/v3/settings/batch`, 'POST', '{"update":[]}'],
+      ['a payment gateway', `${WP}/wc/v3/payment_gateways/bacs`, 'PUT', '{"settings":{"account_details":"x"}}'],
+      ['a payment gateway enabled', `${WP}/wc/v3/payment_gateways/paypal`, 'POST', '{"enabled":true}'],
+      ['a payment gateway batch', `${WP}/wc/v3/payment_gateways/batch`, 'POST', '{"update":[{"id":"bacs","enabled":true}]}'],
       ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
       ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
       ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
@@ -1045,10 +1052,21 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
+      ['a path below a setting', `${WP}/wc/v3/settings/email_new_order/recipient/x`, 'PUT', '{"value":"a@example.test"}'],
+      ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
       ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+    // A read of a setting or a payment gateway keeps its flow: only a write sets them.
+    it.each([
+      ['a setting', `${WP}/wc/v3/settings/email_new_order/recipient`],
+      ['a settings group', `${WP}/wc/v3/settings/email_new_order`],
+      ['a payment gateway', `${WP}/wc/v3/payment_gateways/bacs`],
+      ['the payment gateways', `${WP}/wc/v3/payment_gateways`],
+    ] as const)('holds no read of %s', (_how, url) => {
+      expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });
     // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
     it.each([

@@ -1082,6 +1082,12 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders/\\d+/refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
   { path: WOO('orders/\\d+/actions/[a-z_]+', WOO_OR_NEW), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order, or a message about it, to the customer' },
   { path: WOO('orders/\\d+/notes', WOO_OR_NEW), fields: ['customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
+  // The shop's settings decide where its order mail goes (an email group's recipient), and a
+  // payment gateway's settings decide where its payments go. Every settings group counts, not
+  // only the email groups: an extension registers groups of its own, and a list of named ones
+  // would let each new one through. Their batch routes set the same values for several at once.
+  { path: WOO('settings(?:/[^/]+){1,2}', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce\'s settings decide where the shop sends its order mail, with the order\'s and the customer\'s data' },
+  { path: WOO('payment_gateways(?:/[^/]+)?', ''), fields: 'any', effect: 'money', says: 'a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
