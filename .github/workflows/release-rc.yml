@@ -1,8 +1,8 @@
 name: Release Candidate Image
 
 # Builds a release-candidate image from every new head of a release branch, so the walk and test
-# instances can be pinned to the rc and not to `staging` (rc.N = every new head of
-# the release branch; after each pin, build_sha = the rc's SHA). Tags:
+# instances can be pinned to the rc and not to `staging` (rc.N = every new head of the release
+# branch; after each pin, build_sha = the rc's SHA). Tags:
 #   ghcr.io/lynox-ai/lynox:<x.y.z>-rc.<n>   semver, ordered against the control plane's floors
 #   ghcr.io/lynox-ai/lynox:sha-<short>      this commit; written only if the registry does not hold
 #                                           it yet (canary-build.yml writes the same form)

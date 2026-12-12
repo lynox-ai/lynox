@@ -522,8 +522,8 @@ describe('image tag seam', () => {
   });
 
   it('only release-rc.yml names the rc shape: no other workflow can write an rc tag by mistake', () => {
-    // The control plane trusts an `-rc.` tag by its shape on staging (pro image-floor.ts `isRcTag`), on the condition
-    // that only the release-branch workflow writes one.
+    // The control plane trusts an `-rc.` tag by its shape on staging (pro image-floor.ts `isRcTag`),
+    // on the condition that only the release-branch workflow writes one.
     const naming = workflowFiles().filter((f) => /-rc\./.test(readFileSync(resolve(workflowDir, f), 'utf8')));
     expect(naming).toEqual(['release-rc.yml']);
   });
