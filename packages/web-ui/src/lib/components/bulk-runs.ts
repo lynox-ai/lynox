@@ -900,6 +900,24 @@ export function bulkVisibleName(name: string): string {
 /** Above this length a key is not cut: a part per separator would cost a node each, without bound. */
 export const BULK_KEY_PARTS_MAX = 256;
 
+/** The widest part of a field's own name, in columns of the monospace font, that stays whole in its
+ *  box (U-597): a column is at least as wide as such a part, so it never breaks inside. A wider part
+ *  breaks where the line ends; held whole it would push the table past the screen. About the width a
+ *  390 px screen leaves the value column when the target's column gives up its room. */
+export const BULK_FIELD_PART_WHOLE_MAX = 24;
+
+/** Characters a monospace font may draw two columns wide: East Asian wide and fullwidth forms, emoji and
+ *  the symbol blocks around them. Counting a narrow one twice only lets its part break a little sooner. */
+const WIDE_CHAR = /[\u1100-\u115F\u2600-\u27BF\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F000}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u;
+
+/** Whether a part of a field's own name stays whole in its box: its width in monospace columns, a wide
+ *  character counted twice, is at most {@link BULK_FIELD_PART_WHOLE_MAX}. */
+export function bulkFieldPartWhole(part: string): boolean {
+	let width = 0;
+	for (const ch of part) width += WIDE_CHAR.test(ch) ? 2 : 1;
+	return width <= BULK_FIELD_PART_WHOLE_MAX;
+}
+
 /** A target key cut after each hyphen, dot and underscore, where it may break (U-341). A key longer
  *  than {@link BULK_KEY_PARTS_MAX} stays whole: in the table its column grows, in the list of what an
  *  undo deletes it wraps where it would leave its box. */
@@ -1335,9 +1353,38 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	tags: 'bulk.field.shopify.tags',
 };
 
-/** The i18n key of a field's readable name on this host, or null: the field is then shown by its own name. */
-export function bulkFieldLabelKey(host: string | null, field: string): string | null {
-	return bulkIsShopifyHost(host) && Object.hasOwn(SHOPIFY_FIELD_KEYS, field) ? SHOPIFY_FIELD_KEYS[field]! : null;
+/** The WooCommerce product fields a run can write or its judge reads (U-597), each with the i18n key
+ *  of the name the shop's own German admin gives it. The stock fields are not among them: a bulk
+ *  write does not set them. */
+const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
+	name: 'bulk.field.woocommerce.name',
+	description: 'bulk.field.woocommerce.description',
+	short_description: 'bulk.field.woocommerce.short_description',
+	regular_price: 'bulk.field.woocommerce.regular_price',
+	sale_price: 'bulk.field.woocommerce.sale_price',
+	sku: 'bulk.field.woocommerce.sku',
+	status: 'bulk.field.woocommerce.status',
+	slug: 'bulk.field.woocommerce.slug',
+	tags: 'bulk.field.woocommerce.tags',
+	categories: 'bulk.field.woocommerce.categories',
+};
+
+/** Whether a field belongs to a WooCommerce product, decided for each address on its own: the address
+ *  is exactly a product's. A run that writes a product and a category labels the product's fields and
+ *  keeps the category's raw, and nothing the page has loaded changes how a field already shown reads.
+ *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) only
+ *  the run's list form says so; a run given its products one by one keeps them raw there, the safe
+ *  side, as no list without an address may depend on the targets a page has loaded. WooCommerce runs
+ *  on the shop's own host, so the host cannot tell. */
+export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined): boolean {
+	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce';
+}
+
+/** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
+ *  name. `woo`: the run writes WooCommerce products ({@link bulkIsWooRun}). */
+export function bulkFieldLabelKey(host: string | null, field: string, woo = false): string | null {
+	const keys = bulkIsShopifyHost(host) ? SHOPIFY_FIELD_KEYS : woo ? WOOCOMMERCE_FIELD_KEYS : null;
+	return keys !== null && Object.hasOwn(keys, field) ? keys[field]! : null;
 }
 
 /** A metafield of the store's own a Shopify run writes, by the name the Shopify admin shows for
@@ -1351,9 +1398,9 @@ export function bulkMetafieldName(host: string | null, field: string): string | 
 /** Field names as the owner reads them, joined: a readable name where the host has one, a metafield
  *  as the word for it and its name, else the field's own name, shown through {@link bulkVisibleText}
  *  — a field name is the planner's text. */
-export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
+export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string, woo = false): string {
 	return fields.map((f) => {
-		const key = bulkFieldLabelKey(host, f);
+		const key = bulkFieldLabelKey(host, f, woo);
 		if (key !== null) return label(key);
 		const meta = bulkMetafieldName(host, f);
 		return meta === null ? bulkVisibleText(f) : `${label('bulk.field.shopify.metafield')} ${meta}`;
@@ -2311,7 +2358,9 @@ export function bulkRefusalSentence(
 	return { template: i18n.t(shopify ? 'bulk.invalid.verdict_refused' : 'bulk.invalid.verdict_refused_target'), rule };
 }
 
-/** {@link bulkRefusalSentence} as text: the field by its readable name, or the rule's own name. */
+/** {@link bulkRefusalSentence} as text: the field by its readable name, or the rule's own name. It
+ *  knows a Shopify store's names only; the run page names a WooCommerce run's fields through its own
+ *  field-name box. */
 export function bulkRefusalText(
 	detail: BulkRefusalDetail | undefined, shopify: boolean, host: string | null, i18n: BulkI18n,
 ): string | null {
@@ -2362,7 +2411,8 @@ const BULK_INVALID_SUPPORT: Readonly<Record<string, string>> = {
 /** What the owner reads under a target lynox leaves out: on a Shopify run what is wrong, that
  *  lynox does not change it, and the next step; elsewhere a reason without a sentence of its own
  *  by its code and the step every run has. Unknown (not yet loaded) reads as managed, as the halt
- *  sentences do. */
+ *  sentences do. It knows a Shopify store's field names only; the run page names a WooCommerce
+ *  run's fields through its own field-name box. */
 export function bulkInvalidText(
 	reason: string, shopify: boolean, managed: boolean | null, i18n: BulkI18n,
 	/** With `secret_in_context`: the field that held it, and whether the run is a data-store run's.

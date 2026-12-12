@@ -83,9 +83,10 @@ async function render(): Promise<void> {
 }
 
 const sentence = (): Element | null => target.querySelector('[data-testid="bulk-probe-explain"]');
-/** The whole sentence as the probe template says it, with the target text given and the host and field filled in. */
+/** The whole sentence as the probe template says it, with the target text given and the host and field filled in:
+ *  on a WooCommerce run the field by the shop's own name for it (U-597), on Shopify's by its own name. */
 const expected = (targetText: string, host = HOST): string =>
-	tf('bulk.probe.explain', { target: targetText, provider: host, host, field: 'regular_price' });
+	tf('bulk.probe.explain', { target: targetText, provider: host, host, field: host === HOST ? t('bulk.field.woocommerce.regular_price') : 'regular_price' });
 
 describe('bulkProbeTarget', () => {
 	it('names a target with a title by it, a WooCommerce product with its id, a Shopify one without', () => {
