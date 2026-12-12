@@ -883,7 +883,7 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
       .toEqual({ name: 'text_by_mandate_id', type: 'TEXT' });
     fresh.close();
 
-    // A v88 database: the current schema with v89's and v90's columns, v91's columns, v92's column and their versions taken back out.
+    // A v88 database: the current schema with v89's and v90's columns, v91's columns, v92's column, v94's column and their versions taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig89-'));
     tmpDirs.push(dir);
     const dbPath = join(dir, 'engine.db');

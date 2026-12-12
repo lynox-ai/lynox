@@ -260,13 +260,21 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(calls.length).toBeGreaterThanOrEqual(5);
       // An exempt file that no longer calls it leaves the list.
       for (const file of Object.keys(EXEMPT)) expect(callers.has(file), file).toBe(true);
+      const takenInCalls = new Map<string, { agent: string; calls: number }>();
       for (const [file, call] of calls) {
         if (EXEMPT[file] !== undefined) continue;
         // Either inline, or a `takenIn` the same file takes from `instructionTakenIn` of that agent
         // (update_workflow_steps reads it before the call marks the chat, see there).
         const m = /, chatThreadOf\(([A-Za-z_$][\w$]*)\), (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn))\)$/.exec(call);
         expect(m, `${file}: ${call}`).not.toBeNull();
-        if (m?.[2] !== undefined) expect(readFileSync(join(SRC, file), 'utf8'), file).toMatch(new RegExp(`const takenIn = instructionTakenIn\\(${m[1]}(?:, [A-Za-z_$][\\w$]*)?\\);`));
+        if (m?.[2] !== undefined) takenInCalls.set(file, { agent: m[1] ?? '', calls: (takenInCalls.get(file)?.calls ?? 0) + 1 });
+      }
+      // Such a file names `takenIn` nowhere else: one declaration from `instructionTakenIn`, then
+      // only these calls. A second binding (a shadow, a parameter, a reassignment) adds a mention.
+      for (const [file, { agent: name, calls: n }] of takenInCalls) {
+        const text = readFileSync(join(SRC, file), 'utf8');
+        expect(text.match(new RegExp(`const takenIn = instructionTakenIn\\(${name}(?:, [A-Za-z_$][\\w$]*)?\\);`, 'g'))?.length, file).toBe(1);
+        expect(text.match(/\btakenIn\b/g)?.length, file).toBe(1 + n);
       }
     });
   });
