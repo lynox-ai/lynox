@@ -267,7 +267,7 @@ describe('bulk_plan over workspace files', () => {
   it('refuses a source outside the workspace, a doubled target, and too many targets', async () => {
     writeFileSync(join(dir, 'plan.json'), '[]');
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: '../plan.json' }, agent()))
-      .toBe('Error: The source file must be inside the workspace.');
+      .toBe('Error: The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. \'data/prices.json\'.');
 
     writeFileSync(join(ws, 'dup.json'), JSON.stringify([{ target: 'a.txt', after: '1' }, { target: './a.txt', after: '2' }]));
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: 'dup.json' }, agent()))
@@ -515,6 +515,14 @@ describe('where the user finds a planned run', () => {
   it('is not claimed to be nowhere: the description no longer says there is no screen for it', () => {
     expect(bulkPlanTool.definition.description).not.toMatch(/no screen or button/);
     expect(bulkPlanTool.definition.description).toContain('you cannot apply it.');
+  });
+
+  it('says when an ordinary request is a run, how a collection becomes a source, and that nothing is promised without a run', () => {
+    const text = bulkPlanTool.definition.description;
+    expect(text).toContain('Use it when the user asks for one change to many rows, files or records (lower every price of a category, set a field on all products), whether or not they mention a preview: plan the run, do not write the rows yourself.');
+    expect(text).toContain('a JSON or CSV file in the workspace, named by its relative path');
+    expect(text).toContain('The collection that changes is not its own source: its rows have no "target" field.');
+    expect(text).toContain('A preview, an approval in lynox, "atomic" and an undo exist only for a run this tool recorded: without one, promise none of them.');
   });
 
   it('is named in a local plan the user approves, and not mentioned where there is nothing to approve', async () => {
