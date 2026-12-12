@@ -310,6 +310,8 @@ const BULK_RESTART_AS_IS = new Set([
 ]);
 /** Halts a restart would meet again on the same targets: the run has to be planned again. */
 const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
+	// The store connection is being erased: nothing more goes out through it.
+	'connectionErasing',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -318,7 +320,7 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
  *  own sentence already says that going on does not help (U-232). */
 export function bulkRestartNoneNote(haltKey: string | null): 'bulk.restart.none' | 'bulk.restart.none_self_hosted' | null {
 	if (haltKey === 'shopifySelfHosted') return 'bulk.restart.none_self_hosted';
-	if (haltKey === 'shopifyNoApiVersion') return null;
+	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing') return null;
 	return 'bulk.restart.none';
 }
 
@@ -362,7 +364,7 @@ const BULK_STORE_CAUSES_GOING_ON: ReadonlySet<string> = new Set([
 ]);
 /** A store's own causes no going on gets past: the page says the cause in every phase and offers
  *  nothing to go on with. */
-const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion']);
+const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing']);
 /** Halts a run meets in planning and again while writing, with one sentence for both that offers
  *  nothing to go on with: in every phase the page says it, never the engine's reason. A metafield's
  *  definition is checked when the run is planned and again before each pass writes. */
@@ -438,7 +440,7 @@ const BULK_RESUME_WRITE = new Set([
 ]);
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged']);
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */
@@ -921,6 +923,46 @@ export function bulkFieldNameParts(name: string): string[] {
 	}
 	if (part !== '' || parts.length === 0) parts.push(part);
 	return parts;
+}
+
+/** How a target's name or key fits its column (U-387). On a narrow screen a piece longer than the line
+ *  breaks inside it (`anywhere`, which also lets the table shrink to the screen). From `sm` the name
+ *  column is capped (at most 20rem and 30% of the viewport, about 40% of the table) so the values the
+ *  owner checks keep their room; a piece longer than the cap breaks inside it, one that fits never does
+ *  (`break-word` keeps the column at least as wide as such a piece). */
+export const BULK_NAME_FIT = '[overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]';
+
+/** A target's name (a product's title) cut where it may break inside its box (U-387): after a space,
+ *  a slash, a dot or an underscore, never at a hyphen. Each piece keeps what ends it: the spaces after
+ *  it, and a run of separators whole. No cut after a dot or a slash between two digits (`1.5 kg`, `3/4`
+ *  read as one number), and none after separators that open a word (`.NET`, a loose dot). A name above
+ *  {@link BULK_KEY_PARTS_MAX} characters stays one piece. */
+export function bulkNameParts(name: string): string[] {
+	if (name.length > BULK_KEY_PARTS_MAX) return [name];
+	// Each tests a reader's character by its first code point: the marks after it do not change it.
+	const sep = /^[./_]/;
+	const space = /^\s/;
+	const digit = /^\p{Nd}/u;
+	// Cut between the characters a reader sees, so a mark that follows a space or a separator (an
+	// accent) stays with it rather than opening the next piece on its own.
+	const g = graphemes(name);
+	const pieces: string[] = [];
+	let start = 0;
+	for (let i = 0; i < g.length - 1; i++) {
+		const c = g[i] ?? '';
+		const next = g[i + 1] ?? '';
+		const cut = space.test(c)
+			? !space.test(next)
+			: sep.test(c) && !sep.test(next) && !space.test(next)
+				&& !(c !== '_' && digit.test(g[i - 1] ?? '') && digit.test(next))
+				&& g.slice(start, i + 1).some((ch) => !sep.test(ch));
+		if (cut) {
+			pieces.push(g.slice(start, i + 1).join(''));
+			start = i + 1;
+		}
+	}
+	if (start < g.length) pieces.push(g.slice(start).join(''));
+	return pieces;
 }
 
 /** At most this many characters of a refused link's domain on the page (U-311). */

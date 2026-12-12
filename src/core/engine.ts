@@ -34,6 +34,7 @@ import { ApprovalExecutor, type TickResult } from './approval-executor.js';
 import { createApprovalNotifier } from './approval-notice.js';
 import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
 import { Containment } from './containment.js';
+import { ContainmentErasure } from './containment-erasure.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -140,6 +141,7 @@ import {
   initSecrets,
   renderSecretsBriefing,
   ensureVaultKey,
+  assertVaultKeyOpensVault,
   initScopes,
   initMemoryInstance,
   initEmbeddingProvider,
@@ -1441,6 +1443,9 @@ export class Engine {
     // this phase, so on self-hosted (key in ~/.lynox/vault.key, not exported)
     // both stores would otherwise capture no key and write plaintext. Idempotent.
     ensureVaultKey();
+    // A key that does not open the vault on disk stops the start here, before any store below
+    // opens or writes under it (`assertVaultKeyOpensVault`).
+    assertVaultKeyOpensVault();
 
     // Initialize run history (optional — fails gracefully)
     try {
@@ -1537,13 +1542,24 @@ export class Engine {
       this._toolContext.storeBindingDigest = (id, origin, value) => db.storeBindingDigest(id, origin, value);
       // And which threads and bulk runs a store connection was attached for (v40).
       syncContainmentMirror(containmentMirror, db.getDb());
-      this._toolContext.containment = new Containment(db.getDb(), containmentMirror);
+      const containment = new Containment(db.getDb(), containmentMirror);
+      this._toolContext.containment = containment;
+      // And the erasure of one store connection's contained data (v93), resumed below at boot.
+      this._toolContext.containmentErasure = new ContainmentErasure({
+        db: db.getDb(),
+        mirror: containmentMirror,
+        apiStore: () => this._apiStore,
+        containment: () => containment,
+        secretStore: () => this.secretStore,
+        runs: () => this._runExecutor,
+      });
       if (exactHeldAtBoot(isExactHeld(marker), exactMirror)) refuseDebug();
     } else {
       this._toolContext.exactClearance = null;
       this._toolContext.storeBindingDigest = null;
       // Reads only: without engine.db nothing can be contained, but history.db's copy still answers.
       this._toolContext.containment = containmentMirror ? new Containment(null, containmentMirror) : null;
+      this._toolContext.containmentErasure = null;
       // No engine.db, no readable marker: fail-closed.
       if (isExactHeld(null)) refuseDebug();
     }
@@ -2012,6 +2028,9 @@ export class Engine {
     try {
       const { ApiStore } = await import('./api-store.js');
       this._apiStore = new ApiStore();
+      // A shop is not connected under an id whose earlier store connection's data is still held.
+      const containment = this._toolContext.containment;
+      if (containment) this._apiStore.setContainedNames((id) => containment.namesConnection({ kind: 'api', connectionId: id }));
       const apisDir = join(getLynoxDir(), 'apis');
       let loaded: number;
       if (this.engineDb) {
@@ -2068,6 +2087,13 @@ export class Engine {
           this._apiStore.checkFingerprints();
         } catch (err: unknown) {
           process.stderr.write(`[lynox:api-store] Grant backfill failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
+        }
+        // Store connections made before their connect recorded the shop get it now. Its own try:
+        // a failure leaves them as they were until the next boot.
+        try {
+          this._apiStore.backfillBoundShops();
+        } catch (err: unknown) {
+          process.stderr.write(`[lynox:api-store] Bound shop backfill failed, retried next boot: ${processErrorText(err)}\n`);
         }
         // Its own try: like the backfill, a failure here costs attribution, not the connections.
         try {
@@ -3062,6 +3088,13 @@ export class Engine {
 
   /** One pass of the connection erasure sweep (PRD source-connection R8-3). Never throws. */
   sweepConnectionErasures(): void {
+    // Every store connection erasure still running goes on, at boot and on each pass: no boot
+    // clears a mark, and a run already going is not started twice (`runOnce`).
+    try {
+      void this._toolContext.containmentErasure?.resumeOpen();
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] containment erasure resume failed: ${err instanceof Error ? err.name : 'error'}\n`);
+    }
     if (!this.engineDb || !this.runHistory) return;
     try {
       const audit = this._toolContext.auditLog;

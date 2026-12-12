@@ -173,6 +173,39 @@ export class Containment {
   }
 
   /**
+   * Whether the connection is being erased: an open mark of `containment-erasure.ts` names it.
+   * While it stands, nothing new is contained for the connection (engine.db's trigger refuses the
+   * row), and no token for it is fetched, refreshed or stored. Fail-closed: a read that throws
+   * answers `true`. Without engine.db there is no mark to read and nothing can be contained, so
+   * `false`.
+   */
+  erasing(connection: ContainedConnection): boolean {
+    if (this.db === null) return false;
+    try {
+      return this.db.prepare(
+        'SELECT 1 FROM containment_erasures WHERE kind = ? AND connection_id = ? AND released_at IS NULL LIMIT 1',
+      ).get(connection.kind, connection.connectionId) !== undefined;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Whether any container, in either record, is contained for the connection: a thread the user
+   * deleted still counts, since its row stays. Fail-closed: a read that throws answers `true`.
+   */
+  namesConnection(connection: ContainedConnection): boolean {
+    try {
+      if (this.mirror !== null && this.mirror.threadsFor(connection.kind, connection.connectionId).length > 0) return true;
+      if (this.db === null) return false;
+      return this.db.prepare('SELECT 1 FROM contained WHERE kind = ? AND connection_id = ? LIMIT 1')
+        .get(connection.kind, connection.connectionId) !== undefined;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * Whether this store can contain anything: engine.db is open. Without it the reads answer from
    * history.db's copy, and a reader that stood in for "no record at all" asks this.
    */

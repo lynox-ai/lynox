@@ -8274,6 +8274,21 @@ describe('LynoxHTTPApi', () => {
       expect(verifyProfileOAuthState(r.state ?? '', TEST_SECRET, Math.floor(Date.now() / 1000))?.by).toEqual({ tag: 'owner' });
     });
 
+    it('refuses the owner\'s connect of a connection being erased: no redirect, no sign-in cookie', async () => {
+      const eng = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = eng['getToolContext'] as () => Record<string, unknown>;
+      eng['getToolContext'] = () => ({ ...orig(), containment: { erasing: (c: { connectionId: string }) => c.connectionId === 'books' } });
+      try {
+        const r = await connect(undefined, false, 'books');
+        expect(r.status).toBe(409);
+        expect(r.location).toBe('');
+        expect(r.state).toBeNull();
+        expect(r.text).toContain('This store connection is being erased, so it cannot be connected now.');
+      } finally {
+        eng['getToolContext'] = orig;
+      }
+    });
+
     // The owner's bearer profile reads a token stored under the name the mandate's connection
     // would write its access token to. Connecting would overwrite it and hand the owner's
     // profile the mandate's token.
@@ -8743,6 +8758,60 @@ describe('LynoxHTTPApi', () => {
         mockGetApiStore.mockReturnValue(null);
         mockSecretResolve.mockReset();
         mockSecretResolve.mockReturnValue(null);
+      }
+    });
+
+    // A store connection is not removed here: removing it erases what its chats and runs hold,
+    // which this route does not. Switched on or off, it refuses the same, in the text for this kind of instance.
+    for (const on of [false, true]) {
+      it(`refuses a store connection with the text for this kind of instance and changes nothing (erasure switched ${on ? 'on' : 'off'})`, async () => {
+        const { ApiStore } = await import('../core/api-store.js');
+        const { setContainmentErasureForTests, storeRemovalSettingsText } = await import('../core/containment-erasure.js');
+        const restore = setContainmentErasureForTests(on);
+        const store = new ApiStore();
+        expect(store.register({
+          id: 'shop-acme', name: 'Acme', base_url: 'https://acme.myshopify.com', description: 'Acme store',
+          auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+          custom_endpoint_ack: { accepted: true, hosts: ['acme.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
+        } as never)).toBe(true);
+        mockGetApiStore.mockReturnValue(store);
+        mockSecretDelete.mockClear();
+        try {
+          const res = await jsonFetch('/api/api-profiles/shop-acme', { method: 'DELETE' });
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({ error: storeRemovalSettingsText(), code: 'store_erasure_support' });
+          expect(storeRemovalSettingsText()).not.toMatch(/dialog/);
+          expect(store.get('shop-acme')).toBeDefined();
+          expect(mockSecretDelete).not.toHaveBeenCalled();
+        } finally {
+          restore();
+          mockGetApiStore.mockReturnValue(null);
+        }
+      });
+    }
+
+    it('the erase dialog\'s route, with the erasure switched off, answers the text for this kind of instance and changes nothing', async () => {
+      const { ApiStore } = await import('../core/api-store.js');
+      const { setContainmentErasureForTests, storeRemovalSupportText } = await import('../core/containment-erasure.js');
+      const restore = setContainmentErasureForTests(false);
+      const store = new ApiStore();
+      expect(store.register({
+        id: 'shop-acme', name: 'Acme', base_url: 'https://acme.myshopify.com', description: 'Acme store',
+        auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+        custom_endpoint_ack: { accepted: true, hosts: ['acme.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
+      } as never)).toBe(true);
+      mockGetApiStore.mockReturnValue(store);
+      mockSecretDelete.mockClear();
+      try {
+        const res = await jsonFetch('/api/connections/shop-acme/erase', { method: 'POST' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { error: string; code: string };
+        expect(body).toMatchObject({ error: storeRemovalSupportText(), code: 'store_erasure_off' });
+        expect(store.get('shop-acme')).toBeDefined();
+        expect(mockSecretDelete).not.toHaveBeenCalled();
+      } finally {
+        restore();
+        mockGetApiStore.mockReturnValue(null);
       }
     });
 
@@ -24599,19 +24668,14 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
       getSecretStore: () => ({ hasVault: false, scrubFreedPages: () => undefined, listVaultNames: () => [], vaultRowCount: 0, listNames: () => [], deleteSecret: () => undefined }),
     };
-    // `keyless` takes the real path: the vault opens and migrates its file, then
-    // throws for the missing key, which leaves an empty vault.db behind.
+    // `keyless`: an empty vault.db, as a keyless open left behind before it threw ahead of
+    // opening the file. Such a file can still lie on an instance; a vault without a secret row
+    // stands in for it (the same tables, no secrets).
     async function seedVault(dir: string, mode: 'secret' | 'keyless'): Promise<void> {
       const { SecretVault } = await import('../core/secret-vault.js');
       const path = join(dir, 'vault.db');
       if (mode === 'keyless') {
-        const prior = process.env['LYNOX_VAULT_KEY'];
-        delete process.env['LYNOX_VAULT_KEY'];
-        try {
-          expect(() => new SecretVault({ path })).toThrow(/master key required/);
-        } finally {
-          if (prior !== undefined) process.env['LYNOX_VAULT_KEY'] = prior;
-        }
+        new SecretVault({ path, masterKey: 'k'.repeat(64) }).close();
         expect(existsSync(path)).toBe(true);
         return;
       }
@@ -25881,6 +25945,149 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     expect((await call(signed(good()), cookie)).status).toBe(200);
     expect(mockSecretSet).toHaveBeenCalledWith(expect.stringMatching(/ACCESS_TOKEN$/), 'at-1');
   });
+
+  describe('a connection bound to one shop', () => {
+    const boundToAcme = { origin: 'callback', state: 'connected', bound_shop_host: 'acme.myshopify.com' };
+
+    it('a callback for the shop the connection is bound to stores the token and keeps it bound there (control)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange({ grant: boundToAcme });
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(mockSecretSet).toHaveBeenCalledWith(expect.stringMatching(/ACCESS_TOKEN$/), 'at-1');
+      expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('the first callback of a connection records the shop the provider signed for as its bound shop', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange();
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('a callback for a shop other than the one the connection is bound to stores no token and leaves the profile as it is (kills: comparison removed)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      // The profile was pointed at another shop by a path that does not go through the save's own
+      // refusal; the bound shop on record is still the first one.
+      const { cookie, store } = await arrange({ base: 'https://other.myshopify.com', oauthExtra: { preset_params: { shop: 'other' } }, grant: boundToAcme });
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good({ shop: 'other.myshopify.com' })), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This connection already belongs to another shop, so nothing was stored.');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a callback under a name whose earlier store connection left data, with no shop bound, names that reason and stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange();
+      store.setContainedNames(() => true);
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      const page = await res.text();
+      expect(page).toContain('lynox still holds data an earlier store connection under this name read, so no shop is connected under it. Nothing was saved.');
+      expect(page).not.toContain('already belongs to another shop');
+      // This instance is self-hosted: its version, not the one that names lynox support.
+      expect(page).toContain('Nothing was saved. Use another name.');
+      expect(page).not.toContain('Use another name, or ask lynox support');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a callback for a connection whose shop cannot be told names that reason and stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie, store } = await arrange({ grant: { origin: 'callback', state: 'connected', bound_shop_host: 'unknown:' } });
+      const before = JSON.stringify(store.storedProfile(PROFILE));
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      const page = await res.text();
+      expect(page).toContain('lynox can no longer tell which shop this connection belongs to, so nothing was stored.');
+      expect(page).not.toContain('already belongs to another shop');
+      // This instance is self-hosted: its version, not the one that names lynox support.
+      expect(page).toContain('Connect the shop under a new name.');
+      expect(page).not.toContain('then connect the shop again');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.storedProfile(PROFILE))).toBe(before);
+    });
+
+    it('a save that would move the bound profile to another shop is refused before any connect', async () => {
+      const { store } = await arrange({ grant: boundToAcme });
+      const p = store.get(PROFILE)!;
+      const out = store.save({ ...p, base_url: 'https://other.myshopify.com', auth: { ...p.auth, oauth: { ...p.auth?.oauth, preset_params: { shop: 'other' } } } } as never, dataDir);
+      expect(out.ok).toBe(false);
+      expect(store.get(PROFILE)?.base_url).toBe('https://acme.myshopify.com');
+    });
+  });
+
+  describe('a store connection being erased', () => {
+    // The erasure's mark, as `Containment.erasing` answers it, for the connections in `marked`.
+    const marked = new Set<string>();
+    let origGetToolContext: unknown;
+    beforeEach(() => {
+      marked.clear();
+      origGetToolContext = engineRef()['getToolContext'];
+      const orig = origGetToolContext as () => Record<string, unknown>;
+      engineRef()['getToolContext'] = () => ({ ...orig(), containment: { erasing: (c: { connectionId: string }) => marked.has(c.connectionId) } });
+    });
+    afterEach(() => {
+      engineRef()['getToolContext'] = origGetToolContext;
+    });
+
+    it('a mark set while the exchange is out stores no token and answers the erasure\'s page', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie } = await arrange();
+      mockExchangeToken.mockImplementation(async () => {
+        marked.add(PROFILE);
+        return { ok: true, status: 200, responseOk: true, text: JSON.stringify({ access_token: 'at-1' }) };
+      });
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This store connection is being erased, so it cannot be connected now.');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+
+    it('two connects in flight when the mark lands both end refused, and the connect count steps 2, 1, 0 (the erasing branch does not also call endStoreConnect)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { storeConnectsInFlight } = await import('../core/store-token-refresh.js');
+      const { signProfileOAuthState } = await import('../core/oauth-state-cookie.js');
+      const { askedScopes } = await vi.importActual<typeof import('../core/oauth-presets.js')>('../core/oauth-presets.js');
+      const { cookie: first } = await arrange();
+      const firstState = STATE;
+      const secondState = randomUUID();
+      const raw = signProfileOAuthState({ state: secondState, profileId: PROFILE, verifier: VERIFIER, by: { tag: 'owner' }, asked: askedScopes({ preset_id: 'shopify', scope: undefined }) ?? [] }, TEST_SECRET, Math.floor(Date.now() / 1000));
+      if (raw === null) throw new Error('fixture could not be signed');
+      const second = `lynox_profile_oauth_state=${encodeURIComponent(raw)}`;
+      const answers: Array<() => void> = [];
+      mockExchangeToken.mockImplementation(() => new Promise((resolve) => {
+        answers.push(() => resolve({ ok: true, status: 200, responseOk: true, text: JSON.stringify({ access_token: 'at-1' }) }));
+      }));
+      const a = call(signed(good({ state: firstState })), first);
+      const b = call(signed(good({ state: secondState })), second);
+      for (let i = 0; i < 200 && answers.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(answers).toHaveLength(2);
+      expect(storeConnectsInFlight(PROFILE)).toBe(2);
+      marked.add(PROFILE);
+      answers[0]!();
+      const resA = await a;
+      expect(resA.status).toBe(409);
+      expect(storeConnectsInFlight(PROFILE)).toBe(1);
+      answers[1]!();
+      const resB = await b;
+      expect(resB.status).toBe(409);
+      expect(storeConnectsInFlight(PROFILE)).toBe(0);
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+
+    it('a callback for a connection already being erased stores no token', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      const { cookie } = await arrange();
+      marked.add(PROFILE);
+      const res = await call(signed(good()), cookie);
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This store connection is being erased');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('GET /api/oauth/callback — the half behind the cookie check', () => {
@@ -26004,6 +26211,21 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
     expect(await res.text()).toContain('Connected');
     expect(mockSecretSet.mock.calls.map((c: unknown[]) => c[0]))
       .toEqual(['CRM_API_ACCESS_TOKEN', 'CRM_API_REFRESH_TOKEN']);
+  });
+
+  it('a connection that is no store but is being erased stores no token either: the check before the vault write asks every callback', async () => {
+    const { cookie } = await arrange();
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const orig = engineRef['getToolContext'] as () => Record<string, unknown>;
+    engineRef['getToolContext'] = () => ({ ...orig(), containment: { erasing: (c: { connectionId: string }) => c.connectionId === PROFILE } });
+    try {
+      const res = await fetch(`${baseUrl}/api/oauth/callback?code=c&state=${STATE}`, { redirect: 'manual', headers: { cookie } });
+      expect(res.status).toBe(409);
+      expect(await res.text()).toContain('This store connection is being erased');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    } finally {
+      engineRef['getToolContext'] = orig;
+    }
   });
 
   it('a new consent through the callback cancels a provider\'s erasure still held; storing only the tokens would not', async () => {
