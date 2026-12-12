@@ -46,7 +46,6 @@ type Family = keyof typeof KEYS;
 const MODELS: readonly { family: Family; modelId: string }[] = [
   { family: 'anthropic', modelId: JUDGE_MODELS.anthropic },
   { family: 'mistral', modelId: JUDGE_MODELS.mistral },
-  { family: 'fireworks', modelId: JUDGE_MODELS.fireworks },
 ];
 
 const RULE = normalizeJudgeRule({

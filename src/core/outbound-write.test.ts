@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -172,6 +172,24 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['multipart name pieces out of order', MULTI, '--b\r\nContent-Disposition: form-data; name*1="thod"; name*0="_me"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['form type listed before a multipart type', { 'Content-Type': 'application/x-www-form-urlencoded, multipart/form-data; boundary=b' }, '_method=DELETE', 'DELETE'],
     ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'POST'],
+    // A part header outside the one strict form is not read, whatever it names: the body counts
+    // as unreadable, and the write is gated as the strongest method.
+    ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
+    // A body declared as multipart is always read in the strict shape: a part a server names
+    // from another header than a Content-Disposition makes it unread.
+    ['multipart part named only by its Content-ID', MULTI, '--b\r\nContent-ID: _method\r\n\r\nDELETE\r\n--b--\r\n', 'DELETE'],
+    ['multipart part with only a Content-Type', MULTI, '--b\r\nContent-Type: text/plain\r\n\r\nDELETE\r\n--b--\r\n', 'DELETE'],
+    ['multipart part with two strict Content-Disposition lines', MULTI, '--b\r\nContent-Disposition: form-data; name="a"\r\nContent-Disposition: form-data; name="b"\r\n\r\nx\r\n--b--', 'DELETE'],
+    // A server cuts the body at the boundary its Content-Type names.
+    ['multipart part at the Content-Type boundary inside a part at the first line', { 'Content-Type': 'multipart/form-data; boundary=C' }, '--B\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--C\r\nContent-ID: _method\r\n\r\nDELETE\r\n--C--\r\n--B--', 'DELETE'],
+    ['multipart boundary differing only in case', { 'Content-Type': 'multipart/form-data; boundary=B' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart type without a boundary', { 'Content-Type': 'multipart/form-data' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart boundary named twice, differently', { 'Content-Type': 'multipart/form-data; boundary=b; boundary=c' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart type sent under a Content_Type header', { Content_Type: 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
+    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart/mixed part named only by its Content-ID', { 'Content-Type': 'multipart/mixed; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart type with a space before its slash', { 'Content-Type': 'Multipart /form-data; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
     ['NDJSON lines that hold a method value', { 'Content-Type': 'application/x-ndjson' }, '{"http.request.method":"DELETE"}\n{"b":1}', 'POST'],
     ['text in quotes that mentions the word', { 'Content-Type': 'text/plain' }, '"Quote" about the scientific method', 'POST'],
     ['JSON object whose string holds a form override', JSON_T, '{"note":"a&_method=DELETE&b"}', 'POST'],
@@ -270,14 +288,18 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
 // ten times per call. Past the bound it is not read at all, and counts as unreadable.
 describe('a body larger than the gate reads', () => {
   const MULTIPART = { 'content-type': 'multipart/form-data; boundary=b' };
-  /** The form that costs the gate most to read (a part header with many `; `), `bytes` long. */
+  /** A part in the strict form whose content costs the form readings most (many `; `), `bytes` long. */
   const slowMultipart = (bytes: number): string => {
-    const head = 'content-disposition: form-data';
-    const tail = 'name="note"\r\n\r\nhello';
+    const head = '--b\r\ncontent-disposition: form-data; name="note"\r\n\r\n';
+    const tail = '\r\n--b--';
     const filler = '; '.repeat(Math.floor((bytes - head.length - tail.length) / 2));
-    const body = head + filler + tail;
-    return body + 'x'.repeat(bytes - body.length);
+    const body = head + filler;
+    return body + 'x'.repeat(bytes - body.length - tail.length) + tail;
   };
+
+  it('gates a part header outside the strict form as a DELETE, however short', () => {
+    expect(effectiveWriteMethod('POST', MULTIPART, U, 'content-disposition: form-data; ; ; name="note"\r\n\r\nhello')).toBe('DELETE');
+  });
   /** A JSON body `bytes` long whose `_method` is not a method: read, the request is refused (null). */
   const notAMethod = (bytes: number, pad = 'x'): string => {
     const open = '{"_method":"NOPE","pad":"';
@@ -742,6 +764,11 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v3/customers/9`, { password: 'x' }, 'password', 'credential'],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { email: 'a@example.test' }, 'email', 'credential'],
     [`${SHOP}/wp-json/wc/v3/webhooks/3`, { name: 'x' }, null, 'data_to_third_party'],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v2/products/5/variations/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v1/customers/batch`, { update: [] }, null, 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { update: [] }, null, 'third_party_mail'],
     ['https://api.bexio.com/4.0/banking/payments/4', { message: 'x' }, null, 'money'],
     // bexio's payment ids are uuids.
     ['https://api.bexio.com/4.0/banking/payments/0b3e5f2a-1c4d-4e8f-9a7b-2c6d8e0f1a3b', { message: 'x' }, null, 'money'],
@@ -753,10 +780,44 @@ describe('outboundEffectField', () => {
     expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
   });
 
+  // WooCommerce sets a product's stock status from each of these on save, and a change of status
+  // can mail customers who signed up for a back-in-stock notice; a variation the same way.
+  const STOCK = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'] as const;
+  it.each(STOCK.flatMap((field) => [
+    [`${SHOP}/wp-json/wc/v3/products/5`, field],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, field],
+    [`${SHOP}/index.php/wp-json/wc/v2/products/5/variations/8/`, field],
+    [`${SHOP}/wp-json/wc/v1/products/5`, field],
+  ] as const))('%s with %s sets off a customer mail', (url, field) => {
+    expect(outboundEffectField(url, { name: 'x', [field]: field === 'manage_stock' || field === 'in_stock' ? true : '5' })).toMatchObject({ field, effect: 'third_party_mail' });
+  });
+
+  it('names the effect of the field a body sets, then the effect of a meta entry the store keeps', () => {
+    // A field of the body names its own effect, whichever entry of the path comes first.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: '_customer_user', value: 9 }] })).toMatchObject({ field: 'meta_data', effect: 'data_to_third_party' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { set_paid: true, meta_data: [{ key: '_x', value: 1 }] })).toMatchObject({ field: 'set_paid', effect: 'money' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { meta_data: [{ key: 'wp_capabilities', value: 'x' }] })).toMatchObject({ field: 'meta_data', effect: 'credential' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: '_stock', value: 5 }] })).toMatchObject({ field: 'meta_data', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { meta_data: [{ key: 'Stock_Status', value: 'instock' }] })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x', meta_data: [] })).toBeNull();
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { meta_data: [{ key: 'care_note', value: 'x' }] })).toBeNull();
+  });
+
+  it('holds a stock field written in another letter case, and says what it sets off', () => {
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { Stock_Status: 'instock' })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { stock_status: 'instock' })?.says).toBe('WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it');
+  });
+
   it.each([
     [`${SHOP}/wp-json/wc/v3/products/5`, { status: 'draft' }],
+    [`${SHOP}/wp-json/wc/v3/products/5`, { name: 'x', regular_price: '9.50', description: 'x', low_stock_amount: 2 }],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, { regular_price: '9.50', low_stock_amount: 2 }],
+    // The batch route has no id at its end; a bulk run writes one target per request.
+    [`${SHOP}/wp-json/wc/v3/products/5/variations`, { stock_status: 'instock' }],
+    [`${SHOP}/wp-json/wc/v3/products/5/reviews/2`, { stock_status: 'instock' }],
+    [`${SHOP}/wp-json/wc/v3/orders/5`, { stock_quantity: 3 }],
     [`${SHOP}/wp-json/wc/v3/orders/5`, { transaction_id: 'x' }],
-    [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }],
+    [`${SHOP}/wp-json/wc/v3/products`, { stock_status: 'instock' }],
     [`${SHOP}/wp-json/wc/v3/orders/5/notes`, { status: 'completed' }],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x' }],
     ['https://api.bexio.com/2.0/contact/4', { name_1: 'x' }],
@@ -768,6 +829,332 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wcx/v3/orders/5`, { status: 'completed' }],
   ] as const)('%s with %j sets off nothing', (url, body) => {
     expect(outboundEffectField(url, body)).toBeNull();
+  });
+
+  // A batch route is held as a whole, whatever its items set: a bulk run writes one target per
+  // request, so no batch is read item by item.
+  const BATCH_SAYS = 'a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included';
+  it.each([
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 1, note: 'x' }, { id: 2, status: 'completed' }] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { create: [{ set_paid: true }] }],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, Stock_Quantity: 0 }] }],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/batch`, { create: [{ manage_stock: true }] }],
+    [`${SHOP}/wp-json/wc/v3/customers/batch`, { update: [{ id: 9, email: 'a@example.test' }] }],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { delete: [3] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }],
+    // Items of ordinary fields only: held all the same.
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, name: 'Mug' }], delete: [4] }],
+  ] as const)('the batch route %s with %j is held as a whole', (url, body) => {
+    expect(outboundEffectField(url, body)).toEqual({ field: null, effect: 'third_party_mail', says: BATCH_SAYS });
+  });
+
+  it('names the batch block for a batch route, not the field an item sets', () => {
+    // A top-level field the orders entry reads, on the orders batch route: the batch block answers.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/batch`, { status: 'completed' })).toEqual({ field: null, effect: 'third_party_mail', says: BATCH_SAYS });
+    // CONTROL: the same field on a single order is the orders entry's.
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { status: 'completed' })).toMatchObject({ field: 'status', effect: 'third_party_mail' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/orders/5`, { status: 'completed' })?.says).not.toBe(BATCH_SAYS);
+  });
+
+  // The route that creates one sets off the same as a change: a new order, customer or webhook.
+  it.each([
+    [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }, 'status', 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/customers`, { email: 'a@example.test' }, 'email', 'credential'],
+    [`${SHOP}/wp-json/wc/v3/webhooks`, { delivery_url: 'https://x.example' }, null, 'data_to_third_party'],
+  ] as const)('the collection route %s with %j sets off %s (%s)', (url, body, field, effect) => {
+    expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
+  });
+
+  it.each([
+    // A list's items are not writes of their own.
+    [`${SHOP}/wp-json/wc/v3/products/5`, { attributes: [{ stock_status: 'x' }] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/5`, { status: 'completed' }],
+  ] as const)('%s with %j sets off nothing', (url, body) => {
+    expect(outboundEffectField(url, body)).toBeNull();
+  });
+});
+
+describe('isOutboundEffectFieldWrite', () => {
+  const ORDER = 'https://shop.example.com/wp-json/wc/v3/orders/5';
+  it.each([
+    ['a JSON body', ORDER, '{"status":"completed"}'],
+    ['the query string', `${ORDER}?status=completed`, '{}'],
+    ['the query string split on a semicolon', `${ORDER}?x=1;status=completed`, undefined],
+    ['the query string with a key in brackets', `${ORDER}?STATUS[]=completed`, undefined],
+    ['a form body', ORDER, 'note=x&set_paid=1'],
+    ['a form body with a field in brackets', ORDER, 'x[0][id]=5&x[0][status]=completed'],
+    ['a JSON batch body, held as a whole', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
+    ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
+    // PHP names a form or query field with `.`, whitespace or an unclosed `[` in it with `_`.
+    ['a query name with a dot', `${ORDER}?set.paid=1`, undefined],
+    ['a form name with a space', ORDER, 'set+paid=1'],
+    ['a form name with an unclosed bracket', 'https://shop.example.com/wp-json/wc/v3/products/5', 'manage[stock=1'],
+    ['a multipart part', ORDER, '--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part named in pieces', ORDER, '--x\r\nContent-Disposition: form-data; name*0="sta"; name*1="tus"\r\n\r\ncompleted\r\n--x--'],
+    // Only `form-data; name="…"` is read; any other part header makes every field count.
+    ['a multipart part named in single quotes', ORDER, "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\ncompleted\r\n--x--"],
+    ['a multipart part named without quotes', ORDER, '--x\r\nContent-Disposition: form-data; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part named without form-data', ORDER, '--x\r\nContent-Disposition: name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part header folded onto a second line', ORDER, '--x\r\nContent-Disposition: form-data; name="note"\r\n ; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part header in a form no list names', ORDER, '--x\r\nContent-Disposition: form-data; name=\u00abstatus\u00bb\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart rest_route in single quotes', 'https://shop.example.com/', "--x\r\nContent-Disposition: form-data; name='rest_route'\r\n\r\n/wc/v3/orders/5\r\n--x--"],
+    // One rule for a part's header block, not a list of forms: each line is the strict
+    // Content-Disposition or a bare Content-Type, split at CRLF only. Anything else is unread.
+    ['a line without a colon after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line in no strict form, opening with a form feed', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\f; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line in no strict form, opening with a vertical tab', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\v; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a second name in the same part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header block with a fifth form no rule names', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nX-Foo: bar\r\n\r\ncompleted\r\n--x--'],
+    ['a NUL in a part name', ORDER, '--x\r\nContent-Disposition: form-data; name="status\u0000x"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header block split at a bare LF', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header in the content of another part', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\n--x\nContent-Disposition: form-data; name="status"\n\ncompleted\r\n--x--'],
+    ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart body of ordinary fields without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi'],
+    ['a delimiter followed by other characters than a line break', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--xzzContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x--'],
+    ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
+    // A reader that cuts a long line, or takes the last `name=` in it, reads the same name.
+    ['a part header line over the length bound, padded after its colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
+    ['a part header line over the length bound, its file name holding a colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
+    ['a part name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="status:x"\r\n\r\ncompleted\r\n--x--'],
+    ['a file name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a:b"\r\n\r\ncompleted\r\n--x--'],
+    ['two spaces after the colon of a part header naming an ordinary field', ORDER, '--x\r\nContent-Disposition:  form-data; name="customer_note"\r\n\r\nhi\r\n--x--'],
+    ['two spaces after the colon of a part header', ORDER, '--x\r\nContent-Disposition:  form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a second name inside the quoted part name', ORDER, '--x\r\nContent-Disposition: form-data; name="a; name=status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part name with a character outside the strict set', ORDER, '--x\r\nContent-Disposition: form-data; name="stat-us"\r\n\r\ncompleted\r\n--x--'],
+    ['a file name with a semicolon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a; name=status"\r\n\r\ncompleted\r\n--x--'],
+    // Each Content-Disposition in the body is a header line that was read, or the body is not.
+    ['a part header after the closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x--\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a boundary that is the word itself', ORDER, '--content-disposition\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--content-disposition--'],
+    ['a delimiter that opens a longer line', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--xy\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a strict part named status beside an ordinary one', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--\r\n'],
+    ['a part name with an escape, which the strict form does not take', ORDER, '--x\r\nContent-Disposition: form-data; name="st%61tus"\r\n\r\ncompleted\r\n--x--'],
+    // WordPress decodes a path once more when its rewrite does not match it as sent.
+    ['a doubly encoded route under another prefix', 'https://shop.example.com/ap%69/wc%252Fv3%252Forders%252F5', '{"status":"completed"}'],
+    // WordPress dispatches by `rest_route` over the path.
+    ['a rest_route in the query', 'https://shop.example.com/?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route over another route', 'https://shop.example.com/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route with a dot in its name', 'https://shop.example.com/?rest.route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route in a form body', 'https://shop.example.com/', 'rest_route=/wc/v3/orders/5&status=completed'],
+    ['a rest_route in a JSON body', 'https://shop.example.com/', '{"rest_route":"/wc/v3/orders/5","status":"completed"}'],
+    // A route this reading cannot name, on a request that may reach WordPress, counts whatever it sets.
+    ['a rest_route in a multipart part', 'https://shop.example.com/', '--x\r\nContent-Disposition: form-data; name="rest_route"\r\n\r\n/wc/v3/orders/5\r\n--x--'],
+    ['a path a query parser splits', `${ORDER}&x`, '{"note":"x"}'],
+    ['a path with a line break', `${ORDER}%0A`, '{"note":"x"}'],
+    ['a rest_route a query parser splits', 'https://shop.example.com/?rest_route=/wc/v3/orders/5%26x', '{"note":"x"}'],
+  ] as const)('holds a field set in %s', (_how, url, body) => {
+    expect(isOutboundEffectFieldWrite(url, 'PUT', body)).toBe(true);
+  });
+
+  it.each([
+    ['an ordinary field', ORDER, 'PUT', '{"customer_note":"x"}'],
+    ['a read', `${ORDER}?status=completed`, 'GET', undefined],
+    ['another host and path', 'https://api.example.com/v1/orders/5', 'PUT', '{"status":"completed"}'],
+    ['a body that is no JSON and names no field', ORDER, 'PUT', 'status is completed'],
+    ['a field named only as a value', ORDER, 'PUT', '{"note":"status"}'],
+    // PHP renames form and query names only; a JSON key reaches WordPress as written.
+    ['a JSON key with a dot', ORDER, 'PUT', '{"set.paid":true}'],
+    ['a rest_route to a route outside the table', 'https://shop.example.com/?rest_route=/wp/v2/posts/5', 'PUT', '{"status":"publish"}'],
+    // Off WordPress, a `+` or `;` in a path is plain data.
+    ['a path with a plus on another API', 'https://api.example.com/v1/tags/a+b', 'PUT', '{"status":"x"}'],
+    ['a path with a semicolon on another API', 'https://api.example.com/v1/items;v=2/5', 'PUT', '{"status":"x"}'],
+  ] as const)('holds nothing for %s', (_how, url, method, body) => {
+    expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+  });
+
+  // Routes next to the table's that set off the same effects: a refund, an order email, a note
+  // for the customer, a WordPress user's sign-in, and two routes that nest the fields further in.
+  describe('a route next to the table', () => {
+    const WP = 'https://shop.example.com/wp-json';
+    const JSON_CT = { 'Content-Type': 'application/json' };
+    it.each([
+      ['a refund', `${WP}/wc/v3/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['a refund under an unversioned namespace', `${WP}/wc-analytics/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
+      ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
+      ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
+      ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
+      ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
+      ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
+      ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
+      ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
+      ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
+      ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
+      ['a WordPress batch behind a rest_route', 'https://shop.example.com/?rest_route=/batch/v1', 'POST', '{"requests":[]}'],
+      // WordPress lets a site rename the prefix the batch route is served under.
+      ['a batch route on a host that does not look like WordPress', 'https://api.example.com/batch/v1', 'POST', '{"requests":[]}'],
+      ['a legacy API resource other than an order', 'https://shop.example.com/wc-api/v3/coupons/5', 'PUT', '{"coupon":{"amount":"10"}}'],
+      ['a legacy API route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json', 'PUT', '{"order":{"status":"completed"}}'],
+      // The legacy API also takes its route from query variables, on any path.
+      ['a legacy API route in the query', 'https://shop.example.com/?wc-api-version=3&wc-api-route=/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a legacy API route in the query on a path no entry names', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', 'POST', '{}'],
+      ['a legacy API route in a percent-encoded query name', 'https://shop.example.com/?wc%2Dapi-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a query name encoded twice', 'https://shop.example.com/?w%2563-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a query name encoded twice in upper case', 'https://shop.example.com/?wc%252D%41PI-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a %u-encoded query name', 'https://shop.example.com/?%u0077c-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a form body', 'https://shop.example.com/', 'POST', 'wc-api-version=3&wc-api-route=%2Forders%2F5&order%5Bstatus%5D=completed'],
+      ['a legacy API route in a multipart part', 'https://shop.example.com/', 'POST', '--x\r\nContent-Disposition: form-data; name="WC-API-ROUTE"\r\n\r\n/orders/5\r\n--x--'],
+      ['a legacy API route in a JSON key with an escape', 'https://shop.example.com/', 'POST', '{"wc\\u002dapi-route":"/orders/5"}'],
+    ] as const)('holds %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
+    });
+    it.each([
+      ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
+      ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
+      ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
+      ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
+      ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
+      ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
+    ] as const)('holds nothing for %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+    // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
+    it.each([
+      ['a tab', 'https://shop.example.com/shop/x?w\tc-api-route=/orders/5'],
+      ['a line feed', 'https://shop.example.com/shop/x?wc-\napi-route=/orders/5'],
+      ['a carriage return', 'https://shop.example.com/shop/x?wc-ap\ri-route=/orders/5'],
+    ] as const)('holds a legacy API name in the query that holds %s', (_how, url) => {
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{"order":{"status":"completed"}}', JSON_CT)).toBe(true);
+    });
+    // The URL as written counts too: a backslash in its path is sent as a slash, which parts the name.
+    it('holds a legacy API name in the URL as written that the URL as parsed does not hold', () => {
+      const url = 'https://shop.example.com/wc\\u002dapi/x';
+      expect(new URL(url).href).toBe('https://shop.example.com/wc/u002dapi/x');
+      expect(isOutboundEffectFieldWrite(url, 'POST', '{}', JSON_CT)).toBe(true);
+    });
+    // A request held because what it does cannot be named says why, in the reason that holds it.
+    it.each([
+      ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
+      ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
+      ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+    ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
+      expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
+    });
+    describe('a multipart body', () => {
+      const MULTIPART = { 'Content-Type': 'multipart/form-data; boundary=b' };
+      it.each([
+        ['a part whose name runs over two lines', '--b\r\nContent-Disposition: form-data; name="wc\r\n-api-route"\r\n\r\n/orders/5\r\n--b--'],
+        ['a part with only a Content-Type', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n'],
+      ] as const)('holds %s, which is not read, on a path no entry names', (_how, body) => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a body not declared as multipart whose part is not read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', "--b\r\nContent-Disposition: form-data; name='title'\r\n\r\nx\r\n--b--")).toBe(false);
+      });
+      it('holds a body declared as multipart that is too large to read, on a path no entry names', () => {
+        const body = `--b\r\nContent-Disposition: form-data; name="title"\r\n\r\n${'x'.repeat(GATE_READ_MAX_BYTES)}\r\n--b--`;
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
+      });
+      it('holds nothing for a part that is read, on a path no entry names', () => {
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Disposition: form-data; name="title"\r\n\r\nx\r\n--b--', MULTIPART)).toBe(false);
+      });
+    });
+    // A write under the legacy API's path says what that API does, not only that the route is unclear.
+    it.each([
+      ['an order', 'https://shop.example.com/wc-api/v3/orders/5'],
+      ['a route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json'],
+      ['a resource other than an order', 'https://shop.example.com/wc-api/v3/coupons/5'],
+    ] as const)('names the legacy API for a write to %s', (_how, url) => {
+      expect(outboundEffectField(url, { order: { status: 'completed' } })).toMatchObject({ field: null, effect: 'money', says: expect.stringContaining('legacy WooCommerce API') as unknown });
+    });
+  });
+
+  it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x--\r\n')).toBe(false);
+    expect(isOutboundEffectFieldWrite('https://api.example.com/v1/files', 'POST', "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\nx\r\n--x--")).toBe(false);
+  });
+
+  it('holds a part a server cuts at another boundary than the first line names', () => {
+    const body = '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\n--y\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--';
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', body, { 'Content-Type': 'multipart/form-data; boundary=y' })).toBe(true);
+  });
+
+  it('holds a body declared as multipart whose part a server names without a Content-Disposition', () => {
+    const MP = { 'Content-Type': 'multipart/form-data; boundary=B' };
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Type: text/plain\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { 'Content-Type': 'application/json', 'content-type': 'multipart/mixed; boundary=B' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--C\r\nContent-ID: status\r\n\r\ncompleted\r\n--C--\r\n--B--', { 'Content-Type': 'multipart/form-data; boundary=C' })).toBe(true);
+    // The same body read under its strict shape, with a Content-Disposition, holds nothing.
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--B--\r\n', MP)).toBe(false);
+  });
+
+  // A Content-Type sent under another spelling only adds readings, never leaves one out.
+  it('reads every way under a Content-Type sent as Content_Type', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '{"x":"&_method=DELETE&y=","z":1}')).toBe('DELETE');
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { Content_Type: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { 'Content-Type': 'application/json', Content_Type: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', 'Content-Disposition', { Content_Type: 'text/plain' })).toBe(true);
+    expect(graphqlWrite({ Content_Type: 'application/json' }, '{"query":"mutation{a}"}')).toHaveProperty('refusal');
+    // JSON under the alias is still JSON: a body that does not parse but names the key is not
+    // read, and a value that is no method is refused.
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '//x\n{"_method":"DELETE"}')).toBe('DELETE');
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '{"_method":"DELETE\\u0000"}')).toBeNull();
+  });
+
+  it('reads a body as multipart only under a multipart type, or with no Content-Type', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    const form = 'description=see+the+Content-Disposition+header';
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, { 'Content-Type': 'application/x-www-form-urlencoded' })).toBe(false);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, { 'Content-Type': 'Multipart/Form-Data; boundary=x' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, {})).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form)).toBe(true);
+  });
+
+  it('holds nothing for a doubly encoded path off WordPress', () => {
+    expect(isOutboundEffectFieldWrite('https://git.example.com/api/v4/projects/group%252Fname/issues', 'PUT', '{"status":"completed"}')).toBe(false);
+  });
+
+  // PHP fills its form fields only for a form or multipart type: a body declared as JSON alone that
+  // parses as JSON is read as JSON alone, and a JSON value that looks like a form names no field.
+  describe('a body declared as JSON alone', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    const LINK = '{"description":"<a href=\\"https://x.example/?id=1&type=pdf\\">sheet</a>"}';
+    it.each([
+      ['application/json', { 'Content-Type': 'application/json' }],
+      ['application/json with a UTF-8 charset', { 'content-type': 'application/json; charset=UTF-8' }],
+      // As written, and as the http tool rewrites it on a connected account (one header): alike.
+      ['two Content-Type headers, both JSON', { 'Content-Type': 'application/json', 'content-type': 'application/json; charset=utf-8' }],
+    ] as const)('is read as JSON alone under %s', (_how, headers) => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(false);
+    });
+    it.each([
+      ['no Content-Type', {}],
+      ['two Content-Type headers', { 'Content-Type': 'application/json', 'content-type': 'application/x-www-form-urlencoded' }],
+      ['a list of types', { 'Content-Type': 'application/json, application/x-www-form-urlencoded' }],
+      ['another parameter', { 'Content-Type': 'application/json; boundary=x' }],
+      ['a form type', { 'Content-Type': 'application/x-www-form-urlencoded' }],
+    ] as const)('is read every way under %s', (_how, headers) => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(true);
+    });
+    it('is read every way when it does not parse as JSON', () => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"x":1,&type=pdf', { 'Content-Type': 'application/json' })).toBe(true);
+    });
+    it('a bulk run plans a product whose description holds a link with such a query', () => {
+      expect(outboundEffectField(PRODUCT, { description: '<a href="https://x.example/?id=1&type=pdf">sheet</a>' })).toBeNull();
+    });
+    it('is read as JSON even when it is too large for the other readings, and still names its fields', () => {
+      const large = `{"note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`;
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', large, { 'Content-Type': 'application/json' })).toBe(false);
+      expect(outboundEffectField(PRODUCT, { description: 'x'.repeat(GATE_READ_MAX_BYTES) })).toBeNull();
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', `{"stock_status":"instock","note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`, { 'Content-Type': 'application/json' })).toBe(true);
+    });
+  });
+
+  it('counts a body too large to read as setting every field, where the route is in the table or may be routed', () => {
+    const large = `{"note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`;
+    expect(isOutboundEffectFieldWrite(ORDER, 'PUT', large)).toBe(true);
+    // At the shop's root a large form body may carry a rest_route of its own.
+    expect(isOutboundEffectFieldWrite('https://shop.example.com/', 'POST', large)).toBe(true);
+    // CONTROL: on another API a large body keeps its grant.
+    expect(isOutboundEffectFieldWrite('https://api.example.com/v1/items/5', 'PUT', large)).toBe(false);
   });
 });
 
@@ -1093,6 +1480,11 @@ describe('a part too costly to read every way', () => {
     // The reason is named on its own, and only for a method that is one: any other value keeps
     // the text that does not repeat it.
     expect(overrideUnreadInPath('GET', hidden)).toBe(true);
+    // Any field may hide in such a query string, so a write to a path of the field table counts.
+    const order = `${slowPrefix}/wp-json/wc/v3/orders/5`;
+    expect(urlQueryStrings(order)).toContain('(unread)');
+    expect(isOutboundEffectFieldWrite(order, 'PUT', '{"customer_note":"x"}')).toBe(true);
+    expect(isOutboundEffectFieldWrite('https://h.example/wp-json/wc/v3/orders/5', 'PUT', '{"customer_note":"x"}')).toBe(false);
     expect(overrideUnreadInPath('nope', hidden)).toBe(false);
     expect(overrideUnreadInPath('GET', 'https://h.example/x%3F_method=DELETE')).toBe(false);
     // The same override behind a short path is read and gated as the DELETE it names.

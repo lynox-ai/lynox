@@ -25,7 +25,7 @@ export const OAUTH_PAGE_CSS = [
   'main{width:100%;max-width:36rem;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 28px 24px}',
   '.mark{margin:0 0 20px;font-weight:700;font-size:20px;letter-spacing:.01em;color:var(--accent)}',
   'h1{margin:0 0 16px;font-size:22px;line-height:1.3}',
-  'p{margin:0 0 12px}',
+  'p{margin:0 0 12px;overflow-wrap:anywhere}',
   'ul{margin:0 0 12px;padding-left:20px}',
   'li{margin:0 0 4px}',
   'form{margin:20px 0 8px}',
@@ -281,15 +281,84 @@ export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boo
   return OAUTH_RESULT_TEXTS[key];
 }
 
+/** The longest profile name a page shows, in characters as a reader counts them; a longer one is
+ *  cut and ends in an ellipsis. */
+export const SHOWN_PROFILE_NAME_MAX = 60;
+
+/** Combining marks kept on one character: enough for the stacked marks of real scripts (a
+ *  Myanmar syllable carries four), not a tower. */
+const MARKS_PER_CHARACTER = 8;
+
+/** Code points of a name read at all: the absolute bound on what a page shows and on the work
+ *  of reading it. Four times the shown length leaves room for marks and joined characters. */
+const NAME_READ_MAX = SHOWN_PROFILE_NAME_MAX * 4;
+
+/** Code points kept of one character as a reader counts it (a cluster can be any length). */
+const CLUSTER_MAX = 16;
+
+/**
+ * Text from outside lynox (a name someone chose, an id a provider sent) as a page shows it, in
+ * one line: line breaks and other control characters become a space; characters a reader cannot
+ * see or that reorder what they see (format characters such as bidi controls and zero-width
+ * marks, default-ignorable ones, and the blank braille pattern) are removed; combining marks on
+ * one character are capped at {@link MARKS_PER_CHARACTER}; runs of space collapse. Not cut.
+ */
+export function shownOneLine(text: string): string {
+  return text
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(new RegExp(`(\\p{M}{${String(MARKS_PER_CHARACTER)}})\\p{M}+`, 'gu'), '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * A profile name as a page shows it. Only its first {@link NAME_READ_MAX} code points are read;
+ * they are shown as {@link shownOneLine} gives them, each character as a reader counts it kept to
+ * {@link CLUSTER_MAX} code points, and cut between characters (a flag or an accented letter stays
+ * whole) to {@link SHOWN_PROFILE_NAME_MAX} including the ellipsis. A name cut in any of these ways
+ * ends in one ellipsis, at its end even where a long character inside it was cut. Empty when
+ * nothing visible is left (a name of nothing but ellipses keeps one).
+ */
+export function shownProfileName(name: string): string {
+  let read = '';
+  let points = 0;
+  let longer = false;
+  for (const point of name) {
+    if (points === NAME_READ_MAX) { longer = true; break; }
+    read += point;
+    points += 1;
+  }
+  const line = shownOneLine(read);
+  if (line === '') return '';
+  let cut = longer;
+  const chars: string[] = [];
+  for (const { segment } of GRAPHEMES.segment(line)) {
+    const points = Array.from(segment);
+    if (points.length > CLUSTER_MAX) cut = true;
+    chars.push(points.slice(0, CLUSTER_MAX).join(''));
+    if (chars.length > SHOWN_PROFILE_NAME_MAX) { chars.length = SHOWN_PROFILE_NAME_MAX - 1; cut = true; break; }
+  }
+  // A cut name keeps room for its ellipsis within the limit.
+  if (cut && chars.length === SHOWN_PROFILE_NAME_MAX) chars.length = SHOWN_PROFILE_NAME_MAX - 1;
+  const shown = chars.join('');
+  // One ellipsis, also when the name itself ended in one where it was cut.
+  return cut ? `${shown.trimEnd().replace(/…+$/u, '').trimEnd()}…` : shown;
+}
+
 /**
  * The owner's page when the client id's name is another profile's credential, on a built-in
  * provider. There the name is fixed (the save path allows no other), so storing the client id
  * under a name of its own is not a way on; changing the other profile is. `other` is that
- * profile's name where the route found it; the page is the owner's, so it may name it.
+ * profile's name where the route found it; the page is the owner's, so it may name it. The name
+ * can be one a person with access chose, so it is shown as {@link shownProfileName} gives it.
  */
 export function clientIdOnFixedNameText(other: string | undefined): OAuthText {
-  const en = other === undefined ? '' : ` "${other}"`;
-  const de = other === undefined ? '' : ` „${other}“`;
+  const shown = other === undefined ? '' : shownProfileName(other);
+  const en = shown === '' ? '' : ` "${shown}"`;
+  const de = shown === '' ? '' : ` „${shown}“`;
   return {
     en: `The client id of this profile is stored under a name that another profile${en} reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`,
     de: `Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil${de} als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.`,
@@ -313,23 +382,28 @@ export function exchangeRefusedText(refused: StoreExchangeRefusal | undefined): 
   }
 }
 
-/** The 200 page's text: which provider is now connected. */
+/** The 200 page's text: which provider is now connected. `provider` can be a profile's own name,
+ *  so it is shown as {@link shownProfileName} gives it. */
 export function connectedText(provider: string): OAuthText {
-  return { en: `${provider} is connected to lynox.`, de: `${provider} ist mit lynox verbunden.` };
+  const shown = shownProfileName(provider);
+  if (shown === '') return { en: 'The profile is connected to lynox.', de: 'Das Profil ist mit lynox verbunden.' };
+  return { en: `${shown} is connected to lynox.`, de: `${shown} ist mit lynox verbunden.` };
 }
 
 /**
  * The 200 page when the provider granted more than was asked: the first ten extra scopes by id,
- * then how many more.
+ * then how many more (an id with nothing visible counts among those). With no visible id at all,
+ * the sentence names none.
  */
 export function connectedWithMoreText(grantedBeyond: readonly string[]): OAuthText {
-  const shown = grantedBeyond.slice(0, 10).join(', ');
-  const rest = grantedBeyond.length - 10;
-  const en = shown + (rest > 0 ? `, and ${String(rest)} more` : '');
-  const de = shown + (rest > 0 ? ` und ${String(rest)} weitere` : '');
+  // Ids the provider sent: in one line, not cut (a scope can be a long address).
+  const ids = grantedBeyond.map(shownOneLine).filter((id) => id !== '').slice(0, 10);
+  const rest = grantedBeyond.length - ids.length;
+  const en = ids.length === 0 ? '' : `: ${ids.join(', ')}${rest > 0 ? `, and ${String(rest)} more` : ''}`;
+  const de = ids.length === 0 ? '' : `: ${ids.join(', ')}${rest > 0 ? ` und ${String(rest)} weitere` : ''}`;
   return {
-    en: `The provider granted more access than this connection asks for: ${en}. The token the provider issued holds all of it. If that is not what you want, narrow the app's permissions at the provider and connect again.`,
-    de: `Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt: ${de}. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.`,
+    en: `The provider granted more access than this connection asks for${en}. The token the provider issued holds all of it. If that is not what you want, narrow the app's permissions at the provider and connect again.`,
+    de: `Der Anbieter hat mehr Rechte erteilt, als diese Verbindung verlangt${de}. Das ausgestellte Token enthält alle davon. Willst du das nicht, schränke die Rechte der App beim Anbieter ein und verbinde neu.`,
   };
 }
 
