@@ -32,15 +32,127 @@ function sources(dir: string): string[] {
 	});
 }
 
+/** The words of a class string. Classes are separated by whitespace only: quotes, commas
+ *  and brackets can stand inside an arbitrary value (`prose-pre:grid-cols-[1fr,2fr]`). */
+function words(text: string): string[] {
+	return text.split(/\s+/).filter(Boolean);
+}
+
+const IDENTIFIER = /[A-Za-z_$][\w$]*/y;
+const NEXT_CHAR = /\s*(\S)/y;
+
+/** Reads a string or template literal from its opening quote at `s[i]`. Returns the index
+ *  past the closing quote and the class names it holds; a `${…}` is read as an expression. */
+function readString(s: string, i: number): [number, string[]] {
+	const quote = s[i]!;
+	const names: string[] = [];
+	let text = '';
+	let j = i + 1;
+	while (j < s.length && s[j] !== quote) {
+		if (s[j] === '\\') {
+			text += s[j + 1] ?? '';
+			j += 2;
+		} else if (quote === '`' && s[j] === '$' && s[j + 1] === '{') {
+			names.push(...words(text));
+			text = '';
+			const [end, inner] = readExpression(s, j + 2);
+			names.push(...inner);
+			j = end;
+		} else {
+			text += s[j];
+			j += 1;
+		}
+	}
+	names.push(...words(text));
+	return [j + 1, names];
+}
+
+/** Reads an expression from `s[i]` up to the `}` that closes it, counting the brackets in
+ *  between and skipping over string contents. Returns the index past that `}` and the class
+ *  names the expression holds: the words of every string and template literal, and every
+ *  unquoted key of an object literal (`{ prose: on }`, `{ prose }`). Any other identifier is
+ *  a variable, not a class. */
+function readExpression(s: string, i: number): [number, string[]] {
+	const names: string[] = [];
+	const open: string[] = [];
+	let keyPosition = false;
+	let j = i;
+	while (j < s.length) {
+		const c = s[j]!;
+		if (c === '"' || c === "'" || c === '`') {
+			const [end, inner] = readString(s, j);
+			names.push(...inner);
+			j = end;
+			keyPosition = false;
+			continue;
+		}
+		if (c === '}' && open.length === 0) return [j + 1, names];
+		if (c === '{' || c === '[' || c === '(') {
+			open.push(c);
+			keyPosition = c === '{';
+			j += 1;
+			continue;
+		}
+		if (c === '}' || c === ']' || c === ')') {
+			open.pop();
+			keyPosition = false;
+			j += 1;
+			continue;
+		}
+		if (c === ',') {
+			keyPosition = open.at(-1) === '{';
+			j += 1;
+			continue;
+		}
+		IDENTIFIER.lastIndex = j;
+		const id = IDENTIFIER.exec(s)?.[0];
+		if (id) {
+			NEXT_CHAR.lastIndex = j + id.length;
+			const after = NEXT_CHAR.exec(s)?.[1];
+			if (keyPosition && (after === ':' || after === ',' || after === '}')) names.push(id);
+			keyPosition = false;
+			j += id.length;
+			continue;
+		}
+		if (!/\s/.test(c)) keyPosition = false;
+		j += 1;
+	}
+	return [j, names];
+}
+
+/** Reads a quoted attribute value from its opening quote at `s[i]`: the words outside
+ *  braces, and the class names of every `{…}` (or `${…}`) inside it. */
+function readAttribute(s: string, i: number): [number, string[]] {
+	const quote = s[i]!;
+	const names: string[] = [];
+	let text = '';
+	let j = i + 1;
+	while (j < s.length && s[j] !== quote) {
+		if (s[j] === '{') {
+			names.push(...words(text.replace(/\$$/, '')));
+			text = '';
+			const [end, inner] = readExpression(s, j + 1);
+			names.push(...inner);
+			j = end;
+		} else {
+			text += s[j];
+			j += 1;
+		}
+	}
+	names.push(...words(text));
+	return [j + 1, names];
+}
+
 /** The class tokens of a text, markup comments removed: every `class="…"`, `class='…'` and
- *  `class={…}` value, quoted strings inside an expression included, and every `class:name`
- *  directive. */
+ *  `class={…}` value, and every `class:name` directive. */
 function classTokens(text: string): string[] {
 	const markup = text.replace(/<!--[\s\S]*?-->/g, '');
-	const values = [/\bclass="([^"]*)"/g, /\bclass='([^']*)'/g, /\bclass=\{([^}]*)\}/g]
-		.flatMap((re) => [...markup.matchAll(re)].map((m) => m[1]!));
+	const tokens = [...markup.matchAll(/\bclass=(["'{])/g)].flatMap((m) => {
+		const at = m.index + 'class='.length;
+		return (m[1] === '{' ? readExpression(markup, at + 1) : readAttribute(markup, at))[1];
+	});
 	const directives = [...markup.matchAll(/\bclass:([^\s=>/{}]+)/g)].map((m) => m[1]!);
-	return [...values.flatMap((v) => v.split(/[\s'"`{}?,!&|]+/)), ...directives].filter(Boolean);
+	return [...tokens, ...directives];
 }
 
 /** A typography class, with or without variants in front of it (`hover:prose-a:…`). */
@@ -103,6 +215,15 @@ describe('typography classes in the web UI', () => {
 		expect(classTokens("<div class={['a', x && 'prose-lg']}></div>")).toContain('prose-lg');
 		expect(classTokens('<div class:prose-invert={x}></div>')).toEqual(['prose-invert']);
 		expect(classTokens('<div class="prose-pre:rounded-[var(--r)]"></div>')).toEqual(['prose-pre:rounded-[var(--r)]']);
+		expect(classTokens('<div class="a {x ? "prose" : ""}"></div>')).toEqual(['a', 'prose']);
+		expect(classTokens('<div class={`a ${x} prose-sm`}></div>')).toEqual(['a', 'prose-sm']);
+		expect(classTokens("<div class={x ? `${y}` : 'prose'}></div>")).toEqual(['prose']);
+		expect(classTokens("<div class={{ prose: on, 'prose-invert': dark }}></div>")).toEqual(['prose', 'prose-invert']);
+		expect(classTokens('<div class={[a, { prose }]}></div>')).toEqual(['prose']);
+		expect(classTokens("<div class={[{ a: x }, 'prose']}></div>")).toEqual(['a', 'prose']);
+		expect(classTokens("<div class={x ? prose : 'b'}></div>")).toEqual(['b']);
+		const arbitrary = "[&_p]:prose-sm prose-headings:font-['Inter'] prose-pre:grid-cols-[1fr,2fr]";
+		expect(classTokens(`<div class="${arbitrary}"></div>`)).toEqual(arbitrary.split(' '));
 		expect(classTokens('<!-- class="prose" -->')).toEqual([]);
 		expect(['prose', 'prose-sm', 'hover:prose-a:underline'].every(isProse)).toBe(true);
 		expect(['proses', 'max-w-prose', 'text-prose'].some(isProse)).toBe(false);
