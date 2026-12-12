@@ -53,6 +53,8 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#holdForLockedSlot', names: 'audience' },
+  // A run the lynox team's off halted: the owner is told, once per turning off.
+  { file: 'core/worker-loop.ts', fn: '#endOperatorStop', names: 'audience' },
   // A failed workflow run whose plan the people with access may not read: the escalation is the
   // owner's, and the person the run is for hears it where they may read the plan.
   { file: 'core/worker-loop.ts', fn: 'executePipeline', names: 'audience' },

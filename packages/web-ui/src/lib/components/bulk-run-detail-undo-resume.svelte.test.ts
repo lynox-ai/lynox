@@ -9,7 +9,7 @@ import type { BulkHeads, BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 // A halted undo is continued in its own words: it takes targets back, so its page does not say
 // that what is written stays, nor offer to write on (U-335). A halted write keeps its words.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

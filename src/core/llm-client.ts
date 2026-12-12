@@ -13,7 +13,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { LLMProvider, ProviderKey } from '../types/index.js';
 import { getProviderDescriptor } from '../types/index.js';
-import { OpenAIAdapter, type ApiKeyProvider } from './openai-adapter.js';
+import { OpenAIAdapter, fetchFollowingSameOrigin, type ApiKeyProvider } from './openai-adapter.js';
 import { createVertexOAuthProvider } from './vertex-oauth.js';
 import { withWireRules } from './llm-wire-rules.js';
 import { providerListApplies, refusedProviderClass, refusingClient } from './contained-providers.js';
@@ -62,6 +62,33 @@ export interface LLMClientOptions {
 }
 
 /**
+ * The fetch every Anthropic-wire client is built with: a redirect is followed only to the same
+ * origin, as on the OpenAI-compatible wire, so the key and the conversation never go to a host
+ * the base address did not name. A refused redirect answers with an error response in the
+ * provider's own envelope, with a status the SDK does not retry, so it reports it in these
+ * words instead of as a connection error it would retry. A followed hop whose request fails is thrown,
+ * with the runtime's error as its cause: the SDK reads that as a connection error and retries.
+ */
+export const anthropicFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  // The SDK passes the URL as a string; a Request would carry headers and a body this rule
+  // does not see, so it is not taken.
+  if (typeof input !== 'string' && !(input instanceof URL)) {
+    return Promise.reject(new TypeError('the model client passes a URL, not a Request'));
+  }
+  return fetchFollowingSameOrigin(input.toString(), init ?? {}, (status, why, cause) => {
+    if (status === null) throw new Error(`Anthropic API error: ${why}`, { cause });
+    // A 304 cannot carry a body, so it is answered as a 400 that names it; the SDK retries
+    // neither a 3xx nor a 400.
+    const shown = status === 304 ? 400 : status;
+    const message = status === 304 ? `${why} (the endpoint answered 304)` : why;
+    return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }), {
+      status: shown,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+};
+
+/**
  * Create an Anthropic-compatible client for the configured provider.
  * Returns the base Anthropic type — Vertex SDK extends it.
  * For 'openai' provider, returns an OpenAIAdapter cast to Anthropic
@@ -100,6 +127,11 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
     // no destination yet and is built as before.
     if (opts.openaiAuth !== 'google-vertex' && opts.apiBaseURL && anthropicClientKeyRefused(opts.apiBaseURL, opts.apiKey)) {
       return { client: refusingClient(STORED_KEY_NOT_ANTHROPIC), counted: false };
+    }
+    // `auth: google-vertex` sends a Google access token as the Bearer; it goes to a Google endpoint
+    // only. Refused at the first request, not here, so a misconfigured instance still boots.
+    if (opts.openaiAuth === 'google-vertex' && !isGoogleApiBase(opts.apiBaseURL)) {
+      return { client: refusingClient(GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE), counted: false };
     }
     // Boot-time tolerance: we DELIBERATELY do NOT throw here on missing
     // apiBaseURL / openaiModelId / apiKey. BYOK tenants legitimately reach
@@ -143,11 +175,13 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
   // Anthropic wire rules.
   // Wrapping sends nothing, so the list is checked on the wrapped client, whose `baseURL`,
   // `apiKey` and `authToken` are the SDK's own after its env defaults.
+  // Every request goes through lynox's own redirect rule (`anthropicFetch`), whichever base the
+  // SDK settles on, the configured one or its env default.
   const client = opts.apiKey
-    ? withWireRules(new Anthropic({ apiKey: opts.apiKey, baseURL: opts.apiBaseURL }))
+    ? withWireRules(new Anthropic({ apiKey: opts.apiKey, baseURL: opts.apiBaseURL, fetch: anthropicFetch }))
     : opts.apiBaseURL
-      ? withWireRules(new Anthropic({ baseURL: opts.apiBaseURL }))
-      : withWireRules(new Anthropic());
+      ? withWireRules(new Anthropic({ baseURL: opts.apiBaseURL, fetch: anthropicFetch }))
+      : withWireRules(new Anthropic({ fetch: anthropicFetch }));
   if (listApplies && refusedProviderClass({
     wire: 'anthropic', provider, baseURL: client.baseURL, apiKey: client.apiKey, authToken: client.authToken,
   }) !== null) return { client: refusingClient(), counted: false };
@@ -164,6 +198,28 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
 export const STORED_KEY_NOT_ANTHROPIC =
   'Nothing was sent: the key stored for Anthropic is not an Anthropic key. '
   + 'Save your Anthropic key in Settings → Configuration, or store this key under the provider it belongs to.';
+
+/** What a request says when `auth: google-vertex` is set for an address that is not Google's. */
+export const GOOGLE_VERTEX_AUTH_NOT_GOOGLE_BASE =
+  'Nothing was sent: this provider is set to auth: google-vertex, which sends a Google access token, and its address is not a Google API address. '
+  + 'Use a Vertex AI endpoint (https://…googleapis.com or https://…prediction.vertexai.goog) for it, '
+  + 'or set its auth to static and give it an API key.';
+
+/**
+ * Whether `baseURL` names a Google API endpoint over https: the host is `googleapis.com` or a name
+ * under it (Vertex AI serves `aiplatform.googleapis.com` and `<region>-aiplatform.googleapis.com`),
+ * or a Vertex AI dedicated endpoint under `prediction.vertexai.goog` (`.goog` is Google's own
+ * top-level domain). A missing or unparsable address, another scheme, or a host that only contains
+ * one of these names is not.
+ */
+export function isGoogleApiBase(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  let url: URL;
+  try { url = new URL(baseURL); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  const host = url.hostname.toLowerCase();
+  return host === 'googleapis.com' || host.endsWith('.googleapis.com') || host.endsWith('.prediction.vertexai.goog');
+}
 
 /** Get the currently active provider (set by initLLMProvider). */
 export function getActiveProvider(): LLMProvider {

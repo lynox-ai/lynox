@@ -97,6 +97,9 @@ export const OTHER_MANDATE = 'other mandate';
 /** The engine's neutral name for a mark without a grant id, as a mandate reads it: its own or another's. */
 export const SOME_MANDATE = 'some mandate';
 
+/** The engine's name for a mandate a person erasure took the address of. */
+export const ERASED_MANDATE = 'deleted person';
+
 /** The two i18n lookups the helpers need, `t` and `tf` from `i18n.svelte.ts`. */
 export interface ApprovalsI18n {
 	t: (key: string) => string;
@@ -340,6 +343,7 @@ export function approvalSetupName(name: string, i18n: Pick<ApprovalsI18n, 't'>):
 	if (name === UNNAMED_MANDATE) return i18n.t('approvals.unnamed_mandate');
 	if (name === OTHER_MANDATE) return i18n.t('approvals.other_mandate');
 	if (name === SOME_MANDATE) return i18n.t('approvals.some_mandate');
+	if (name === ERASED_MANDATE) return i18n.t('mandate.deleted');
 	return name;
 }
 

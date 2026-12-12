@@ -18,7 +18,7 @@ import type { BudgetCapName } from './session-budget.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
 import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
 import type { ShownMandate } from './request-principal.js';
-import type { BudgetNoteRef } from './render-projection.js';
+import { RUN_QUESTION_OPENER, RUN_REPORT_OPENER, type BudgetNoteRef } from './render-projection.js';
 import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
@@ -190,6 +190,14 @@ export interface WorkerNotices {
   /** A saved workflow that did not run because step `step` (1-based) has an id a run already uses
    *  (`params`; `step-id.ts`). The owner reads it, so no tool name and no stored text. */
   workflowStepIdReserved(step: number): string;
+  /** A saved workflow run that did not start because the owner confirmed the workflow again while it
+   *  was starting (`STAMPED_WORKFLOW_MOVED`, `plan-stamp.ts`), told once no retry comes: for a
+   *  trigger with a schedule or a watch (its next run reads the new confirmation), … */
+  workflowConfirmedAgainScheduled: string;
+  /** … for a one-shot, told after its last attempt (it is not tried again), … */
+  workflowConfirmedAgainOnce: string;
+  /** … and for a webhook trigger started by hand (a run of an event is told by the drain). */
+  workflowConfirmedAgainEvent: string;
   stoppedWith(message: string): string;
   /** The first line of a run the owner ended; the run's own text follows after a blank line. */
   readonly stopped: string;
@@ -343,7 +351,7 @@ export interface WorkerNotices {
    * short (both when both are); `canRaise`: the owner can raise it under Settings → Limits (not on a plan
    * the control plane runs, and not where an environment variable set the cap).
    */
-  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean): string;
+  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean, /** Every cap named is the owner's own value, and the owner reads it. */ own?: boolean): string;
   /** The ids the agent needs to diagnose the run when the owner replies. */
   workflowRef(runId: string | undefined, workflowId: string | undefined): string;
   workflowReply(ref: string): string;
@@ -387,11 +395,17 @@ export interface WorkerNotices {
   /** A resumed run whose new chat could not be contained (W14). */
   resumedRunNotContained(provisioned: boolean): string;
   /**
-   * A watched page that changed, with the analysis (E15): the push only, the thread's seed stays
-   * English (`watchChangedSeed`). The analysis is marked as the page's summary that lynox did not
-   * check (U-499), and the push is cut in the analysis, never in that sentence.
+   * A watched page that changed, with the analysis (E15): the push. The analysis is marked as the
+   * page's summary that lynox did not check (U-499), and the push is cut in the analysis, never in
+   * that sentence.
    */
   watchChanged(url: string, analysis: string): string;
+  /**
+   * The first line of a watch's thread (`watchChangedSeed`): where the report comes from, the
+   * address and the mark on the summary. It is the thread's first visible line, so it names the
+   * watch: the engine's opener above it does not render.
+   */
+  watchSeedLead(url: string): string;
   /** A watched page that could not be read, with the cause in lynox's own words: the run's failed result and its notice. */
   watchFetchFailed(url: string, cause: WatchFetchCause): string;
   /** The same reason and what happens next, without the lead that names the page (the trigger card shows the page). */
@@ -405,6 +419,10 @@ export interface WorkerNotices {
   notRunTitle(title: string): string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
+  ownCapReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** Where the owner changes an own budget: on every tier that offers it. */
+  readonly ownCapNext: string;
   /** When the budget's period starts anew ({@link resetAt}): a new day, or a new month. */
   periodStarts(cap: 'daily' | 'monthly', at: ResetAt): string;
   readonly capUnverifiable: string;
@@ -456,6 +474,8 @@ export interface WorkerNotices {
   resetToday(time: string): string;
   resetTomorrow(time: string): string;
   resetOn(date: string, time: string): string;
+  /** A past date after "since" ("Waiting since June 12 at …"): English takes no "on" there. */
+  sinceOn(date: string, time: string): string;
 }
 
 /** The sentence that marks a watch's analysis as the page's, unchecked (U-499). */
@@ -478,17 +498,17 @@ function cutAt(s: string, n: number): string {
 }
 
 /**
- * The seed of a watch's escalation thread: English model context, which the owner also reads as
- * lynox's bubble. The analysis is a model's summary of a page someone else controls, so it stands
+ * The seed of a watch's escalation thread, in the notices' language: model context, which the
+ * owner also reads as lynox's bubble. The analysis is a model's summary of a page someone else controls, so it stands
  * below a sentence that says so, as a quote: every line of it starts with `> `, an empty one is
  * `>`, so no line of the page's summary reads as lynox's own words (U-499). Line breaks at the
  * end are left out, so the quote does not end in an empty line.
  */
-export function watchChangedSeed(url: string, analysis: string): string {
+export function watchChangedSeed(notices: Pick<WorkerNotices, 'watchSeedLead'>, url: string, analysis: string): string {
   const quoted = analysis.replace(/[\s\u0085]+$/u, '').split(LINE_BREAK)
     .map((line) => (line.trim() === '' ? '>' : `> ${line}`))
     .join('\n');
-  return `${addressLine(url)} changed. ${WATCH_SUMMARY_MARK.en}\n\n${quoted}`;
+  return `${notices.watchSeedLead(url)}\n\n${quoted}`;
 }
 
 /**
@@ -543,6 +563,9 @@ const EN: WorkerNotices = Object.freeze({
   failed: (message: string) => `Task failed: ${message}`,
   workflowRefUnresolved: (step: number) => `Step ${String(step)} of this workflow uses the result of a step it does not read, so the workflow did not run. Ask lynox in a chat to fix that step.`,
   workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
+  workflowConfirmedAgainScheduled: 'This workflow was confirmed again while a run was starting, so that run did not start. The next scheduled run uses the new confirmation. You don\'t need to do anything.',
+  workflowConfirmedAgainOnce: 'This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. The owner of this instance can schedule it again.',
+  workflowConfirmedAgainEvent: 'This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation.',
   stoppedWith: (message: string) => `Stopped on your instruction: ${message}`,
   stopped: 'Stopped on your instruction.',
   memberEndForMandates: (end: MemberEnd) => `${({
@@ -577,8 +600,8 @@ const EN: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 A watch changed by ${by.address} reports a changed page` : `🔍 A page ${by.address} set a watch on has changed`,
   helperWatchChanged: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
   helperWatchChangedPush: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
-  reportOpener: 'What happened with my automation?',
-  questionOpener: 'My scheduled workflow has a question.',
+  reportOpener: RUN_REPORT_OPENER.en,
+  questionOpener: RUN_QUESTION_OPENER.en,
   questionFrom: (title: string) => `From your scheduled workflow "${inQuotes(title)}":`,
   helperQuestionTitle: (by: ShownMandate | undefined) => by === undefined
     ? 'A plan someone you let in set up has a question'
@@ -591,13 +614,13 @@ const EN: WorkerNotices = Object.freeze({
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `Stopped at the ${kind === 'cost' ? `cost ceiling of ${value}` : `turn limit of ${value}`} with work still pending.`,
   budgetCutWayOut: 'Running it again can stop at the same point. Ask lynox in the chat to split the task into smaller plans.',
-  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean) => {
+  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean, own = false) => {
     // One named budget: a raised cap holds for the next run, so the sentence says to start again now.
     const raiseNow = canRaise ? ', or raise it under Settings → Limits and start it again now.' : '.';
-    if (caps.length === 1 && caps[0] === 'daily') return `The daily AI budget was nearly used up. Start the run again tomorrow${raiseNow}`;
-    if (caps.length === 1 && caps[0] === 'monthly') return `The monthly AI budget was nearly used up. Start the run again next month${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'daily') return `${own ? 'Your own daily budget' : 'The daily AI budget'} was nearly used up. Start the run again tomorrow${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'monthly') return `${own ? 'Your own monthly budget' : 'The monthly AI budget'} was nearly used up. Start the run again next month${raiseNow}`;
     const raise = canRaise ? ', or once you raise it under Settings → Limits.' : '.';
-    return `The daily or monthly AI budget was nearly used up. Start the run again once the budget allows it: the daily budget the next day, the monthly budget the next month${raise}`;
+    return `${own ? 'Your own daily or monthly budget' : 'The daily or monthly AI budget'} was nearly used up. Start the run again once the budget allows it: the daily budget the next day, the monthly budget the next month${raise}`;
   },
   errorLabel: 'Error:',
   affectedStepsLabel: 'Affected steps:',
@@ -647,6 +670,7 @@ const EN: WorkerNotices = Object.freeze({
     ? `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, write to support@lynox.ai.`
     : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the lynox server log names the cause.`,
   watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} changed.`, WATCH_SUMMARY_MARK.en),
+  watchSeedLead: (url: string) => `A page you set a watch on has changed: ${addressLine(url)}. ${WATCH_SUMMARY_MARK.en}`,
   watchFetchFailed: (url: string, cause: WatchFetchCause) => `The watched page ${url} could not be read: ${watchFetchReasonEn(cause)}`,
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
@@ -659,6 +683,10 @@ const EN: WorkerNotices = Object.freeze({
   capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
   holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
   capNextSelf: 'You can change the limit under Settings → Limits.',
+  ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Your own daily budget of ${limit} is reached; today ${spent}.`
+    : `Your own monthly budget of ${limit} is reached; this month ${spent}.`,
+  ownCapNext: 'You can change it under Settings → Limits.',
   capRestart: 'Restart lynox.',
   capSupportIfStays: 'If it stays, write to support@lynox.ai.',
   hookBlocked: (managed: boolean) => managed
@@ -684,6 +712,7 @@ const EN: WorkerNotices = Object.freeze({
   resetToday: (time: string) => `today at ${time}`,
   resetTomorrow: (time: string) => `tomorrow at ${time}`,
   resetOn: (date: string, time: string) => `on ${date} at ${time}`,
+  sinceOn: (date: string, time: string) => `${date} at ${time}`,
 });
 
 /** A resumed run whose new chat could not be contained, in English (ux U-089). */
@@ -743,6 +772,9 @@ const DE: WorkerNotices = Object.freeze({
   failed: (message: string) => `Aufgabe fehlgeschlagen: ${message}`,
   workflowRefUnresolved: (step: number) => `Schritt ${String(step)} dieses Workflows nutzt das Ergebnis eines Schritts, den er nicht liest. Darum lief der Workflow nicht. Bitte lynox im Chat, diesen Schritt zu reparieren.`,
   workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
+  workflowConfirmedAgainScheduled: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Der nächste geplante Lauf nutzt die neue Bestätigung. Du musst nichts tun.',
+  workflowConfirmedAgainOnce: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Neu einplanen kann ihn der Inhaber dieser Instanz.',
+  workflowConfirmedAgainEvent: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung.',
   stoppedWith: (message: string) => `Auf deine Anweisung gestoppt: ${message}`,
   stopped: 'Auf deine Anweisung gestoppt.',
   memberEndForMandates: (end: MemberEnd) => `${({
@@ -781,8 +813,8 @@ const DE: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 Eine Beobachtung, die ${by.address} geändert hat, meldet eine Änderung` : `🔍 Eine Seite, die ${by.address} beobachten lässt, hat sich geändert`,
   helperWatchChanged: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
   helperWatchChangedPush: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
-  reportOpener: 'Was ist mit meiner Automation passiert?',
-  questionOpener: 'Mein geplanter Workflow hat eine Frage.',
+  reportOpener: RUN_REPORT_OPENER.de,
+  questionOpener: RUN_QUESTION_OPENER.de,
   questionFrom: (title: string) => `Aus deinem geplanten Workflow „${inQuotes(title)}“:`,
   helperQuestionTitle: (by: ShownMandate | undefined) => by === undefined
     ? 'Ein Plan von jemandem, dem du Zugang gegeben hast, hat eine Frage'
@@ -795,12 +827,12 @@ const DE: WorkerNotices = Object.freeze({
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `${kind === 'cost' ? `Gestoppt an der Kostengrenze (${value})` : `Gestoppt am Rundenlimit (${value})`}, obwohl noch Arbeit offen war.`,
   budgetCutWayOut: 'Ein Neustart kann wieder an derselben Stelle stoppen. Bitte lynox im Chat, die Aufgabe in kleinere Pläne aufzuteilen.',
-  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean) => {
+  budgetCutWaitWayOut: (caps: readonly BudgetCapName[], canRaise: boolean, own = false) => {
     const raiseNow = canRaise ? ', oder heb es unter Einstellungen → Limits an und starte ihn gleich neu.' : '.';
-    if (caps.length === 1 && caps[0] === 'daily') return `Das Tagesbudget für KI war fast aufgebraucht. Starte den Lauf morgen neu${raiseNow}`;
-    if (caps.length === 1 && caps[0] === 'monthly') return `Das Monatsbudget für KI war fast aufgebraucht. Starte den Lauf im nächsten Monat neu${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'daily') return `${own ? 'Dein eigenes Tagesbudget' : 'Das Tagesbudget für KI'} war fast aufgebraucht. Starte den Lauf morgen neu${raiseNow}`;
+    if (caps.length === 1 && caps[0] === 'monthly') return `${own ? 'Dein eigenes Monatsbudget' : 'Das Monatsbudget für KI'} war fast aufgebraucht. Starte den Lauf im nächsten Monat neu${raiseNow}`;
     const raise = canRaise ? ', oder wenn du es unter Einstellungen → Limits anhebst.' : '.';
-    return `Das Tages- oder Monatsbudget für KI war fast aufgebraucht. Starte den Lauf neu, sobald es wieder reicht: das Tagesbudget am nächsten Tag, das Monatsbudget im nächsten Monat${raise}`;
+    return `${own ? 'Dein eigenes Tages- oder Monatsbudget' : 'Das Tages- oder Monatsbudget für KI'} war fast aufgebraucht. Starte den Lauf neu, sobald es wieder reicht: das Tagesbudget am nächsten Tag, das Monatsbudget im nächsten Monat${raise}`;
   },
   errorLabel: 'Fehler:',
   affectedStepsLabel: 'Betroffene Schritte:',
@@ -850,6 +882,7 @@ const DE: WorkerNotices = Object.freeze({
     ? `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, schreib an support@lynox.ai.`
     : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das lynox-Server-Log den Grund.`,
   watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} hat sich geändert.`, WATCH_SUMMARY_MARK.de),
+  watchSeedLead: (url: string) => `Eine Seite, die du beobachten lässt, hat sich geändert: ${addressLine(url)}. ${WATCH_SUMMARY_MARK.de}`,
   watchFetchFailed: (url: string, cause: WatchFetchCause) => `Die beobachtete Seite ${url} liess sich nicht lesen: ${watchFetchReasonDe(cause)}`,
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
@@ -863,6 +896,10 @@ const DE: WorkerNotices = Object.freeze({
   capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
   holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
   capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
+  ownCapReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Dein eigenes Tagesbudget von ${limit} ist erreicht, heute ${spent}.`
+    : `Dein eigenes Monatsbudget von ${limit} ist erreicht, diesen Monat ${spent}.`,
+  ownCapNext: 'Ändern lässt es sich unter Einstellungen → Limits.',
   capRestart: 'Starte lynox neu.',
   capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',
   hookBlocked: (managed: boolean) => managed
@@ -891,6 +928,7 @@ const DE: WorkerNotices = Object.freeze({
   resetTomorrow: (time: string) => `morgen um ${time}`,
   // "ab dem 1. Dezember", not "ab am": the slot follows "ab".
   resetOn: (date: string, time: string) => `dem ${date} um ${time}`,
+  sinceOn: (date: string, time: string) => `dem ${date} um ${time}`,
 });
 
 /** A cause no new attempt changes: the owner has to change the watch's address or delete it. */
@@ -1007,11 +1045,18 @@ export function resetAt(at: Date, now: Date, lang: NoticeLanguage, timeZone?: st
   return { day: 'on', date, time };
 }
 
-/** {@link resetAt} after a preposition: "Next try tomorrow at …", "seit heute um …". */
+/** {@link resetAt} after a preposition that looks ahead: "Next try tomorrow at …". After "since": {@link sinceWhen}. */
 export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
   const n = WORKER_NOTICES[lang];
   const r = resetAt(at, now, lang, timeZone);
   return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/** {@link resetAt} after "since": a moment that has passed, so today or a date ("since June 12 at …"). */
+export function sinceWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  const r = resetAt(at, now, lang, timeZone);
+  return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.sinceOn(r.date, r.time);
 }
 
 /** What the notice of a run that never started needs to know about the instance. */
@@ -1039,7 +1084,7 @@ export interface NotRunContext {
  */
 export type NotRunCause =
   | { readonly kind: 'cap'; readonly ref: BudgetNoteRef }
-  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean }
+  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean; readonly own?: boolean }
   | { readonly kind: 'waiting'; readonly since: Date }
   | { readonly kind: 'hook' }
   | { readonly kind: 'hold' }
@@ -1047,29 +1092,32 @@ export type NotRunCause =
 
 /**
  * Why a background run did not start, and what the owner can do: the budget with its amount, the
- * spend, when its period starts anew and, on a self-hosted instance, where to change it — or
- * lynox's own sentence for a check before the run or the content check, without their text,
- * which may be a third party's.
+ * spend, when its period starts anew and, on a self-hosted instance or for a cap the owner set,
+ * where to change it — or lynox's own sentence for a check before the run or the content check,
+ * without their text, which may be a third party's.
  */
 export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotRunContext): string {
   const n = WORKER_NOTICES[lang];
   const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
+  // An own cap changes on the limits page, on every tier, a managed plan included.
+  const ownStep = ` ${n.ownCapNext}`;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
     // The check's reason is in the instance's log, which only a self-hosted owner reads.
     case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
-    case 'waiting': return `${n.waitingForOthers(resetWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
+    case 'waiting': return `${n.waitingForOthers(sinceWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
       const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
-      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${step}`;
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${cause.own === true ? ownStep : step}`;
     }
     case 'cap': {
       const ref = cause.ref;
       if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
       const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${ownStep}`;
       return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
     }
   }

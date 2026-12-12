@@ -488,17 +488,37 @@ describe('subjects_merge tool (PR-C3)', () => {
   const outsideBlocks = (text: string): string => text.replace(/<untrusted_data[^>]*>[\s\S]*?<\/untrusted_data>/g, '[block]');
   const blocks = (text: string): string[] => [...text.matchAll(/<untrusted_data[^>]*>\n([\s\S]*?)\n<\/untrusted_data>/g)].map(m => m[1]!);
 
+  /**
+   * The text outside the marked blocks of a merge result, with the data dir written as `<dataDir>`:
+   * the data dir is the run's (a temp folder can hold any letters, the fixture's name among them),
+   * while the rest of the ledger's path is lynox's own and stays in the text that is checked.
+   */
+  const outsideWithDataDir = (res: string, dataDir: string): string => outsideBlocks(res).split(dataDir).join('<dataDir>');
+  /** The whole text outside the blocks of a merge, the ledger's file name pinned to its form. */
+  const MERGED_OUTSIDE = new RegExp('^' + [
+    'Merged the duplicate subject into the kept one — one entry now. Their stored names:',
+    'Duplicate \\(merged away\\): \\[block\\]',
+    'Kept: \\[block\\]',
+    'An operator can reverse this from <dataDir>/sweeps/merge-[0-9TZ-]+-[a-z0-9]+\\.json — that needs shell access to this machine, not chat. The file is kept in backups and carried across migrations, and is removed after \\d+ days\\.',
+  ].join('\n') + '$');
+
   it('a merge returns each stored name in its own marked block, after its label, and nothing stored outside them', async () => {
     const res = await subjectsMergeTool.handler({ duplicate: 'Ada', canonical: 'Dr. Ada Lovelace' }, makeAgent('merge'));
     expect(blocks(res)).toEqual(['Ada', 'Dr. Ada Lovelace']);
-    const outside = outsideBlocks(res);
-    // Whole, the ledger path generalised: it is lynox's own file, under the data dir.
-    expect(outside.replace(/from \S+ — that needs/, 'from <ledger> — that needs')).toMatch(new RegExp('^' + [
-      'Merged the duplicate subject into the kept one — one entry now. Their stored names:',
-      'Duplicate \\(merged away\\): \\[block\\]',
-      'Kept: \\[block\\]',
-      'An operator can reverse this from <ledger> — that needs shell access to this machine, not chat. The file is kept in backups and carried across migrations, and is removed after \\d+ days\\.',
-    ].join('\n') + '$'));
+    const outside = outsideWithDataDir(res, dir);
+    expect(outside).toMatch(MERGED_OUTSIDE);
+    expect(outside).not.toContain('Ada');
+  });
+
+  it('a merge names nothing stored outside its blocks, whatever its data dir is called', async () => {
+    const named = mkdtempSync(join(dir, 'Ada-'));
+    expect(named).toContain('Ada');
+    setDataDir(named);
+    const res = await subjectsMergeTool.handler({ duplicate: 'Ada', canonical: 'Dr. Ada Lovelace' }, makeAgent('merge'));
+    expect(blocks(res)).toEqual(['Ada', 'Dr. Ada Lovelace']);
+    expect(outsideBlocks(res)).toContain(named);
+    const outside = outsideWithDataDir(res, named);
+    expect(outside).toMatch(MERGED_OUTSIDE);
     expect(outside).not.toContain('Ada');
   });
 

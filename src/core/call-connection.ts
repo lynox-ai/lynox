@@ -30,6 +30,7 @@
  * the resolver in `http.ts`, fed by the profile store. No tool input reaches it,
  * so a value the model supplies cannot become the stamp.
  */
+import type { SendTarget } from './send-target.js';
 import { normalizeMailTarget } from './send-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AuditLog } from './audit-log.js';
@@ -113,6 +114,9 @@ export interface CallSlot {
   /** What the agent's check on where the call's send targets come from found, set with the slot
    *  (`Agent._checkSendOrigin`). Absent for a call whose tool declares no targets. */
   targetOrigin?: CallTargetOrigin | undefined;
+  /** The fixed contract target the agent lifted this call's guard rule for (`ToolEntry.contractTargetOf`).
+   *  Only the slot the agent built for this call carries it. */
+  liftedTarget?: SendTarget | undefined;
   /** Set by {@link noteCallFiled} when this call's filing settled, either way. */
   filed?: CallFiled | undefined;
   /** Who makes this call, for the rows a write inside the instance leaves (`instance-trail.ts`):
@@ -129,6 +133,9 @@ export interface CallSlot {
   apiCost?: CallApiCost | undefined;
   /** Added by {@link onCallDelivered}: each is handed the result as the model reads it. */
   delivered?: Array<(text: string) => void> | undefined;
+  /** The agent's mask of stored values, the one its results pass: a text a handler builds from
+   *  its input can hide a stored value in a form that mask does not see (`currentCallMask`). */
+  mask?: ((text: string) => string) | undefined;
 }
 
 /**
@@ -242,6 +249,11 @@ export function currentCallTwins(): number {
   return slotStorage.getStore()?.twins ?? 1;
 }
 
+/** The contract target the agent lifted the current call's guard rule for; undefined outside a slot or without a lift. */
+export function currentCallLiftedTarget(): SendTarget | undefined {
+  return slotStorage.getStore()?.liftedTarget;
+}
+
 /** Whether the current call was let through to be filed for approval; false outside a slot. */
 export function currentCallFiling(): boolean {
   return slotStorage.getStore()?.filing === true;
@@ -278,6 +290,11 @@ export function currentCallOwnerKnownFor(recipients: readonly string[]): boolean
     const value = normalizeMailTarget(r)?.value;
     return value !== undefined && known.has(value);
   });
+}
+
+/** The current call's mask of stored values; `undefined` outside a slot or for a slot without one. */
+export function currentCallMask(): ((text: string) => string) | undefined {
+  return slotStorage.getStore()?.mask;
 }
 
 /** The current call's abort signal; `undefined` outside a slot or for a slot without one. */

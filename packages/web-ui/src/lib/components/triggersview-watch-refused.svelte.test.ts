@@ -109,8 +109,10 @@ describe('a watch the network policy keeps from its page', () => {
 		expect(box.classList.contains('inline-block')).toBe(true);
 		expect(box.classList.contains('max-w-full')).toBe(true);
 		const block = (s: Element): boolean => s.classList.contains('inline-block') && s.classList.contains('max-w-full') && s.classList.contains('[overflow-wrap:anywhere]');
-		expect([...box.querySelectorAll('span')].map((s) => [s.textContent, block(s)]))
+		expect([...box.querySelectorAll(':scope > span')].map((s) => [s.textContent, block(s)]))
 			.toEqual([['preise.', true], ['lieferant-beispiel.', true], ['ch', true]]);
+		// Inside a label the hyphen stays with the letter after it: no line ends right after it.
+		expect([...box.querySelectorAll('[data-hyphen-glued]')].map((g) => [g.textContent, g.className])).toEqual([['-b', 'whitespace-nowrap']]);
 		expect(box.querySelectorAll('wbr')).toHaveLength(3);
 	});
 

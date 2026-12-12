@@ -91,7 +91,7 @@ vi.mock('./observability.js', () => ({
 import { Agent, auditInputText, readForDiffPreview, safeToolNames, RunAbortedError, ToolLoopBreakError, LAZY_DEFERRED_TOOLS, raceRunAbort, TOOL_ABANDONED_MESSAGE, toolStoppedMessage, TOOL_STOPPED_RESULT_NOTE } from './agent.js';
 import { maskEngineEnvSecrets } from './secret-store.js';
 import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
-import { OwnerKnownTargets } from './owner-known-targets.js';
+import { OwnerKnownTargets, type OwnerKnownReader } from './owner-known-targets.js';
 import { createStepStreamHandler } from '../orchestrator/runtime-adapter.js';
 import { InputRequiredError } from './input-required.js';
 import { askUserTool } from '../tools/builtin/ask-user.js';
@@ -7683,7 +7683,7 @@ describe('actor trail — a mandate\'s outward tool call', () => {
   const failing = { record: () => { throw new Error('disk full'); } } as unknown as AuditLog;
   const outward = (name: string, outwardWrite: ToolEntry['outwardWrite'], handler?: ToolEntry['handler']): ToolEntry =>
     ({ ...makeTool(name, handler), outwardWrite });
-  async function run(tool: ToolEntry, input: unknown, opts: { principal?: typeof MANDATE | undefined; auditLog?: AuditLog | null; onStream?: (e: unknown) => Promise<void> } = {}): Promise<{ agent: Agent; resultText: string; isError: boolean | undefined }> {
+  async function run(tool: ToolEntry, input: unknown, opts: { principal?: typeof MANDATE | undefined; auditLog?: AuditLog | null; onStream?: (e: unknown) => Promise<void>; ownerKnown?: OwnerKnownReader } = {}): Promise<{ agent: Agent; resultText: string; isError: boolean | undefined }> {
     mockProcess
       .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_w', name: tool.definition.name, input }]))
       .mockResolvedValueOnce(endTurnResponse('Done'));
@@ -7693,6 +7693,7 @@ describe('actor trail — a mandate\'s outward tool call', () => {
       name: 'test', model: 'claude-sonnet-4-6', tools: [tool], currentRunId: 'run-trail-1', toolContext,
       ...(opts.principal ? { principal: opts.principal } : {}),
       ...(opts.onStream ? { onStream: opts.onStream as never } : {}),
+      ...(opts.ownerKnown ? { ownerKnown: opts.ownerKnown } : {}),
     });
     await agent.send('go');
     const msg = agent.getMessages().find(m => Array.isArray((m as { content: unknown }).content)
@@ -7741,6 +7742,59 @@ describe('actor trail — a mandate\'s outward tool call', () => {
     await run(tool, { action: 'write' }, { principal: MANDATE, auditLog: log });
     expect(handler).toHaveBeenCalledTimes(1);
     expect(recs.map(r => r.target)).toEqual(['google_sheets write', 'google_sheets write']);
+  });
+
+  describe('whether the owner had named the Google file a mandate writes to (targetNamed)', () => {
+    type NamedRec = Rec & { targetNamed?: boolean };
+    const sheetsTool = (handler = vi.fn().mockResolvedValue('ok')): ToolEntry => {
+      const sheets = createSheetsTool(() => null);
+      return {
+        ...outward('google_sheets', sheets.outwardWrite as ToolEntry['outwardWrite'], handler),
+        outwardWriteTarget: sheets.outwardWriteTarget as ToolEntry['outwardWriteTarget'],
+        writeTargetsWhenLatched: sheets.writeTargetsWhenLatched as ToolEntry['writeTargetsWhenLatched'],
+      };
+    };
+    const knowing = (verdict: 'known' | 'foreign'): OwnerKnownReader => ({ known: () => verdict });
+    const WRITE = { action: 'write', spreadsheet_id: 'sheet-id-0001', range: 'A1', values: [['x']] };
+
+    it('marks the attempt of a write to a file the owner did not name, in a clean conversation too', async () => {
+      const { log, recs } = recorder();
+      await run(sheetsTool(), WRITE, { principal: MANDATE, auditLog: log, ownerKnown: knowing('foreign') });
+      const rows = recs as NamedRec[];
+      expect(rows.map(r => r.phase)).toEqual(['attempt', 'returned']);
+      expect(rows[0]!.targetNamed).toBe(false);
+      expect('targetNamed' in rows[1]!, 'the outcome row carries no mark').toBe(false);
+    });
+
+    it('marks the attempt as named when the owner named the file', async () => {
+      const { log, recs } = recorder();
+      await run(sheetsTool(), WRITE, { principal: MANDATE, auditLog: log, ownerKnown: knowing('known') });
+      expect((recs as NamedRec[])[0]!.targetNamed).toBe(true);
+    });
+
+    it('marks the attempt as not named when the target declaration throws, and still runs the call', async () => {
+      const { log, recs } = recorder();
+      const handler = vi.fn().mockResolvedValue('ok');
+      const tool: ToolEntry = { ...sheetsTool(handler), writeTargetsWhenLatched: () => { throw new TypeError('boom'); } };
+      await run(tool, WRITE, { principal: MANDATE, auditLog: log, ownerKnown: knowing('known') });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect((recs as NamedRec[])[0]!.targetNamed).toBe(false);
+    });
+
+    it('marks the attempt as not named when reading what the owner named throws, and still runs the call', async () => {
+      const { log, recs } = recorder();
+      const handler = vi.fn().mockResolvedValue('ok');
+      const throwing: OwnerKnownReader = { known: () => { throw new TypeError('boom'); } };
+      await run(sheetsTool(handler), WRITE, { principal: MANDATE, auditLog: log, ownerKnown: throwing });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect((recs as NamedRec[])[0]!.targetNamed).toBe(false);
+    });
+
+    it('leaves the mark out where the call names no file', async () => {
+      const { log, recs } = recorder();
+      await run(outward('mail_send', () => 'send', vi.fn().mockResolvedValue('sent')), { to: 'x@example.invalid' }, { principal: MANDATE, auditLog: log });
+      expect('targetNamed' in (recs as NamedRec[])[0]!).toBe(false);
+    });
   });
 
   it('records nothing for a call that writes nothing outside, and nothing for the owner', async () => {

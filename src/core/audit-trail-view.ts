@@ -41,6 +41,9 @@ export interface TrailRow {
   readonly poll_count?: number | null | undefined;
   /** On a day row: the last poll's time; `ts` is the first. */
   readonly poll_last?: string | null | undefined;
+  /** On a mandate's write attempt to a Google file, folder or calendar: 1 when the owner had named
+   *  it, 0 when not (`AuditEntry.targetNamed`). Null on every other row. */
+  readonly target_named?: number | null | undefined;
 }
 
 /**
@@ -88,6 +91,8 @@ export interface TrailStep {
   readonly note?: TrailNote | undefined;
   /** Who rejected a filed write, from the approval entry: a principal tag, or null when it does not say. */
   readonly decidedBy?: string | null | undefined;
+  /** The write went to a Google file, folder or calendar the owner had not named when it was tried. */
+  readonly unnamed?: true | undefined;
 }
 
 export interface TrailEvent {
@@ -110,8 +115,11 @@ export interface TrailEvent {
    * The name of what a read or a refused read was about (a chat's title, a mail's subject, a
    * workflow's name, a contact, a file), resolved when the view is read, never stored in the row
    * (`nameReads`). Absent when the object is gone or the route names none: then the route's id is all.
+   * A bulk run's product read is named by the title its run stored for that product.
    */
   readonly name?: string | undefined;
+  /** The bulk run a `bulk:read` row belongs to, so its product can be named; absent on every other row. */
+  readonly runId?: string | undefined;
 }
 
 /**
@@ -235,12 +243,19 @@ export interface TrailSources {
   /** Whether the plan run with this trail key is the run of its trigger in flight in this process now. */
   planRunRunning(triggerId: string, key: string): boolean;
   /**
-   * What a bulk run whose last window ended `pending`, or has no end row, stands at in the ledger:
-   * `running` while it is open, so another window follows; `ended` or `halted` when a check before
-   * its next window halted it, which writes no window of its own (`ended` for the owner's stop);
+   * What a bulk run whose last window ended `pending` or `displaced`, or has no end row, stands at
+   * in the ledger: `running` while it is open, so another window follows; `ended` or `halted` when
+   * a check before its next window halted it, which writes no window of its own (`ended` for the
+   * owner's stop);
+   * `ended` too when the owner took the run back, which writes no window of the run's own;
    * `interrupted` when the ledger has no such run, or the run ended with no window saying how.
    */
   bulkRunAfterWindow(runId: string): 'running' | 'ended' | 'halted' | 'interrupted';
+  /**
+   * Whether the owner took the bulk run back. Read after a window that ended `halted`: the undo
+   * writes no window of this run, so that window stays its last.
+   */
+  bulkRunTakenBack(runId: string): boolean;
   /** An approval entry's state and who decided it; undefined when there is no such entry. */
   approvalOf(id: string): { readonly status: string; readonly decidedBy: string | null } | undefined;
   /** A memory entry's `status` in the knowledge store; undefined when there is no such entry or no store. */
@@ -262,6 +277,8 @@ function approvalOfFiling(r: TrailRow): string | undefined {
 }
 
 const BULK_ACTIONS: ReadonlySet<string> = new Set(['bulk:apply', 'bulk:undo']);
+/** The action of a bulk run's read for a run a delegated session planned (`bulkReadRecorder`, worker-loop.ts). */
+const BULK_READ = 'bulk:read';
 /** The step of `remember` that creates a memory entry (knowledge.ts, `instanceAction`). */
 const REMEMBER_CREATE = 'instance:remember#create:create';
 
@@ -314,7 +331,7 @@ function storeOf(value: string | undefined): 'files' | 'data_store' | null {
   return value === 'files' || value === 'data_store' ? value : null;
 }
 
-/** A bulk window's end, from its `outcome=`. `pending` is decided by the caller. */
+/** A bulk window's end, from its `outcome=`. `pending` and `displaced` are decided by the caller. */
 function bulkEndStatus(outcome: string | undefined): TrailStatus {
   switch (outcome) {
     case 'done': return 'done';
@@ -424,12 +441,14 @@ function stepsOf(rows: readonly TrailRow[], src: TrailSources, sends: ReadonlyMa
         kind: 'step', id: `step:${r.correlation_id}`, action: r.action, target: r.target, at: r.ts, person: personOf(r), status: judged.status,
         ...(judged.note !== undefined ? { note: judged.note } : {}),
         ...(judged.decidedBy !== undefined ? { decidedBy: judged.decidedBy } : {}),
+        ...(r.target_named === 0 ? { unnamed: true as const } : {}),
       });
     } else {
       out.push({
         kind: 'event', id: `event:${String(r.id)}`, action: r.action, target: r.target, phase: r.phase, at: r.ts, person: personOf(r),
         ...(isInterfacePoll(r) ? { auto: true as const } : {}),
         ...(typeof r.poll_count === 'number' ? { count: r.poll_count, until: r.poll_last ?? r.ts } : {}),
+        ...(r.action === BULK_READ && r.run_id !== null ? { runId: r.run_id } : {}),
       });
     }
   }
@@ -509,9 +528,15 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
     if (last !== undefined) {
       const pairs = last.end === undefined ? undefined : targetPairs(last.end.target);
       const outcome = pairs?.get('outcome');
-      planned = pairs?.get('planned') === 'yes';
-      if (last.end === undefined || outcome === 'pending') status = src.bulkRunAfterWindow(runId);
+      // A window that says nothing of how the run ends: it returned (`pending`), or its loop lost the
+      // run's lease (`displaced`) to a loop that writes the run's next window, ends or halts the run
+      // without one, or halts it before its writer. Either way the ledger says where the run stands.
+      if (last.end === undefined || outcome === 'pending' || outcome === 'displaced') status = src.bulkRunAfterWindow(runId);
+      // A run halted at its last window waits for the owner; once taken back, it waits no more.
+      else if (outcome === 'halted' && src.bulkRunTakenBack(runId)) status = 'ended';
       else status = bulkEndStatus(outcome);
+      // A planned halt waits for the owner only while the run still stands halted.
+      planned = status === 'halted' && pairs?.get('planned') === 'yes';
     }
     entries.push({
       order: (windows[0]?.start ?? first).id,
@@ -533,7 +558,7 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }
 
-const TRAIL_COLUMNS = 'SELECT id, ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, plan_run, poll_count, poll_last FROM audit_log';
+const TRAIL_COLUMNS = 'SELECT id, ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, plan_run, poll_count, poll_last, target_named FROM audit_log';
 /** The view's rows: written since the view existed (`trail_form`) and by a person with delegated access. */
 const TRAIL_ROWS = "trail_form = ? AND actor_kind = 'mandate'";
 /** How often a page reaches out for the rest of its groups; each round can only add rows. */
@@ -683,6 +708,8 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
     planRunRunning: (triggerId, key) => deps.runningPlanRun(triggerId) === key,
     bulkRunAfterWindow: (runId) => {
       const state = deps.bulkState(runId);
+      // Taken back by the owner: the undo is a run of its own and writes no window of this one.
+      if (state?.phase === 'undone') return 'ended';
       if (state === undefined || BULK_CLOSED.has(state.phase)) return 'interrupted';
       // A halted run, approved or writing, writes no window until the owner resumes it (bulk-apply.ts
       // `applyRunEffect` refuses it). A check before the writer halts it without a window, so the
@@ -691,6 +718,7 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
       if (state.haltReason === null) return 'running';
       return state.haltReason === BULK_HALT_REASONS.stoppedByOwner ? 'ended' : 'halted';
     },
+    bulkRunTakenBack: (runId) => deps.bulkState(runId)?.phase === 'undone',
     approvalOf: deps.approval,
     knowledgeStatus: (id) => (knowledge?.get(id) as { status: string } | undefined)?.status,
   };
@@ -698,22 +726,77 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
 
 /** What {@link nameReads} asks for a name; undefined when the store has no such object, or no store. */
 export interface TrailNames {
+  /** An artifact's title. */
+  artifact?(id: string): string | undefined;
+  /** A knowledge entry's name (a person, an organisation, a project …), read at its footprint. */
+  subject?(id: string): string | undefined;
+  /**
+   * Whether a contact of exactly this name is known to the CRM (a contact, a deal or an
+   * interaction under it): existence only, nothing of it read. A contact read is named only then.
+   */
+  contact?(name: string): boolean;
   /** A chat's title. */
   thread(id: string): string | undefined;
   /** A mail's subject in the inbox. */
   mail(id: string): string | undefined;
   /** A workflow run, by its id or the start of it, with its full id and its name. */
   workflow(id: string): { readonly id: string; readonly name: string } | undefined;
+  /** The title a bulk run's read stored for one of its targets, by run id and target key. */
+  bulkTarget?(runId: string, key: string): string | undefined;
+}
+
+/**
+ * The bulk reads whose target is named: a product's own read and the read of its metafields, both
+ * of one product whose title the run stored. Their row is `POST <host><path> <form> <gid>`
+ * (`graphqlRead`, bulk-external.ts); the list reads name no single product, and an image read's
+ * target has no stored title.
+ */
+const NAMED_BULK_FORMS: ReadonlySet<string> = new Set(['shopify_product_read', 'shopify_metafield_read']);
+
+/**
+ * The product key a bulk read's row names, or undefined for every other bulk read. A row whose
+ * address did not parse (`POST <unparsed url> …`) has more words and names no product here; the
+ * view still says which read it was.
+ */
+function bulkReadKey(target: string | null): string | undefined {
+  if (target === null) return undefined;
+  const words = target.split(' ');
+  return words.length === 4 && words[0] === 'POST' && NAMED_BULK_FORMS.has(words[2]!) && words[3] !== '' ? words[3] : undefined;
+}
+
+/**
+ * The product keys the bulk reads among `entries` name, by run: what one answer asks the ledger
+ * for, so a run's stored titles are read for these keys only and not for every target it holds.
+ */
+export function bulkReadKeys(entries: readonly TrailEntry[]): ReadonlyMap<string, ReadonlySet<string>> {
+  const byRun = new Map<string, Set<string>>();
+  const add = (e: TrailStep | TrailEvent): void => {
+    if (e.kind !== 'event' || e.action !== BULK_READ || e.runId === undefined) return;
+    if (e.phase !== 'read' && e.phase !== 'refused') return;
+    const key = bulkReadKey(e.target);
+    if (key === undefined) return;
+    let keys = byRun.get(e.runId);
+    if (keys === undefined) { keys = new Set(); byRun.set(e.runId, keys); }
+    keys.add(key);
+  };
+  for (const e of entries) {
+    if (e.kind === 'plan') e.entries.forEach(add);
+    else if (e.kind !== 'bulk') add(e);
+  }
+  return byRun;
 }
 
 /**
  * The routes whose read names one object, by the action the row carries, and where its id or name
  * sits in the row's target: a path segment (counted from the leading slash), or a query value.
- * A contact and a file are named in the target itself; the others are looked up.
+ * A contact and a file are named in the target itself; the others (a chat, a mail, a workflow run,
+ * an artifact, a knowledge entry at its footprint) are looked up.
  */
 type NamedRead =
-  | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact'; readonly segment: number; readonly exact?: true }
+  | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact' | 'artifact' | 'subject'; readonly segment: number; readonly exact?: true }
   | { readonly kind: 'file'; readonly query: string };
+// A route added here is written as sent by `readSegmentAsSent` unless it is a contact's: one whose
+// handler undoes the escapes must be excepted there, or its reads go unnamed.
 const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/threads/:id', { kind: 'thread', segment: 3 }],
   ['GET /api/threads/:id/messages', { kind: 'thread', segment: 3 }],
@@ -723,14 +806,42 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/inbox/items/:id/full', { kind: 'mail', segment: 4 }],
   ['GET /api/inbox/items/:id/thread', { kind: 'mail', segment: 4 }],
   ['GET /api/inbox/items/:id/context', { kind: 'mail', segment: 4 }],
-  ['GET /api/workflows/:id', { kind: 'workflow', segment: 3 }],
-  // The steps route reads by the exact id (a run whose id only starts so is not read): named only then.
+  // Both run routes read a person with access's run by the exact id (a run whose id only starts so
+  // is not read): named only then. The trail shows only their reads, never the owner's.
+  ['GET /api/workflows/:id', { kind: 'workflow', segment: 3, exact: true }],
   ['GET /api/workflows/:id/steps', { kind: 'workflow', segment: 3, exact: true }],
   ['GET /api/crm/contacts/:name/interactions', { kind: 'contact', segment: 4 }],
   ['GET /api/crm/contacts/:name/deals', { kind: 'contact', segment: 4 }],
+  ['GET /api/artifacts/:id', { kind: 'artifact', segment: 3 }],
+  ['GET /api/subjects/:id/footprint', { kind: 'subject', segment: 3 }],
   ['GET /api/files/read', { kind: 'file', query: 'path' }],
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
+
+/**
+ * The path segment the view reads a named read's name or id from, whether it is written as sent or
+ * undone (`requestPathTarget`'s `oneSegment`): a masked row keeps it as one segment. A HEAD as its GET.
+ */
+export function readSegmentNamed(action: string): number | undefined {
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
+  return named === undefined || named.kind === 'file' ? undefined : named.segment;
+}
+
+/** Every read the view names, as `METHOD /route` (the census in `access-trail-route.test.ts` reads it). */
+export const NAMED_READ_ACTIONS: ReadonlySet<string> = new Set(NAMED_READS.keys());
+
+/**
+ * The path segment of a named read whose handler reads it as sent (`requestPathTarget`'s `asSent`):
+ * the dispatcher hands a route its segment with the escapes left in, and every handler named here
+ * looks the id up as it is, except a contact's, which undoes them (`GET /api/crm/contacts/:name/…`).
+ * The row then names the id that was looked up, so an escaped id the handler did not find is not
+ * named after the object its undone form would be. Undefined for any other action.
+ */
+export function readSegmentAsSent(action: string): number | undefined {
+  // A HEAD runs the GET handler (the dispatcher's `dispatchMethod`), so it reads the segment as sent too.
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
+  return named === undefined || named.kind === 'file' || named.kind === 'contact' ? undefined : named.segment;
+}
 
 /** The longest name shown; a longer one is cut, so one subject cannot fill the line. */
 export const TRAIL_NAME_MAX = 80;
@@ -749,7 +860,11 @@ const decoded = (s: string): string | undefined => {
 };
 
 /** The name of what one read was about, or undefined. */
-function nameOf(action: string, target: string | null, names: TrailNames): string | undefined {
+function nameOf(action: string, target: string | null, names: TrailNames, runId?: string): string | undefined {
+  if (action === BULK_READ) {
+    const key = bulkReadKey(target);
+    return key === undefined || runId === undefined ? undefined : shownName(names.bulkTarget?.(runId, key));
+  }
   const named = NAMED_READS.get(action);
   if (named === undefined || target === null) return undefined;
   const q = target.indexOf('?');
@@ -765,7 +880,12 @@ function nameOf(action: string, target: string | null, names: TrailNames): strin
   const key = piece === undefined || piece === '' ? undefined : decoded(piece);
   if (key === undefined) return undefined;
   switch (named.kind) {
-    case 'contact': return shownName(key);
+    // Named by the name asked for only where the CRM knows a contact of exactly that name: its
+    // lookup compares exactly, so a name that only shows like one (a hidden or combining character,
+    // another normal form, a look-alike letter) names nothing.
+    case 'contact': return names.contact?.(key) === true ? shownName(key) : undefined;
+    case 'artifact': return shownName(names.artifact?.(key));
+    case 'subject': return shownName(names.subject?.(key));
     case 'thread': return shownName(names.thread(key));
     case 'mail': return shownName(names.mail(key));
     case 'workflow': {
@@ -778,18 +898,24 @@ function nameOf(action: string, target: string | null, names: TrailNames): strin
 /**
  * The entries with the name of what each read or refused read was about: looked up now, on the
  * owner's request, never written into a row, so a renamed object shows its name of
- * today and a deleted one none. A lookup that throws names nothing. The reads under a run are
- * named too; a step (a write) never is.
+ * today and a deleted one none. A bulk run's product read is the exception: it is named by the
+ * title its run stored when it read the product, not by the product's title in the shop today.
+ * A lookup that throws names nothing. The reads under a run are named too; a step (a write)
+ * never is.
  */
 export function nameReads(entries: readonly TrailEntry[], names: TrailNames): TrailEntry[] {
   const safe: TrailNames = {
+    artifact: (id) => { try { return names.artifact?.(id); } catch { return undefined; } },
+    subject: (id) => { try { return names.subject?.(id); } catch { return undefined; } },
     thread: (id) => { try { return names.thread(id); } catch { return undefined; } },
     mail: (id) => { try { return names.mail(id); } catch { return undefined; } },
     workflow: (id) => { try { return names.workflow(id); } catch { return undefined; } },
+    bulkTarget: (runId, key) => { try { return names.bulkTarget?.(runId, key); } catch { return undefined; } },
+    contact: (name) => { try { return names.contact?.(name) === true; } catch { return false; } },
   };
   const named = <E extends TrailStep | TrailEvent>(e: E): E => {
     if (e.kind !== 'event' || (e.phase !== 'read' && e.phase !== 'refused')) return e;
-    const name = nameOf(e.action, e.target, safe);
+    const name = nameOf(e.action, e.target, safe, e.runId);
     return name === undefined ? e : { ...e, name };
   };
   return entries.map((e) => (e.kind === 'plan' ? { ...e, entries: e.entries.map(named) } : e.kind === 'bulk' ? e : named(e)));

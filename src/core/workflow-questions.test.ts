@@ -7,6 +7,7 @@ import { RunHistory } from './run-history.js';
 import { PromptStore, UNATTENDED_BLOCK_ANSWER, consentOfPayload, consentActionOfPayload } from './prompt-store.js';
 import { principalFromTag } from './request-principal.js';
 import { ThreadStore } from './thread-store.js';
+import { projectMessages } from './render-projection.js';
 import type { NotificationMessage, NotifyReport, DeliverySummary } from './notification-router.js';
 import { WorkflowQuestions, type WorkflowQuestionDeps } from './workflow-questions.js';
 
@@ -105,6 +106,11 @@ describe('a question of a scheduled workflow run', () => {
     // above the question, in the assistant's turn.
     expect(JSON.parse(msgs[0]!.content_json)).toEqual([{ type: 'text', text: 'My scheduled workflow has a question.' }]);
     expect(JSON.parse(msgs[1]!.content_json)).toEqual([{ type: 'text', text: 'From your scheduled workflow "Weekly offer":\n\nWhich list, A or B?' }]);
+    // The chat shows no message in the owner's bubble: the opener is the model's, the question
+    // below it says where it comes from.
+    expect(projectMessages(h.threads.getMessages(RUN_ID)).map((m) => [m.role, m.content])).toEqual([
+      ['assistant', 'From your scheduled workflow "Weekly offer":\n\nWhich list, A or B?'],
+    ]);
 
     expect(h.notified).toHaveLength(1);
     expect(h.notified[0]).toMatchObject({
@@ -321,6 +327,59 @@ describe('how the wait ends (§4.5)', () => {
     h.history.close();
     expect(await stillPending(answer.catch((err: unknown) => `REJECTED ${String(err)}`))).toBe(true);
     expect(h.q.unanswered).toBe(false);
+    expect(h.scopeMember.abort).not.toHaveBeenCalled();
+  });
+
+  it('a wait whose read on the timer fails closes the question and ends the run as not asked, and the slot is free again', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Read me?');
+    const id = await openQuestion(h);
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const read = vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+      await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+      read.mockRestore();
+      // The step gets no failure to carry on from: the run halts, as at a question it could not ask.
+      await expect(answer).resolves.toBe('__dismissed__');
+      expect(h.q.unansweredBecause, 'the run ends as not asked').toBe('not_asked');
+      expect(h.scopeMember.abort).toHaveBeenCalledTimes(1);
+      expect(String(write.mock.calls.map((c) => c[0]).join('')), 'the cause is logged').toContain('database is locked');
+      expect(h.prompts.getById(id)!.status, 'the question is closed').toBe('expired');
+      expect(h.prompts.getById(id)!.closed_reason).toBe('run_stopped');
+      expect(() => h.prompts.insertAskUser(RUN_ID, 'Next?'), 'the slot is free again').not.toThrow();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('a wait whose read fails during a teardown keeps the question for the next process', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Across a deploy?');
+    const id = await openQuestion(h);
+    h.tearingDown.value = true; // marked on the run, the database still open
+    const read = vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(read, 'positive control: the failing read was made').toHaveBeenCalledTimes(1);
+    read.mockRestore();
+    expect(await stillPending(answer), 'no answer, no failure').toBe(true);
+    expect(h.q.unanswered, 'nothing marked').toBe(false);
+    expect(h.prompts.getById(id)!.status, 'the question is kept').toBe('pending');
+  });
+
+  it('a wait whose read fails because the database closed keeps the question and answers nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Across a fast shutdown?');
+    await openQuestion(h);
+    const read = vi.spyOn(h.prompts, 'getById');
+    h.history.close(); // nothing marked on the run; the next read throws
+    await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(read, 'positive control: the timer read was made').toHaveBeenCalledTimes(1);
+    expect(read.mock.results[0]?.type, 'positive control: and it failed').toBe('throw');
+    expect(await stillPending(answer.catch((err: unknown) => `REJECTED ${String(err)}`)), 'no answer, no failure').toBe(true);
+    expect(h.q.unanswered, 'nothing marked').toBe(false);
     expect(h.scopeMember.abort).not.toHaveBeenCalled();
   });
 

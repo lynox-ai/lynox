@@ -144,6 +144,10 @@
 				<p class="mt-3 text-xs text-text-muted">{t('erasure.blocks')}</p>
 			{/if}
 
+			{#if (preview.plans ?? 0) > 0}
+				<p class="mt-3 text-xs text-text-muted" data-testid="erasure-plans">{tf(preview.plans === 1 ? 'erasure.plans_one' : 'erasure.plans_many', { n: String(preview.plans) }) + ((preview.accessEnds ?? 0) > 0 ? ` ${t('erasure.access_ends')}` : '')}</p>
+			{/if}
+
 			{@render notCovered(preview.notCovered, preview.setAsideCopies)}
 
 			<button onclick={confirm} disabled={busy}

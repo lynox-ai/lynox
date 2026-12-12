@@ -22,8 +22,9 @@ export const MAX_STEPS = 20;
  * Absolute schema-level sanity ceiling. The `.max()` on the manifest schema
  * guards against pathological/accidental manifests (a generated workflow with
  * thousands of steps) regardless of config. The *policy* cap (config-overridable,
- * default {@link MAX_STEPS}) is enforced imperatively in `pipeline.ts`, which is
- * the only place a run can see the resolved config.
+ * default {@link MAX_STEPS}) is enforced imperatively where a run sees the
+ * resolved config: in `pipeline.ts` for a workflow's own list, and in `runner.ts`
+ * for each nested pipeline list.
  */
 export const ABSOLUTE_MAX_STEPS = 1000;
 
