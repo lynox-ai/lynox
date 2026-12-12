@@ -96,14 +96,47 @@ describe('scripts/rc-version.sh', () => {
 
   it('a release that is not the next step is refused, above and below', () => {
     const { dir } = releaseRepo();
-    // 9.0.0 would sort above every floor; 2.21.1 already exists, so its rc sorts below it;
-    // 2.23.0 skips a minor; 2.21.3 skips a patch.
-    for (const branch of ['release/9.0.0', 'release/2.21.1', 'release/2.21.0', 'release/2.23.0', 'release/2.21.3', 'release/2.22.1']) {
+    // 9.0.0 would sort above every floor; 2.23.0 skips a minor; 2.21.3 skips a patch; 2.22.1 is no
+    // step from 2.21.1; 2.20.0 is an older line, not the one that shipped.
+    for (const branch of ['release/9.0.0', 'release/2.23.0', 'release/2.21.3', 'release/2.22.1', 'release/2.20.0', 'release/1.0.0']) {
       const r = rcVersion(dir, PUBLISHED, branch);
       expect(r.status, branch).toBe(1);
       expect(r.out, branch).toBe('');
       expect(r.err, branch).toMatch(/does not follow v2\.21\.1/);
     }
+  });
+
+  it('a release branch whose line has shipped carries a hotfix: the next patch after the highest release', () => {
+    // patches stay on release/X.Y.0: v2.21.1 was cut there.
+    const { dir } = releaseRepo('release/2.21.0');
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.0')).toMatchObject({ status: 0, out: '2.21.2' });
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.1')).toMatchObject({ status: 0, out: '2.21.2' });
+    // before the line's first release, the branch prepares its own version
+    expect(rcVersion(dir, ['v2.21.0'], 'release/2.21.1')).toMatchObject({ status: 0, out: '2.21.1' });
+    // package.json does not count: a hand bump on the branch changes nothing
+    commit(dir, 'bumped by hand', '2.21.5');
+    expect(rcVersion(dir, PUBLISHED, 'release/2.21.0')).toMatchObject({ status: 0, out: '2.21.2' });
+  });
+
+  it('a published release between the reachable one and the rc is refused until it is merged in', () => {
+    // v2.21.2 shipped from release/2.21.0 after release/2.22.0 was cut: 2.22.0-rc.N would sort
+    // above floor 2.21.2 without its fix.
+    const { dir } = releaseRepo('release/2.22.0');
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'checkout', '-q', '-b', 'release/2.21.0');
+    commit(dir, 'hotfix');
+    git(dir, 'tag', 'v2.21.2');
+    git(dir, 'checkout', '-q', 'release/2.22.0');
+    const withPatch = [...PUBLISHED, 'v2.21.2'];
+    const r = rcVersion(dir, withPatch, 'release/2.22.0');
+    expect(r).toMatchObject({ status: 1, out: '' });
+    expect(r.err).toMatch(/v2\.21\.2 is published, above v2\.21\.1 and not above 2\.22\.0/);
+    expect(rcVersion(dir, withPatch, 'release/3.0.0').status).toBe(1);
+    // control: once merged, it is reachable and the rc follows
+    git(dir, 'merge', '-q', '--no-edit', '-X', 'theirs', 'release/2.21.0');
+    expect(rcVersion(dir, withPatch, 'release/2.22.0')).toMatchObject({ status: 0, out: '2.22.0' });
+    // a published release ABOVE the rc does not block it, and one below the reachable one neither
+    expect(rcVersion(dir, [...withPatch, 'v2.23.0', 'v1.0.0'], 'release/2.22.0')).toMatchObject({ status: 0, out: '2.22.0' });
   });
 
   it('only a branch named exactly release/<x.y.z> gets a version', () => {
@@ -132,8 +165,9 @@ describe('scripts/rc-version.sh', () => {
     git(dir, 'tag', 'v2.22.0');
     // v2.22.0 is only a tag: release/2.22.0 still follows v2.21.1.
     expect(rcVersion(dir, ['v2.21.0', 'v2.21.1'], 'release/2.22.0')).toMatchObject({ status: 0, out: '2.22.0' });
-    // control: once published, an rc of 2.22.0 would sort below it and is refused.
-    expect(rcVersion(dir, ['v2.21.0', 'v2.21.1', 'v2.22.0'], 'release/2.22.0').status).toBe(1);
+    // control: once published, v2.22.0 is the reachable release and the branch's line has shipped,
+    // so the rc is the next patch, never an rc of 2.22.0 that would sort below it.
+    expect(rcVersion(dir, ['v2.21.0', 'v2.21.1', 'v2.22.0'], 'release/2.22.0')).toMatchObject({ status: 0, out: '2.22.1' });
   });
 
   it('a release not reachable from HEAD does not count', () => {
@@ -143,8 +177,9 @@ describe('scripts/rc-version.sh', () => {
     commit(dir, 'patch');
     git(dir, 'tag', 'v2.21.2');
     git(dir, 'checkout', '-q', 'release/2.22.0');
-    expect(rcVersion(dir, ['v2.21.0', 'v2.21.1', 'v2.21.2'], 'release/2.22.0')).toMatchObject({ status: 0, out: '2.22.0' });
-    expect(rcVersion(dir, ['v2.21.0', 'v2.21.1', 'v2.21.2'], 'release/2.21.2').status).toBe(0);
+    // v2.21.2 is published but not reachable: it does not count as B, and it blocks an rc above it
+    expect(rcVersion(dir, ['v2.21.0', 'v2.21.1', 'v2.21.2'], 'release/2.22.0').status).toBe(1);
+    expect(rcVersion(dir, ['v2.21.0', 'v2.21.1'], 'release/2.22.0')).toMatchObject({ status: 0, out: '2.22.0' });
   });
 
   it('no published release reachable: refused, nothing printed', () => {
@@ -192,7 +227,7 @@ describe('scripts/stamp-canary-version.mjs, rc shape', () => {
   });
 });
 
-type Step = { name?: string; id?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
+type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
 type Workflow = { on: Record<string, unknown>; concurrency?: Record<string, unknown>; jobs: { build: { steps: Step[]; permissions?: Record<string, string> } } };
 const workflow = parse(readFileSync(join(ROOT, '.github/workflows/release-rc.yml'), 'utf8')) as Workflow;
 const steps = workflow.jobs.build.steps;
@@ -234,7 +269,7 @@ describe('release-rc.yml', () => {
     return { script, log };
   }
 
-  function runMeta(dir: string, gh: string, docker: string, refName = 'release/2.22.0') {
+  function runMeta(dir: string, gh: string, docker: string, refName = 'release/2.22.0', sha?: string) {
     const bin = join(root, `bin-${counter++}`);
     mkdirSync(bin);
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\n${gh}\n`);
@@ -243,6 +278,8 @@ describe('release-rc.yml', () => {
     chmodSync(join(bin, 'docker'), 0o755);
     mkdirSync(join(dir, 'scripts'), { recursive: true });
     copyFileSync(SCRIPT, join(dir, 'scripts/rc-version.sh'));
+    // `git ls-remote origin` must see the branch head, as on the runner after checkout.
+    if (spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: dir }).status !== 0) git(dir, 'remote', 'add', 'origin', dir);
     const out = join(root, `out-${counter++}`);
     writeFileSync(out, '');
     const tmp = join(root, `tmp-${counter++}`);
@@ -254,7 +291,7 @@ describe('release-rc.yml', () => {
         PATH: `${bin}:${process.env['PATH'] ?? ''}`,
         HOME: process.env['HOME'] ?? '',
         REF_NAME: refName,
-        GITHUB_SHA: git(dir, 'rev-parse', 'HEAD'),
+        GITHUB_SHA: sha ?? git(dir, 'rev-parse', 'HEAD'),
         REPO: 'lynox-ai/lynox',
         GH_TOKEN: 'test-token',
         IMAGE: 'ghcr.io/lynox-ai/lynox',
@@ -282,17 +319,49 @@ describe('release-rc.yml', () => {
     expect(r.status).toBe(0);
     expect(r.outputs['rc_version']).toBe('2.22.0-rc.1');
     expect(r.outputs['sha_tag']).toBe(`sha-${head.slice(0, 7)}`);
-    expect(readFileSync(reg.log, 'utf8')).toBe(`${IMG}:2.22.0-rc.1\n`);
+    expect(r.outputs['sha_ref']).toBe(`${IMG}:sha-${head.slice(0, 7)}`);
+    expect(readFileSync(reg.log, 'utf8')).toBe(`${IMG}:2.22.0-rc.1\n${IMG}:sha-${head.slice(0, 7)}\n`);
+  });
+
+  it('a sha tag the registry already holds (a canary of the same commit) is not written again', () => {
+    const { dir, head } = releaseRepo();
+    const r = runMeta(dir, ghReleases(API), dockerRegistry([`${IMG}:sha-${head.slice(0, 7)}`]).script);
+    expect(r.status).toBe(0);
+    expect(r.outputs['rc_version']).toBe('2.22.0-rc.1');
+    expect(r.outputs['sha_ref']).toBe('');
+  });
+
+  it('a commit that is no longer the branch head builds nothing and asks the registry nothing', () => {
+    // A re-run of an old run, or one that waited behind a newer push: a higher rc number must
+    // never go to older code.
+    const { dir, head } = releaseRepo();
+    commit(dir, 'a newer pick');
+    const reg = dockerRegistry([]);
+    const r = runMeta(dir, ghReleases(API), reg.script, 'release/2.22.0', head);
+    expect(r.status).toBe(0);
+    expect(r.outputs['rc_version']).toBeUndefined();
+    expect(r.stdout).toMatch(/::notice::.* is no longer the head of release\/2\.22\.0/);
+    expect(readFileSync(reg.log, 'utf8')).toBe('');
+  });
+
+  it('an error that only mentions "not found" (a missing command, a proxy page) stops the job', () => {
+    const { dir } = releaseRepo();
+    for (const err of ['docker: command not found', 'exec: "docker-credential-x": executable file not found in $PATH', '404 page not found']) {
+      const docker = `[ "$1" = buildx ] || exit 9\necho ${JSON.stringify(err)} >&2; exit 1`;
+      const r = runMeta(dir, ghReleases(API), docker);
+      expect(r.status, err).not.toBe(0);
+      expect(r.outputs['rc_version'], err).toBeUndefined();
+    }
   });
 
   it('a new head takes the next free number and never overwrites a tag the registry holds', () => {
-    const { dir } = releaseRepo();
+    const { dir, head } = releaseRepo();
     // rc.3 exists without rc.2 (a deleted tag): the first free number is taken, never a held one.
     const reg = dockerRegistry([`${IMG}:2.22.0-rc.1`, `${IMG}:2.22.0-rc.3`, `${IMG}:2.21.2-rc.2`]);
     const r = runMeta(dir, ghReleases(API), reg.script);
     expect(r.status).toBe(0);
     expect(r.outputs['rc_version']).toBe('2.22.0-rc.2');
-    expect(readFileSync(reg.log, 'utf8')).toBe(`${IMG}:2.22.0-rc.1\n${IMG}:2.22.0-rc.2\n`);
+    expect(readFileSync(reg.log, 'utf8')).toBe(`${IMG}:2.22.0-rc.1\n${IMG}:2.22.0-rc.2\n${IMG}:sha-${head.slice(0, 7)}\n`);
   });
 
   it('numbers past 9 are taken in order', () => {
@@ -372,8 +441,14 @@ describe('release-rc.yml', () => {
     // A plain `X.Y.Z`, `latest` or `staging` tag here would pass floors meant for a release.
     expect(tags).toEqual([
       'ghcr.io/lynox-ai/lynox:${{ steps.meta.outputs.rc_version }}',
-      'ghcr.io/lynox-ai/lynox:${{ steps.meta.outputs.sha_tag }}',
+      '${{ steps.meta.outputs.sha_ref }}',
     ]);
+  });
+
+  it('every step after the meta step runs only when there is an rc version', () => {
+    const after = steps.slice(steps.indexOf(meta!) + 1);
+    expect(after.length).toBeGreaterThan(0);
+    for (const s of after) expect(s.if, s.name ?? s.uses).toBe("steps.meta.outputs.rc_version != ''");
   });
 
   it('scans the image before it pushes', () => {

@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
-# The release a release-candidate image belongs to (release-rc.yml): the X.Y.Z of a branch
-# `release/X.Y.Z`, checked against the published releases reachable from HEAD.
-#   rc-version.sh <file with published release tags> <branch name>   → prints X.Y.Z
+# The release a release-candidate image belongs to (release-rc.yml), from a branch
+# `release/X.Y.Z` and the published releases:
+#   rc-version.sh <file with published release tags> <branch name>   → prints the rc's x.y.z
 # The workflow appends `-rc.<N>` (N: the first number the registry does not hold yet).
 #
 # The control plane orders an rc tag by semver against its floors and lets it run on its test
 # instances (staging only, pro image-floor.ts `isRcTag`). So the version has to follow from the
-# branch's history, the same rule as scripts/canary-version.sh: X.Y.Z must be the NEXT release
-# after the highest published release reachable from HEAD — its patch, minor or major step.
-# A branch `release/9.0.0` cut from a 2.21 history is refused, and so is `release/2.21.0` once
-# v2.21.0 is reachable (an rc of a release that already exists would sort below it).
+# branch's history, the same rule as scripts/canary-version.sh, never from package.json. With B the
+# highest published release reachable from HEAD:
+#   - B below X.Y.Z: the branch prepares X.Y.Z, which must be B's next patch, minor or major step.
+#   - B on the same line X.Y and at least X.Y.Z: the line has shipped already and the branch carries
+#     a hotfix (patches stay on release/X.Y.0): the rc is B's next patch.
+#   - anything else (B on another line above X.Y.Z, no B) is refused.
+# And no published release may lie above B and at or below the rc's version: an rc sorts above
+# every floor below it, so it has to contain them. A patch released from another branch after this
+# branch was cut (v2.21.2 on release/2.21.0 while release/2.22.0 runs) is above B because it is not
+# reachable, and has to be merged in first. Releases below B are not checked: older ones were
+# squash-merged into main without their tag commit (v2.17.1 to v2.20.0 are not reachable from main),
+# and B being reachable stands for them.
 #
 # What this does not hold against: whoever can push a `release/**` branch can change this script
-# or the workflow; whoever can publish a release decides what counts as one. That is the release
-# path's own trust, as for canary-version.sh. A tag only counts if it is a published release
-# (not a draft, not a prerelease), read from the file given as $1, one tag per line.
+# or the workflow; whoever can publish a release or move a tag decides what counts as one. That is
+# the release path's own trust, as for canary-version.sh. A tag only counts if it is a published
+# release (not a draft, not a prerelease), read from the file given as $1, one tag per line.
 # Exit: 0 and the version on stdout; 1 refused (reason on stderr); 2 usage.
 set -euo pipefail
 
@@ -34,7 +42,11 @@ if ! [[ "$branch" =~ $BRANCH_RE ]]; then
   printf 'rc-version: %q is not release/<x.y.z>; no rc image\n' "$branch" >&2
   exit 1
 fi
-want="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+wma=${BASH_REMATCH[1]}; wmi=${BASH_REMATCH[2]}; wpa=${BASH_REMATCH[3]}
+want="${wma}.${wmi}.${wpa}"
+
+# a <= b as versions (each part compared as a number)
+le() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
 
 best=""
 while IFS= read -r tag; do
@@ -55,9 +67,23 @@ next_patch="${ma}.${mi}.$((pa + 1))"
 next_minor="${ma}.$((mi + 1)).0"
 next_major="$((ma + 1)).0.0"
 
-case "$want" in
-  "$next_patch"|"$next_minor"|"$next_major") printf '%s\n' "$want" ;;
-  *)
-    echo "rc-version: release/${want} does not follow ${best} (reachable from HEAD); the next release is ${next_patch}, ${next_minor} or ${next_major}" >&2
-    exit 1 ;;
-esac
+if [ "$ma.$mi" = "$wma.$wmi" ] && le "$want" "${best#v}"; then
+  version="$next_patch"          # the line has shipped: a hotfix on it
+else
+  case "$want" in
+    "$next_patch"|"$next_minor"|"$next_major") version="$want" ;;
+    *)
+      echo "rc-version: release/${want} does not follow ${best} (reachable from HEAD); the next release is ${next_patch}, ${next_minor} or ${next_major}" >&2
+      exit 1 ;;
+  esac
+fi
+
+# No published release between B (exclusive) and the rc's version (inclusive).
+while IFS= read -r tag; do
+  [[ "$tag" =~ $RELEASE_TAG ]] || continue
+  [ "$tag" != "$best" ] && le "${best#v}" "${tag#v}" && le "${tag#v}" "$version" || continue
+  echo "rc-version: ${tag} is published, above ${best} and not above ${version}, but not reachable from HEAD; merge it in first" >&2
+  exit 1
+done < "$released"
+
+printf '%s\n' "$version"

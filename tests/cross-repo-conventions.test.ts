@@ -509,14 +509,23 @@ describe('image tag seam', () => {
   });
 
   it('release-rc builds the rc form the control plane matches, and a sha tag', () => {
-    // Like the canary, the tags resolve at run time; what is checkable is the shell that builds them.
+    // Like the canary, the tags resolve at run time; what is checkable is the shell that builds them,
+    // expanded with sample values and held against the control plane's own rc shape.
     const meta = stepsOf('release-rc.yml')
       .map(({ step }) => step.run ?? '')
       .join('\n');
-    expect(meta).toContain('RC_VERSION="${BASE}-rc.${N}"');
-    expect(meta).toContain('SHA_TAG="sha-${GITHUB_SHA:0:7}"');
-    expect(PRO_RC_TAG_RE.test('2.22.0-rc.1')).toBe(true);
-    expect(PRO_RC_TAG_RE.test('2.22.0-canary.0123abcd')).toBe(false);
+    const rc = /RC_VERSION="(\$\{BASE\}-rc\.\$\{N\})"/.exec(meta)?.[1];
+    expect(rc, 'release-rc.yml no longer builds RC_VERSION from BASE and N').toBeDefined();
+    expect(rc!.replace('${BASE}', '2.22.0').replace('${N}', '1')).toMatch(PRO_RC_TAG_RE);
+    const built = [...meta.matchAll(/[A-Z_]+_TAG="([a-z]+-)\$\{?[A-Z_]/g)].map((m) => m[1]!);
+    expect([...new Set(built)]).toEqual(['sha-']);
+  });
+
+  it('only release-rc.yml names the rc shape: no other workflow can write an rc tag by mistake', () => {
+    // The control plane trusts an `-rc.` tag by its shape on staging (pro image-floor.ts `isRcTag`), on the condition
+    // that only the release-branch workflow writes one.
+    const naming = workflowFiles().filter((f) => /-rc\./.test(readFileSync(resolve(workflowDir, f), 'utf8')));
+    expect(naming).toEqual(['release-rc.yml']);
   });
 
   it('every publishing channel names the one image the control plane pulls', () => {
