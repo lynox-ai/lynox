@@ -125,6 +125,33 @@ describe('wooProductsOnly', () => {
     }
     expect(ledger.wooProductsOnly(id)).toBe(true);
   });
+
+  it('reads a run\'s targets once, and again only after eight other runs were asked', () => {
+    // One external run reads at a time: each is ended before the next is planned.
+    const ids = Array.from({ length: 9 }, (_, i) => {
+      const id = planRun([{ target: WOO(20 + i), after: { regular_price: '19.90' } }]);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?`).run(id);
+      return id;
+    });
+    const [first, ...rest] = ids;
+    if (first === undefined) throw new Error('no run');
+    const last = rest[rest.length - 1];
+    if (last === undefined) throw new Error('no run');
+    const dec = vi.spyOn(engineDb, 'dec');
+    try {
+      expect(ledger.wooProductsOnly(first)).toBe(true);
+      expect(ledger.wooProductsOnly(first)).toBe(true);
+      expect(dec).toHaveBeenCalledTimes(1);
+      for (const id of rest) expect(ledger.wooProductsOnly(id)).toBe(true);
+      expect(dec).toHaveBeenCalledTimes(9);
+      expect(ledger.wooProductsOnly(last)).toBe(true);
+      expect(dec).toHaveBeenCalledTimes(9);
+      expect(ledger.wooProductsOnly(first)).toBe(true);
+      expect(dec).toHaveBeenCalledTimes(10);
+    } finally {
+      dec.mockRestore();
+    }
+  });
 });
 
 describe('wooProductsOnly on a data-store run', () => {
