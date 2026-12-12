@@ -1108,7 +1108,8 @@
 <!-- A product target by its title where the store's read answered one (as text, never markup),
      with its admin link below; without a title, the link alone as before. A WooCommerce product has
      no admin link lynox knows: its name stands the same way, with its id below (U-550); without a
-     name, its address. -->
+     name, its address. A target that is not exactly a product's address (a variation, a category)
+     keeps its address here, though the probe sentence names it by its title. -->
 {#snippet targetTitle(title: string)}
 	<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 	     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;

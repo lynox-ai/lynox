@@ -241,7 +241,7 @@ describe('the probe sentence (U-550)', () => {
 // The targets table names a WooCommerce product as the probe sentence does: by the name its read
 // answered, in the name box, with its id below; its address only where the read answered no name.
 describe('the targets table', () => {
-	const row = (seq: number): Element | null => target.querySelector(`[data-testid="bulk-target-row"]:nth-of-type(${String(seq)})`);
+	const row = (seq: number): Element | null => target.querySelector(`[data-testid="bulk-target-row"][data-seq="${String(seq)}"]`);
 	const rows = (): Element[] => [...target.querySelectorAll('[data-testid="bulk-target-row"]')];
 
 	it('names a WooCommerce product by its name in the box, with its id below, not by its address', async () => {
@@ -270,10 +270,13 @@ describe('the targets table', () => {
 
 	it('keeps the address of a target that is not a product, even with a name', async () => {
 		const category = `https://${HOST}/wp-json/wc/v3/products/categories/3`;
-		targets = [wooTarget('Kannen', category, 1)];
+		const variation = `https://${HOST}/wp-json/wc/v3/products/11/variations/3`;
+		targets = [wooTarget('Kannen', category, 1), wooTarget('Kanne rot', variation, 2)];
 		await render();
 		expect(row(1)?.querySelector('[data-testid="bulk-target-key"]')?.textContent).toBe(category);
-		expect(row(1)?.querySelector('[data-testid="bulk-target-title"]')).toBeNull();
+		expect(row(2)?.querySelector('[data-testid="bulk-target-key"]')?.textContent).toBe(variation);
+		expect(target.querySelector('table [data-testid="bulk-target-title"]')).toBeNull();
+		expect(target.querySelector('table [data-testid="bulk-target-woo-id"]')).toBeNull();
 	});
 
 	it('shows a name as text, its hidden characters visible', async () => {
@@ -291,6 +294,7 @@ describe('the targets table', () => {
 		await render();
 		expect(row(1)?.querySelector('[data-testid="bulk-target-title"]')).toBeNull();
 		expect(row(1)?.querySelector('[data-testid="bulk-target-admin"]')?.textContent).toContain(tf('bulk.target.product', { n: '42' }));
+		expect(sentence()?.textContent).toBe(expected(tf('bulk.target.product', { n: '42' }), SHOP));
 	});
 
 	it('control: a Shopify product keeps its admin link and shows no id line', async () => {
