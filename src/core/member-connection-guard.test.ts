@@ -85,6 +85,7 @@ const PINNED: Readonly<Record<string, string>> = {
   "integrations/inbox/mistral-key.ts|const own = store?.resolve('LYNOX_INBOX_MISTRAL_API_KEY') ?? env['LYNOX_INBOX_MISTRAL_API_KEY'];": 'fixed engine name',
   "core/engine-init.ts|const vaultApiKey = vault.get('ANTHROPIC_API_KEY');": 'fixed engine name',
   "core/engine-init.ts|const mistralKey = vault.get('MISTRAL_API_KEY');": 'fixed engine name',
+  "core/engine-init.ts|const braveKey = vault.get('BRAVE_SEARCH_API_KEY');": 'fixed engine name',
   'core/llm/provider-keys.ts|const primaryVault = secretStore?.resolve(slot);': 'LLM provider key slots',
   'core/llm/provider-keys.ts|const altVault = secretStore?.resolve(altSlot);': 'LLM provider key slots',
   'core/llm/provider-keys.ts|if (secretStore.resolve(slot)) return null;   // already has its own key': 'LLM provider key slots',
@@ -232,8 +233,8 @@ describe('bypasses of the member-connection view', () => {
 const PROFILE_SAVES: Readonly<Record<string, string>> = {
   'tools/builtin/api-setup.ts|return apiStore.save(next, apisDir, { exchange, actor }).ok ? \'saved\' : \'not-saved\';': 'grant persist: spreads the stored profile, author kept',
   'tools/builtin/api-setup.ts|const mergedSave = w.run(\'save\', () => apiStore.save(merged, apisDir, { trailId: refineTrailId }), ifOk);': 'refine: applyRefine keeps the author',
-  'tools/builtin/api-setup.ts|const saved = w.run(\'save\', () => apiStore.save(profile, apisDir, { trailId: freshTrailId }), ifOk);': 'create/update: author removed behind the owner-save check',
-  'tools/builtin/api-setup.ts|const saved = apiStore.save(next, apisDir);': 'adopt_connection: author removed once the connection waits',
+  'tools/builtin/api-setup.ts|const saved = w.run(\'save\', () => apiStore.save(profile, apisDir, { trailId: freshTrailId, endpointFromMandate: adopted !== undefined }), ifOk);': 'create/update: author removed behind the owner-save check; a token endpoint the mandate wrote stays marked as the mandate\'s',
+  'tools/builtin/api-setup.ts|const saved = apiStore.save(next, apisDir, { endpointFromMandate: isMandateAuthored(current) });': 'adopt_connection: author removed once the connection waits; a token endpoint the mandate wrote stays marked as the mandate\'s',
   'server/http-api.ts|const saved = apiStore.save(': 'connect callback: spreads the stored profile, author kept',
   'core/store-token-refresh.ts|saved = apiStore.save(': 'store refresh: spreads the stored profile, author kept',
   "core/store-token-refresh.ts|return apiStore.save({ ...now, oauth_grant: grant } as ApiProfile, join(getLynoxDir(), 'apis'), { actor: ctx.principal }).ok ? 'ended' : 'failed';": 'store refresh ended: spreads the stored profile, author kept',

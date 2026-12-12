@@ -1025,7 +1025,7 @@ describe('bulk_plan with a Shopify source', () => {
       expect(ledger.getListRun(id)!.source).toMatchObject({ form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' } });
       engineDb.getDb().prepare('DELETE FROM bulk_runs').run();
       // The stored form is no input: it would skip the filter checks of the shopify form.
-      expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } } })).toMatch(/source_list\.form must be one of: woocommerce, shopify, shopify_media\./);
+      expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } } })).toMatch(/source_list\.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields\./);
       // Refused as a form, not as a Shopify form that lacks something: it is no Shopify form to the planner.
       expect(await plan({ source_list: { form: SHOPIFY_FILTERED_LIST_FORM, filters: { product_type: 'Tee' }, after: { title: 'x' } }, write_method: 'PATCH' })).toMatch(/source_list\.form must be one of/);
       expect(await plan({ source_list: { form: 'shopify', filters: { product_type: 'Tee OR Mug' }, after: { title: 'x' } } })).toMatch(/is OR, AND or NOT in any letter case/);
@@ -1165,8 +1165,8 @@ describe('who mints a Shopify read grant', () => {
     n !== undefined && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
   /** Every identifier or string that names the minting function (an alias, a destructure, a
    *  property, a re-export, an escape: the parser decodes it), and every object or type literal
-   *  that has a `phase` with an `afterId` or `targets` — a read phase written out, in any order or
-   *  quoting, shorthand included. */
+   *  that has a `phase` with an `afterId`, `targets` or `fields` — a read phase written out, in any
+   *  order or quoting, shorthand included. */
   function scan(file: string, text: string): Found {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const found: Found = { mint: 0, phase: 0 };
@@ -1175,7 +1175,7 @@ describe('who mints a Shopify read grant', () => {
       if (ts.isObjectLiteralExpression(node) || ts.isTypeLiteralNode(node)) {
         const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node) ? node.properties : node.members;
         const names = new Set(members.map((m) => nameOf((m as { name?: ts.PropertyName }).name)));
-        if (names.has('phase') && (names.has('afterId') || names.has('targets'))) found.phase++;
+        if (names.has('phase') && (names.has('afterId') || names.has('targets') || names.has('fields'))) found.phase++;
       }
       ts.forEachChild(node, visit);
     };
@@ -1206,7 +1206,7 @@ describe('who mints a Shopify read grant', () => {
   });
 
   it('sees a read phase written out in any order, quoting or shorthand, and not another phase', () => {
-    for (const text of ["f({ phase: 'list', afterId: n })", 'f({ targets: keys, "phase": "read" })', 'f({ phase, targets })', "type P = { readonly phase: 'list'; readonly afterId: number }"]) {
+    for (const text of ["f({ phase: 'list', afterId: n })", 'f({ targets: keys, "phase": "read" })', 'f({ phase, targets })', "type P = { readonly phase: 'list'; readonly afterId: number }", "f({ phase: 'definitions', fields })"]) {
       expect(scan('x.ts', text).phase, text).toBe(1);
     }
     expect(scan('x.ts', "log.record({ phase: 'read', runId })").phase).toBe(0);
@@ -1220,10 +1220,11 @@ describe('who mints a Shopify read grant', () => {
     expect(callers.sort()).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
   }, TREE_SCAN_MS);
 
-  it('is handed a phase written out only by the preview, for its list pages and its read', () => {
-    // permission-guard: the three members of the phase type. bulk-preview: the list page (of
-    // products or of images) and the read.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 3, 'core/bulk-preview.ts': 3 });
+  it('is handed a phase written out only by the preview, for its list pages, its definitions and its reads', () => {
+    // permission-guard: the five members of the phase type (two lists, the read, a product's
+    // metafields, their definitions). bulk-preview: the list page (of products or of images), a
+    // metafield run's definitions, and the read — of a product, an image, or a product's metafields.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 5, 'core/bulk-preview.ts': 5 });
   }, TREE_SCAN_MS);
 });
 
@@ -2664,6 +2665,13 @@ describe('approving a Shopify run', () => {
     ledger.halt(id, BULK_HALT_REASONS.maxTargets);
     expect(ledger.probeKey(id)).not.toBeNull();
     expect(ledger.probeWidens(id)).toBe(false);
+    // The first judged run on a store counts by the same keys as this probe: the form is the kind.
+    // A Shopify probe is the run's own, filed under its run and the form.
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    const keys = ledger.writeKeysOfRun(id)!;
+    expect(keys).toEqual({ host: HOST, form: 'shopify_product', method: 'POST', kinds: ['shopify_product'] });
+    expect(engineDb.getDb().prepare('SELECT host, method, kind FROM bulk_host_probes WHERE run_id = ?').all(id))
+      .toEqual([{ host: keys.host, method: keys.method, kind: `unmeasured:${id}:${keys.kinds[0]!}` }]);
   });
 
   it('writes an unmeasured form, a target that clears the title, only when confirmed by name', async () => {
@@ -3138,8 +3146,9 @@ describe('the context C of a judged Shopify run (PRD shopify-preset §20.2 item 
       const j = judging(id, { keep: false, after: { seo_title: 'New', seo_description: 'Neu' } });
       expect((await runBulkJudge(id, j.deps)).status).toBe('done');
       expect(j.users).toHaveLength(1);
-      expect(j.users[0]).toContain('<context>');
-      const context = JSON.parse(j.users[0]!.slice(j.users[0]!.indexOf('<context>') + 9, j.users[0]!.indexOf('</context>'))) as unknown;
+      const contextLine = j.users[0]!.split('\n').findIndex((line) => /^<context-[0-9a-f]{32}>$/.test(line));
+      expect(contextLine).toBeGreaterThan(0);
+      const context = JSON.parse(j.users[0]!.split('\n')[contextLine + 1]!) as unknown;
       expect(context).toEqual({ title: 'T1', descriptionHtml: '<p>1</p>', productType: 'Mug', vendor: 'Acme', tags: ['bio', 'cup'] });
       // Stored beside the image, never in it; never in the planned after-state, the diff or the change.
       expect(column(id, 'context')).toEqual(context);

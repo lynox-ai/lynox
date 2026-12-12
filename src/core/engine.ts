@@ -123,11 +123,13 @@ import {
   bulkPlanTool,
   bulkStatusTool,
 } from '../tools/builtin/index.js';
-import { BulkLedger } from './bulk-ledger.js';
+import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
 import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
-import { OWNER_PRINCIPAL } from './request-principal.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
@@ -138,6 +140,7 @@ import {
   initSecrets,
   renderSecretsBriefing,
   ensureVaultKey,
+  assertVaultKeyOpensVault,
   initScopes,
   initMemoryInstance,
   initEmbeddingProvider,
@@ -152,7 +155,7 @@ import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
 import { isFeatureEnabled } from './features.js';
 import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
-import type { MemoryScopeRef } from '../types/index.js';
+import type { MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
 import type { EscalationNoticeKind } from '../contract/http.js';
@@ -330,6 +333,17 @@ export function resolveInboxLlmRegion(opts: {
 }
 
 /**
+ * A Google credential could not be built because a revoke of the stored token is still running.
+ * Answered as 503 with this sentence; nothing was built.
+ */
+export class GoogleConnectionBusyError extends Error {
+  constructor() {
+    super('The Google connection is busy with a disconnect. Try again in a moment.');
+    this.name = 'GoogleConnectionBusyError';
+  }
+}
+
+/**
  * Engine — shared singleton per process.
  * Owns all expensive, long-lived resources (KG, Memory, DataStore, Secrets, Config).
  * Creates lightweight Sessions for per-conversation state.
@@ -407,7 +421,7 @@ export class Engine {
    */
   private _configVersion = 0;
   /** Tracks which web-search provider (if any) is wired into the registry.
-   *  - 'configured' — SearXNG registered (sidecar or self-hosted URL), full quality.
+   *  - 'configured' — Brave Search API or SearXNG registered, full quality.
    *  - 'fallback'   — embedded DuckDuckGo HTML-scrape fallback (best-effort).
    *  - 'none'       — no provider registered; `web_research` tool absent.
    *  Session reads this to append the right honesty-fallback prompt suffix
@@ -421,8 +435,8 @@ export class Engine {
    * decided, and only for that URL.
    */
   private _searxngBootRefusal: { readonly url: string; readonly code: string } | null = null;
-  /** The web-search provider that landed in the registry (SearXNG or the DDG
-   *  fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
+  /** The web-search provider that landed in the registry (Brave with its fallback, SearXNG or
+   *  the DDG fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
   private _searchProvider: import('../integrations/search/index.js').SearchProvider | null = null;
   private _dataStore: DataStore | null = null;
   private _taskManager: import('./task-manager.js').TaskManager | null = null;
@@ -434,6 +448,24 @@ export class Engine {
    */
   private _connectionStore: import('./connection-store.js').ConnectionStore | null = null;
   private _googleAuth: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+  /**
+   * The one creation of `_googleAuth` under way. The process holds ONE Google credential: the
+   * engine's tools, the mail context and the routes all read the same object, and a later
+   * configuration change reaches it through `reconfigure` instead of a second instance. Two
+   * callers that both find none share this creation instead of building two.
+   */
+  private _googleAuthCreating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | null = null;
+  /**
+   * Set while a revoke runs on a credential built for it alone (`withGoogleAuthToRevoke`). Every
+   * creation in the slot waits for it, so no credential is built that could take the token the
+   * revoke is removing.
+   */
+  private _googleRevoking: Promise<void> | null = null;
+  /**
+   * Set when the credential was built or handed to the claim path, cleared by a reload, which
+   * re-reads the vault; see `getGoogleAuth`.
+   */
+  private _googleAuthHeld = false;
   /** Which source supplied the Google client pair — the UI routes the card on it. */
   private _googleClientSource: ClientPairSource | null = null;
 
@@ -549,6 +581,8 @@ export class Engine {
   /** The bulk sweep (ended mandates, judged-run retention), run again when bulk runs go on. */
   private _bulkSweep: (() => void) | null = null;
   private _erasureSweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** The timed search probe (`search-probe.ts`); null without a search backend of its own, and under tests. */
+  private _searchProbe: import('../integrations/search/search-probe.js').SearchProbeRunner | null = null;
   private _runSweepTimer: ReturnType<typeof setInterval> | null = null;
   /** The approval queue's sweep and executor ticks; see `_startApprovalQueue`. */
   private _approvalSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -1408,6 +1442,9 @@ export class Engine {
     // this phase, so on self-hosted (key in ~/.lynox/vault.key, not exported)
     // both stores would otherwise capture no key and write plaintext. Idempotent.
     ensureVaultKey();
+    // A key that does not open the vault on disk stops the start here, before any store below
+    // opens or writes under it (`assertVaultKeyOpensVault`).
+    assertVaultKeyOpensVault();
 
     // Initialize run history (optional — fails gracefully)
     try {
@@ -2151,6 +2188,7 @@ export class Engine {
       // bulk-loop §3.1): its before-images went to a model, and the prune keeps it from a
       // newer plan — so it must not depend on a plan being made to end. Nor on the flag: a run
       // started before the flag went off is deleted on time all the same.
+      let retentionBlockedSaid = false;
       const sweep = (): void => {
         if (this._toolContext.bulkLedger !== null) {
           try {
@@ -2163,6 +2201,21 @@ export class Engine {
           ledger.expireStaleJudgedRuns();
         } catch (err: unknown) {
           process.stderr.write(`[lynox] ending judged bulk runs past their retention failed: ${err instanceof Error ? err.name : 'error'}\n`);
+        }
+        // Emptying a run family idle for 90 days, only while its switch is on. Not on the bulk
+        // switch either: a run kept from before bulk runs went off is emptied on time all the same.
+        if (bulkRetentionEnabled()) {
+          try {
+            // Without a vault key nothing is emptied (`retentionBlocked`): said once per process,
+            // and on the run pages; the first pass after a key is set catches up.
+            if (ledger.retentionBlocked() !== null) {
+              if (!retentionBlockedSaid) process.stderr.write('[lynox] emptying idle bulk runs is on but has no effect: this instance has no vault key\n');
+              retentionBlockedSaid = true;
+            }
+            ledger.purgeIdleRuns();
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox] emptying idle bulk runs failed: ${err instanceof Error ? err.name : 'error'}\n`);
+          }
         }
       };
       this._bulkSweep = sweep;
@@ -2355,10 +2408,10 @@ export class Engine {
   private async _initIntegrations(): Promise<void> {
 
     // Web search tool (conditional)
-    // Provider priority: SearXNG (sidecar or self-hosted URL) > DDG HTML-scrape fallback.
-    // Tavily was removed 2026-05-24 — the UI hadn't surfaced it for months,
-    // and keeping a dead env-var path was misleading. SearXNG is the only
-    // supported full-quality backend; DDG is the no-config honesty fallback.
+    // Provider priority: Brave Search API (key set) > SearXNG (sidecar or self-hosted URL)
+    // > DDG HTML-scrape fallback. With a Brave key, a search Brave fails is retried on the
+    // healthy SearXNG, else on DDG. Tavily was removed 2026-05-24.
+    const braveKey = process.env['BRAVE_SEARCH_API_KEY'];
     const searxngUrl = process.env['SEARXNG_URL'] ?? this.userConfig.searxng_url;
     // Default to 'none' — flipped to 'configured' / 'fallback' below
     // depending on which provider lands in the registry. Session reads
@@ -2368,9 +2421,10 @@ export class Engine {
     this._webSearchStatus = 'none';
     // A URL the boot refuses (`searxngUrlProblem`), as against one that is not reachable.
     let searxngRefused = false;
+    let healthySearxng: import('../integrations/search/index.js').SearXNGProvider | null = null;
     if (searxngUrl) {
       try {
-        const { SearXNGProvider, createWebSearchTool, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
+        const { SearXNGProvider, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
         const problem = searxngUrlProblem(searxngUrl);
         searxngRefused = problem !== undefined;
         this._searxngBootRefusal = problem === undefined ? null : { url: searxngUrl, code: problem.code };
@@ -2393,12 +2447,37 @@ export class Engine {
           }
         }
         if (healthy) {
-          this.registry.register(createWebSearchTool(searxng));
-          this._searchProvider = searxng;
-          this._webSearchStatus = 'configured';
+          healthySearxng = searxng;
         } else {
           process.stderr.write(`[lynox] SearXNG not reachable at ${searxngUrl} — falling back to DuckDuckGo HTML scrape. Check if SearXNG is running.\n`);
         }
+      } catch (err) {
+        process.stderr.write(`[lynox] SearXNG init failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+
+    if (braveKey) {
+      try {
+        const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        // Country and language are optional, with no default: unset means Brave decides.
+        const brave = new BraveSearchProvider(braveKey, {
+          country: process.env['LYNOX_SEARCH_COUNTRY'],
+          searchLang: process.env['LYNOX_SEARCH_LANG'],
+        });
+        const provider = new FallbackSearchProvider(brave, healthySearxng ?? new DuckDuckGoProvider());
+        this.registry.register(createWebSearchTool(provider));
+        this._searchProvider = provider;
+        this._webSearchStatus = 'configured';
+      } catch (err) {
+        process.stderr.write(`[lynox] Brave Search init failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+    if (this._webSearchStatus === 'none' && healthySearxng) {
+      try {
+        const { createWebSearchTool } = await import('../integrations/search/index.js');
+        this.registry.register(createWebSearchTool(healthySearxng));
+        this._searchProvider = healthySearxng;
+        this._webSearchStatus = 'configured';
       } catch (err) {
         process.stderr.write(`[lynox] SearXNG init failed: ${err instanceof Error ? err.message : String(err)}\n`);
       }
@@ -2430,6 +2509,29 @@ export class Engine {
       }
     }
 
+    // The search probe: a fixed query every few hours, so a backend that still answers but with
+    // nothing useful shows in the health body (`engine.search`). Only on a backend of its own (the
+    // DuckDuckGo scrape is the no-config fallback, not something an operator set up), and never
+    // under tests: each run is a real query.
+    if (this._webSearchStatus === 'configured' && this._searchProvider !== null && process.env['VITEST'] === undefined) {
+      try {
+        const { SearchProbeRunner, observeProbeEngines, probeTarget } = await import('../integrations/search/search-probe.js');
+        const { channels: probeChannels } = await import('./observability.js');
+        const provider = probeTarget(this._searchProvider);
+        this._searchProbe?.stop();
+        this._searchProbe = new SearchProbeRunner({
+          provider,
+          // The engine rule is for the sidecar, which names its engines; a backend that is one
+          // engine itself is judged by its results alone.
+          observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
+          ctx: this._toolContext,
+        });
+        this._searchProbe.start();
+      } catch (err) {
+        process.stderr.write(`[lynox] search probe init failed: ${err instanceof Error ? err.name : 'error'}\n`);
+      }
+    }
+
     // Google Workspace tools (conditional — requires client ID + secret)
     // Resolved as a PAIR, from ONE source — see google-client-pair.ts for why
     // resolving the halves independently produced a mixed credential.
@@ -2444,16 +2546,9 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    if (googlePair) {
-      try {
-        this._googleAuth = await this._createGoogleAuth(googlePair);
-      } catch {
-        // Google Workspace init failed — non-critical, continue without it
-      }
-    } else {
-      // Before the mail context below, which takes the credential as a value.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-    }
+    // Before the mail context below, which takes the credential as a value.
+    if (googlePair) await this._googleAuthSlot(googlePair, 'any');
+    else await this._brokeredGoogleAuthFromVault();
     // The Google epochs, after the credential is built and before the mail context's init, which
     // can refresh the token: a refresh before this could drop the token's grant, or be refused
     // with no grant to name.
@@ -2774,7 +2869,7 @@ export class Engine {
     // Auto-backup on version change (protects against update regressions)
     if (this._backupManager) {
       try {
-        const { existsSync: exists, readFileSync: readF, writeFileSync: writeF } = await import('node:fs');
+        const { existsSync: exists, readFileSync: readF } = await import('node:fs');
         const versionFile = join(getLynoxDir(), '.last_version');
         let currentVersion = 'unknown';
         try {
@@ -2788,23 +2883,8 @@ export class Engine {
           }
         } catch { /* best effort */ }
 
-        const lastVersion = exists(versionFile) ? readF(versionFile, 'utf-8').trim() : null;
-
-        if (lastVersion && lastVersion !== currentVersion && currentVersion !== 'unknown') {
-          process.stderr.write(`[lynox] Version changed (${lastVersion} → ${currentVersion}) — creating pre-update backup...\n`);
-          const result = await this._backupManager.createBackup();
-          if (result.success) {
-            process.stderr.write(`[lynox] Pre-update backup created: ${result.path}\n`);
-          } else {
-            const { backupFailureDetail } = await import('./backup.js');
-            process.stderr.write(`[lynox] Pre-update backup failed${backupFailureDetail(result.error, 'unknown')}\n`);
-          }
-        }
-
-        // Always write current version
-        if (currentVersion !== 'unknown') {
-          writeF(versionFile, currentVersion, { mode: 0o600 });
-        }
+        const { backupOnVersionChange } = await import('./backup.js');
+        await backupOnVersionChange(this._backupManager, versionFile, currentVersion, (line) => process.stderr.write(line));
       } catch {
         // Version check failed — non-critical
       }
@@ -3139,12 +3219,23 @@ export class Engine {
   getSecretsBriefing(): string | undefined { return this.secretsBriefing; }
   /** Freshly compute the first-turn task overview (overdue / due tasks) — pure SQL,
    *  no LLM. Called per-Session so the overview is current, not frozen at engine boot.
-   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up. */
-  getTaskBriefing(scopes?: MemoryScopeRef[]): string | undefined {
+   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up.
+   *  Built for `reader`, the principal the session is built for: a plan whose words come from a
+   *  chat that reader may not read, or from a chat that is gone (`planChatUnreadable`, the rule of
+   *  GET /api/triggers and the task tools), is named by `unsharedChatPlan` instead of its title.
+   *  The owner reads every title. A read that fails leaves the overview out (fail-closed). */
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      if (isOwnerPrincipal(reader)) return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      const ctx = this._toolContext;
+      const notice = WORKER_NOTICES[noticeLanguage(this.config.language)].unsharedChatPlan;
+      const titleOf = (t: TriggerRecord): string => planChatUnreadable(t, ctx.runHistory, {
+        unreadable: (chats) => chatsReaderCannotRead(reader, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+        gone: (chats) => chatsGone(ctx.threadStore, chats),
+      }) ? notice : t.title;
+      return tm.getBriefingSummary(scopes ?? this.activeScopes, titleOf) || undefined;
     } catch {
       return undefined;
     }
@@ -3216,14 +3307,63 @@ export class Engine {
    * is correct: there is nothing for it to claim.
    */
   async ensureGoogleAuth(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
-    if (this._googleAuth) return this._googleAuth;
-    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
-    try {
-      this._googleAuth = await this._createGoogleAuth(null);
+    if (this._googleAuth) {
+      if (process.env['LYNOX_MANAGED_INSTANCE_ID']) this._googleAuthHeld = true;
       return this._googleAuth;
-    } catch {
-      return null;
     }
+    if (!process.env['LYNOX_MANAGED_INSTANCE_ID']) return null;
+    return this._googleAuthSlot(null, 'any');
+  }
+
+  /**
+   * The process's one Google credential: created only when there is none, no creation is under
+   * way and no revoke holds the vault's token (`withGoogleAuthToRevoke`); otherwise the existing
+   * one or the one being created. One of the two callers of `_createGoogleAuth` (the other builds
+   * a revoke's credential, which is never installed), and the only place `_googleAuth` is
+   * assigned, from null only, so no caller replaces an instance another holder still uses.
+   *
+   * `keep` says what a new credential must hold to be kept: `'any'` keeps it as built (a pair, or
+   * the claim path that fills it), `'broker-handle'` only when it loaded a token with the control
+   * plane's refresh handle — without a pair, a token without one cannot be refreshed. A failed
+   * build leaves the slot empty, and the next call creates.
+   */
+  private async _googleAuthSlot(
+    pair: { clientId: string; clientSecret: string } | null,
+    keep: 'any' | 'broker-handle',
+  ): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
+    if (this._googleAuth) return this._googleAuth;
+    if (this._googleRevoking) {
+      // A revoke of a token no credential took is running: nothing is built until it ends, and
+      // then everything is looked at again.
+      await this._afterGoogleRevoke();
+      return this._googleAuthSlot(pair, keep);
+    }
+    if (this._googleAuthCreating) {
+      // A creation for another purpose may have kept nothing (a broker build that found no
+      // handle); a caller that keeps anything then creates its own.
+      const joined = await this._googleAuthCreating;
+      return joined === null && keep === 'any' ? this._googleAuthSlot(pair, keep) : joined;
+    }
+    let creating: Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> | undefined;
+    creating = (async () => {
+      try {
+        let built: import('../integrations/google/google-auth.js').GoogleAuth | null = null;
+        try {
+          built = await this._createGoogleAuth(pair);
+        } catch {
+          // Google Workspace init failed — non-critical, continue without it
+        }
+        if (built !== null && keep === 'broker-handle' && !built.hasBrokerRefreshHandle()) built = null;
+        if (this._googleAuth === null && built !== null) this._googleAuth = built;
+        if (built !== null && this._googleAuth === built) this._googleAuthHeld = true;
+        return this._googleAuth;
+      } finally {
+        // Only this creation's own entry: a caller that started a new one after it keeps its own.
+        if (this._googleAuthCreating === creating) this._googleAuthCreating = null;
+      }
+    })();
+    this._googleAuthCreating = creating;
+    return creating;
   }
 
   /**
@@ -3244,33 +3384,38 @@ export class Engine {
    * Build a `GoogleAuth` with everything the engine owes it — including the
    * §3.10 token-change hook.
    *
-   * There are three construction sites (init, `reloadGoogle`, and the CLAIM
-   * path after the §3.2 fork), and the claim one is the flow Stage 1 exists
-   * for. A hook attached at two of three would leave the connection row
-   * unwritten for exactly the brokered tenant, and nothing would say so. So the
-   * options are assembled once, here, and a fourth site gets them by calling
-   * this rather than by remembering.
+   * Two callers: the creation slot, through which every installed credential is built (init,
+   * `reloadGoogle`, the claim path after the §3.2 fork, the broker build), and the revoke's
+   * credential, built for one revoke and never installed. A hook attached at some sites only would
+   * leave the connection row unwritten for exactly the brokered tenant, and nothing would say so,
+   * so the options are assembled once, here. The revoke's credential gets no hooks (`hooks:
+   * false`): it must not write a record or the connection row for a consent the installed
+   * credential may hold; its caller announces the disconnect itself.
    */
   private async _createGoogleAuth(
     pair: { clientId: string; clientSecret: string } | null,
+    opts: { serviceAccount: boolean; hooks: boolean } = { serviceAccount: true, hooks: true },
   ): Promise<import('../integrations/google/google-auth.js').GoogleAuth> {
     const { createGoogleAuth } = await import('../integrations/google/index.js');
-    return createGoogleAuth({
-      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
-      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
-      vault: this.secretVault ?? undefined,
-      scopes: this.userConfig.google_oauth_scopes,
-      // The live host-policy view (§3.8). `_toolContext` is created once in the
-      // constructor and mutated in place, so this reference keeps seeing the
-      // CURRENT policy — a snapshot would freeze the value this credential was
-      // built under.
-      hostPolicy: hostPolicyOf(this._toolContext),
-      onTokenChange: (event) => { this._onGoogleTokenChange(event); },
+    const cfg = this._googleAuthConfig(pair);
+    const hooks = opts.hooks ? {
+      onTokenChange: (event: import('../integrations/google/google-auth.js').GoogleTokenChange) => { this._onGoogleTokenChange(event); },
       // The grant a stored token belongs to, and the record of Google's refusal of it, both in
       // engine.db. Read through the getter: engine.db can be absent (degraded mode), and then the
       // token is stored without a grant and the next boot with engine.db gives it one.
       mintGrant: googleMintHandler(() => this.engineDb?.getDb() ?? null),
       onProviderRevoked: googleProviderRevokedHandler(() => this.engineDb?.getDb() ?? null),
+    } : {};
+    return createGoogleAuth({
+      ...cfg,
+      serviceAccountKeyPath: opts.serviceAccount ? cfg.serviceAccountKeyPath : undefined,
+      vault: this.secretVault ?? undefined,
+      // The live host-policy view (§3.8). `_toolContext` is created once in the
+      // constructor and mutated in place, so this reference keeps seeing the
+      // CURRENT policy — a snapshot would freeze the value this credential was
+      // built under.
+      hostPolicy: hostPolicyOf(this._toolContext),
+      ...hooks,
     });
   }
 
@@ -3361,7 +3506,17 @@ export class Engine {
     });
   }
 
-  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null { return this._googleAuth; }
+  /**
+   * The Google credential, or null when there is none to use. The process keeps one object across
+   * configuration changes (`reloadGoogle`); one left with no pair, no token and no key reads as
+   * absent here after a reload, as it did when a reload dropped it. Until a reload it stays, as
+   * the built instance did: a revoke empties it without making it disappear, and the claim path
+   * (`ensureGoogleAuth`) installs it for the claim that fills it.
+   */
+  getGoogleAuth(): import('../integrations/google/google-auth.js').GoogleAuth | null {
+    const google = this._googleAuth;
+    return google !== null && (google.isConfigured || this._googleAuthHeld) ? google : null;
+  }
   getMailContext(): import('../integrations/mail/context.js').MailContext | null { return this._mailContext; }
   /** The mail-state.db handle, for the Art. 17 erasure; `null` when mail never initialised. */
   getMailStateDb(): import('../integrations/mail/state.js').MailStateDb | null { return this._mailStateDb; }
@@ -3431,7 +3586,7 @@ export class Engine {
   private async registerGoogleTools(): Promise<void> {
     try {
       const { createGoogleTools } = await import('../integrations/google/index.js');
-      const { tools } = createGoogleTools(() => this._googleAuth);
+      const { tools } = createGoogleTools(() => this.getGoogleAuth());
       for (const tool of tools) {
         this.registry.register(tool);
       }
@@ -3439,6 +3594,73 @@ export class Engine {
       // Non-critical: without the tools the agent simply cannot reach Google.
     }
   }
+
+  /** Whether the vault holds a Google token, whether or not a credential took it: a live grant at Google either way. */
+  googleTokenStored(): boolean {
+    return (this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY) ?? null) !== null;
+  }
+
+  /**
+   * Run a revoke on the credential it acts on, and answer its result; null when there is nothing
+   * to revoke. The credential in use when there is one (after a creation under way has ended).
+   * Otherwise, while the vault still holds a token no credential took (a restart without a client
+   * pair, a brokered token without a handle), one built for this revoke alone — without a client
+   * pair, a service account or hooks, never installed — while every creation in the slot waits
+   * (`_googleRevoking`). So no credential can take the token while it is being removed. The
+   * disconnect is announced here once the vault holds no token, as the installed credential's
+   * hook would.
+   */
+  async withGoogleAuthToRevoke<T>(
+    run: (google: import('../integrations/google/google-auth.js').GoogleAuth) => Promise<T>,
+  ): Promise<T | null> {
+    if (this._googleAuthCreating) {
+      await this._googleAuthCreating;
+      return this.withGoogleAuthToRevoke(run);
+    }
+    const google = this.getGoogleAuth();
+    if (google !== null) return run(google);
+    if (!this.googleTokenStored()) return null;
+    if (this._googleRevoking) {
+      await this._afterGoogleRevoke();
+      return this.withGoogleAuthToRevoke(run);
+    }
+    let release!: () => void;
+    this._googleRevoking = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      const own = await this._createGoogleAuth(null, { serviceAccount: false, hooks: false });
+      const result = await run(own);
+      if (!this.googleTokenStored()) this._onGoogleTokenChange({ reason: 'disconnect', tokenData: null });
+      return result;
+    } finally {
+      this._googleRevoking = null;
+      release();
+    }
+  }
+
+  /**
+   * Wait for a running revoke (`_googleRevoking`), at most `GOOGLE_REVOKE_WAIT_MS`. Past that the
+   * caller fails with `GoogleConnectionBusyError` rather than building beside it.
+   */
+  private async _afterGoogleRevoke(): Promise<void> {
+    const revoking = this._googleRevoking;
+    if (revoking === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<'expired'>((resolve) => {
+      // run-group-starter: a bounded wait for one revoke; cleared below, holds nothing open.
+      timer = setTimeout(() => { resolve('expired'); }, Engine.GOOGLE_REVOKE_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      if (await Promise.race([revoking.then(() => 'done' as const), expired]) === 'expired') {
+        throw new GoogleConnectionBusyError();
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** How long a creation waits for a running revoke before it gives up (`_afterGoogleRevoke`). */
+  static GOOGLE_REVOKE_WAIT_MS = 60_000;
 
   /**
    * The credential of a brokered connection stored in the vault, or null.
@@ -3451,46 +3673,58 @@ export class Engine {
    */
   private async _brokeredGoogleAuthFromVault(): Promise<import('../integrations/google/google-auth.js').GoogleAuth | null> {
     if (!process.env['LYNOX_MANAGED_INSTANCE_ID'] || !this.secretVault?.get(GOOGLE_OAUTH_TOKENS_KEY)) return null;
-    try {
-      const auth = await this._createGoogleAuth(null);
-      return auth.hasBrokerRefreshHandle() ? auth : null;
-    } catch {
-      // Google Workspace init failed — non-critical, continue without it
-      return null;
-    }
+    return this._googleAuthSlot(null, 'broker-handle');
   }
 
   /**
-   * Re-build the Google credential after a credential change.
+   * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It no longer touches the registry: the tools are registered from boot and
-   * read `this._googleAuth` through a resolver, so swapping the instance here
-   * is the whole of the change. That is also why the resolver must not memoise
-   * — see `google/index.ts`.
+   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
+   * route mid-request all see it. Only when none exists yet is one created, through the one
+   * creation slot.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = pair?.source ?? null;
-    if (!pair) {
-      // No pair is also the normal state of a brokered tenant, whose connection lives in the
-      // vault — the same rebuild the boot does, or a reload would drop that connection.
-      this._googleAuth = await this._brokeredGoogleAuthFromVault();
-      return this._googleAuth !== null;
+    // The credential that exists, or the one being created, takes the new configuration in place:
+    // every holder of it — the tools, the mail context, a route mid-request — sees the change.
+    const existing = this._googleAuth ?? (this._googleAuthCreating ? await this._googleAuthCreating : null);
+    // A reload re-reads the vault: a credential the claim path asked for reads as absent again
+    // until it holds something, as it did when the reload rebuilt it from the vault.
+    this._googleAuthHeld = false;
+    if (existing) {
+      existing.reconfigure(this._googleAuthConfig(pair));
+      return existing.isAuthenticated();
     }
-    try {
-      this._googleAuth = await this._createGoogleAuth(pair);
-      return true;
-    } catch {
-      return false;
-    }
+    // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
+    // the vault — the same build the boot does, or a reload would not find that connection.
+    const created = pair ? await this._googleAuthSlot(pair, 'any') : await this._brokeredGoogleAuthFromVault();
+    if (created === null) return false;
+    // A creation that another caller started may have been built under another configuration.
+    created.reconfigure(this._googleAuthConfig(pair));
+    return created.isAuthenticated();
+  }
+
+  /** The configuration a Google credential is built and reconfigured with, from one place. */
+  private _googleAuthConfig(
+    pair: { clientId: string; clientSecret: string } | null,
+  ): import('../integrations/google/google-auth.js').GoogleAuthConfig {
+    return {
+      ...(pair ? { clientId: pair.clientId, clientSecret: pair.clientSecret } : {}),
+      serviceAccountKeyPath: process.env['GOOGLE_SERVICE_ACCOUNT_KEY'],
+      scopes: this.userConfig.google_oauth_scopes,
+    };
   }
   getTaskManager(): import('./task-manager.js').TaskManager | null { return this._taskManager; }
   getDataStore(): DataStore | null { return this._dataStore; }
   /** The bulk-run ledger — null unless `bulk_runs_enabled` and engine.db are both on. */
   getBulkLedger(): BulkLedger | null { return this._toolContext.bulkLedger; }
   /** The bulk ledger while bulk runs are OFF, and null while they are on or without engine.db.
-   *  Only for the worker: a bulk trigger that fires while they are off ends its run on it as
-   *  the owner's stop would (`WorkerLoop`), instead of skipping and leaving the run unhalted. */
+   *  For the worker (`WorkerLoop`): among others, a bulk trigger that fires while they are off
+   *  ends its run on it as the owner's stop would, instead of skipping and leaving the run
+   *  unhalted. For the reads that stay while bulk runs are off: the trigger list's host and the
+   *  access log's product names. */
   getBulkLedgerSwitchedOff(): BulkLedger | null {
     return this._toolContext.bulkLedger === null ? this._bulkLedgerIfOn : null;
   }
@@ -3544,7 +3778,7 @@ export class Engine {
   getPipelinesEnabled(): boolean { return this._pipelinesEnabled; }
   getDataStoreEnabled(): boolean { return this._dataStoreEnabled; }
   /** Status of the registered web-search provider:
-   *  - 'configured' — SearXNG wired up (sidecar or self-hosted URL), full quality.
+   *  - 'configured' — Brave Search API or SearXNG wired up, full quality.
    *  - 'fallback'   — embedded DuckDuckGo HTML-scrape (best-effort, no key).
    *  - 'none'       — `web_research` tool not registered; agent will be
    *                   told to refuse search and ask for SEARXNG_URL.
@@ -3552,9 +3786,11 @@ export class Engine {
   getWebSearchStatus(): 'configured' | 'fallback' | 'none' { return this._webSearchStatus; }
   /** Why the boot did not use the configured SearXNG URL (`_searxngBootRefusal`), or null. */
   getSearxngBootRefusal(): { readonly url: string; readonly code: string } | null { return this._searxngBootRefusal; }
-  /** The web-search provider (SearXNG or DDG fallback), or null if none landed.
+  /** The web-search provider (Brave with its fallback, SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }
+  /** The health body's search word: the last probe verdict, `pending` before the first, `unconfigured` without a probe. */
+  getSearchProbeState(): import('../contract/http.js').SearchProbeState { return this._searchProbe?.state() ?? 'unconfigured'; }
   getNotificationRouter(): NotificationRouter { return this._notificationRouter; }
   getWorkerLoop(): WorkerLoop | null { return this._workerLoop; }
   /**
@@ -3824,6 +4060,8 @@ export class Engine {
       clearInterval(this._bulkSweepTimer);
       this._bulkSweepTimer = null;
     }
+    this._searchProbe?.stop();
+    this._searchProbe = null;
     if (this._erasureSweepTimer) {
       clearInterval(this._erasureSweepTimer);
       this._erasureSweepTimer = null;

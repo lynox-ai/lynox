@@ -258,6 +258,9 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   unavailable: 'Target system not reachable, or an error in lynox. The run can be continued; if it halts again right away, the target system is not reachable yet.',
   credential: 'lynox finds no stored access to the target system. Reconnect it under Settings → API connections, or ask lynox in the chat to do so.',
   unauthorized: 'The target system refused the stored access. Once it is reconnected under Settings → API connections, the run can be continued.',
+  // U-551 N3: the cause the host does not give, then the way; the run page has the full step.
+  forbiddenWrite: 'The target system refused to let lynox write a target (HTTP 403) and gave no reason. Check the target, or reconnect the access with write permissions.',
+  forbiddenRead: 'The target system refused to let lynox read (HTTP 403) and gave no reason. If the access lacks permissions, reconnect it. Then the run can continue.',
   blocked: 'This instance is not allowed to reach this target system.',
   contract: 'A target is outside what the run may write.',
   // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
@@ -292,6 +295,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   storeAccessEnded: 'lynox could not renew its access to the store. Ask lynox in the chat to connect the store again, then the run can be continued.',
   storeClientMisnamed: 'The Shopify connection keeps the app credentials under other names. Have lynox fix that in the chat, then the run can be continued.',
   formCost: 'The store refused a read as too costly.',
+  metafieldDefinitionRefused: 'lynox cannot write a metafield of this run: the store has no fitting definition for it, or the definition has changed. The run has ended.',
   shopifyReadOff: 'Reading Shopify stores in a bulk run is switched off on this instance.',
   shopifyWriteOff: 'Writing to Shopify stores in a bulk run is switched off on this instance. Once it is on again, the run can be continued.',
   // Why a request to a store got no pass, one sentence per cause and what to do (U-232), as the German one says it.
@@ -308,6 +312,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   superseded: 'Another run with judging was started in its place. This one wrote nothing.',
   discarded: 'You discarded this run. lynox wrote nothing.',
   judgeModel: 'The AI provider of this run has no model for judging, or the operator does not allow it.',
+  judgeProvider: 'The AI provider of this run has no model for judging. A run on an Anthropic model can be judged.',
 });
 let enHaltByText: ReadonlyMap<string, string> | undefined;
 function enHaltReason(reason: string): string | undefined {
@@ -339,6 +344,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.unavailable]: 'Zielsystem nicht erreichbar oder Fehler in lynox. Der Lauf lässt sich fortsetzen; hält er gleich wieder an, ist das Zielsystem noch nicht erreichbar.',
     [BULK_HALT_REASONS.credential]: 'lynox findet keinen gespeicherten Zugang zum Zielsystem. Verbinde ihn unter Einstellungen → API-Verbindungen neu oder bitte lynox im Chat darum.',
     [BULK_HALT_REASONS.unauthorized]: 'Das Zielsystem hat den gespeicherten Zugang abgelehnt. Ist er unter Einstellungen → API-Verbindungen neu verbunden, lässt sich der Lauf fortsetzen.',
+    [BULK_HALT_REASONS.forbiddenWrite]: 'Das Zielsystem hat das Schreiben eines Ziels abgelehnt (HTTP 403) und sagt nicht, warum. Prüf das Ziel oder verbinde den Zugang mit Schreibrechten neu.',
+    [BULK_HALT_REASONS.forbiddenRead]: 'Das Zielsystem hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum. Fehlen dem Zugang Rechte, verbinde ihn neu. Dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
     [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
@@ -374,6 +381,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.storeAccessEnded]: 'lynox konnte den Zugang zum Shop nicht erneuern. Bitte lynox im Chat, den Shop neu zu verbinden, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.storeClientMisnamed]: 'In der Shopify-Verbindung liegen die App-Zugangsdaten unter anderen Namen. Lass das im Chat von lynox anpassen, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.formCost]: 'Der Shop hat eine Abfrage als zu aufwendig abgelehnt.',
+    [BULK_HALT_REASONS.metafieldDefinitionRefused]: 'Ein Metafeld dieses Laufs kann lynox nicht schreiben: Im Shop fehlt eine passende Definition, oder sie hat sich geändert. Der Lauf ist beendet.',
     [BULK_HALT_REASONS.shopifyReadOff]: 'Lesen von Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet.',
     [BULK_HALT_REASONS.shopifyWriteOff]: 'Schreiben in Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet. Ist es wieder an, lässt sich der Lauf fortsetzen.',
     // Why a request to a store got no pass, one sentence per cause (U-232).
@@ -391,6 +399,7 @@ function deHaltReason(reason: string): string | undefined {
     // Said to the owner, on whose device a push lands (U-324).
     [BULK_HALT_REASONS.discarded]: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
     [BULK_HALT_REASONS.judgeModel]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+    [BULK_HALT_REASONS.judgeProvider]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen. Ein Lauf mit einem Modell von Anthropic lässt sich beurteilen.',
   });
   return deHaltReasons[reason];
 }
@@ -612,7 +621,7 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
   // reads that the owner continues. `from` is where in the sentence that way begins.
   const goingOn = (text: string, from: number, key: string): OwnerWayPart => [text.slice(from), '', ` ${ownerContinues()[lang][key] ?? ''}`];
   switch (reason) {
-    case R.credential: case R.unauthorized: case R.shopifyWriteOff: case R.storeAccessEnded: case R.storeClientMisnamed:
+    case R.credential: case R.unauthorized: case R.forbiddenWrite: case R.forbiddenRead: case R.shopifyWriteOff: case R.storeAccessEnded: case R.storeClientMisnamed:
       return [whole(say.halted('apply', reason))];
     case R.unavailable: {
       const judge = say.halted('judge', reason);
