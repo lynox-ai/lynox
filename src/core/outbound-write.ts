@@ -37,23 +37,15 @@ function rank(method: string): number {
   return method === 'DELETE' ? 2 : 1;
 }
 
-/** Header names a server may read as the request's method, compared as `headerKey` reads them. */
+/** Header names a server may read as the request's method, compared as `headerLetters` reads them. */
 const OVERRIDE_HEADERS = new Set(['x-http-method-override', 'x-http-method', 'x-method-override']);
-
-/**
- * A header name the way a server may read it: trimmed, lower-case, and with `_` read as `-`.
- * A CGI-style server (PHP-FPM, and Symfony and Laravel behind it) maps both to the same
- * `HTTP_X_…` variable, so `X_HTTP_Method_Override` reaches it as the override header.
- */
-function headerKey(raw: string): string {
-  return raw.trim().toLowerCase().replace(/_/g, '-');
-}
 
 /**
  * A header name by its letters and digits alone, in lower case. A proxy or a CGI bridge in
  * front of the server may map other spellings of a name onto one (`Content.Type`, `Content Type`,
  * `ContentType`), so a name is read as the header its letters and digits spell, whatever stands
- * between them.
+ * between them. A CGI-style server (PHP-FPM, and Symfony and Laravel behind it) maps `-` and `_`
+ * alike to the same `HTTP_X_…` variable, so `X_HTTP_Method_Override` reaches it as the override header.
  */
 function headerLetters(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -518,13 +510,25 @@ const RETARGETING_HEADERS = new Set(['host', 'x-host', 'forwarded']);
  * target. Not a `*-host` suffix: that would catch `X-RapidAPI-Host`, which does route, but
  * only among the APIs behind the one gateway host the write is approved for, and RapidAPI
  * asks for it on its calls. Left out on purpose, as an accepted exception.
+ *
+ * Names, families and the client header are all compared by their letters and digits
+ * (`headerLetters`), so a spelling a proxy maps onto a routing header (`X.Forwarded.Host`,
+ * `XForwardedHost`) is one. A family is a prefix of those letters, so a name whose letters
+ * only start the same way (`X-Origin-Allowed`) counts as well: a sender may not tell which
+ * names a server in front maps together, and a write is refused rather than routed past
+ * the address the owner approved.
  */
 const RETARGETING_FAMILIES = ['x-forwarded', 'x-original', 'x-rewrite'];
 
+/** {@link RETARGETING_HEADERS}, {@link RETARGETING_FAMILIES} and the client header as {@link headerLetters} reads them. */
+const RETARGETING_HEADER_LETTERS: ReadonlySet<string> = new Set([...RETARGETING_HEADERS].map(headerLetters));
+const RETARGETING_FAMILY_LETTERS: readonly string[] = RETARGETING_FAMILIES.map(headerLetters);
+const CLIENT_ADDRESS_LETTERS = headerLetters('x-forwarded-for');
+
 export function isRetargetingHeaderName(raw: string): boolean {
-  const name = headerKey(raw);
-  if (RETARGETING_HEADERS.has(name)) return true;
-  return name !== 'x-forwarded-for' && RETARGETING_FAMILIES.some((family) => name.startsWith(family));
+  const name = headerLetters(raw);
+  if (RETARGETING_HEADER_LETTERS.has(name)) return true;
+  return name !== CLIENT_ADDRESS_LETTERS && RETARGETING_FAMILY_LETTERS.some((family) => name.startsWith(family));
 }
 
 /**
@@ -534,8 +538,7 @@ export function isRetargetingHeaderName(raw: string): boolean {
  * credential slot of one of these names would change the request after it was checked.
  */
 export function isRequestShapingHeaderName(raw: string): boolean {
-  const name = headerKey(raw);
-  return readsAsOverride(raw) || isRetargetingHeaderName(name) || readsAsContentType(raw) || readsAsContentEncoding(raw);
+  return readsAsOverride(raw) || isRetargetingHeaderName(raw) || readsAsContentType(raw) || readsAsContentEncoding(raw);
 }
 
 /** The first header the request sets that re-targets it away from its URL, by its name. */

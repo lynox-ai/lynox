@@ -416,6 +416,29 @@ describe('a header name read the way a CGI-style server reads it', () => {
     }
   });
 
+  it.each(['X.Forwarded.Host', 'X Forwarded Host', 'XForwardedHost', 'x-forwarded_host', 'X~Original~URL', 'x.rewrite.url', 'H.O.S.T', 'X.Host', 'For_Warded', 'x-forwarded.proto', 'X.Forwarded'])(
+    'reads %s as a header that re-targets the request', (name) => {
+      expect(retargetingHeader({ accept: 'x', [name]: 'y' })).toBe(name);
+      expect(isRequestShapingHeaderName(name)).toBe(true);
+    });
+
+  it.each(['X.Forwarded.For', 'XForwardedFor', 'x_forwarded-for', 'X.RapidAPI.Host', 'XRapidAPIHost', 'x_rapidapi_host'])(
+    'keeps the flow of the client address and of the gateway host header, spelt %s', (name) => {
+      expect(retargetingHeader({ accept: 'x', [name]: 'y' })).toBeUndefined();
+      expect(isRequestShapingHeaderName(name)).toBe(false);
+    });
+
+  // A family is a prefix of the letters, so a name that only starts like one counts; one that only
+  // shares the first letters with a family word, or holds a routing name further in, does not.
+  it('decides the names that share a prefix with a routing header on purpose', () => {
+    for (const name of ['X-Origin-Allowed', 'X-Forward-Edge', 'X-Re-Write-Id', 'X-Forwarded-For-Host', 'X-Forwarded-Fort']) {
+      expect(retargetingHeader({ [name]: 'y' }), name).toBe(name);
+    }
+    for (const name of ['X-Hosting', 'Hostname', 'X-Host-Name', 'X-Originating-IP', 'X-Originator', 'X-Rewritten', 'Foo-X-Forwarded-Host', 'X-Forward', 'Forwarded-By']) {
+      expect(retargetingHeader({ [name]: 'y' }), name).toBeUndefined();
+    }
+  });
+
   it('names a credential slot that would shape the request, in any spelling, and no ordinary one', () => {
     for (const name of ['X-HTTP-Method-Override', 'x_http_method', ' X-Method-Override ', 'Host', 'X_Forwarded_Host', 'X-Original-URL', 'Content-Type', 'content_type', 'Content-Encoding', 'content_encoding', ' CONTENT-ENCODING ', 'Content.Encoding', 'ContentEncoding']) {
       expect(isRequestShapingHeaderName(name), name).toBe(true);
