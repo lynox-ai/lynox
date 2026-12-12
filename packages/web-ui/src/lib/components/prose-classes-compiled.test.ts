@@ -32,15 +32,6 @@ function sources(dir: string): string[] {
 	});
 }
 
-/** A token without the brackets of the expression around it (`['a'` → `a`), keeping an
- *  arbitrary value's own (`rounded-[var(--r)]`). */
-function bare(token: string): string {
-	let t = token.replace(/^[[(]+/, '');
-	const count = (c: string): number => t.split(c).length - 1;
-	while ((t.endsWith(']') && count(']') > count('[')) || (t.endsWith(')') && count(')') > count('('))) t = t.slice(0, -1);
-	return t;
-}
-
 /** The class tokens of a text, markup comments removed: every `class="…"`, `class='…'` and
  *  `class={…}` value, quoted strings inside an expression included, and every `class:name`
  *  directive. */
@@ -49,7 +40,7 @@ function classTokens(text: string): string[] {
 	const values = [/\bclass="([^"]*)"/g, /\bclass='([^']*)'/g, /\bclass=\{([^}]*)\}/g]
 		.flatMap((re) => [...markup.matchAll(re)].map((m) => m[1]!));
 	const directives = [...markup.matchAll(/\bclass:([^\s=>/{}]+)/g)].map((m) => m[1]!);
-	return [...values.flatMap((v) => v.split(/[\s'"`{}?,!&|]+/)), ...directives].map(bare).filter(Boolean);
+	return [...values.flatMap((v) => v.split(/[\s'"`{}?,!&|]+/)), ...directives].filter(Boolean);
 }
 
 /** A typography class, with or without variants in front of it (`hover:prose-a:…`). */
