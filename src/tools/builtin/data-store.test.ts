@@ -10,7 +10,7 @@ import {
   dataStoreListTool,
   dataStoreInsertBulkTool,
   INSERT_BULK_ROUTING_NOTE,
-  insertMatchedToBulk,
+  insertDefinitionFor,
 } from './data-store.js';
 import { createToolContext } from '../../core/tool-context.js';
 import type { IAgent, ToolEntry } from '../../types/index.js';
@@ -536,29 +536,22 @@ describe('data_store_insert and bulk_plan', () => {
     expect(dataStoreInsertBulkTool.undo).toBe(dataStoreInsertTool.undo);
   });
 
-  it('swaps in the bulk definition when the tools hold bulk_plan', () => {
-    const bulkPlan = { definition: { name: 'bulk_plan' } } as unknown as ToolEntry;
-    const out = insertMatchedToBulk([dataStoreInsertTool as ToolEntry, bulkPlan]);
-    expect(out[0]).toBe(dataStoreInsertBulkTool);
-    expect(out[1]).toBe(bulkPlan);
+  it('picks the bulk definition when the request offers bulk_plan, the plain one when not', () => {
+    for (const d of [dataStoreInsertTool.definition, dataStoreInsertBulkTool.definition]) {
+      expect(insertDefinitionFor(d, true)).toBe(dataStoreInsertBulkTool.definition);
+      expect(insertDefinitionFor(d, false)).toBe(dataStoreInsertTool.definition);
+    }
   });
 
-  it('swaps the plain definition back when the tools do not hold bulk_plan', () => {
-    const out = insertMatchedToBulk([dataStoreInsertBulkTool as ToolEntry, dataStoreQueryTool as ToolEntry]);
-    expect(out[0]).toBe(dataStoreInsertTool);
-  });
-
-  it('adds nothing when there is no data_store_insert, and leaves a foreign entry under that name', () => {
-    const bulkPlan = { definition: { name: 'bulk_plan' } } as unknown as ToolEntry;
-    const none = [dataStoreQueryTool as ToolEntry, bulkPlan];
-    expect(insertMatchedToBulk(none)).toBe(none);
-    const foreign = { definition: { name: 'data_store_insert', description: 'x' } } as unknown as ToolEntry;
-    expect(insertMatchedToBulk([foreign, bulkPlan])[0]).toBe(foreign);
+  it('returns any other definition as it is, also one named data_store_insert', () => {
+    const foreign = { ...dataStoreInsertTool.definition, description: 'x' };
+    expect(insertDefinitionFor(foreign, true)).toBe(foreign);
+    expect(insertDefinitionFor(dataStoreQueryTool.definition, true)).toBe(dataStoreQueryTool.definition);
   });
 
   it('never changes the shared definition', () => {
     const before = dataStoreInsertTool.definition.description;
-    insertMatchedToBulk([dataStoreInsertTool as ToolEntry, { definition: { name: 'bulk_plan' } } as unknown as ToolEntry]);
+    insertDefinitionFor(dataStoreInsertTool.definition, true);
     expect(dataStoreInsertTool.definition.description).toBe(before);
   });
 });

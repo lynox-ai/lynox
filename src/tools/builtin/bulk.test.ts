@@ -3,7 +3,7 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
+import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -460,20 +460,23 @@ describe('bulk_plan over data-store rows', () => {
       .toBe('Error: The target collection needs a single-column unique key to address its rows.');
   });
 
-  // The approving step and the reply note belong to a run the owner approves next: not to a judged
-  // run, whose first step is starting the judging, and not to a run that changes nothing.
-  it('names the approving button and asks for a plain reply only for a run that writes and has no judge', async () => {
+  // The approving step and "waits for approval" belong to a run the owner approves next: not to a
+  // judged run, whose first step is starting the judging, and not to a run that changes nothing.
+  // Every recorded run asks for a reply without internals.
+  it('names the approving button and the wait for approval only for a run that writes and has no judge', async () => {
     seed();
     writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
     const writes = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent());
     expect(writes).toContain(APPROVE_LABEL_NOTE);
     expect(writes).toContain(REPLY_FOR_USER_NOTE);
+    expect(writes).toContain(WAITS_FOR_APPROVAL_NOTE);
 
     writeFileSync(join(ws, 'same.json'), JSON.stringify([{ target: 'S2', after: { price: 10 } }]));
     const same = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'same.json' }, agent());
     expect(same).toContain('unchanged 1');
     expect(same).not.toContain(APPROVE_LABEL_NOTE);
-    expect(same).not.toContain(REPLY_FOR_USER_NOTE);
+    expect(same).not.toContain(WAITS_FOR_APPROVAL_NOTE);
+    expect(same).toContain(REPLY_FOR_USER_NOTE);
 
     writeFileSync(join(ws, 'judged.json'), JSON.stringify([{ target: 'S3' }, { target: 'S4' }]));
     const judged = await bulkPlanAnswer({
@@ -482,7 +485,8 @@ describe('bulk_plan over data-store rows', () => {
     } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
     expect(judged).toMatch(/^Dry run recorded/);
     expect(judged).not.toContain(APPROVE_LABEL_NOTE);
-    expect(judged).not.toContain(REPLY_FOR_USER_NOTE);
+    expect(judged).not.toContain(WAITS_FOR_APPROVAL_NOTE);
+    expect(judged).toContain(REPLY_FOR_USER_NOTE);
   });
 });
 
@@ -509,7 +513,8 @@ describe('where the user finds a planned run', () => {
 
   it('asks for a reply in plain words, without the run id, phase, undo value or tool names', () => {
     expect(REPLY_FOR_USER_NOTE).toContain('give no run id, no phase, no undo value and no tool or field name as they appear here.');
-    expect(REPLY_FOR_USER_NOTE).toContain('nothing is written yet, that the run waits for approval, and whether it can be undone.');
+    expect(REPLY_FOR_USER_NOTE).not.toContain('approval');
+    expect(WAITS_FOR_APPROVAL_NOTE).toContain('nothing is written yet, that the run waits for approval, and whether it can be undone.');
   });
 
   it('names the menu and the tab exactly as the web UI shows them, in each language', () => {
@@ -580,6 +585,7 @@ describe('where the user finds a planned run', () => {
     // A shop run's first button writes one target, so the approving label is not named here.
     expect(started).not.toContain(APPROVE_LABEL_NOTE);
     expect(started).not.toContain(REPLY_FOR_USER_NOTE);
+    expect(started).not.toContain(WAITS_FOR_APPROVAL_NOTE);
     writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'not a url', after: { price: '1' } }]));
     expect(await bulkPlanAnswer({ target_system: 'http', target_host: 'shop.example.com', source_file: 'bad.json' }, agent())).not.toContain(RUN_PLACE_NOTE);
   });
@@ -639,6 +645,7 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).not.toContain(APPROVE);
     expect(result).not.toContain(APPROVE_LABEL_NOTE);
     expect(result).not.toContain(REPLY_FOR_USER_NOTE);
+    expect(result).not.toContain(WAITS_FOR_APPROVAL_NOTE);
     expect(await bulkStatusTool.handler({ run_id: runId }, agent())).toContain(NOTHING_TO_APPROVE_NOTE);
     // The line states what the ledger does: such a run cannot be approved.
     expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: false, reason: 'nothing_to_apply' });
@@ -661,6 +668,7 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).not.toMatch(/approve and apply/);
     expect(result).toContain(APPROVE_LABEL_NOTE);
     expect(result).toContain(REPLY_FOR_USER_NOTE);
+    expect(result).toContain(WAITS_FOR_APPROVAL_NOTE);
     expect(await bulkStatusTool.handler({ run_id: runId }, agent())).not.toContain(NOTHING_TO_APPROVE_NOTE);
   });
 

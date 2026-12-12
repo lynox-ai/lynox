@@ -212,18 +212,15 @@ export const dataStoreInsertBulkTool: ToolEntry<InsertInput> = {
 };
 
 /**
- * A run's tools with `data_store_insert` matched to them: the definition that names bulk_plan when
- * the run holds bulk_plan, the plain one when it does not. bulk_plan is there only while bulk runs
- * are on, and a workflow step or a contained chat gets it only when it names it, so the sentence
- * reaches no run that cannot follow it. Only the two builtin entries are swapped; any other entry
- * under that name stays as it is. Returns the same array when nothing changes.
+ * The definition of `data_store_insert` to send in a request: the one that names bulk_plan when the
+ * same request offers bulk_plan, the plain one when it does not. Decided where the request is built,
+ * after the tools the run keeps back (disabled tools, a mandate's lock) are removed, so the sentence
+ * reaches no request without bulk_plan. Matched by the definition object, which a wrapped entry
+ * (`wrapHandler`) keeps; any other definition under that name is returned as it is.
  */
-export function insertMatchedToBulk(tools: readonly ToolEntry[]): ToolEntry[] {
-  const holdsBulkPlan = tools.some((t) => t.definition.name === 'bulk_plan');
-  const want: ToolEntry = (holdsBulkPlan ? dataStoreInsertBulkTool : dataStoreInsertTool) as ToolEntry;
-  const other: ToolEntry = (holdsBulkPlan ? dataStoreInsertTool : dataStoreInsertBulkTool) as ToolEntry;
-  if (!tools.includes(other)) return tools as ToolEntry[];
-  return tools.map((t) => (t === other ? want : t));
+export function insertDefinitionFor(d: ToolEntry['definition'], offersBulkPlan: boolean): ToolEntry['definition'] {
+  if (d !== dataStoreInsertTool.definition && d !== dataStoreInsertBulkTool.definition) return d;
+  return offersBulkPlan ? dataStoreInsertBulkTool.definition : dataStoreInsertTool.definition;
 }
 
 // === data_store_query ===

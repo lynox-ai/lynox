@@ -73,15 +73,15 @@ export const SHORTCODE_CHANGED_NOTE = 'shortcode_changed: the new text has a [sh
  *  (ux, 1130 eval run 4): without it the model told the owner that approving would write. */
 export const NOTHING_TO_APPROVE_NOTE = 'Nothing in this run can be written, so there is nothing to approve.';
 
-/** Whether a run is previewed and nothing in it can be written: no update, create or delete the
- *  owner kept, at least one invalid target, none taken out by the owner (they could put one back),
- *  and every verdict in. Approving such a run is refused (`nothing_to_apply`). */
 /** Whether a recorded run would write anything once approved. A run of only unchanged targets
  *  cannot be approved (the ledger answers nothing_to_apply). */
 export function writesSomething(s: BulkRunStatus): boolean {
   return s.changes.update + s.changes.create + s.changes.delete > 0;
 }
 
+/** Whether a run is previewed and nothing in it can be written: no update, create or delete the
+ *  owner kept, at least one invalid target, none taken out by the owner (they could put one back),
+ *  and every verdict in. Approving such a run is refused (`nothing_to_apply`). */
 export function nothingToApprove(s: BulkRunStatus): boolean {
   return s.phase === 'previewed' && s.list?.state !== 'pending'
     && s.changes.update + s.changes.create + s.changes.delete === 0
@@ -567,8 +567,10 @@ export const APPROVE_LABEL_NOTE = `The button that approves it is labelled ${BUL
 // Measured on a local engine: replies quoted the run id, the phase ("previewed"), the undo value
 // ("restorable") and tool or field names to the user. The run's page is opened from a button under
 // the answer, so the id is not needed in the text.
-export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run id, no phase, no undo value and no tool or field name as they appear here. ' +
-  'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
+export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run id, no phase, no undo value and no tool or field name as they appear here.';
+
+/** For a run the owner approves next: what the plain reply says about it. */
+export const WAITS_FOR_APPROVAL_NOTE = 'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
 
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
   `(in a German interface: ${BULK_RUNS_PLACE.de.menu} › ${BULK_RUNS_PLACE.de.tab}). There they follow it: once its targets are read, they see each target's before and after, can take single targets out of the run and approve the rest. ` +
@@ -845,10 +847,10 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           ? 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you.'
           : 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you. ' +
             'Only the owner can approve it, outside this chat. Once approved, lynox writes it. bulk_status shows how far it got.',
-        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE]),
+        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE, REPLY_FOR_USER_NOTE]),
         // A judged run waits for the owner to start judging, and a run that changes nothing cannot
         // be approved: neither has an approving step to name or to wait for.
-        ...(judge === undefined && writesSomething(status) ? [APPROVE_LABEL_NOTE, REPLY_FOR_USER_NOTE] : []),
+        ...(judge === undefined && writesSomething(status) ? [APPROVE_LABEL_NOTE, WAITS_FOR_APPROVAL_NOTE] : []),
       ].join('\n');
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;
