@@ -1368,8 +1368,14 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   // A workflow that asks its owner runs only on its schedule, confirmed or not: scheduling it
   // stamps `confirmedAt`, and a worker session that called it here would hand its steps the
   // full `promptUser` — the channel the consent gates read — instead of the question channel.
-  if (deps.autonomy === 'autonomous' && planned.mode === 'interactive' && isSchedulableWorkflow(planned)) {
-    return `Error: Workflow "${planned.id}" asks its owner while it runs, and only its schedule gives those questions their own channel to the owner. It runs on a schedule from the workflow library (the consent step confirms it), or from an interactive chat.`;
+  // Every other interactive workflow (one that may ask for a secret, or one with no question tool)
+  // has no unattended run at all, so an autonomous caller never starts it either, stamped or not:
+  // the same full `promptUser` would reach its steps, and nobody chose to run it.
+  if (deps.autonomy === 'autonomous' && planned.mode === 'interactive') {
+    if (isSchedulableWorkflow(planned)) {
+      return `Error: Workflow "${planned.id}" asks its owner while it runs, and only its schedule gives those questions their own channel to the owner. It runs on a schedule from the workflow library (the consent step confirms it), or from an interactive chat.`;
+    }
+    return `Error: Workflow "${planned.id}" is interactive and has no unattended run: an agent in the background does not start it, confirmed or not. Run it from an interactive chat instead.`;
   }
   // The owner's stamp is bound to the steps (`workflow-stamp.ts`): a stamp over other steps, or a
   // workflow a mandate shaped, waits for the owner here too. Only for an autonomous caller, like
@@ -1379,10 +1385,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     : 'holds';
   if (stamp === 'awaits_owner_stamp') return `Error: ${workflowAwaitsStampResult(planned.id)}`;
   if (deps.autonomy === 'autonomous' && stamp === 'unconfirmed') {
-    if (planned.mode !== 'interactive') {
-      return `Error: Workflow "${planned.id}" needs first-run confirmation before it can run unattended. Schedule it (the consent step confirms it) or run it from an interactive chat.`;
-    }
-    return `Error: Workflow "${planned.id}" uses ask_user / ask_secret, so it has no unattended run to confirm. Run it from an interactive chat instead — scheduling it does not make it runnable here.`;
+    return `Error: Workflow "${planned.id}" needs first-run confirmation before it can run unattended. Schedule it (the consent step confirms it) or run it from an interactive chat.`;
   }
 
   const resultLimit = deps.config.pipeline_step_result_limit ?? DEFAULT_RESULT_BYTES;
