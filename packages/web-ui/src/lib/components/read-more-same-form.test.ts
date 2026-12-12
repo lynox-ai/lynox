@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-// Two boxes scroll with a fade and a "read more" button under them: a confirmation's field and the
-// rule of a judged run. They count and step with the same helpers (`linesBelow`, and the step that
+// Three boxes scroll with a fade and a "read more" button under them: a confirmation's field, a
+// question's box and the rule of a judged run. The question's box opens to its full height on the
+// button instead of stepping (`ChatView.svelte`), so this test holds the other two: the field and
+// the rule. They count and step with the same helpers (`linesBelow`, and the step that
 // `readOnLineStep` holds), and look the same. The confirmation's field keeps its markup and its step
 // in its own file, apart from the shared module on purpose; this test holds the two equal, so a
 // change on one side fails here until the other follows.
