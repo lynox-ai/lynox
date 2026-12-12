@@ -7961,23 +7961,29 @@ export class LynoxHTTPApi {
       this.reclaimRunSlot(params['id']!, 'thread_deleted');
       this.sessionStore.reset(params['id']!);
       // The chat's content goes through the same sinks a store connection's erasure uses
-      // (`thread-erasure.ts`): what was learned in it is marked as coming from a deleted chat
-      // first, and a failure there answers 500 with the chat still there; deleting again marks
-      // what is left and deletes it. Then, in one history.db transaction, the content of its
-      // runs is blanked (the runs stay: they are the cost ledger), the chat and the question
-      // chats of the workflows it started are deleted, and the captured wire snapshots go; a
-      // failure leaves all of it as it was. After the commit its questions are withdrawn, the
-      // workflows' step outputs forgotten and the debug capture's files unlinked. A run or
-      // workflow still going is not stopped here; what it writes later is blanked as it lands.
-      // A contained chat keeps its `contained` rows: they hold ids only.
+      // (`thread-erasure.ts`), with the question chats of the workflows it started, which are
+      // deleted with it: what was learned in them is marked as coming from a deleted chat first,
+      // then engine.db's rows go, then, in one history.db transaction, the content of their runs
+      // is blanked (the runs stay: they are the cost ledger), the chats are deleted and the
+      // captured wire snapshots go. A failure up to there answers 500 with every chat still
+      // there, and deleting again runs every step again. After the commit their questions are
+      // withdrawn, the workflows' step outputs forgotten and the debug capture's files unlinked.
+      // A run or workflow still going is not stopped here; what it writes later is blanked as it
+      // lands. A contained chat keeps its `contained` rows: they hold ids only.
+      // A question chat that is not the requester's (a mandate deleting its chat, whose
+      // workflow asked the owner) is kept, and the answer names it.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();
       if (!requireService(res, runHistory, 'Run history')) return;
+      const principal = this._principalOf(_req);
+      const kept = new Set<string>();
+      const admit = (p: string): boolean => isOwnerPrincipal(principal)
+        || [threadStore.getThread(p), ...this._liveRunRows(p)].every((row) => ownedBy(row, principal));
       const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
       const erased = await eraseThreads(
         engine.getContainedSinks(),
         { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
-        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
+        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id], [], { admit, kept }) },
       );
       if (!erased.ok && erased.stage === 'own') {
         process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
@@ -7992,8 +7998,19 @@ export class LynoxHTTPApi {
         jsonResponse(res, 500, { error: 'The chat was not deleted: removing it and the content of its runs ran into an error.' });
         return;
       }
+      // A question chat deleted with it may have had a run going too: its slot and session go.
+      for (const t of erased.ids.threads) {
+        if (t === id) continue;
+        this.reclaimRunSlot(t, 'thread_deleted');
+        this.sessionStore.reset(t);
+      }
       for (const sink of erased.sinks) {
         if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed: ${(sink.failed ?? []).join('; ')}\n`);
+      }
+      if (kept.size > 0) {
+        process.stderr.write(`[lynox:thread-delete] kept ${kept.size} question chat(s) of deleted thread ${id.slice(0, 8)}: started by someone else\n`);
+        jsonResponse(res, 200, { ok: true, kept: [...kept].sort().map((threadId) => ({ threadId, reason: 'not_yours' })) });
+        return;
       }
       jsonResponse(res, 200, { ok: true });
     }, OWN));

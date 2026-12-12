@@ -33,10 +33,10 @@ import type { ContainedSinkOutcome } from './thread-erasure.js';
  * (2) Abort what runs in those containers: the chat turns, a refresh and a connect of the
  * connection. (3) The containers read again; they equal what (1) froze. (4) The contents go through
  * the engine's sinks (`contained-sinks.ts`, `thread-erasure.ts`), from the ids the record holds:
- * the own stores, then one history.db transaction, then one engine.db transaction, then what
- * follows the commit. Each sink's state is in `sinks_json`; a sink that failed stays `pending`
+ * the own stores, then one engine.db transaction, then one history.db transaction, then what
+ * follows the commits. Each sink's state is in `sinks_json`; a sink that failed stays `pending`
  * and the run stops with its mark set. What follows (5: remove the profile and purge its tokens,
- * 6: release) is not built yet: the run stops at `engine_done` with its mark set.
+ * 6: release) is not built yet: the run stops at `history_done` with its mark set.
  *
  * ONE RUNNER PER ROW. `begin`, the boot's resume, the sweep and a retry all go through
  * {@link ContainmentErasure.runOnce}, which hands back the run already going. Every phase write
@@ -45,7 +45,7 @@ import type { ContainedSinkOutcome } from './thread-erasure.js';
 
 /** The phases of a run, in order; `phase_no` is the index. */
 export const CONTAINMENT_ERASURE_PHASES = [
-  'marked', 'aborting', 'enumerated', 'own_done', 'history_done', 'engine_done',
+  'marked', 'aborting', 'enumerated', 'own_done', 'engine_done', 'history_done',
   'profile_removed', 'vault_purged', 'released', 'done',
 ] as const;
 export type ContainmentErasurePhase = typeof CONTAINMENT_ERASURE_PHASES[number];
@@ -391,9 +391,12 @@ export class ContainmentErasure {
 
   /**
    * Step (4): the contents, through the sinks, from the record's ids. The ids the chats reach in
-   * history.db (runs, workflow runs, workflows) are written to `derived_json` before anything is
-   * deleted, and every later attempt reads them from there. A sink already `done` is not run
-   * again; the run stops with its mark set while any sink is `pending`.
+   * history.db (question chats, runs, workflow runs, workflows) are written to `derived_json`
+   * before anything is deleted. Every attempt walks again and adds what it finds to the recorded
+   * ids, twice (before the own sinks and before the transactions): a chat still going between two
+   * attempts may have reached more, and the recorded set never shrinks, so a sink that already
+   * deleted its rows gets the same ids again. A sink already `done` is not run again; the run stops
+   * with its mark set while any sink is `pending`.
    */
   private async erase(id: string): Promise<void> {
     const row = this.read(id);
@@ -402,23 +405,25 @@ export class ContainmentErasure {
     if (row === undefined || registry === null || historyDb === null) return;
     const sinks = this.readSinks(id);
     const allDone = registry.names().every((n) => sinks[n]?.state === 'done');
-    if (allDone && phaseNo(row.phase) >= phaseNo('engine_done')) return;
-    let derived = this.readDerived(id);
-    if (derived === null) {
-      const { threadErasureIds } = await import('./thread-erasure.js');
-      derived = threadErasureIds(historyDb, row.containers.threads, row.containers.bulkRuns);
+    if (allDone && phaseNo(row.phase) >= phaseNo('history_done')) return;
+    const { eraseThreads, threadErasureIds, unionIds } = await import('./thread-erasure.js');
+    // Read, joined with what the record holds, and recorded before any sink runs.
+    const derive = (): ContainedSinkIds => {
+      const fresh = threadErasureIds(historyDb, row.containers.threads, row.containers.bulkRuns);
+      const recorded = this.readDerived(id);
+      const derived = recorded === null ? fresh : unionIds(recorded, fresh);
       this.deps.db.prepare('UPDATE containment_erasures SET derived_json = ? WHERE id = ?').run(JSON.stringify(derived), id);
-    }
-    const { eraseThreads } = await import('./thread-erasure.js');
+      return derived;
+    };
     const done = new Set(Object.entries(sinks).filter(([, v]) => v.state === 'done').map(([k]) => k));
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
       for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count };
       this.deps.db.prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(now), id);
     };
-    const phaseOf = { own: 'own_done', history: 'history_done', engine: 'engine_done' } as const;
+    const phaseOf = { own: 'own_done', engine: 'engine_done', history: 'history_done' } as const;
     const result = await eraseThreads(registry, { history: historyDb, engine: this.deps.db }, {
-      kind: row.kind, connectionId: row.connectionId, containerIds: derived,
+      kind: row.kind, connectionId: row.connectionId, containerIds: derive,
     }, {
       done,
       onStage: (stage, outcomes) => {

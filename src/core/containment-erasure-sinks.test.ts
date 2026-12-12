@@ -2,7 +2,7 @@
  * The erasure of a store connection's contained data, step (4): the contents of the
  * connection's chats go through the engine's sinks, from the ids the record holds. Real engine.db
  * and a real history.db (chats, runs, questions, captures); the profile's removal, the vault and
- * the release are not built yet, so a run stops at `engine_done` with its mark set.
+ * the release are not built yet, so a run stops at `history_done` with its mark set.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -140,7 +140,7 @@ describe('the contents of a connection\'s chats go, through every sink', () => {
     expect(threads.getThread('t-y')).toBeDefined();
     expect(taskText(b.run)).toBe(MARK);
     expect(prompts.getById(b.prompt)).toMatchObject({ status: 'pending' });
-    expect(record(id)).toMatchObject({ phase: 'engine_done', state: 'running' });
+    expect(record(id)).toMatchObject({ phase: 'history_done', state: 'running' });
   });
 
   it('keeps every contained row and every copy of one, of X and of Y, and the chat still reads contained', async () => {
@@ -157,7 +157,17 @@ describe('the contents of a connection\'s chats go, through every sink', () => {
 
   it('records what it derived before it deleted, and every sink done; the mark stays', async () => {
     const a = containedChat('t-x', X);
-    const id = await begin(erasureWith());
+    const e = erasureWith();
+    let beforeDelete: { threads: string[]; runs: string[] } | null = null;
+    e.seams.afterStage = (at, stage) => {
+      if (stage !== 'own') return;
+      // The memory stores are marked, nothing is deleted yet: the ids are recorded already.
+      expect(threads.getThread('t-x')).toBeDefined();
+      beforeDelete = JSON.parse(record(at).derived_json) as { threads: string[]; runs: string[] };
+    };
+    const id = await begin(e);
+    expect(beforeDelete).toMatchObject({ threads: ['t-x'] });
+    expect(beforeDelete!.runs.sort()).toEqual([a.run, a.child].sort());
     const derived = JSON.parse(record(id).derived_json) as { threads: string[]; runs: string[] };
     expect(derived.threads).toEqual(['t-x']);
     expect(derived.runs.sort()).toEqual([a.run, a.child].sort());
@@ -176,27 +186,51 @@ describe('the contents of a connection\'s chats go, through every sink', () => {
 });
 
 describe('a run that stops part way is finished from its record', () => {
-  it('a crash after the history transaction: the next attempt runs only what is left', async () => {
+  it('a crash after the engine transaction: the next attempt runs only what is left', async () => {
     const a = containedChat('t-x', X);
     const engineCalls: number[] = [];
     const engineSink: ContainedSink = { name: 'engine-rows', target: { kind: 'tx', db: 'engine' }, erase: () => { engineCalls.push(1); return 0; } };
     const registry = sinks([engineSink]);
     const e = erasureWith(registry);
-    e.seams.afterStage = (_id, stage) => { if (stage === 'history') throw new Error('crash'); };
+    e.seams.afterStage = (_id, stage) => { if (stage === 'engine') throw new Error('crash'); };
     const id = await begin(e);
-    expect(record(id).phase).toBe('history_done');
-    expect(taskText(a.run)).toBe(FALLBACK_MARKER);
-    expect(engineCalls).toEqual([]);
+    expect(record(id).phase).toBe('engine_done');
+    expect(engineCalls).toEqual([1]);
+    expect(threads.getThread('t-x')).toBeDefined();
+    expect(taskText(a.run)).toBe(MARK);
     expect(prompts.getById(a.prompt)).toMatchObject({ status: 'pending' });
-    // A restart: a new runner over the same record. The memory stores and history are not run
-    // again (a second marking would count twice), the engine step and the rest are.
+    // A restart: a new runner over the same record. The memory stores and the engine step are not
+    // run again (a second marking would count twice), history and the rest are.
     marked = [];
     const again = erasureWith(registry);
     await again.runOnce(id);
     expect(marked).toEqual([]);
     expect(engineCalls).toEqual([1]);
+    expect(threads.getThread('t-x')).toBeUndefined();
+    expect(taskText(a.run)).toBe(FALLBACK_MARKER);
     expect(prompts.getById(a.prompt)).toMatchObject({ status: 'expired' });
-    expect(record(id).phase).toBe('engine_done');
+    expect(record(id).phase).toBe('history_done');
+  });
+
+  it('a question chat the chat opened between two attempts is erased by the second', async () => {
+    containedChat('t-x', X);
+    memoryFails = true;
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(threads.getThread('t-x')).toBeDefined();
+    // Between the attempts the chat started a workflow that asked a question.
+    history.insertPipelineRun({ id: 'wfrun-late', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 't-x', workflowId: 'wf-late' });
+    threads.createThread('wfrun-late', { title: 'questions' });
+    const late = prompts.insertAskUser('wfrun-late', `${MARK} step question`);
+    memoryFails = false;
+    await e.runOnce(id);
+    expect(threads.getThread('t-x')).toBeUndefined();
+    expect(threads.getThread('wfrun-late')).toBeUndefined();
+    expect(prompts.getById(late)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
+    expect(marked).toEqual(['t-x', 'wfrun-late']);
+    const derived = JSON.parse(record(id).derived_json) as { threads: string[]; pipelines: string[] };
+    expect(derived.threads).toEqual(['t-x', 'wfrun-late']);
+    expect(derived.pipelines).toContain('wfrun-late');
   });
 
   it('a memory store that fails leaves every chat and the record pending; the next attempt completes it', async () => {
@@ -212,7 +246,7 @@ describe('a run that stops part way is finished from its record', () => {
     memoryFails = false;
     await e.runOnce(id);
     expect(threads.getThread('t-x')).toBeUndefined();
-    expect(record(id).phase).toBe('engine_done');
+    expect(record(id).phase).toBe('history_done');
   });
 
   it('a step after the commit that fails stays pending, and the next attempt runs only that step', async () => {
@@ -242,7 +276,9 @@ describe('a run that stops part way is finished from its record', () => {
       // The trigger refuses a new contained row while the mark is set.
       expect(() => containment.contain({ kind: 'thread', id: 't-late' }, { kind: 'api', connectionId: X })).toThrow(/being erased/);
     };
-    await begin(e);
+    const id = await begin(e);
     expect(later).toBe(true);
+    expect(threads.getThread('t-x')).toBeUndefined();
+    expect((JSON.parse(record(id).derived_json) as { threads: string[] }).threads).toEqual(['t-x']);
   });
 });

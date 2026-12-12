@@ -3,10 +3,14 @@
  * of a store connection's data (`containment-erasure.ts`).
  *
  * The order is the same for both: the `own` sinks first (what was learned in the chats is marked
- * as coming from a deleted chat), then one transaction in history.db, then one in engine.db,
- * then what follows the commit (questions withdrawn, workflow outputs forgotten, debug captures
- * unlinked). A failure in the own sinks leaves every chat as it was, so the user's delete can be
- * asked again; the erasure run keeps each sink's state in its record and resumes from there.
+ * as coming from a deleted chat), then one transaction in engine.db, then one in history.db, which
+ * deletes the chats, then what follows the commit (questions withdrawn, workflow outputs forgotten,
+ * debug captures unlinked). A failure before the history transaction committed leaves every chat
+ * there, so the user's delete can be asked again and runs every step again; the erasure run keeps
+ * each sink's state in its record and resumes from there.
+ *
+ * The chats include the question chats of the workflows they reached (such a chat's id is the
+ * workflow run's), and what those reach in turn: the owner may have gone on talking there.
  *
  * Neither caller touches `contained` or its history.db copy: a chat that was contained stays
  * recorded as contained, ids only, after its content is gone.
@@ -17,7 +21,7 @@ import { join } from 'node:path';
 import { getLynoxDir } from './config.js';
 import { processErrorText } from './error-egress.js';
 import { blankRunHistoryRows, reachedRunHistory } from './connection-erasure.js';
-import type { ContainedSink, ContainedSinkCtx, ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
+import { NO_CONTAINED_IDS, type ContainedSink, type ContainedSinkCtx, type ContainedSinkIds, type ContainedSinkRegistry } from './contained-sinks.js';
 import { rawWireSinkDir, wireSinkDir } from './wire-capture.js';
 
 /** A sink that failed in parts; `parts` name each part that did, for the caller's answer. */
@@ -126,8 +130,9 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
       },
     },
     {
-      // The chats, and the question chats of the workflows they reached (such a chat's id is the
-      // workflow run's). A workflow run without a question chat has no chat row to delete.
+      // The chats, question chats included ({@link threadErasureIds}). A question chat the caller
+      // kept is not among them and stays. A workflow run reached that has no question chat yet
+      // gets none deleted: marking its id deleted would refuse a question it asks later.
       name: 'threads',
       target: { kind: 'tx', db: 'history' },
       erase(ctx: ContainedSinkCtx): number {
@@ -138,11 +143,6 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
         for (const t of ctx.containerIds.threads) {
           if (threadStore.getThread(t) !== undefined) deleted += 1;
           threadStore.deleteThread(t);
-        }
-        for (const p of ctx.containerIds.pipelines) {
-          if (ctx.containerIds.threads.includes(p) || threadStore.getThread(p) === undefined) continue;
-          threadStore.deleteThread(p);
-          deleted += 1;
         }
         return deleted;
       },
@@ -236,16 +236,17 @@ export type ThreadErasureResult =
   /** Every sink ran; an `afterCommit` sink may still have failed (its outcome says so). */
   | { readonly ok: true; readonly sinks: readonly ContainedSinkOutcome[]; readonly ids: ContainedSinkIds }
   /**
-   * Stopped at `stage`: nothing of that stage or later was erased. `failed` names the own sinks'
-   * parts; a transaction's failure is handed back as `error`, for the caller to reduce before it
-   * writes it anywhere.
+   * Stopped at `stage`: nothing of that stage or later was erased, and every chat is still there.
+   * `reach` is reading the ids or loading a sink. `failed` names the own sinks' parts; any other
+   * failure is handed back as `error`, for the caller to reduce before it writes it anywhere.
    */
-  | { readonly ok: false; readonly stage: 'own' | 'history' | 'engine'; readonly sinks: readonly ContainedSinkOutcome[]; readonly failed: readonly string[]; readonly error?: unknown; readonly ids: ContainedSinkIds };
+  | { readonly ok: false; readonly stage: 'reach' | 'own' | 'history' | 'engine'; readonly sinks: readonly ContainedSinkOutcome[]; readonly failed: readonly string[]; readonly error?: unknown; readonly ids: ContainedSinkIds };
 
 /**
  * What to erase. `containerIds` as a function is read twice: once for the own sinks, and again
- * right before the history transaction with no await in between, so a run a chat started while
- * the own sinks were awaited is reached by the transaction too.
+ * right before the transactions with no await in between, so a run a chat started while the own
+ * sinks were awaited is reached by the transactions too. The two reads are joined: the set only
+ * grows.
  */
 export interface ThreadErasureInput {
   readonly kind: string;
@@ -257,24 +258,67 @@ export interface ThreadErasureOptions {
   /** Sinks a run already finished: not run again. */
   readonly done?: ReadonlySet<string> | undefined;
   /**
-   * After each stage finished: the own sinks, the history transaction, the engine transaction.
-   * Called with the ids as they are now (read again before the history transaction).
+   * After each stage finished: the own sinks, the engine transaction, the history transaction.
+   * Called with the ids as they are now (read again before the transactions).
    */
-  readonly onStage?: ((stage: 'own' | 'history' | 'engine', sinks: readonly ContainedSinkOutcome[], ids: ContainedSinkIds) => void) | undefined;
+  readonly onStage?: ((stage: 'own' | 'engine' | 'history', sinks: readonly ContainedSinkOutcome[], ids: ContainedSinkIds) => void) | undefined;
+}
+
+/** How far {@link threadErasureIds} follows question chats before it refuses. */
+export const QUESTION_CHAT_REACH = { rounds: 64, chats: 10_000 } as const;
+
+/** The question chats reached go further than {@link QUESTION_CHAT_REACH}: nothing is erased. */
+export class ErasureReachError extends Error {
+  constructor(readonly reachedChats: number) {
+    super(`the chats reach more question chats than an erasure follows (${reachedChats} chats)`);
+    this.name = 'ErasureReachError';
+  }
+}
+
+export interface QuestionChatReach {
+  /** Whether a question chat reached is erased with the chats. One it refuses is added to `kept`. */
+  readonly admit?: ((questionChatId: string) => boolean) | undefined;
+  /** The question chats refused by `admit`: they stay, and are not followed. */
+  readonly kept?: Set<string> | undefined;
+  /** Bounds; {@link QUESTION_CHAT_REACH} unless given. */
+  readonly limit?: { readonly rounds: number; readonly chats: number } | undefined;
 }
 
 /**
  * The ids a set of chats reaches, for {@link eraseThreads}: the chats, the runs and workflow
- * runs they made or reached in history.db, and the workflows executed.
+ * runs they made or reached in history.db, and the workflows executed. A workflow run reached
+ * that has a chat of its own (its question chat, whose id is the run's) is one of the chats: its
+ * own turns and what they reached are followed too, until nothing new is found. A cycle ends
+ * there, since a chat is taken once. More than `limit` throws {@link ErasureReachError} instead
+ * of erasing a part.
  */
-export function threadErasureIds(historyDb: Database.Database, threadIds: readonly string[], bulkRuns: readonly string[] = []): ContainedSinkIds {
-  const reached = reachedRunHistory(historyDb, threadIds);
-  return { threads: [...threadIds], bulkRuns: [...bulkRuns], runs: reached.runs, pipelines: reached.pipelines, workflows: reached.workflows };
+export function threadErasureIds(historyDb: Database.Database, threadIds: readonly string[], bulkRuns: readonly string[] = [], reach: QuestionChatReach = {}): ContainedSinkIds {
+  const limit = reach.limit ?? QUESTION_CHAT_REACH;
+  const threads = new Set(threadIds);
+  const chatsAmong = historyDb.prepare('SELECT id FROM threads WHERE id IN (SELECT value FROM json_each(?))');
+  for (let round = 0; ; round += 1) {
+    const reached = reachedRunHistory(historyDb, [...threads]);
+    const fresh = (chatsAmong.all(JSON.stringify(reached.pipelines)) as Array<{ id: string }>)
+      .map((r) => r.id).filter((p) => !threads.has(p) && reach.kept?.has(p) !== true).sort();
+    const admitted = fresh.filter((p) => {
+      if (reach.admit === undefined || reach.admit(p)) return true;
+      reach.kept?.add(p);
+      return false;
+    });
+    if (admitted.length === 0) {
+      return { threads: [...threads].sort(), bulkRuns: [...bulkRuns], runs: reached.runs, pipelines: reached.pipelines, workflows: reached.workflows };
+    }
+    if (round + 1 >= limit.rounds || threads.size + admitted.length > limit.chats) throw new ErasureReachError(threads.size + admitted.length);
+    for (const p of admitted) threads.add(p);
+  }
 }
 
 /**
- * Run every registered sink for `ctx`, in the order own → history → engine → after the commit.
+ * Run every registered sink for `ctx`, in the order own → engine → history → after the commits.
  * Each transaction runs all its sinks or none. `options.done` skips what a run finished before.
+ * The chats are deleted in the last transaction, so a failure before it leaves them there to be
+ * erased again, and every sink can run twice: an engine sink that ran before a history failure
+ * runs again on the next attempt, with the same ids or more.
  */
 export async function eraseThreads(
   registry: ContainedSinkRegistry,
@@ -283,11 +327,16 @@ export async function eraseThreads(
   options: ThreadErasureOptions = {},
 ): Promise<ThreadErasureResult> {
   const read = (): ContainedSinkIds => (typeof input.containerIds === 'function' ? input.containerIds() : input.containerIds);
-  let ctx: ContainedSinkCtx = { kind: input.kind, connectionId: input.connectionId, containerIds: read() };
   const done = options.done ?? new Set<string>();
   const sinks = registry.all().filter((s) => !done.has(s.name));
   const outcomes: ContainedSinkOutcome[] = [];
-  for (const s of sinks) await s.prepare?.();
+  let ctx: ContainedSinkCtx;
+  try {
+    ctx = { kind: input.kind, connectionId: input.connectionId, containerIds: read() };
+    for (const s of sinks) await s.prepare?.();
+  } catch (err: unknown) {
+    return { ok: false, stage: 'reach', sinks: outcomes, failed: [], error: err, ids: NO_CONTAINED_IDS };
+  }
 
   for (const s of sinks) {
     if (s.target.kind !== 'own') continue;
@@ -300,10 +349,14 @@ export async function eraseThreads(
   }
   const ownFailed = outcomes.filter((o) => o.state === 'failed');
   if (ownFailed.length > 0) return { ok: false, stage: 'own', sinks: outcomes, failed: ownFailed.flatMap((o) => o.failed ?? []), ids: ctx.containerIds };
-  if (typeof input.containerIds === 'function') ctx = { ...ctx, containerIds: unionIds(ctx.containerIds, read()) };
+  if (typeof input.containerIds === 'function') {
+    try { ctx = { ...ctx, containerIds: unionIds(ctx.containerIds, read()) }; } catch (err: unknown) {
+      return { ok: false, stage: 'reach', sinks: outcomes, failed: [], error: err, ids: ctx.containerIds };
+    }
+  }
   options.onStage?.('own', outcomes, ctx.containerIds);
 
-  for (const db of ['history', 'engine'] as const) {
+  for (const db of ['engine', 'history'] as const) {
     const txSinks = sinks.filter((s): s is Extract<ContainedSink, { target: { kind: 'tx' } }> => s.target.kind === 'tx' && s.target.db === db);
     if (txSinks.length === 0) { options.onStage?.(db, outcomes, ctx.containerIds); continue; }
     const handle = dbs[db];
@@ -332,7 +385,8 @@ export async function eraseThreads(
   return { ok: true, sinks: outcomes, ids: ctx.containerIds };
 }
 
-function unionIds(a: ContainedSinkIds, b: ContainedSinkIds): ContainedSinkIds {
+/** Two id sets joined, each list sorted. */
+export function unionIds(a: ContainedSinkIds, b: ContainedSinkIds): ContainedSinkIds {
   const u = (x: readonly string[], y: readonly string[]): string[] => [...new Set([...x, ...y])].sort();
   return { threads: u(a.threads, b.threads), bulkRuns: u(a.bulkRuns, b.bulkRuns), runs: u(a.runs, b.runs), pipelines: u(a.pipelines, b.pipelines), workflows: u(a.workflows, b.workflows) };
 }

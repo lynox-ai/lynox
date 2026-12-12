@@ -15,6 +15,7 @@ import type { KnowledgeLayer } from '../core/knowledge-layer.js';
 import type { PromptStore } from '../core/prompt-store.js';
 import type { RunHistory } from '../core/run-history.js';
 import { FALLBACK_MARKER } from '../core/connection-erasure.js';
+import { MANDATE_TAG_PREFIX } from '../core/request-principal.js';
 import { recordExecutedState, getExecutedResult, forgetExecutedStatesOfChat } from '../tools/builtin/pipeline.js';
 
 /**
@@ -260,6 +261,49 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
 
     expect(onDeleted).toBe(403);
     expect(onDeleted, 'same answer either way').toBe(onNeverExisted);
+  });
+
+  it('the owner\'s delete takes the question chat of the chat\'s workflow with it, with what was said there', async () => {
+    const { ts } = stores();
+    const rh = (api as unknown as { engine: { getRunHistory: () => RunHistory | null } }).engine.getRunHistory()!;
+    const chat = randomUUID();
+    const question = randomUUID();
+    ts.createThread(chat, { title: 'starts a workflow' });
+    rh.insertPipelineRun({ id: question, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: chat, workflowId: randomUUID() });
+    ts.createThread(question, { title: 'questions', created_by: 'owner' });
+    const turn = rh.insertRun({ sessionId: question, taskText: 'the answer, said in the question chat', modelTier: 'sonnet', modelId: 'm' });
+
+    const answer = await deleteChat(chat);
+    expect(answer).toEqual({ status: 200, body: { ok: true } });
+    expect(ts.getThread(chat)).toBeUndefined();
+    expect(ts.getThread(question)).toBeUndefined();
+    expect((rh.getDb().prepare('SELECT task_text AS t FROM runs WHERE id = ?').get(turn) as { t: string }).t).toBe(FALLBACK_MARKER);
+  });
+
+  it('a mandate\'s delete keeps a question chat the owner started, and the answer names it', async () => {
+    const { ts } = stores();
+    const rh = (api as unknown as { engine: { getRunHistory: () => RunHistory | null } }).engine.getRunHistory()!;
+    const email = 'deleter@example.invalid';
+    const chat = randomUUID();
+    const question = randomUUID();
+    ts.createThread(chat, { title: 'the mandate\'s', created_by: `${MANDATE_TAG_PREFIX}${email}` });
+    rh.insertPipelineRun({ id: question, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: chat, workflowId: randomUUID() });
+    ts.createThread(question, { title: 'questions', created_by: 'owner' });
+    const turn = rh.insertRun({ sessionId: question, taskText: 'the owner answered here', modelTier: 'sonnet', modelId: 'm' });
+    const token = webUiLoginSession(SECRET, {
+      kind: 'mandate', email, display: 'TEST-DISPLAY',
+      mandate_id: 'TEST-MANDATE-2', mandate_expires_at: '2100-01-01T00:00:00.000Z',
+    })!.token;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    const res = await fetch(`${baseUrl}/api/threads/${chat}`, { method: 'DELETE', headers: { cookie: `lynox_session=${token}` } });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, kept: [{ threadId: question, reason: 'not_yours' }] });
+    expect(ts.getThread(chat)).toBeUndefined();
+    expect(ts.getThread(question)).toBeDefined();
+    expect((rh.getDb().prepare('SELECT task_text AS t FROM runs WHERE id = ?').get(turn) as { t: string }).t).not.toBe(FALLBACK_MARKER);
+    expect(stderr.mock.calls.map((c) => String(c[0])).join('')).toContain(`kept 1 question chat(s) of deleted thread ${chat.slice(0, 8)}: started by someone else`);
   });
 
   it('an escalation thread the owner deleted is refused the same way', async () => {
