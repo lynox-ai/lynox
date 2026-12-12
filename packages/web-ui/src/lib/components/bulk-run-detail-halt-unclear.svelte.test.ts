@@ -337,3 +337,24 @@ describe('a run halted with no way on', () => {
 		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 	});
 });
+
+describe('the halt on a refused write', () => {
+	it('loads the run whole after more than a first page was written, so the refused target the halt names stands in the list', async () => {
+		// Eight targets written in an earlier pass; the next pass's first write, to target 8, was refused.
+		const total = 12;
+		allTargets = [...Array.from({ length: 8 }, (_, i) => ({ ...field(i), written: true })), { ...field(8, 'forbidden'), sendUnclear: false }, field(9), field(10), field(11)];
+		run = makeRun({
+			phase: 'writing', total, changes: UPDATES(total), haltKey: 'forbiddenWrite', haltReason: 'the host refused to let lynox write (HTTP 403) and did not say why',
+			probeConfirmed: true, maxTargets: total, applied: 8, failed: 1, failedOnce: 1, failureLimit: 0,
+			resumeOpen: 4, resumeTries: 4, resumeSends: 4, heads: { ...NONE, written: 8, failed: 1, open: 3 },
+		});
+		await render();
+		const asked = vi.mocked(fetch).mock.calls.map(([u]) => String(u)).filter((u) => /\/targets\?/.test(u));
+		// Every target in one ask from the start, not a first page of six of the changed ones.
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toMatch(/\/bulk\/runs\/r1\/targets\?offset=0&limit=\d+$/);
+		expect(Number(/limit=(\d+)/.exec(asked[0]!)?.[1])).toBeGreaterThanOrEqual(total);
+		expect(target.textContent).toContain('/products/8');
+		expect([...target.querySelectorAll('[data-testid="bulk-target-error"]')].map((e) => e.textContent)).toEqual([t('bulk.target_error.forbidden')]);
+	});
+});

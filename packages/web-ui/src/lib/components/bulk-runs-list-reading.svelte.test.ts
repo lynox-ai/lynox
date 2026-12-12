@@ -8,7 +8,7 @@ import type { BulkRun } from './bulk-runs.js';
 // While a run reads its list nothing is counted yet: the runs list names its size „–“, as the
 // run's own page does, and not „0 Ziele“, which reads as a run that is done with nothing.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

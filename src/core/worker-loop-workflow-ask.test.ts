@@ -132,6 +132,7 @@ function makeHarness(o?: {
     getWorkflowExact: () => ({ id: 'wf-asks', template: false }),
     getWorkflowOriginChats: () => ['c-origin'],
     getPipelineRunOrigins: () => new Map<string, string>(),
+    getContentChats: (): string[] => [],
   };
 
   // In the module cache, as `worker-loop-stop.test.ts` does: a trigger in the store would have
@@ -569,8 +570,10 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    expect(grants.body).toContain('A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+    // Its target too can come from the chat they may not read: named by its kind only.
+    expect(grants.body).toContain('A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
     expect(JSON.stringify(grants)).not.toContain('Mueller');
+    expect(JSON.stringify(grants)).not.toContain('x@evil.example');
   });
 
   it('a failed run of a plan for a person with access, from their own contained chat, tells them under its title and without its errors', async () => {
@@ -580,6 +583,9 @@ describe('a workflow plan from a contained chat, as the people with access read 
     // Waits for the escalation, which leaves first, so a missing push fails the assertion below.
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
+    // The full list of pushes, not those to its planner alone: a second push of the title or the
+    // error to every person with access, or to every device, fails here.
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['mandates', 'TEST-GRANT-EVA']]);
     const told = h.notified.filter((m) => m.audience === 'mandates');
     expect(told.map((m) => [m.mandateId, m.title, m.body])).toEqual([
       ['TEST-GRANT-EVA', `\u2717 ${TITLE}`, WORKER_NOTICES.en.workflowIncomplete(TITLE, 'failed')],
@@ -595,7 +601,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     void h.loop.tick();
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
-    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
+    expect(h.notified.map((m) => m.audience)).toEqual([]);
   });
 
   it('a failed run of a plan every grant may read tells the person it is for in the same fixed words, since the escalation is the owner\'s alone', async () => {
@@ -617,7 +623,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     void h.loop.tick();
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
-    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
+    expect(h.notified.map((m) => m.audience)).toEqual([]);
   });
 });
 
@@ -653,6 +659,8 @@ describe('a scheduled workflow question on an instance the control plane runs', 
     const env: Record<string, string> = {
       LYNOX_DATA_DIR: dir, LYNOX_BILLING_TIER: 'hosted', LYNOX_MANAGED_INSTANCE_ID: 'inst-wfq',
       LYNOX_MANAGED_CONTROL_PLANE_URL: 'https://cp.test', LYNOX_HTTP_SECRET: 'wfq-secret',
+      // A hosted instance starts only on the vault key the platform delivers in the environment.
+      LYNOX_VAULT_KEY: 'A'.repeat(64),
     };
     for (const k of ENV_KEYS) {
       if (!saved.has(k)) saved.set(k, process.env[k]);

@@ -142,8 +142,13 @@ describe('Engine boot — the Google tools are visible before a credential exist
     const engine = await bootWithCredential('reload');
 
     const before = engine.getRegistry().version;
+    // The fixture must reach the credential branch, or the mutation cannot run. `reloadGoogle()`
+    // answers whether Google is connected, and this fixture holds a pair but no grant, so the
+    // branch is shown by the credential the reload kept, not by the answer.
+    expect(engine.getGoogleAuth(), 'the fixture must hold a credential to reconfigure').not.toBeNull();
     const ok = await engine.reloadGoogle();
-    expect(ok, 'the fixture must reach the credential branch, or the mutation cannot run').toBe(true);
+    expect(ok, 'a pair without a grant is not connected').toBe(false);
+    expect(engine.getGoogleAuth(), 'the reload must keep the credential it reconfigured').not.toBeNull();
     expect(engine.getRegistry().version - before, 'reloadGoogle must register nothing').toBe(0);
   });
 
@@ -155,12 +160,11 @@ describe('Engine boot — the Google tools are visible before a credential exist
     // §3.3 — "clearing the credential is the whole of disconnect; the registry is
     // not touched") and nothing held the design in place.
     //
-    // MUTATION THIS KILLS: drop the assignment to `this._googleAuth` in the
-    // `!pair` branch of `reloadGoogle()`, so the old instance stays behind. The
-    // tools resolve the auth per call, so a disconnect that leaves it behind keeps
-    // them answering as if still connected. Measured: the first assertion to fail
-    // is the one on the value `reloadGoogle()` returns ("must reach the
-    // DISCONNECT branch").
+    // MUTATION THIS KILLS: the tools resolving the credential object itself
+    // instead of `getGoogleAuth()`. The reload keeps the one object and takes
+    // the pair out of its configuration; the tools resolve the auth per call, so
+    // a resolver that ignored the configuration keeps them answering as if a
+    // client were still configured.
     //
     // ⚠ The `version` assertion is NOT the killing one and is not claimed to be:
     // `ToolRegistry` has no `unregister`, so "unregisters on disconnect" is not

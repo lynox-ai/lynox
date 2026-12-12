@@ -21,8 +21,6 @@ export { normalizeBillingTier, isHostedInstance, cpSuppliesLLMKey } from '../con
 export interface TierGatedItem {
 	selfHostOnly?: boolean;
 	managedOnly?: boolean;
-	/** Hidden on a managed plan (the control plane supplies the LLM key); shown on self-host and hosted. */
-	ownKeyOnly?: boolean;
 }
 
 /**
@@ -32,12 +30,10 @@ export interface TierGatedItem {
  * `null` = tier not yet probed. While `null`, BOTH self-host-only and
  * managed-only items are hidden, so the user never sees a tier-inappropriate
  * flash during the ~300 ms before `/api/config` replies (the default-null
- * pattern). `poolKey`: whether the control plane supplies the LLM key (a managed plan), `null`
- * while unknown — an own-key-only item stays hidden until it is known. Non-tier dimensions (e.g. `hideOnMobile`) stay with each caller.
+ * pattern). Non-tier dimensions (e.g. `hideOnMobile`) stay with each caller.
  */
-export function keepSettingsItem(item: TierGatedItem, managed: boolean | null, poolKey: boolean | null = null): boolean {
+export function keepSettingsItem(item: TierGatedItem, managed: boolean | null): boolean {
 	if (item.selfHostOnly && managed !== false) return false;
 	if (item.managedOnly && managed !== true) return false;
-	if (item.ownKeyOnly && poolKey !== false) return false;
 	return true;
 }

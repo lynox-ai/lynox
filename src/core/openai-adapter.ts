@@ -1170,9 +1170,9 @@ export class OpenAIAdapter {
     // gpt-oss-120b 256). A shared bound would refuse gpt-oss calls that work at 512 and
     // 1024, and an earlier draft of this guard did exactly that.
     //
-    // Not unreachable: `glm-5p3` sits in a MAIN slot no small caller touches, but
-    // `gpt-oss-120b` is served and selectable in the per-tier picker, and a user who
-    // picks it for the fast tier reaches `session.ts` (64) and `retrieval-engine.ts`
+    // Not unreachable: `glm-5p3` sits in a MAIN slot no small caller touches, but a
+    // tier set saved while `gpt-oss-120b` was still served and offered in the per-tier
+    // picker can still name it, and a user who picked it for the fast tier reaches `session.ts` (64) and `retrieval-engine.ts`
     // (256) — both inside its silent region, and four of the six callers swallow the
     // result in a bare `catch`. So this refuses a path that is open today, and it also
     // keeps the enumerated six safe against a seventh caller added later.

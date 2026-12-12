@@ -18,7 +18,7 @@
  * probe before a wider approval is for (`BulkLedger.confirmProbe`).
  */
 import type { StoreRefreshOutcome } from './store-token-refresh.js';
-import { effectiveWriteMethod, gateReading, isGraphqlEndpoint, isOutboundEffectWrite, isReadMethod, normalizeWritePath, outboundEffectField } from './outbound-write.js';
+import { BULK_SENT_HEADERS, effectiveWriteMethod, gateReading, isGraphqlEndpoint, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, normalizeWritePath, outboundEffectField } from './outbound-write.js';
 import { shopifyReadRequest, shopifyWriteRequest, type ShopifyRead, type ShopifyWrite } from './shopify-graphql.js';
 import { TARGET_MAX, httpTarget } from './audit-log.js';
 import { isMeasuredWriteForm } from './bulk-write-forms.js';
@@ -31,7 +31,7 @@ import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolic
 import type { StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
-import { BulkRedirectError, BulkSecretError, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
+import { BulkForbiddenError, BulkRedirectError, BulkSecretError, BulkWriteConflict, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { BULK_HALT_REASONS, BULK_REQUEST_TIMEOUT_MS } from './bulk-ledger.js';
@@ -55,6 +55,12 @@ export type ExternalRead =
   | { kind: 'not_json' }
   /** A 4xx other than 401/403/404/429: the host will not serve this target. */
   | { kind: 'refused' }
+  /**
+   * A GraphQL write the store refused because the target is no longer what the run read: a value
+   * changed since (`STALE_OBJECT`, `INVALID_COMPARE_DIGEST`) or a type that no longer fits its
+   * definition (`INVALID_TYPE`). Nothing was written; the target is a conflict.
+   */
+  | { kind: 'stale' }
   /** A 5xx, a timeout or a network error. */
   | { kind: 'failed' }
   /** 401/403: the host did not accept the credential the engine attached — or, for a 403, did
@@ -435,6 +441,10 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
       if (renewal === 'renewed') {
         onRefused?.();
         answer = await sendOnce(method, url, body, signal, onSend, maxBytes, graphql, {});
+      } else if (renewal === 'erasing') {
+        // The connection is being erased: the run halts by that name, as on the attach's refusal.
+        onRefused?.();
+        return { kind: 'store_refused', reason: 'connectionErasing' };
       } else if (renewal === 'client-misnamed' || renewal === 'dead' || renewal === 'ineligible') {
         onRefused?.();
         return { kind: 'reconnect', why: renewal === 'client-misnamed' ? 'client-misnamed' : 'ended' };
@@ -481,9 +491,8 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     // The same for a field whose value sets off such an effect on an ordinary resource path
     // (`OUTBOUND_EFFECT_FIELDS`). Checked here as well as when the run is planned: this is
     // the one place every body leaves, whichever source the run was planned from, and an undo's.
-    // A GraphQL read's body is one of the engine's JSON documents — the contract above admitted
-    // nothing else — so it parses; checked after the contract for that reason.
-    if (!isReadMethod(gated) && outboundEffectField(url, graphql !== undefined ? JSON.parse(graphql.body) as unknown : body) !== null) return { kind: 'not_granted' };
+    // Read from the body as it goes out, the way the http tool reads one (`isOutboundEffectFieldWrite`).
+    if (isOutboundEffectFieldWrite(url, gated, payload, BULK_SENT_HEADERS)) return { kind: 'not_granted' };
     const hostname = new URL(url).hostname;
     // On a connected account a run writes only in a measured form; any other write is not
     // granted, whatever the run's approval said. A GraphQL read is no write. A write of the
@@ -621,6 +630,9 @@ export function graphqlAnswer(read: ExternalRead, retryAfter: string | null, at:
   return { kind: 'ok', value: (answer as { data?: unknown }).data, ...(read.bytes !== undefined ? { bytes: read.bytes } : {}) };
 }
 
+/** The `userErrors` codes of a write the store refused because the target moved on since it was read (measured, 2026-12-09). */
+const STALE_WRITE_CODES: ReadonlySet<string> = new Set(['STALE_OBJECT', 'INVALID_COMPARE_DIGEST', 'INVALID_TYPE']);
+
 /**
  * A GraphQL write's answer, after {@link graphqlAnswer}: `ok` only when the one root field of
  * `data` carries an empty `userErrors` list. A non-empty list is `refused` — Shopify answers it
@@ -636,8 +648,12 @@ export function graphqlWriteAnswer(answer: ExternalRead): ExternalRead {
   if (roots.length !== 1 || !isPlainObject(roots[0])) return { kind: 'graphql_error' };
   const userErrors = roots[0]['userErrors'];
   if (!Array.isArray(userErrors)) return { kind: 'graphql_error' };
-  // A refusal names its errors, and the object it returns is then null: refused, not unclear.
-  if (userErrors.length > 0) return { kind: 'refused' };
+  // A refusal names its errors, and the object it returns is then null: refused, not unclear. One
+  // that says the target moved on since the run read it is a conflict, never a failure.
+  if (userErrors.length > 0) {
+    const stale = userErrors.some((e: unknown) => isPlainObject(e) && typeof e['code'] === 'string' && STALE_WRITE_CODES.has(e['code']));
+    return { kind: stale ? 'stale' : 'refused' };
+  }
   // The object the write returns (`product`, `files`) is null — or, for a list, empty — when
   // nothing was written, even with no userErrors: not a success.
   if (Object.entries(roots[0]).some(([key, value]) => key !== 'userErrors' && (value === null || value === undefined || (Array.isArray(value) && value.length === 0)))) return { kind: 'graphql_error' };
@@ -654,7 +670,7 @@ export function graphqlWriteAnswer(answer: ExternalRead): ExternalRead {
  */
 export function refusedAnswer(answer: ExternalRead): boolean {
   switch (answer.kind) {
-    case 'unauthorized': case 'not_found': case 'retry_after': case 'refused': case 'blocked': case 'store_request_refused':
+    case 'unauthorized': case 'not_found': case 'retry_after': case 'refused': case 'stale': case 'blocked': case 'store_request_refused':
       return true;
     default:
       return false;
@@ -719,8 +735,9 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
  * kept is what an undo must expect. Never a DELETE: an external target this run did not create is not removed.
  *
  * A missing credential, a refused one, a blocked host or a call outside the contract halts
- * the run (`BulkWriterHalt`) — except a 403 to a write after a write of the same pass was
- * accepted, which fails only its target; a redirect fails the target (`BulkRedirectError`), and so does a
+ * the run (`BulkWriterHalt`); a 403 halts it as a refused write or read, which the host does not
+ * explain — except a 403 to a write after a write of the same pass was accepted, which fails only
+ * its target (`BulkForbiddenError`); a redirect fails the target (`BulkRedirectError`), and so does a
  * request that looks like it carries a secret (`BulkSecretError`). One wait
  * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit until it
  * refills when that is within the same cap, else for a second. Anything else that is not a
@@ -761,6 +778,12 @@ export function externalWriter(client: ExternalClient, opts: {
    *  ends at once and sends nothing more to the target ({@link BulkWriterStopped}). A read that
    *  fails is no stop; the loop reads the stop again between targets. */
   stopped?: () => boolean;
+  /** The digest per field the io's last read of a target answered (a metafield run): kept with the
+   *  image read and with the read-back, so an undo writes against the digest the run left. */
+  digestsOf?: (key: string) => Readonly<Record<string, string | null>> | undefined;
+  /** Whether the io's write to a target found everything it was to remove already gone: the
+   *  target holds the planned state, but not by this write, and is recorded as found (`already`). */
+  foundRemoved?: (key: string) => boolean;
 } = {}): TargetWriter {
   const method = opts.method ?? 'PATCH';
   const io: TargetIo = opts.io ?? {
@@ -792,10 +815,12 @@ export function externalWriter(client: ExternalClient, opts: {
   // Whether a write of this pass was accepted. Then the access may write, and a 403 to a later
   // write is about that target: the target fails and the run's failure rules decide, so an
   // access withdrawn mid-run still halts the run after a few targets. Without one, a 403 may be
-  // an access that may not write at all, and the run halts as on a 401. Counted in this pass
+  // an access that may not write at all, and the run halts as a refused write. Counted in this pass
   // only: between passes the access may have been connected again, with other permissions.
   let accepted = false;
-  const call = async (once: () => Promise<ExternalRead>, targetOnly403 = false): Promise<ExternalRead> => {
+  // `op`: what the request does, for the halt a 403 to it names. `targetOnly403`: a 403 to it is
+  // the target's, returned to the caller rather than halting the run.
+  const call = async (once: () => Promise<ExternalRead>, op: 'read' | 'write', targetOnly403 = false): Promise<ExternalRead> => {
     let got = await once();
     if (got.kind === 'retry_after' || got.kind === 'rate_limited') {
       // A profile limit refills whole at a known time (`PerApiRateLimiter`). One that refills
@@ -816,8 +841,9 @@ export function externalWriter(client: ExternalClient, opts: {
       case 'no_credential': throw new BulkWriterHalt(BULK_HALT_REASONS.credential);
       case 'store_refused': throw new BulkWriterHalt(BULK_HALT_REASONS[got.reason]);
       case 'unauthorized':
-        if (targetOnly403 && got.status === 403) return got;
-        throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+        if (got.status !== 403) throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+        if (targetOnly403) return got;
+        throw new BulkWriterHalt(op === 'write' ? BULK_HALT_REASONS.forbiddenWrite : BULK_HALT_REASONS.forbiddenRead);
       case 'reconnect': throw new BulkWriterHalt(got.why === 'ended' ? BULK_HALT_REASONS.storeAccessEnded : BULK_HALT_REASONS.storeClientMisnamed);
       case 'blocked': throw new BulkWriterHalt(BULK_HALT_REASONS.blocked);
       case 'store_request_refused': throw new BulkWriterHalt(BULK_HALT_REASONS.storeRequestRefused);
@@ -832,7 +858,7 @@ export function externalWriter(client: ExternalClient, opts: {
     }
   };
   const readAnswer = async (key: string, fields: readonly string[]): Promise<{ image: ExternalImage; value: unknown } | 'foreign'> => {
-    const got = await call(() => io.read(key));
+    const got = await call(() => io.read(key), 'read');
     if (got.kind === 'not_found') return 'foreign';
     if (got.kind !== 'ok') throw new Error('read failed');
     const over = beforeOverFields(got.value, fields);
@@ -850,7 +876,9 @@ export function externalWriter(client: ExternalClient, opts: {
       if (fields === null) return 'foreign';
       const got = await readAnswer(key, fields);
       if (got === 'foreign') return 'foreign';
-      return opts.titleOf === undefined ? { absent: false, value: got.image } : { absent: false, value: got.image, titleNow: opts.titleOf(got.value) };
+      const digests = opts.digestsOf?.(key);
+      const image = digests === undefined ? { absent: false as const, value: got.image } : { absent: false as const, value: got.image, digests };
+      return opts.titleOf === undefined ? image : { ...image, titleNow: opts.titleOf(got.value) };
     },
     async write(key, after, onSend, onRefused) {
       if (after.absent || !isPlainObject(after.value)) throw new Error('an external target is only ever edited, never removed');
@@ -858,7 +886,9 @@ export function externalWriter(client: ExternalClient, opts: {
       // Each attempt reports its own send and its own refusal, so a 429 that is retried and
       // then times out leaves one send without a clear answer.
       const value = after.value as ExternalImage;
-      const got = await call(() => io.write(key, value, onSend, onRefused), accepted);
+      const got = await call(() => io.write(key, value, onSend, onRefused), 'write', accepted);
+      if (got.kind === 'stale') throw new BulkWriteConflict();
+      if (got.kind === 'unauthorized') throw new BulkForbiddenError();
       if (got.kind !== 'ok') throw new Error('write failed');
       accepted = true;
       // Read back once. When that fails the write stands; the undo then expects what was
@@ -868,11 +898,13 @@ export function externalWriter(client: ExternalClient, opts: {
       try {
         back = await readOver(key, fields);
       } catch { /* estimated below */ }
-      if (back === 'foreign') return { result: 'written', actual: { value: after.value, estimated: true } };
-      const actual = { value: back, estimated: false };
+      const result = opts.foundRemoved?.(key) === true ? 'already' : 'written';
+      if (back === 'foreign') return { result, actual: { value: after.value, estimated: true } };
+      const digests = opts.digestsOf?.(key);
+      const actual = digests === undefined ? { value: back, estimated: false } : { value: back, estimated: false, digests };
       const kept = opts.readBack?.(value, back) ?? 'kept';
-      if (kept === 'added') return { result: 'written', actual, hostAddedMarkup: true };
-      return kept === 'rewritten' ? { result: 'written', actual, hostRewrote: true } : { result: 'written', actual };
+      if (kept === 'added') return { result, actual, hostAddedMarkup: true };
+      return kept === 'rewritten' ? { result, actual, hostRewrote: true } : { result, actual };
     },
   };
 }

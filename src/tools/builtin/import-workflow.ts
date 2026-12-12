@@ -7,6 +7,7 @@ import { inferPipelineMode } from '../../orchestrator/human-in-the-loop.js';
 import { parseAndValidatePortable, PortableImportError } from '../../core/workflow-portable.js';
 import { getErrorMessage } from '../../core/utils.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
+import { chatThreadOf } from './private-thread.js';
 
 interface ImportWorkflowInput {
   block?: string | undefined;
@@ -29,15 +30,16 @@ function oneLine(s: string): string {
 function renderConsent(
   planned: PlannedPipeline,
   meta: {
-    inboundContract: { httpMethods: string[]; hostPatterns: string[] } | undefined;
+    inboundContract: { httpMethods: string[]; hostPatterns: string[]; targets?: { documents: string[]; calendars: string[] } | undefined } | undefined;
     inboundContractOverbroad: boolean;
+    inboundTargetsUnshown: number;
     injectionFlagged: boolean;
     secretRefs: string[];
   },
 ): string {
-  const shortId = planned.id.slice(0, 8);
+  // The whole id: anyone but the owner names a workflow by it, and a start of it finds none for them.
   const lines: string[] = [
-    `✓ Imported "${oneLine(planned.name)}" as a new workflow (id \`${shortId}\`). It is saved but NOT yet ` +
+    `✓ Imported "${oneLine(planned.name)}" as a new workflow (id \`${planned.id}\`). It is saved but NOT yet ` +
       `confirmed for unattended runs — you re-consent before it can run on a schedule.`,
     ``,
     `What it does: ${oneLine(planned.goal) || '(no description)'} — ${String(planned.steps.length)} step` +
@@ -62,6 +64,13 @@ function renderConsent(
         `Those grants were NOT imported — it runs with no unattended write access until you ` +
         `explicitly re-grant them.`,
     );
+    // Only ID-shaped IDs are named, shortened; anything else in their place is counted.
+    const named = meta.inboundContract.targets;
+    const ids = named === undefined ? [] : [...named.documents.map((id) => `spreadsheet ${id}`), ...named.calendars.map((id) => `calendar ${id}`)];
+    if (ids.length + meta.inboundTargetsUnshown > 0) {
+      const unshown = meta.inboundTargetsUnshown > 0 ? `${ids.length > 0 ? ', and ' : ''}${String(meta.inboundTargetsUnshown)} more not in the form of an ID` : '';
+      lines.push(`It also named fixed targets to write to without asking: ${ids.join(', ')}${unshown}. Those were NOT imported either.`);
+    }
     if (meta.inboundContractOverbroad) {
       lines.push(
         `⚠ It requested access to ANY host — unusually broad. Review carefully before granting anything.`,
@@ -203,7 +212,8 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
     try {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'import_workflow#create', kind: 'create', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal), ifReturned);
+        // The chat it is imported in wrote its words (`content-chats.ts`).
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
         w.created('pipeline', workflowId);
       });
     } catch (err: unknown) {
@@ -216,9 +226,11 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
         ? {
             httpMethods: result.inboundContract.httpMethods,
             hostPatterns: result.inboundContract.hostPatterns,
+            targets: result.inboundContract.targets,
           }
         : undefined,
       inboundContractOverbroad: result.inboundContractOverbroad,
+      inboundTargetsUnshown: result.inboundTargetsUnshown,
       injectionFlagged: result.injectionFlagged,
       secretRefs: result.secretRefs,
     });

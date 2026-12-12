@@ -5,13 +5,15 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
+	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -249,6 +251,77 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey(null, 'title')).toBeNull();
 	});
 
+	it('names a WooCommerce run\'s fields by the shop\'s admin, and never another host\'s or a Shopify store\'s by them', () => {
+		expect(bulkFieldLabelKey('shop.example.com', 'regular_price', true)).toBe('bulk.field.woocommerce.regular_price');
+		expect(bulkFieldLabelKey('shop.example.com', 'short_description', true)).toBe('bulk.field.woocommerce.short_description');
+		expect(bulkFieldLabelKey('shop.example.com', 'categories', true)).toBe('bulk.field.woocommerce.categories');
+		// The stock fields are not written by a run: they keep their own name.
+		expect(bulkFieldLabelKey('shop.example.com', 'stock_quantity', true)).toBeNull();
+		expect(bulkFieldLabelKey('shop.example.com', 'constructor', true)).toBeNull();
+		expect(bulkFieldLabelKey('shop.example.com', 'regular_price')).toBeNull();
+		// A Shopify store's field is named as Shopify names it, whatever else the page thinks.
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags', true)).toBe('bulk.field.shopify.tags');
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'regular_price', true)).toBeNull();
+		const label = (key: string): string => `<${key}>`;
+		expect(bulkFieldNamesText('shop.example.com', ['name', 'meta_data'], label, true)).toBe('<bulk.field.woocommerce.name>, meta_data');
+	});
+
+	it('knows a WooCommerce product by its own address, a list without one by the list form, not by its host', () => {
+		const P = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
+		expect(bulkIsWooRun('woocommerce', undefined)).toBe(true);
+		// With an address, the address alone decides: a list run stored before its form read products only can hold an order.
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/orders/7')).toBe(false);
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		expect(bulkIsWooRun(null, P(11))).toBe(true);
+		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
+		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		expect(bulkIsWooRun(null, P(11) + '/variations/3')).toBe(false);
+		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
+		expect(bulkIsWooRun(null, undefined)).toBe(false);
+		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
+		// Without an address, a run given its targets one by one goes by the engine's word that all are products.
+		expect(bulkIsWooRun(null, undefined, true)).toBe(true);
+		expect(bulkIsWooRun(null, undefined, false)).toBe(false);
+		expect(bulkIsWooRun(null, undefined, undefined)).toBe(false);
+		// An address still decides on its own.
+		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/orders/7', true)).toBe(false);
+	});
+
+	it('reads a price of a WooCommerce product as an amount, never by the field\'s name alone', () => {
+		expect(bulkFieldIsAmount('shop.example.com', 'regular_price', true)).toBe(true);
+		expect(bulkFieldIsAmount('shop.example.com', 'sale_price', true)).toBe(true);
+		expect(bulkFieldIsAmount('shop.example.com', 'price', true)).toBe(false);
+		expect(bulkFieldIsAmount('shop.example.com', 'sku', true)).toBe(false);
+		expect(bulkFieldIsAmount('shop.example.com', 'regular_price', false)).toBe(false);
+		expect(bulkFieldIsAmount('acme.myshopify.com', 'regular_price', true)).toBe(false);
+		expect(bulkFieldIsAmount(null, 'regular_price', true)).toBe(true);
+	});
+
+	it('keeps a field name\'s part whole up to the cap in monospace columns, a wide character counted twice', () => {
+		expect(bulkFieldPartWhole('a'.repeat(BULK_FIELD_PART_WHOLE_MAX))).toBe(true);
+		expect(bulkFieldPartWhole('a'.repeat(BULK_FIELD_PART_WHOLE_MAX + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2))).toBe(true);
+		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\uFF21'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		// Emoji outside the faces block, and the symbols around them, count twice as well.
+		expect(bulkFieldPartWhole('\u{1F680}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u{1FA70}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u2705'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+	});
+
+	it('names a metafield of the store\'s own by the word for it and the name the Shopify admin shows', () => {
+		expect(bulkMetafieldName('acme.myshopify.com', 'metafield:custom.material')).toBe('custom.material');
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'metafield:custom.material')).toBeNull();
+		expect(bulkFieldNamesText('acme.myshopify.com', ['metafield:custom.material', 'tags'], (k) => ({ 'bulk.field.shopify.metafield': 'Metafeld', 'bulk.field.shopify.tags': 'Tags' })[k] ?? k))
+			.toBe('Metafeld custom.material, Tags');
+		// Only the engine's own form of a key, and only on a store.
+		for (const field of ['metafield:custom.Material', 'metafield:custom.a', 'metafield:global.material', 'metafield:custom.ma terial', 'metafield:custom.material ', 'custom.material']) {
+			expect(bulkMetafieldName('acme.myshopify.com', field)).toBeNull();
+		}
+		expect(bulkMetafieldName('shop.example.com', 'metafield:custom.material')).toBeNull();
+		expect(bulkMetafieldName(null, 'metafield:custom.material')).toBeNull();
+	});
+
 	it('joins readable names, and shows a field of its own name with its hidden characters', () => {
 		const label = (key: string): string => `<${key}>`;
 		expect(bulkFieldNamesText('acme.myshopify.com', ['title', 'seo_title'], label)).toBe('<bulk.field.shopify.title>, <bulk.field.shopify.seo_title>');
@@ -380,8 +453,10 @@ describe('the approved unchecked-change texts', () => {
 			'Setz zuerst das Häkchen oben, dann kannst du freigeben.', 'Tick the box above first, then you can approve.'));
 		const page = readFileSync(fileURLToPath(new URL('./BulkRunDetail.svelte', import.meta.url)), 'utf8');
 		// A start check that can never pass names its cause first: ticking the box would not help.
-		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}`);
+		// Then the sample still to see and the tick, each named where it holds the button.
+		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
 		expect(page).toContain(`<p id="bulk-approve-confirm-first" `);
+		expect(page).toContain(`<p id="bulk-approve-sample-first" `);
 	});
 
 	it('holds the sentence and the button for a run of one target to write', () => {
@@ -432,6 +507,8 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 				if (/bulkFieldNamesText\(host, \[?$/.test(before)) continue;
 				// A reason is a lookup key; one without a sentence is shown through bulkVisibleText (tested).
 				if (/bulkInvalidText\($/.test(before)) continue;
+				// The target's address names the program the sentence names (bulkEffectApp); nothing of it is shown.
+				if (hit[0] === 'target.key' && /^bulkInvalidText\(target\.error, [^{}()]*\{[^{}]*, target: $/.test(before)) continue;
 				// A key of an object literal names a placeholder; it shows nothing.
 				if (/^\s*:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue;
 				// A test of the value, not a display of it: a length or a comparison.
@@ -453,6 +530,10 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 		expect(unwrapped(raw)).toEqual(['run.probe.key', "tf('k', { dup: merge.dupName })"]);
 		// A placeholder named like a supplied value is not one.
 		expect(unwrapped("<script></script><p>{tf('k', { field: bulkVisibleText(f.field) })}</p>")).toEqual([]);
+		// The target's address passed to name the program is read, not shown; anything else in that place is shown.
+		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: target.key })}</p>')).toEqual([]);
+		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: merge.dupName })}</p>')).toHaveLength(1);
+		expect(unwrapped("<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x }) + tf('k', { a: y, target: target.key })}</p>")).toHaveLength(1);
 	});
 });
 
@@ -614,7 +695,7 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
-	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed', 'bulkRunsOff'];
+	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'forbiddenRead', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'judgeProvider', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed', 'bulkRunsOff'];
 	const NONE = ['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff'];
 	const base = { phase: 'planned' as const, listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false };
 	const judged = { judge: { tier: 'fast', unjudged: 3 }, judgeServedBy: { provider: 'mistral', label: 'Mistral Medium' } } as unknown as Pick<BulkRunDetailData, 'judge' | 'judgeServedBy'>;
@@ -693,7 +774,7 @@ describe('going on from a run that halted', () => {
 	it('places every halt the engine names', () => {
 		const STARTS = ['awaitingStart', 'listed'];
 		const ENDS_THE_RUN = ['superseded', 'mandateEnded', 'discarded'];
-		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged'];
+		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged', 'forbiddenWrite'];
 		const left = [...STARTS, ...ENDS_THE_RUN, ...WRITE_RUNS_ONLY];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkRestartKind({ ...base, haltKey });
@@ -706,7 +787,7 @@ describe('going on from a run that halted', () => {
 		({ phase: 'planned' as BulkRunDetailData['phase'], haltKey, targetSystem: 'http:shop.example.invalid', costUsd: 0, costCapUsd: null, judge: null, listFirstPage: null, judgeServedBy: null, judgeOwnKey: false, ...o });
 
 	it('has a sentence in both languages for every halt it restarts or refuses', () => {
-		for (const key of [...AS_IS.filter((k) => k !== 'judgeModel'), 'costCap', ...NONE]) {
+		for (const key of [...AS_IS.filter((k) => k !== 'judgeModel' && k !== 'judgeProvider'), 'costCap', ...NONE]) {
 			for (const [lang, table] of [['de', de], ['en', en]] as const) expect(table[`bulk.halt.${key}`], `${lang} ${key}`).toBeTruthy();
 		}
 		for (const key of ['read', 'list', 'judge', 'kept', 'kept_list', 'cap_low', 'cap_whole', 'none']) {
@@ -800,6 +881,7 @@ describe('going on from a run that halted', () => {
 		// A refused access has a stored one, so no "no profile" clause, and the run continues after (ux U-105).
 		expect(bulkHaltText(at('unauthorized'), true, DE, true)?.before).toBe(`${reconnect} Danach kannst du fortsetzen.`);
 		expect(bulkHaltText(at('judgeModel'), true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
+		expect(bulkHaltText(at('judgeProvider'), true, DE, true)).toEqual({ cause: de['bulk.start.no_judge_model'], before: null });
 		expect(bulkHaltText(at('expired'), true, DE, true)).toBeNull();
 		expect(bulkHaltText(at('awaitingStart'), true, DE, true)).toBeNull();
 	});
@@ -827,7 +909,34 @@ describe('going on from a run that halted', () => {
 		probeConfirmed: true, changes: { update: 1000, create: 0, delete: 0, unchanged: 0, invalid: 0 },
 		maxTargets: 1000, applied: 550, failed: 51, failedOnce: 70, failureLimit: 50, resumeOpen: 398, resumeTries: 398, resumeSends: 398, sentUnknown: 0, conflicts: 0, ...o,
 	});
-	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'bulkRunsOff'];
+	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'forbiddenWrite', 'forbiddenRead', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'bulkRunsOff'];
+
+	// U-551 N1/N2: a 403 says the host refused, never why. A refused write points to the target first,
+	// then to the access; a refused read to the access. Word for word, both languages.
+	it('words a 403 to a write and to a read as the host\'s refusal, with the target first for a write, in both languages', () => {
+		const W = { de: 'shop.example.invalid hat das Schreiben dieses Ziels abgelehnt (HTTP 403) und sagt nicht, warum. Es kann an diesem Ziel liegen oder an den Rechten des Zugangs.', en: 'shop.example.invalid refused to let lynox write this target (HTTP 403) and does not say why. The cause may be this target or the permissions of the access.' };
+		const WB = { de: 'Sieh dir dieses Ziel bei shop.example.invalid an. Findest du dort keinen Grund, öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang mit Schreibrechten neu zu verbinden. Danach kannst du fortsetzen.', en: 'Look at this target in shop.example.invalid. If you find no reason there, open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect the access with write permissions. Then you can continue.' };
+		const R = { de: 'shop.example.invalid hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum. Es kann an den Rechten des Zugangs liegen oder an dem, was lynox lesen wollte.', en: 'shop.example.invalid refused to let lynox read (HTTP 403) and does not say why. The cause may be the permissions of the access or what lynox tried to read.' };
+		const RB = { de: 'Fehlen dem Zugang Rechte, öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um ihn neu zu verbinden. Danach kannst du fortsetzen.', en: 'If the access lacks permissions, open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect it. Then you can continue.' };
+		const RC = { de: 'Fehlen dem Zugang Rechte, öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um ihn neu zu verbinden. Danach kannst du nachprüfen.', en: 'If the access lacks permissions, open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect it. Then you can check again.' };
+		const unclear = { probeConfirmed: false, maxTargets: 1, applied: 0, sentUnknown: 1, resumeOpen: 3, resumeTries: 1, resumeSends: 0 };
+		for (const [lang, i18n] of [['de', DE], ['en', EN]] as const) {
+			// A write run: the cause, then its step, and writing on is offered.
+			expect(bulkResumeKind(w('forbiddenWrite'))).toBe('write');
+			const write = bulkResumeText(w('forbiddenWrite'), true, i18n, true);
+			expect([write?.cause, write?.before]).toEqual([W[lang], WB[lang]]);
+			const read = bulkResumeText(w('forbiddenRead'), true, i18n, true);
+			expect([read?.cause, read?.before]).toEqual([R[lang], RB[lang]]);
+			// Checking reads too: a refused read needs the access first; a refused write needs nothing before it.
+			const checkRead = bulkResumeText(w('forbiddenRead', unclear), true, i18n, true);
+			expect([checkRead?.cause, checkRead?.before]).toEqual([R[lang], RC[lang]]);
+			const checkWrite = bulkResumeText(w('forbiddenWrite', unclear), true, i18n, true);
+			expect([checkWrite?.cause, checkWrite?.before]).toEqual([W[lang], null]);
+			// A planned run reads only: a refused read with its step, which it can be read again after.
+			expect(bulkRestartKind(at('forbiddenRead'))).toBe('read');
+			expect(bulkHaltText(at('forbiddenRead'), true, i18n, true)).toEqual({ cause: R[lang], before: RB[lang] });
+		}
+	});
 
 	// The failed and unclear targets of this pass are counted in a write's cause only: an undo keeps
 	// its own words, whatever the pass left unclear (U-335).
@@ -1002,7 +1111,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('credential', unclear), true, DE, true)?.before).toBe(DE.tf('bulk.halt.credential_before', { provider: 'shop.example.invalid', host: 'shop.example.invalid' }));
 		// No sentence around the check names continuing as the next step, for any halt that can come
 		// to it; a way to write on later (Shopify markup) may follow the check.
-		for (const key of ['unavailable', 'unauthorized', 'blocked', 'shopifyWriteOff', 'markupAddedByShop', 'credential', 'failureRate', 'consecutiveFailures', 'maxTargets', 'storeAccessEnded', 'storeClientMisnamed']) {
+		for (const key of ['unavailable', 'unauthorized', 'forbiddenWrite', 'forbiddenRead', 'blocked', 'shopifyWriteOff', 'markupAddedByShop', 'credential', 'failureRate', 'consecutiveFailures', 'maxTargets', 'storeAccessEnded', 'storeClientMisnamed']) {
 			for (const managed of [true, false]) {
 				const text = bulkResumeText(w(key, unclear), managed, DE, true);
 				expect(bulkResumeKind(w(key, unclear)), key).toBe('check');
@@ -1062,7 +1171,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('places every halt the engine names for a write run', () => {
-		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel',
+		const PLANNING_ONLY = ['awaitingStart', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge', 'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'costCap', 'spendLimit', 'creditRefused', 'judgeModel', 'judgeProvider',
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
@@ -1589,6 +1698,53 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
+	// A metafield's definition is checked when the run is planned and again before each pass writes:
+	// both halts read the page's sentence, with the namespace filled in, and offer no writing on.
+	it('says a metafield definition\'s halt with the page\'s sentence and its namespace in every phase, and offers no writing on', () => {
+		const k = 'metafieldDefinitionRefused';
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			const said = t[`bulk.halt.${k}`]!.replace('{namespace}', 'custom');
+			for (const phase of ['planned', 'previewed', 'approved', 'writing', 'aborted', 'done', 'undone'] as const) {
+				expect([lang, phase, bulkHaltCause(any(k, { phase, haltReason: BULK_HALT_REASONS[k] }), true, null, i)]).toEqual([lang, phase, said]);
+			}
+		}
+		expect(BULK_METAFIELD_NAMESPACE).toBe('custom');
+		expect(bulkResumeKind(w(k))).toBeNull();
+	});
+
+	// A judged metafield run halts before it reads when a field it decides is not text: the same
+	// sentence in every phase, no slot to fill, no writing on.
+	it('says a judged run\'s halt on a metafield that is not text in the page\'s own words in every phase, and offers no writing on', () => {
+		const k = 'metafieldJudgeType';
+		const words = {
+			de: 'Ein Metafeld dieses Laufs ist kein Textfeld. Ein Lauf, dessen Werte lynox aus den Produktdaten festlegt, schreibt nur Text-Metafelder (ein- oder mehrzeilig). Der Lauf ist beendet, bevor etwas gelesen oder geschrieben wurde. Plane ihn ohne dieses Metafeld neu, oder gib seinen Wert selbst vor.',
+			en: 'A metafield of this run is not a text field. A run whose values lynox decides from the product data writes only text metafields (single-line or multi-line). The run ended before anything was read or written. Plan it again without this metafield, or give its value yourself.',
+		};
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			expect(t[`bulk.halt.${k}`]).toBe(words[lang]);
+			for (const phase of ['planned', 'previewed', 'approved', 'writing', 'aborted', 'done'] as const) {
+				expect([lang, phase, bulkHaltCause(any(k, { phase, haltReason: BULK_HALT_REASONS[k] }), true, null, i)]).toEqual([lang, phase, words[lang]]);
+			}
+		}
+		expect(bulkResumeKind(w(k))).toBeNull();
+	});
+
+	// An undo halts on the same check before its passes: it is started again from the run it undoes,
+	// so it reads its own sentence, a mandate the one that names the owner (U-618).
+	it('says a metafield definition\'s halt on an undo in the undo\'s own words, the owner\'s and a mandate\'s, with the namespace and the link as slots', () => {
+		const k = 'metafieldDefinitionRefused';
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			const fill = (s: string) => s.replace('{namespace}', 'custom').replace('{link}', t['bulk.resume.none_undo_link']!);
+			for (const phase of ['approved', 'writing'] as const) {
+				const undo = any(k, { phase, kind: 'undo', sourceRunId: 'r0', haltReason: BULK_HALT_REASONS[k] });
+				expect([lang, phase, bulkHaltCause(undo, true, null, i)]).toEqual([lang, phase, fill(t[`bulk.halt.${k}_undo`]!)]);
+				expect([lang, phase, bulkHaltCause(undo, true, null, bulkMandateI18n(i), true)]).toEqual([lang, phase, fill(t[`bulk.halt.${k}_undo_mandate`]!)]);
+				const slots = bulkEveryPhaseCause(undo, i)!.parts.flatMap((p) => ('slot' in p ? [p.slot] : []));
+				expect([lang, phase, slots]).toEqual([lang, phase, ['namespace', 'link']]);
+			}
+		}
+	});
+
 	it('says a start check\'s refusal on a store\'s own cause by its code, approving and writing on (U-232)', () => {
 		for (const k of ['shopifySelfHosted', 'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable', 'shopifyNoApiVersion']) {
 			expect([k, bulkReachRefusalKey(`reach_approve_${k}`)]).toEqual([k, `bulk.reach.approve.${k}`]);
@@ -1882,17 +2038,33 @@ describe('what the preview says about a target lynox leaves out', () => {
 			expect(i18nSource, reason).toMatch(new RegExp(`'bulk\\.invalid\\.${reason}': \\{ de: .+, en: .+ \\}`));
 		}
 	});
-	it('names the program an effect field belongs to, and says "the app" where the host is not known', () => {
+	it('names the program an effect field belongs to by host and path, and says "the app" where neither names one', () => {
 		const table: Record<string, string> = {
 			'bulk.invalid.effect_field': 'more {in_app}; do it {in_app}', 'bulk.invalid.in_app_bexio': 'in bexio',
 			'bulk.invalid.in_app_woocommerce': 'in WooCommerce', 'bulk.invalid.in_app_unknown': 'in the app',
 		};
 		const own: BulkI18n = { t: (k) => table[k] ?? k, tf: (k, v) => Object.entries(v).reduce((x, [n, w]) => x.replaceAll(`{${n}}`, w), table[k] ?? k) };
-		const at = (host: string | null): string => bulkInvalidText('effect_field', false, true, own, { field: undefined, host, dataStore: false });
-		expect(at('api.bexio.com')).toBe('more in bexio; do it in bexio');
-		expect(at('API.bexio.com')).toBe('more in bexio; do it in bexio');
-		expect(at('shop.example.com')).toBe('more in WooCommerce; do it in WooCommerce');
-		expect(at(null)).toBe('more in the app; do it in the app');
+		const at = (host: string | null, target?: string): string => bulkInvalidText('effect_field', false, true, own, { field: undefined, host, dataStore: false, target });
+		expect(at('api.bexio.com', 'https://api.bexio.com/2.0/kb_invoice/1')).toBe('more in bexio; do it in bexio');
+		expect(at('API.bexio.com', 'https://API.bexio.com/4.0/banking/payments/1')).toBe('more in bexio; do it in bexio');
+		// A path bexio does not serve is not bexio's, on its host either.
+		expect(at('api.bexio.com', 'https://api.bexio.com/batch/v1')).toBe('more in the app; do it in the app');
+		expect(at('api.bexio.com')).toBe('more in the app; do it in the app');
+		// WooCommerce by its own path: its REST namespace, and its legacy API.
+		expect(at('shop.example.com', 'https://shop.example.com/wp-json/wc/v3/orders/5')).toBe('more in WooCommerce; do it in WooCommerce');
+		expect(at('shop.example.com', 'https://shop.example.com/wc-api/v3/orders/5')).toBe('more in WooCommerce; do it in WooCommerce');
+		expect(at('shop.example.com', 'https://shop.example.com/WC-API')).toBe('more in WooCommerce; do it in WooCommerce');
+		// Any other path is the app: a WordPress route, a batch, a route named in the query.
+		expect(at('shop.example.com', 'https://shop.example.com/wp-json/wp/v2/users/5')).toBe('more in the app; do it in the app');
+		expect(at('api.example.com', 'https://api.example.com/batch/v1')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/?rest_route=/wc/v3/orders/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/wcx/v3/orders/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/foo-wc/v3/orders/5')).toBe('more in the app; do it in the app');
+		// A site may serve its REST routes under a prefix of that name: a WordPress route after it is WordPress's.
+		expect(at('shop.example.com', 'https://shop.example.com/wc/wp/v2/users/5')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com', 'https://shop.example.com/wc/batch/v1')).toBe('more in the app; do it in the app');
+		expect(at('shop.example.com')).toBe('more in the app; do it in the app');
+		expect(at(null, 'https://shop.example.com/wp-json/wc/v3/orders/5')).toBe('more in the app; do it in the app');
 		for (const key of ['effect_field', 'in_app_bexio', 'in_app_woocommerce', 'in_app_unknown']) {
 			expect(i18nSource, key).toMatch(new RegExp(`'bulk\\.invalid\\.${key}': \\{ de: .+, en: .+ \\}`));
 		}
@@ -1911,10 +2083,18 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(entries.length).toBeGreaterThan(5);
 		// Every entry is one line here: one written over several would not be read, so it fails.
 		expect(entries.length, 'an entry over several lines').toBe(body.split('effect:').length - 1);
+		// Every entry is one of three classes, each named as the page names it: bexio by its host,
+		// WooCommerce by its own path, and the app for the rest, which the list below names one by one.
+		const theApp = ['path: WP_USERS,', 'path: WP_APPLICATION_PASSWORDS,', 'path: /\\/batch\\/v\\d+$/,'];
 		for (const e of entries) {
 			if (e.includes('host:')) expect(e, e).toContain("host: 'api.bexio.com'");
-			else expect(e, e).toMatch(/path: WOO\(/);
+			else if (/path: WOO\(|path: \/\\\/wc-api\(/.test(e)) continue;
+			else expect(theApp.some((p) => e.includes(p)), e).toBe(true);
 		}
+		expect(entries.filter((e) => theApp.some((p) => e.includes(p)))).toHaveLength(theApp.length);
+		expect(bulkEffectApp('api.bexio.com', 'https://api.bexio.com/4.0/banking/payments/1')).toBe('bexio');
+		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wc-api/v3/orders/5')).toBe('woocommerce');
+		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wp-json/wp/v2/users/5')).toBeNull();
 	});
 	it('names the reason by its code with the next step on a run that is not Shopify', () => {
 		expect(bulkInvalidText('not_found', false, true, i18n)).toBe('bulk.invalid.other');
@@ -2112,15 +2292,18 @@ describe('the markup list of a target (1010)', () => {
 	const templated: BulkMarkupItem = { kind: 'element', namespace: 'html', element: 'p', attributes: [], text: null, inTemplate: true };
 
 	it('sets an item as code text with every attribute whole', () => {
-		expect(bulkMarkupItemText(link)).toBe('<a href="https://partner.example/p?q=1&r=2">');
+		expect(bulkMarkupItemText(link)).toBe('<a href="https://partner.example/p?q=1&amp;r=2">');
 		expect(bulkMarkupItemText(image)).toBe('<img src="/a.jpg" alt="Rot">');
 		expect(bulkMarkupItemText(script)).toBe('<script>steal()</script>');
 		expect(bulkMarkupItemText(comment)).toBe('<!-- c -->');
 		// A quote in a value cannot close it and seem to set a second attribute.
 		expect(bulkMarkupItemText({ ...link, attributes: [['title', '" href="https://shop.example/'], ['href', 'https://evil.example/']] }))
 			.toBe('<a title="&quot; href=&quot;https://shop.example/" href="https://evil.example/">');
+		// A typed entity is not read as the character it names: a real quote and the typed text differ.
+		expect(bulkMarkupItemText({ ...link, attributes: [['title', 'a"b']] })).toBe('<a title="a&quot;b">');
+		expect(bulkMarkupItemText({ ...link, attributes: [['title', 'a&quot;b']] })).toBe('<a title="a&amp;quot;b">');
 		// An element outside HTML carries its namespace: an SVG link does not read as an HTML one.
-		expect(bulkMarkupItemText({ ...link, namespace: 'svg' })).toBe('<svg:a href="https://partner.example/p?q=1&r=2">');
+		expect(bulkMarkupItemText({ ...link, namespace: 'svg' })).toBe('<svg:a href="https://partner.example/p?q=1&amp;r=2">');
 		expect(bulkMarkupItemText({ ...script, namespace: 'svg' })).toBe('<svg:script>steal()</svg:script>');
 		// A hidden character in a value shows as its mark, never as nothing.
 		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B']] })).toBe(`<a href="https://a.example/${bulkVisibleText('\u200B')}">`);
@@ -2131,7 +2314,7 @@ describe('the markup list of a target (1010)', () => {
 		expect(list.head).toBe('Geändertes Markup (Beschreibung):');
 		expect(list.restoresNote).toBeNull();
 		expect(list.lines).toEqual([
-			{ label: 'neu:', code: '<a href="https://partner.example/p?q=1&r=2">', template: null },
+			{ label: 'neu:', code: '<a href="https://partner.example/p?q=1&amp;r=2">', template: null },
 			{ label: 'neu:', code: '<p>', template: '(in einem <template>-Block)' },
 			{ label: 'entfernt:', code: '<img src="/a.jpg" alt="Rot">', template: null },
 		]);
@@ -2332,6 +2515,25 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 		expect(bulkInvalidText('comment_added', false, true, DE, ctx({ listForm: 'woocommerce', host: 'shop.example.com' }))).toBe('Der neue Text legt in der Beschreibung einen neuen Block an, etwa einen neuen Absatz. lynox schreibt das in WooCommerce nicht, weil solche Blöcke beim Anzeigen eigenen Inhalt erzeugen können. Bitte lynox im Chat, den Lauf neu zu planen, und dabei nur die bestehenden Absätze zu ändern.');
 	});
 
+	it('words the HTML check\'s refusals on a WooCommerce run as on Shopify, without the code (U-539)', () => {
+		const woo = ctx({ listForm: 'woocommerce', host: 'shop.example.com' });
+		const sentences: Record<string, { de: string; en: string }> = {
+			markup_not_allowed: { de: 'Der neue Text enthält Formatierung, die lynox nicht schreibt. Darum ändert lynox dieses Produkt nicht. Bitte lynox im Chat, den Lauf neu zu planen; die Formatierung fällt dann weg.', en: 'The new text contains formatting that lynox does not write, so lynox leaves this product unchanged. Ask lynox in the chat to plan the run again; the formatting is then left out.' },
+			content_changed: { de: 'Der neue Text verändert Code, der in der bisherigen Beschreibung steht. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf neu zu planen; das Modell lässt den Code dann unverändert.', en: 'The new text changes code that is in the current description. lynox does not write it. Ask lynox in the chat to plan the run again; the model then leaves the code unchanged.' },
+			new_img: { de: 'Der neue Text fügt ein Bild ein, das vorher nicht drin war. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf neu zu planen; das Modell lässt das Bild dann weg.', en: 'The new text adds an image that was not there before. lynox does not write it. Ask lynox in the chat to plan the run again; the model then leaves the image out.' },
+		};
+		const reasons: [string, string][] = [['element_not_allowed', 'markup_not_allowed'], ['attribute_not_allowed', 'markup_not_allowed'], ['content_changed', 'content_changed'], ['new_img', 'new_img']];
+		for (const [reason, key] of reasons) {
+			expect(bulkInvalidText(reason, false, true, DE, woo)).toBe(sentences[key]!.de);
+			expect(bulkInvalidText(reason, false, true, EN, woo)).toBe(sentences[key]!.en);
+			expect(bulkInvalidText(reason, false, true, DE, woo)).not.toContain(reason);
+			// The same sentence as on Shopify.
+			expect(bulkInvalidText(reason, false, true, DE, woo)).toBe(bulkInvalidText(reason, true, true, DE, ctx()));
+			// A run of another form keeps the sentence with the code: these sentences name a product.
+			expect(bulkInvalidText(reason, false, true, DE, ctx({ listForm: undefined, host: 'api.example.com' }))).toContain(reason);
+		}
+	});
+
 	it('names a refused link\'s domain in both sentences and languages, and falls back to the sentence without it (U-311)', () => {
 		const named = { de: 'Der neue Text verweist auf „fremd.example“, eine Domain, auf die dieses Produkt bisher nicht verweist: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. Gibt es weitere solche Verweise, nennt lynox sie erst, wenn du den Lauf neu planen lässt. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand im Shopify-Admin.',
 			en: 'The new text points to “fremd.example”, a domain this product did not point to before: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. If there are more such references, lynox names them only once you have the run planned again. lynox does not write the text. Ask lynox in the chat to plan the run again without it. If it belongs there as it is, write the text by hand in the Shopify admin.' };
@@ -2461,6 +2663,16 @@ describe('bulkHiddenSegments', () => {
 		expect(textOf(s)).toBe(bulkValueText(v));
 	});
 
+	it('prints the typed text of a printed code point apart, as the value shows it, also beside a mark', () => {
+		const open = String.fromCodePoint(0x27E8);
+		const close = String.fromCodePoint(0x27E9);
+		const v = `Wa\u00adsser ${open}U+202E${close}rof`;
+		const s = bulkHiddenSegments(v, [0x00ad], i18n);
+		expect(s.filter((p) => 'mark' in p)).toHaveLength(1);
+		expect(textOf(s)).toBe(`Wa\u00adsser ${open}U+27E8${close}U+202E${close}rof`);
+		expect(textOf(s)).toBe(bulkValueText(v));
+	});
+
 	// The mark is the page's: the segments' text is the value as the preview shows it, never more.
 	it('keeps the value\'s text whole beside the marks', () => {
 		for (const v of ['Wasser\u00adfilter', '<p title="a\u00adb">Wa\u00adsser</p>', 'x ❤\ufe0f \u200b', 'Ketab\u200cha\u200e.', '']) {
@@ -2544,6 +2756,22 @@ describe('bulkSecretInContextKey', () => {
 		expect(bulkSecretInContextKey(true, false)).toBe('bulk.invalid.secret_in_context');
 		expect(bulkSecretInContextKey(false, true)).toBe('bulk.invalid.secret_in_context_column');
 		expect(bulkSecretInContextKey(false, false)).toBe('bulk.invalid.secret_in_context_field');
+	});
+});
+
+describe('bulkFieldShapeText for an amount', () => {
+	const words: BulkI18n = { t: (k) => k, tf: (k, v) => `${k}:${Object.values(v).join('|')}` };
+	it('words a price kept as text as an amount, with the text\'s bounds, and only where it is one', () => {
+		expect(bulkFieldShapeText({ type: 'string' }, words, 'de-CH', true)).toBe('bulk.shape.amount');
+		expect(bulkFieldShapeText({ type: 'string', maxLength: 20 }, words, 'de-CH', true)).toBe('bulk.shape.amount_max:20');
+		expect(bulkFieldShapeText({ type: 'string', minLength: 0, maxLength: 20 }, words, 'de-CH', true)).toBe('bulk.shape.amount_max:20');
+		expect(bulkFieldShapeText({ type: 'string', minLength: 1, maxLength: 20 }, words, 'de-CH', true)).toBe('bulk.shape.amount_range:1|20');
+		expect(bulkFieldShapeText({ type: 'string', minLength: 5, maxLength: 5 }, words, 'de-CH', true)).toBe('bulk.shape.amount_exact:5');
+		// A choice stays a choice, a number a number.
+		expect(bulkFieldShapeText({ type: 'string', enum: ['9.90'] }, words, 'de-CH', true)).toBe('bulk.shape.choice');
+		expect(bulkFieldShapeText({ type: 'number' }, words, 'de-CH', true)).toBe('bulk.shape.number');
+		// Not an amount: the text's words, as before.
+		expect(bulkFieldShapeText({ type: 'string', maxLength: 20 }, words, 'de-CH')).toBe('bulk.shape.text_max:20');
 	});
 });
 
@@ -2877,19 +3105,54 @@ describe('the list of every host behind a spread line', () => {
 		expect(bulkOutlierSpreadAll(outliers([{ kind: 'email', count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] }]), DE)[0]!.show).toBe('Alle 7 Domains zeigen');
 	});
 
-	it('offers the rest of a group past its first 200 under a button that names how many, for links and for domains', () => {
+	it('offers the next hosts of a group past those the engine sent under a button that names how many, for links and for domains', () => {
 		expect(BULK_SPREAD_ALL_FIRST).toBe(200);
-		const hostsOf = (n: number): string[] => Array.from({ length: n }, (_, i) => `h${String(i).padStart(4, '0')}.example`);
-		const line = (kind: 'link' | 'email', marked: number, others: number) => ({ kind, count: 999, hosts: hostsOf(marked + others), marked, hostCounts: hostsOf(marked + others).map(() => 1) });
+		// The page the view fetches is the one the engine sends: a button names what one click shows.
+		expect(SPREAD_PAGE).toBe(BULK_SPREAD_ALL_FIRST);
+		const hostsOf = (n: number, p = 'h'): string[] => Array.from({ length: n }, (_, i) => `${p}${String(i).padStart(4, '0')}.example`);
+		// As the engine sends a line: at most 200 of each group, and how many each holds.
+		const line = (kind: 'link' | 'email', marked: number, others: number) => {
+			const m = Math.min(marked, 200);
+			const first = hostsOf(Math.min(others, 200), 'o');
+			return {
+				kind, count: 999, hosts: [...hostsOf(m), ...first.slice(0, 20)], marked: m, hostCounts: [...hostsOf(m), ...first.slice(0, 20)].map(() => 1),
+				markedTotal: marked, othersTotal: others, othersFirst: { hosts: first, counts: first.map(() => 1) },
+			};
+		};
 		const [a] = bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), DE, ['link']);
+		expect(a!.show).toBe('Alle 404 Hosts zeigen');
 		expect(a!.groups.map((g) => g.more)).toEqual(['Weitere 3 Hosts zeigen', '1 weiteren Host zeigen']);
-		// The group carries all its hosts; the page shows the first ones until the button is clicked.
-		expect(a!.groups.map((g) => g.hosts.length)).toEqual([203, 201]);
+		// Each group shows what it holds so far, and its button fetches from there on.
+		expect(a!.groups.map((g) => [g.group, g.hosts.length, g.offset])).toEqual([['marked', 200, 200], ['others', 200, 200]]);
 		expect(bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), EN, ['link'])[0]!.groups.map((g) => g.more)).toEqual(['Show 3 more hosts', 'Show 1 more host']);
 		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), DE, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Weitere 2 Domains zeigen', '1 weitere Domain zeigen']);
 		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), EN, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Show 2 more domains', 'Show 1 more domain']);
+		// A group past two pages offers the next 200, not the whole rest.
+		expect(bulkOutlierSpreadAll(outliers([line('link', 650, 0)]), DE, ['link'])[0]!.groups.map((g) => g.more)).toEqual(['Weitere 200 Hosts zeigen']);
 		// Exactly 200 needs no button.
 		expect(bulkOutlierSpreadAll(outliers([line('link', 200, 6)]), DE, ['link'])[0]!.groups.map((g) => g.more)).toEqual([null, null]);
+	});
+
+	it('shows a fetched page after the hosts the engine sent, and the button once the group is whole no more', () => {
+		const hostsOf = (n: number, p: string): string[] => Array.from({ length: n }, (_, i) => `${p}${String(i).padStart(4, '0')}.example`);
+		const marked = hostsOf(200, 'm');
+		const line = { kind: 'link' as const, count: 999, hosts: marked, marked: 200, hostCounts: marked.map(() => 1), markedTotal: 203, othersTotal: 0, othersFirst: { hosts: [], counts: [] } };
+		const rest = { hosts: ['late1.example', 'late2.example', 'late3.example'], counts: [1, 1, 2] };
+		const [a] = bulkOutlierSpreadAll(outliers([line]), DE, ['link'], { 'link:marked': rest });
+		const g = a!.groups[0]!;
+		expect(g.hosts.slice(-3).map((h) => [h.host, h.count])).toEqual([['late1.example', '· in 1 Beurteilung'], ['late2.example', '· in 1 Beurteilung'], ['late3.example', '· in 2 Beurteilungen']]);
+		expect([g.hosts.length, g.offset, g.more]).toEqual([203, 203, null]);
+		// A page fetched for another kind or group is not shown here.
+		expect(bulkOutlierSpreadAll(outliers([line]), DE, ['link'], { 'email:marked': rest, 'link:others': rest })[0]!.groups[0]!.hosts).toHaveLength(200);
+	});
+
+	it('counts the hosts a line leaves out from the size of each group, not from the hosts the engine sent', () => {
+		const hostsOf = (n: number, p: string): string[] => Array.from({ length: n }, (_, i) => `${p}${String(i)}.example`);
+		const sent = [...hostsOf(200, 'm'), ...hostsOf(20, 'o')];
+		const parts = bulkOutlierSpreadParts(outliers([{ kind: 'link', count: 999, hosts: sent, marked: 200, hostCounts: sent.map(() => 1), markedTotal: 5000, othersTotal: 900 }]), DE);
+		const text = parts[0]!.map((p) => ('host' in p ? p.host + p.after : p.text)).join('');
+		expect(text).toContain('895');
+		expect(text).toContain('4980');
 	});
 
 	it('builds the groups only for a line that is open, and offers the button for a closed one', () => {
@@ -2920,5 +3183,79 @@ describe('the list of every host behind a spread line', () => {
 		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
 		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
 		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
+	});
+});
+
+describe('bulkFieldSourceCheck — how the start view says a judged field is checked', () => {
+	const num = { type: 'number' };
+	const int = { type: 'integer' };
+	const str = { type: 'string', maxLength: 40 };
+	it('marks a literal field literal, every other number field unchecked, and every other field of that rule free', () => {
+		const rule = { literal: ['material'] };
+		expect(bulkFieldSourceCheck(rule, 'material', str)).toBe('literal');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBe('free');
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'price', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+	});
+	it('marks a number field of a rule without literal fields unchecked, and says nothing of its text fields', () => {
+		const rule = {};
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBeNull();
+		expect(bulkFieldSourceCheck(rule, 'odd', null)).toBeNull();
+	});
+});
+
+describe('the line over a list whose sample is due, and the row where the sample ends', () => {
+	const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => `${k}${JSON.stringify(vars)}` };
+	const marks = (...seqs: number[]) => ({ decided: 40, measured: true, spread: [], flagged: seqs.map((seq) => ({ seq, reasons: ['changed_fields' as const] })) });
+	const sample = (seqs: number[]) => ({ seqs, seen: 0, total: seqs.length });
+
+	// Every phase and halt the engine serves a sample in, and the cases of the split (U-591).
+	const ROWS: [string, string, ReturnType<typeof sample> | null, ReturnType<typeof marks>, string | null][] = [
+		['previewed, marked and drawn', 'previewed', sample([1, 2, 3, 4]), marks(1, 2), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, a mark outside the sample not counted', 'previewed', sample([1, 2, 3, 4]), marks(1, 2, 9), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, one marked', 'previewed', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_one{"m":"3","s":"2"}'],
+		['previewed, one drawn', 'previewed', sample([1, 2, 3]), marks(1, 2), 'bulk.sample.lead_one_drawn{"m":"3","k":"2"}'],
+		['previewed, one of each', 'previewed', sample([1, 2]), marks(1), 'bulk.sample.lead_one_one{"m":"2","s":"1"}'],
+		['previewed, none marked (k=0)', 'previewed', sample([1, 2]), marks(), 'bulk.sample.lead_none{"m":"2"}'],
+		['previewed, every row marked (s=0)', 'previewed', sample([1, 2]), marks(1, 2), 'bulk.sample.lead_all_marked{"m":"2"}'],
+		['previewed, one verdict, marked (m=1, k=1, s=0)', 'previewed', sample([1]), marks(1), '<bulk.sample.lead_single_marked>'],
+		['previewed, one verdict, drawn (m=1, k=0)', 'previewed', sample([1]), marks(), '<bulk.sample.lead_single_drawn>'],
+		['previewed, one verdict, a mark outside it', 'previewed', sample([1]), marks(2), '<bulk.sample.lead_single_drawn>'],
+		['writing, one verdict', 'writing', sample([1]), marks(1), '<bulk.sample.lead_probe_single>'],
+		['approved, one verdict', 'approved', sample([1]), marks(), '<bulk.sample.lead_probe_single>'],
+		['approved, before it writes', 'approved', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at the probe', 'writing', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at another halt', 'writing', sample([1, 2, 3]), marks(), 'bulk.sample.lead_probe{"m":"3"}'],
+		['previewed, no sample', 'previewed', null, marks(1), null],
+		['writing, no sample', 'writing', null, marks(), null],
+		['previewed, an empty sample', 'previewed', sample([]), marks(), null],
+	];
+	it.each(ROWS)('words the line over the list for %s', (_name, phase, due, flagged, expected) => {
+		expect(bulkSampleLeadText(due, flagged, phase, t)).toBe(expected);
+	});
+
+	it('counts the verdicts after the sample, one alone, and none', () => {
+		expect(bulkSampleRestText(28, t)).toBe('bulk.sample.rest{"r":"28"}');
+		expect(bulkSampleRestText(1, t)).toBe('<bulk.sample.rest_one>');
+		expect(bulkSampleRestText(0, t)).toBeNull();
+	});
+
+	it('words the block, the hint under the button and the refusal for a sample of many and of one', () => {
+		const one = { seqs: [3], seen: 0, total: 1 };
+		const many = { seqs: [1, 2], seen: 1, total: 2 };
+		expect(bulkSampleBlockText(many, true, t)).toBe('bulk.approve.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(many, false, t)).toBe('bulk.probe.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(one, true, t)).toBe('bulk.approve.sample_single{"n":"0"}');
+		expect(bulkSampleBlockText(one, false, t)).toBe('bulk.probe.sample_single{"n":"0"}');
+		expect(bulkSampleFirstText(many, true, t)).toBe('bulk.approve.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(many, false, t)).toBe('bulk.probe.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(one, true, t)).toBe('<bulk.approve.sample_first_single>');
+		expect(bulkSampleFirstText(one, false, t)).toBe('<bulk.probe.sample_first_single>');
+		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
+		expect(bulkSampleRefusedText(one, t)).toBe('<bulk.approve.refused.sample_unseen_single>');
+		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
 	});
 });
