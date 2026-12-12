@@ -610,6 +610,8 @@ describe('a workflow plan from a contained chat, as the people with access read 
     void h.loop.tick();
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
+    // The full list of pushes: the person it is for, once; no push to every person with access or device.
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['mandates', 'TEST-GRANT-EVA']]);
     const told = h.notified.filter((m) => m.audience === 'mandates');
     expect(told.map((m) => [m.mandateId, m.title, m.body])).toEqual([
       ['TEST-GRANT-EVA', `\u2717 ${TITLE}`, WORKER_NOTICES.en.workflowIncomplete(TITLE, 'failed')],
