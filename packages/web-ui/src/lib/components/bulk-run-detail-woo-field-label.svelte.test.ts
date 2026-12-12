@@ -119,16 +119,59 @@ describe('a WooCommerce run\'s field names', () => {
 			// A list run stored before its form read products only can hold an order: its row stays raw.
 			targets = [planned(`https://${HOST}/wp-json/wc/v3/orders/7`, 'status')];
 			await render();
-			expect(startFields()).toEqual(['Regulärer Preis: Text']);
+			expect(startFields()).toEqual(['Regulärer Preis: Betrag']);
 			expect(fieldNames()).toEqual(['status:']);
 			if (component) unmount(component);
 			target.replaceChildren();
-			// Products given one by one: the rows by the shop's word, the rule's list (without an address) raw.
+			// Products given one by one, on an engine that does not say all are products: the rows by the
+			// shop's word, the rule's list (without an address) raw, though every row the page loaded is one.
 			run = judged(null);
 			targets = [planned(WOO_KEY(11), 'regular_price')];
 			await render();
 			expect(startFields()).toEqual(['regular_price: Text']);
 			expect(fieldNames()).toEqual(['Regulärer Preis:']);
+		});
+	});
+
+	describe('a run given its products one by one', () => {
+		const direct = (wooProductsOnly: boolean | undefined): BulkRunDetailData => makeRun({
+			phase: 'planned', haltKey: 'awaitingStart', haltReason: 'engine English', checksum: null, listForm: null, wooProductsOnly,
+			judge: { tier: 'standard', unjudged: 2 }, judgeRuleHash: 'h1', judgeServedBy: { provider: 'anthropic', label: 'Modell' },
+			judgeRule: { rule: 'r', tier: 'standard', schema: { properties: {
+				regular_price: { type: 'string', maxLength: 20 }, sale_price: { type: 'string' }, sku: { type: 'string', maxLength: 20 },
+				name: { type: 'string', minLength: 1, maxLength: 80 },
+			} } },
+			list: null, startDomains: null,
+		} as Partial<BulkRunDetailData>);
+		const planned = (key: string, field: string): BulkTarget => ({ ...written(key, [field]), written: false });
+		const startFields = (): string[] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')].map((li) => li.textContent?.trim() ?? '');
+
+		it('names the rule\'s fields by the shop\'s word, and a price as an amount, where the engine says every target is a product', async () => {
+			await inLocale('de', async () => {
+				run = direct(true);
+				targets = [planned(WOO_KEY(11), 'regular_price')];
+				await render();
+				expect(startFields()).toEqual(['Regulärer Preis: Betrag, höchstens 20 Zeichen', 'Angebotspreis: Betrag', 'Artikelnummer: Text, höchstens 20 Zeichen', 'Produktname: Text, 1 bis 80 Zeichen']);
+			});
+		});
+
+		it('in English as well', async () => {
+			await inLocale('en', async () => {
+				run = direct(true);
+				targets = [planned(WOO_KEY(11), 'regular_price')];
+				await render();
+				expect(startFields()).toEqual(['Regular price: Amount, at most 20 characters', 'Sale price: Amount', 'SKU: Text, at most 20 characters', 'Product name: Text, 1 to 80 characters']);
+			});
+		});
+
+		it('keeps them raw, a price as text, where one target is no product, though every row the page loaded is one', async () => {
+			await inLocale('de', async () => {
+				run = direct(false);
+				targets = [planned(WOO_KEY(11), 'regular_price')];
+				await render();
+				expect(startFields()).toEqual(['regular_price: Text, höchstens 20 Zeichen', 'sale_price: Text', 'sku: Text, höchstens 20 Zeichen', 'name: Text, 1 bis 80 Zeichen']);
+				expect(fieldNames()).toEqual(['Regulärer Preis:']);
+			});
 		});
 	});
 

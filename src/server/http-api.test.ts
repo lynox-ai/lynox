@@ -16420,8 +16420,16 @@ describe('LynoxHTTPApi', () => {
       bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
       const judged = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source: judgedSource, readContract: listReadContract(host, judgedSource), judge });
       if (!judged.ok) throw new Error('not planned');
-      const judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
-      expect([judgedShown['listForm'], judgedShown['judgesHtml']]).toEqual(['shopify_filtered', true]);
+      // A judged list run says what it reads by its form: its targets are not read for it.
+      const asked = vi.spyOn(bulkLedger, 'wooProductsOnly');
+      let judgedShown: Record<string, unknown> = {};
+      try {
+        judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
+        expect(asked).not.toHaveBeenCalled();
+      } finally {
+        asked.mockRestore();
+      }
+      expect([judgedShown['listForm'], judgedShown['judgesHtml'], judgedShown['wooProductsOnly']]).toEqual(['shopify_filtered', true, false]);
       // A literal rule's formatted read fields, which confirm nothing: named so the page can say so.
       const literal = normalizeJudgeRule({ rule: 'Read the weight.', schema: { seo_title: { type: 'string', maxLength: 70 } }, context: ['descriptionHtml', 'tags'], literal: ['seo_title'] }, { htmlFields: ['descriptionHtml'], contextFields: ['descriptionHtml', 'tags'] });
       const literalSource = parseListSource(host, { form: 'shopify', after: judgeTemplate(literal) }, 'PATCH', () => null);
@@ -16492,6 +16500,7 @@ describe('LynoxHTTPApi', () => {
       expect(await listNoteAfterRead(2)).toBe(BULK_LIST_NOTE);
       bulkDb.getDb().prepare(`UPDATE bulk_runs SET list_state = 'pending', list_page = 0 WHERE id = ?`).run(id);
       expect(shown['listForm']).toBe('woocommerce');
+      expect(shown['wooProductsOnly']).toBe(false);
 
       const resume = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(body) });
       expect((await resume({})).status).toBe(400);
@@ -16700,6 +16709,71 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('says whether every target an external run given one by one stores is a WooCommerce product, all or none, where the rule is shown', async () => {
+        const host = 'shop.example.com';
+        const WOO = (n: number): string => `https://${host}/wp-json/wc/v3/products/${String(n)}`;
+        const external = (keys: string[], judged: boolean): string => {
+          bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+          const planned = bulkLedger.recordExternalPlan({
+            createdBy: 't', principal: OWNER_PRINCIPAL, host, contract: mintBulkContract(host, keys),
+            targets: keys.map((key) => ({ key, after: judged ? judgeTemplate(RULE) : { regular_price: '19.90' } })),
+            ...(judged ? { judge: RULE } : {}),
+          });
+          if (!planned.ok) throw new Error(planned.reason);
+          return planned.status.id;
+        };
+        const flag = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly'];
+        expect(await flag(external([WOO(11), WOO(12)], true))).toBe(true);
+        expect(await flag(external([WOO(11), `https://${host}/wp-json/wc/v3/orders/7`], true))).toBe(false);
+        // A run without a rule shows no rule's fields: its targets are not read for it.
+        const unjudged = external([WOO(11), WOO(12)], false);
+        const spy = vi.spyOn(bulkLedger, 'wooProductsOnly');
+        try {
+          expect(await flag(unjudged)).toBe(false);
+          expect(spy).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('says no for a data-store run whose keys look like WooCommerce products: its fields are the owner\'s columns', async () => {
+        const WOO = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
+        const id = bulkLedger.recordDryRun({
+          createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+          targets: [WOO(11), WOO(12)].map((key) => ({ key, before: { absent: false, value: { regular_price: '13.00' } }, after: judgeTemplate(RULE) })),
+          judge: RULE,
+        }).id;
+        expect(((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly']).toBe(false);
+      });
+
+      it('names the verdicts that differ and says the targets are WooCommerce products in the same answer, read again', async () => {
+        const host = 'shop.example.com';
+        const keys = [11, 12].map((n) => `https://${host}/wp-json/wc/v3/products/${String(n)}`);
+        bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+        const planned = bulkLedger.recordExternalPlan({
+          createdBy: 't', principal: OWNER_PRINCIPAL, host, contract: mintBulkContract(host, keys),
+          targets: keys.map((key) => ({ key, after: judgeTemplate(RULE) })), judge: RULE,
+        });
+        if (!planned.ok) throw new Error(planned.reason);
+        const id = planned.status.id;
+        bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+        const outliers = { decided: 2, measured: true, flagged: [{ seq: 2, reasons: ['new_link' as const] }], spread: [] };
+        const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(outliers);
+        const woo = vi.spyOn(bulkLedger, 'wooProductsOnly');
+        try {
+          for (const read of [1, 2]) {
+            const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+            expect(shown, `read ${String(read)}`).toMatchObject({ phase: 'previewed', judgeOutliers: outliers, wooProductsOnly: true });
+          }
+          expect(computed).toHaveBeenCalledTimes(2);
+          expect(woo).toHaveBeenCalledTimes(2);
+          expect(woo.mock.results.map((r) => r.value)).toEqual([true, true]);
+        } finally {
+          computed.mockRestore();
+          woo.mockRestore();
+        }
+      });
+
       describe('the hosts behind a spread line, a page at a time', () => {
         const hosts = Array.from({ length: 450 }, (_, i) => `h${String(i).padStart(3, '0')}.example.biz`);
         const others = ['known-a.example.org', 'known-b.example.org', 'known-c.example.org'];
@@ -16823,8 +16897,8 @@ describe('LynoxHTTPApi', () => {
         const id = judgedRun();
         const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
         expect(shown['judgeRule']).toEqual({ rule: RULE.rule, schema: RULE.schema, tier: 'fast' });
-        // A data-store run reads no list and has no HTML field.
-        expect([shown['listForm'], shown['judgesHtml']]).toEqual([null, false]);
+        // A data-store run reads no list and has no HTML field, and its targets are no WooCommerce products.
+        expect([shown['listForm'], shown['judgesHtml'], shown['wooProductsOnly']]).toEqual([null, false, false]);
         expect(shown['judgeRuleHash']).toBe(bulkLedger.getJudgeRuleForOwner(id)!.hash);
         expect(typeof shown['judgeModel']).toBe('string');
         // Who judges, as the start names it: the provider whose decided model this is, and the
