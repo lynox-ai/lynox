@@ -229,6 +229,7 @@ describe('a run that stops part way is finished from its record', () => {
     const id = await begin(erasureWith(registry));
     expect(record(id).phase).toBe('history_done');
     expect(calls).toHaveLength(1);
+    const first = JSON.parse(record(id).sinks_json) as Record<string, unknown>;
     // The workflow, still going, ran a step after the chat was erased.
     const step = history.insertRun({ sessionId: pipeline, spawnParentId: pipeline, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
     snapshot(step);
@@ -240,9 +241,12 @@ describe('a run that stops part way is finished from its record', () => {
     expect(snapshotCount(step)).toBe(0);
     const states = JSON.parse(record(id).sinks_json) as Record<string, { covered?: { runs?: string[] } }>;
     expect(states['wire-snapshots']!.covered!.runs).toEqual([a.run, a.child, step].sort());
-    // Tried once more with nothing new: no sink runs.
+    // The sinks that read only the chats did not run again: their records are as the first left them.
+    for (const name of ['memory-source', 'run-content', 'threads']) expect(states[name]).toEqual(first[name]);
+    // Tried once more with nothing new: no sink runs, and no record changes.
     await erasureWith(registry).runOnce(id);
     expect(calls).toHaveLength(2);
+    expect(JSON.parse(record(id).sinks_json)).toEqual(states);
   });
 
   it('a sink recorded done without the ids it ran over runs again', async () => {

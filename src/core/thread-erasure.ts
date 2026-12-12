@@ -252,7 +252,9 @@ export type ThreadErasureResult =
   | { readonly ok: true; readonly sinks: readonly ContainedSinkOutcome[]; readonly ids: ContainedSinkIds }
   /**
    * Stopped at `stage`: nothing of that stage or later was erased, and every chat is still there.
-   * `reach` is reading the ids or loading a sink. `failed` names the own sinks' parts; any other
+   * `reach` is reading the ids or loading a sink. Before the own sinks it stops with nothing
+   * touched; the second read comes after them, so a `reach` from it may follow memories already
+   * marked as from a deleted chat (running again marks nothing twice). `failed` names the own sinks' parts; any other
    * failure is handed back as `error`, for the caller to reduce before it writes it anywhere.
    */
   | { readonly ok: false; readonly stage: 'reach' | 'own' | 'history' | 'engine'; readonly sinks: readonly ContainedSinkOutcome[]; readonly failed: readonly string[]; readonly error?: unknown; readonly ids: ContainedSinkIds };

@@ -83,7 +83,7 @@ function inDeletedChatRuns(id: string): boolean {
 }
 
 describe('a question chat and another chat\'s delete', () => {
-  it('a scheduled run asks in its own chat, the owner answers there, and deleting another chat of the same workflow leaves all of it', async () => {
+  it('a scheduled run asks in its own chat, the owner answers there, and deleting another chat that ran the same manifest leaves all of it', async () => {
     const q = channel();
     // The scheduled run: the runner writes its row, with the question channel handed in.
     const scheduled = await runManifest(MANIFEST, { api_key: 'test-key' }, {
@@ -100,7 +100,7 @@ describe('a question chat and another chat\'s delete', () => {
     // The owner talks on in the question chat.
     const turn = history.insertRun({ sessionId: RUN_ID, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
 
-    // Another chat ran the same workflow from the chat.
+    // Another chat ran the same manifest from the chat.
     threads.createThread('chat-a', { title: 'chat a' });
     const own = history.insertRun({ sessionId: 'chat-a', taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
     const fromChat = await runManifest(MANIFEST, { api_key: 'test-key' }, {
