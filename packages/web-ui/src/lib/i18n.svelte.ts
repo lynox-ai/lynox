@@ -527,6 +527,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.invalid.html_too_long_woocommerce_mandate': { de: 'Die neue Beschreibung oder Kurzbeschreibung dieses Produkts ist nach dem Aufbereiten länger, als der Lauf erlaubt. lynox ändert dieses Produkt nicht. Ändere den Text bei Bedarf selbst in WordPress unter Produkte; die übrigen Produkte kann der Inhaber trotzdem freigeben.', en: 'Once prepared, the new description or short description of this product is longer than the run allows. lynox does not change this product. Change the text yourself in WordPress under Products if needed; the owner can still approve the other products.' },
 	'bulk.invalid.where_woocommerce': { de: 'in WordPress unter Produkte', en: 'in WordPress under Products' },
 	'bulk.invalid.where_other': { de: 'dort, wo du die Produkte verwaltest', en: 'where you manage the products' },
+	// A run the engine no longer holds: removed over the limit by a later plan, or an unapproved judged run that expired (U-539).
+	'bulk.run_gone': { de: 'Diesen Lauf gibt es nicht mehr. Bitte lynox im Chat, ihn neu zu planen, wenn du ihn noch brauchst.', en: 'This run no longer exists. Ask lynox in the chat to plan it again if you still need it.' },
 	'bulk.invalid.other': { de: 'lynox schreibt dieses Ziel nicht (Grund: {code}). Bitte lynox im Chat, den Lauf neu zu planen.', en: 'lynox does not write this target (reason: {code}). Ask lynox in the chat to plan the run again.' },
 	'bulk.invalid.not_found': { de: 'Dieses Produkt gibt es in Shopify nicht mehr. lynox ändert es nicht. Bitte lynox im Chat, den Lauf neu zu planen, dann fehlt es in der Liste.', en: 'This product no longer exists in Shopify. lynox does not change it. Ask lynox in the chat to plan the run again and it drops out of the list.' },
 	'bulk.invalid.redirect': { de: 'Shopify leitet dieses Produkt an eine andere Adresse weiter. lynox ändert es nicht. Prüf das Produkt in Shopify und bitte lynox dann im Chat, den Lauf neu zu planen.', en: 'Shopify redirects this product to another address. lynox does not change it. Check the product in Shopify, then ask lynox in the chat to plan the run again.' },
@@ -3562,7 +3564,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.runs': { de: 'Läuft', en: 'Runs' },
 	'workflow_library.stamp.runs_anywhere': { de: 'aus dem Chat, geplant und von einem Agenten im Hintergrund', en: 'from a chat, on a schedule and by an agent in the background' },
 	'workflow_library.stamp.runs_chat_and_schedule': { de: 'aus dem Chat und geplant', en: 'from a chat and on a schedule' },
-	'workflow_library.stamp.runs_chat': { de: 'aus dem Chat und von einem Agenten im Hintergrund, nicht geplant', en: 'from a chat and by an agent in the background, not on a schedule' },
+	'workflow_library.stamp.runs_chat': { de: 'nur aus dem Chat', en: 'only from a chat' },
 	'workflow_library.stamp.asks': { de: 'Fragen', en: 'Questions' },
 	'workflow_library.stamp.asks_one': { de: 'Läuft er geplant, kann auch {name} seine Fragen beantworten; wer zuerst antwortet, lenkt den Lauf.', en: 'When it runs on a schedule, {name} can answer its questions too; whoever answers first steers the run.' },
 	// After asks_changed only (U-498): the line the box holds when no one besides the owner answers any more.

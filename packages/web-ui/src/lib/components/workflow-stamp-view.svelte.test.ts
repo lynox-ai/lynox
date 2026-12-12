@@ -995,9 +995,9 @@ describe('the stamp says where the workflow may run, from the rule a schedule as
 		expect((await runsLine('chat_and_schedule'))?.textContent).toBe('aus dem Chat und geplant');
 	});
 
-	it('any other interactive one: from a chat and by an agent in the background, not on a schedule', async () => {
-		// A background agent's run_workflow starts it once the stamp holds, so the line says so.
-		expect((await runsLine('chat'))?.textContent).toBe('aus dem Chat und von einem Agenten im Hintergrund, nicht geplant');
+	it('any other interactive one: only from a chat', async () => {
+		// A background agent's run_workflow refuses it, stamped or not, so the line names the chat alone.
+		expect((await runsLine('chat'))?.textContent).toBe('nur aus dem Chat');
 	});
 
 	it('an engine that sends no such field, or a value the view does not know, shows no line, and the preview stands', async () => {

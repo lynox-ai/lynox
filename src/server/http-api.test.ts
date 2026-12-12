@@ -32,6 +32,8 @@ import { reduceErrorTextForProcess, _resetErrorEgress } from '../core/error-egre
 import { BULK_FIRST_JUDGED_RUN, MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs, markedVerdictsWithin, BULK_OUTLIERS_WAIT_MS } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
+import { ContainedSinkRegistry } from '../core/contained-sinks.js';
+import { durableStoreForRemoval, registerThreadContentSinks, type DurableStoreSource } from '../core/thread-erasure.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
 import { MandateEnds } from '../core/mandate-ends.js';
 import { secretsForProfile } from '../core/profile-secret-view.js';
@@ -382,6 +384,18 @@ vi.mock('../core/engine.js', () => ({
     // MemoryFacade (the /api/memory mutation choke point) reads this to mirror to the
     // knowledge layer; null = doc-only, which is all the route tests assert on.
     this.getKnowledgeLayer = vi.fn().mockReturnValue(null);
+    // The chat delete erases through the engine's real sinks, over the stores each test swaps in.
+    this.getContainedSinks = vi.fn(() => {
+      const registry = new ContainedSinkRegistry();
+      const self = this as unknown as DurableStoreSource & Record<string, () => never>;
+      registerThreadContentSinks(registry, {
+        knowledgeLayer: () => self['getKnowledgeLayer']!(),
+        durableStore: () => durableStoreForRemoval(self),
+        threadStore: () => self['getThreadStore']!(),
+        promptStore: () => self['getPromptStore']!(),
+      });
+      return registry;
+    });
     this.getToolContext = vi.fn().mockReturnValue({ tools: [], vaultNameBindings: bindings });
     this.getSecretStore = vi.fn().mockReturnValue({
       listNames: mockSecretListNames,
@@ -11729,17 +11743,14 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
-    it('DELETE /api/threads/:id deletes the thread AND prunes its wire snapshots', async () => {
-      // Drives the ROUTE wiring, not just the run-history method: dropping the
-      // deleteWireSnapshotsForThread call from the handler must fail this test —
-      // the snapshots would otherwise silently outlive their deleted thread.
+    it('DELETE /api/threads/:id deletes the thread through the engine\'s sinks', async () => {
+      // Drives the ROUTE wiring. That the wire snapshots of the chat's runs go with it is
+      // asserted on a real history.db in thread-erasure.test.ts.
       const deleteThread = vi.fn();
-      mockDeleteWireSnapshotsForThread.mockClear();
       await withThreadStore({ getThread: () => ({ id: 't-del' }), deleteThread }, async () => {
         const res = await jsonFetch('/api/threads/t-del', { method: 'DELETE' });
         expect(res.status).toBe(200);
         expect(deleteThread).toHaveBeenCalledWith('t-del');
-        expect(mockDeleteWireSnapshotsForThread).toHaveBeenCalledWith('t-del');
       });
     });
   });
@@ -16062,6 +16073,18 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('answers an emptied run as there, never with the not_found code a gone run gets', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const run = await jsonFetch(`/api/bulk/runs/${id}`);
+        expect(run.status).toBe(200);
+        expect(await run.json()).toMatchObject({ purged: true });
+        const targets = await jsonFetch(`/api/bulk/runs/${id}/targets?offset=0&limit=1`);
+        expect(targets.status).toBe(409);
+        expect(((await targets.json()) as { code?: string }).code).toBe('purged');
+      });
+
       it('refuses a page of a spread line\'s hosts of an emptied run with the sentence', async () => {
         repayRateWindow();
         const id = writtenRun();
@@ -16328,6 +16351,16 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('answers a run and its targets with 404 without the not_found code when bulk runs are off', async () => {
+      // The run page reads `not_found` as a run that is gone; bulk runs switched off must not read so.
+      bulkHolder.ledger = null;
+      for (const path of ['/api/bulk/runs/x', '/api/bulk/runs/x/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status, path).toBe(404);
+        expect(((await res.json()) as { code?: string }).code, path).toBeUndefined();
+      }
+    });
+
     it('needs a logged-in session', async () => {
       const id = planRun();
       const res = await fetch(`${baseUrl}/api/bulk/runs/${id}/approve`, {
@@ -16345,6 +16378,15 @@ describe('LynoxHTTPApi', () => {
       const t = await (await jsonFetch(`/api/bulk/runs/${id}/targets?limit=1&offset=1`)).json() as { targets: { key: string }[] };
       expect(t.targets.map((x) => x.key)).toEqual(['k1']);
       expect((await jsonFetch('/api/bulk/runs/nope')).status).toBe(404);
+    });
+
+    it('answers a run it does not hold with 404 and the code not_found, for the run and for its targets', async () => {
+      // The run page tells a run that is gone from bulk runs that are off by this code.
+      for (const path of ['/api/bulk/runs/nope', '/api/bulk/runs/nope/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status).toBe(404);
+        expect(((await res.json()) as { code?: string }).code).toBe('not_found');
+      }
     });
 
     it('serves only the changed targets with changed=1, and every target otherwise', async () => {

@@ -1019,7 +1019,7 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
     expect(mockRunManifest).toHaveBeenCalled();
   });
 
-  it('...and one that may ask for a secret still has no unattended run to confirm', async () => {
+  it('...and one that may ask for a secret has no unattended run', async () => {
     const agent = makePipelineAgent();
     (agent as Record<string, unknown>)['autonomy'] = 'autonomous';
     (agent as Record<string, unknown>)['promptUser'] = vi.fn();
@@ -1030,8 +1030,46 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
       executed: false, executionMode: 'tracked', template: false, mode: 'interactive',
     });
     const result = await runWorkflowTool.handler({ workflow_id: 'interactive-secret-worker' }, agent);
-    expect(result).toMatch(/no unattended run to confirm/);
+    expect(result).toMatch(/is interactive and has no unattended run/);
     expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('an autonomous worker session never starts a stamped interactive workflow that may ask for a secret, or one with no question tool', async () => {
+    // The stamp holds over exactly these steps, so only the mode can refuse: a worker would hand
+    // the steps its full promptUser, and nobody chose to run the workflow.
+    for (const [id, task] of [['stamped-secret-worker', 'ask_secret for the key'], ['stamped-silent-worker', 'fetch a page']] as const) {
+      const agent = makePipelineAgent();
+      (agent as Record<string, unknown>)['autonomy'] = 'autonomous';
+      (agent as Record<string, unknown>)['promptUser'] = vi.fn();
+      agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+      storePipeline(id, {
+        id, name: 'asks', goal: 'key',
+        steps: [{ id: 'k', task }],
+        reasoning: 'r', estimatedCost: 0, createdAt: new Date().toISOString(),
+        executed: false, executionMode: 'tracked', template: false, mode: 'interactive',
+        confirmedAt: '2026-10-01T00:00:00.000Z',
+      });
+      mockRunManifest.mockClear();
+      const result = await runWorkflowTool.handler({ workflow_id: id }, agent);
+      expect(result, id).toMatch(/is interactive and has no unattended run/);
+      expect(mockRunManifest, id).not.toHaveBeenCalled();
+    }
+  });
+
+  it('...while an interactive chat still runs the same stamped workflow that may ask for a secret', async () => {
+    const agent = makePipelineAgent();
+    (agent as Record<string, unknown>)['promptUser'] = vi.fn();
+    storePipeline('stamped-secret-chat', {
+      id: 'stamped-secret-chat', name: 'asks', goal: 'key',
+      steps: [{ id: 'k', task: 'ask_secret for the key' }],
+      reasoning: 'r', estimatedCost: 0, createdAt: new Date().toISOString(),
+      executed: false, executionMode: 'tracked', template: false, mode: 'interactive',
+      confirmedAt: '2026-10-01T00:00:00.000Z',
+    });
+    mockRunManifest.mockClear();
+    const result = await runWorkflowTool.handler({ workflow_id: 'stamped-secret-chat' }, agent);
+    expect(result).not.toMatch(/has no unattended run/);
+    expect(mockRunManifest).toHaveBeenCalled();
   });
 
   it('...and an AUTONOMOUS unconfirmed workflow still gets "Schedule it" on that same path', async () => {
@@ -1996,6 +2034,10 @@ describe('runSavedWorkflow', () => {
       const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
       expect(ctx['parentPrompt']).toEqual({ parentAskUserPrompt: channel.parentAskUserPrompt });
       expect(ctx['questionWait']).toBe(wait);
+      // A run that asks in a chat of its own is reached from no other chat: no origin, no parent.
+      expect(ctx['chatOrigin']).toBeUndefined();
+      expect(ctx['parentRunId']).toBeUndefined();
+      expect(ctx['depth'] ?? 0).toBe(0);
     });
 
     it.each([

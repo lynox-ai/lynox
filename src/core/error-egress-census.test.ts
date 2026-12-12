@@ -347,7 +347,6 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'push notifications unavailable', count: 1, forms: ['detail = err.message', 'detail = String(err)'], why: 'the push channel constructor: fs on the data dir, the VAPID key read whose parse is guarded, the library check of the key lengths and the subject, the SQLite open' },
     { marker: 'are stored, but what this engine learned about them could not be recorded', count: 1, forms: ['${saved.reason}'], why: 'saved.reason is a refusal api-store builds from profile ids, vault names, hosts and file names; no error text enters it' },
     { marker: 'mandate end not recorded', count: 1, forms: ['err.message', 'String(err)'], why: 'an INSERT with bound values; the plan-pause listener reports through processErrorText' },
-    { marker: 'withdrawing the questions of deleted thread', count: 1, forms: ['err.message', 'String(err)'], why: 'an UPDATE by thread id' },
     { marker: 'stopping the run of deleted schedule', count: 1, forms: ['err.message', 'String(err)'], why: 'map lookups and an abort; nothing that throws carries run text' },
     { marker: 'Grant for the credential write to', count: 1, forms: ['err.message', 'String(err)'], why: 'secretWritten mints a grant locally after the vault write' },
     { marker: 'TLS setup failed', count: 1, forms: ['err.message', 'String(err)'], why: 'fs errno on the env-set cert and key paths, or the TLS code for a PEM it cannot load; no key material is quoted' },
@@ -493,7 +492,7 @@ const FROZEN: Record<string, number> = {
   'integrations/microsoft/microsoft-auth.ts': 1,
   'integrations/push/web-push-channel.ts': 1,
   'scripts/subject-sweep.ts': 3,
-  'server/http-api.ts': 8,
+  'server/http-api.ts': 7,
   'shell-sidecar/exec-daemon.ts': 2,
   'tools/builtin/http.ts': 1,
 };
