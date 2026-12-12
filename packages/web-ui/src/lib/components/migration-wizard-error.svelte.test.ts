@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
-import { reset, setTarget, startMigration, cancelMigration, getStep, getRetry, getError, getErrorReason, getErrorNotStarted, MIGRATION_HOLD_MS } from '../stores/migration.svelte.js';
+import { reset, setTarget, startMigration, cancelMigration, getStep, getRetry, getError, getErrorReason, getErrorNotStarted, MIGRATION_HOLD_MS, REASON_READ_MS } from '../stores/migration.svelte.js';
 import { getToasts, dismissToast } from '../stores/toast.svelte.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
 
@@ -315,6 +315,50 @@ describe('the migration wizard after an error', () => {
 		release?.();
 		await running;
 	});
+
+	it('asks to keep the page open while the data goes over, the restore included, in both languages', async () => {
+		const before = getLocale();
+		try {
+			for (const [lang, said] of [
+				['de', 'Lass diese Seite offen, bis die Migration fertig ist. Schliesst du sie vorher oder bricht die Verbindung ab, überträgt lynox nichts mehr.'],
+				['en', 'Keep this page open until the migration is finished. If you close it earlier or the connection breaks, lynox stops transferring.'],
+			] as const) {
+				setLocale(lang);
+				expect(t('migration.keep_open')).toBe(said);
+				reset();
+				const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+				let release: (() => void) | undefined;
+				vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+					const u = String(url);
+					if (u.endsWith('/migration/export')) {
+						const body = new ReadableStream<Uint8Array>({
+							start(c) {
+								c.enqueue(new TextEncoder().encode(sse('progress', { phase: 'restoring', message: 'Restoring data on target...' })));
+								release = () => c.close();
+							},
+						});
+						return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+					}
+					return new Response(JSON.stringify(u.endsWith('/config') ? {} : { secrets: 1, databases: ['engine.db'], artifacts: 0, hasConfig: true }), { status: 200 });
+				}));
+				component = mount(MigrationWizard, { target });
+				await settle();
+				expect(target.textContent).not.toContain(said);
+				setTarget('https://target.example.com', 'a'.repeat(64));
+				const running = startMigration();
+				await settle();
+				expect(getStep()).toBe('transferring');
+				expect(target.textContent).toContain(said);
+				release?.();
+				await running;
+				await settle();
+				unmount(component);
+				component = undefined;
+			}
+		} finally {
+			setLocale(before);
+		}
+	});
 });
 
 describe('the migration wizard when this instance does not start the migration', () => {
@@ -392,6 +436,54 @@ describe('the migration wizard when this instance does not start the migration',
 		expect([...reason].length).toBe([...`${t('migration.error_reason')} `].length + 200);
 	});
 
+	for (const code of [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x2062, 0x00ad, 0xe0041]) {
+		it(`shows the reason without the invisible character U+${code.toString(16).toUpperCase().padStart(4, '0')}`, async () => {
+			const zw = String.fromCodePoint(code);
+			await refusedWith(() => new Response(JSON.stringify({ error: `tar${zw}get${zw} refused` }), { status: 400 }));
+			expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} target refused`);
+		});
+	}
+
+	it('shows the reason without direction marks, inside a word as well as between words', async () => {
+		const [rlo, alm] = [String.fromCodePoint(0x202e), String.fromCodePoint(0x061c)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `tar${rlo}get ${alm}refused${rlo}` }), { status: 400 }));
+		const reason = text('migration-error-reason') ?? '';
+		expect(reason).not.toContain(rlo);
+		expect(reason).not.toContain(alm);
+		expect(reason).toBe(`${t('migration.error_reason')} target refused`);
+	});
+
+	it('shows an emoji sequence in the reason as its single members, without joiners or variation selectors', async () => {
+		const [man, woman, girl, zwj, heart, vs16] = [0x1f468, 0x1f469, 0x1f467, 0x200d, 0x2764, 0xfe0f].map((c) => String.fromCodePoint(c));
+		await refusedWith(() => new Response(JSON.stringify({ error: `family ${man}${zwj}${woman}${zwj}${girl} ${heart}${vs16}` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} family ${man}${woman}${girl} ${heart}`);
+	});
+
+	it('shows at most four stacked marks on one character of the reason', async () => {
+		const [acute, ring] = [String.fromCodePoint(0x0301), String.fromCodePoint(0x20dd)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `ta${acute.repeat(40)}rget o${ring.repeat(12)}k` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ta${acute.repeat(4)}rget o${ring.repeat(4)}k`);
+	});
+
+	it('does not let a format character between two runs of marks start a new run', async () => {
+		const [acute, annotation] = [String.fromCodePoint(0x0301), String.fromCodePoint(0xfff9)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `ta${`${acute.repeat(4)}${annotation}`.repeat(10)}rget` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ta${acute.repeat(4)}rget`);
+	});
+
+	it('keeps every spacing mark of the reason, since each draws beside its letter', async () => {
+		const said = `ka${String.fromCodePoint(0x0915)}${String.fromCodePoint(0x093e).repeat(6)} done`;
+		await refusedWith(() => new Response(JSON.stringify({ error: said }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ${said}`);
+	});
+
+	it('keeps the marks of a reason in Vietnamese, Hindi or Thai as they are', async () => {
+		// Vietnamese written with its marks apart (two on one letter), Hindi with spacing marks and one above, Thai with two above.
+		const said = `Vie${String.fromCodePoint(0x0323, 0x0302)}t ${String.fromCodePoint(0x0939, 0x093f, 0x0902, 0x0926, 0x0940)} ${String.fromCodePoint(0x0e17, 0x0e35, 0x0e48)}`;
+		await refusedWith(() => new Response(JSON.stringify({ error: said }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ${said}`);
+	});
+
 	it('clears the reason, and that it did not start, once the user starts over', async () => {
 		await refusedWith(() => new Response(JSON.stringify({ error: 'targetUrl must resolve to a public host' }), { status: 400 }));
 		expect(q('migration-error-reason')).not.toBeNull();
@@ -445,6 +537,118 @@ describe('the migration wizard when this instance does not start the migration',
 		expect(q('migration-error-reason')).toBeNull();
 		expect(getErrorNotStarted()).toBe(false);
 		expect(text('migration-error-title')).toBe(t('migration.error_title'));
+	});
+
+	it('leaves a newer attempt alone when an older attempt\'s refusal is read only after it started', async () => {
+		// The first answer's body ignores the cancel, as a read that outlives it would.
+		let finish: (() => void) | undefined;
+		const first = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode('{"error":"targetUrl must'));
+				finish = () => { c.enqueue(new TextEncoder().encode(' resolve to a public host"}')); c.close(); };
+			},
+		}), { status: 400 });
+		// The second attempt is taken and keeps its stream open until the test ends it.
+		let end: (() => void) | undefined;
+		const second = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode(sse('progress', { phase: 'exporting', message: 'Exporting...' })));
+				end = () => c.close();
+			},
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		const signals: AbortSignal[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			if (u.endsWith('/migration/export')) {
+				if (init?.signal) signals.push(init.signal);
+				return signals.length === 1 ? first() : second();
+			}
+			const body = u.endsWith('/config') ? { billing_tier_set: false } : { secrets: 1, databases: ['engine.db'], artifacts: 0, hasConfig: true };
+			return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		}));
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		const older = startMigration();
+		await settle();
+		cancelMigration();
+		const newer = startMigration();
+		await settle();
+		expect(getStep()).toBe('transferring');
+		// Now the older attempt's refusal arrives.
+		finish?.();
+		await older;
+		await settle();
+		expect(getStep()).toBe('transferring');
+		expect(getErrorReason()).toBe('');
+		// The newer attempt still owns its cancel.
+		cancelMigration();
+		expect(signals).toHaveLength(2);
+		expect(signals[1]?.aborted).toBe(true);
+		end?.();
+		await newer;
+		await settle();
+		expect(getError()).toBe(t('migration.stop.cancelled'));
+	});
+
+	it('does not let a stream that keeps sending after its error reach the next attempt', async () => {
+		// The first stream says its error and stays open; the second attempt's stream stays open too.
+		let late: (() => void) | undefined;
+		const first = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode(sse('error', { code: 'chunk_unreachable', params: { part: 2, parts: 5, kind: 'config' }, message: SENTENCE, retry: 'now' })));
+				late = () => { c.enqueue(new TextEncoder().encode(sse('done', { success: true, verification: { secrets: 1, databases: 1, artifacts: 0 } }))); c.close(); };
+			},
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		let end: (() => void) | undefined;
+		const second = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) { end = () => c.close(); },
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		let calls = 0;
+		exportAnswer = () => (++calls === 1 ? first() : second());
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		const older = startMigration();
+		await settle();
+		expect(getStep()).toBe('error');
+		const newer = startMigration();
+		await settle();
+		expect(getStep()).toBe('transferring');
+		// The first stream now says it is done.
+		late?.();
+		await older;
+		await settle();
+		expect(getStep()).toBe('transferring');
+		cancelMigration();
+		end?.();
+		await newer;
+		await settle();
+		expect(getError()).toBe(t('migration.stop.cancelled'));
+	});
+
+	it('shows the refusal without a reason when its answer does not end in time', async () => {
+		exportAnswer = () => new Response(new ReadableStream<Uint8Array>({
+			start(c) { c.enqueue(new TextEncoder().encode('{"error":"targetUrl must')); },
+		}), { status: 400 });
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const started = startMigration();
+		await vi.advanceTimersByTimeAsync(REASON_READ_MS - 1);
+		expect(getStep()).toBe('transferring');
+		await vi.advanceTimersByTimeAsync(1);
+		expect(getStep()).toBe('error');
+		await started;
+		vi.useRealTimers();
+		await settle();
+		expect(getErrorNotStarted()).toBe(true);
+		expect(text('migration-error-detail')).toBe(t('migration.error_not_started'));
+		expect(q('migration-error-reason')).toBeNull();
 	});
 });
 

@@ -480,6 +480,35 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   });
 });
 
+// Linear is read as a ratio, not against the clock: each shape is read at k and at 2k repeats,
+// and the larger takes well under the four times a quadratic reading would. A slower machine
+// slows both alike. Each value is built before it is timed and read often enough to take some
+// milliseconds; the faster of three rounds counts. A pause of the runtime can still lift one
+// ratio, so the best of three tries counts: a quadratic reading stays near four in every try.
+// Each shape is its own test.
+const LINEAR = 3;
+const ratioOf = (read: (value: string) => void, build: (k: number) => string, k: number): number => {
+  const small = build(k);
+  const large = build(2 * k);
+  read(build(Math.max(1, Math.floor(k / 8))));
+  const timed = (value: string, times: number, rounds = 3): number => {
+    let best = Infinity;
+    for (let round = 0; round < rounds; round++) {
+      const start = performance.now();
+      for (let i = 0; i < times; i++) read(value);
+      best = Math.min(best, performance.now() - start);
+    }
+    return best;
+  };
+  let times = 1;
+  while (times < 256 && timed(small, times, 1) < 10) times *= 2;
+  let ratio = Infinity;
+  for (let attempt = 0; attempt < 3 && ratio >= LINEAR; attempt++) {
+    ratio = Math.min(ratio, timed(large, times) / timed(small, times));
+  }
+  return ratio;
+};
+
 describe('the shortcode scans read what the patterns read, in linear time (1130)', () => {
   // The patterns the scans replace, kept here as their specification.
   const TAG = /(?<!<!|<!\[CDATA)\[[^\]]*\]/g;
@@ -515,12 +544,15 @@ describe('the shortcode scans read what the patterns read, in linear time (1130)
     expect(vs.some((v) => JSON.stringify(byPatterns(v)) !== JSON.stringify(byPatterns(v, PAIR, noCdata)))).toBe(true);
   });
 
-  it('reads a value of many brackets without a closing one in linear time', () => {
-    for (const value of ['['.repeat(200_000), '[a'.repeat(100_000), '[/'.repeat(100_000) + ']', '<![CDATA['.repeat(20_000) + ']', `[${'a'.repeat(100_000)}]` + '[/'.repeat(200_000) + ']', `[${'a'.repeat(100_000)}]`.repeat(2) + '[/a]'.repeat(1000)]) {
-      const start = performance.now();
-      shortcodeTextOf(value);
-      expect(performance.now() - start, `${value.slice(0, 12)}… of ${value.length}`).toBeLessThan(1500);
-    }
+  it.each([
+    ['many opening brackets and no closing one', (k: number) => '['.repeat(k), 100_000],
+    ['many names after brackets and no closing one', (k: number) => '[a'.repeat(k), 50_000],
+    ['many closing starts', (k: number) => '[/'.repeat(k) + ']', 50_000],
+    ['many CDATA openings', (k: number) => '<![CDATA['.repeat(k) + ']', 20_000],
+    ['many closing starts after a long tag', (k: number) => `[${'a'.repeat(k)}]` + '[/'.repeat(2 * k) + ']', 50_000],
+    ['long tags and a run of closers', (k: number) => `[${'a'.repeat(k)}]`.repeat(2) + '[/a]'.repeat(Math.max(1, Math.floor(k / 100))), 50_000],
+  ] as const)('reads a value of %s in linear time', (_name, build, k) => {
+    expect(ratioOf((v) => { shortcodeTextOf(v); }, build, k)).toBeLessThan(LINEAR);
   });
 });
 
@@ -820,18 +852,33 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     expect(check(`<p>${own}</p>`)).toMatchObject({ ok: false, reason: 'url_scheme' });
   });
 
-  it('reads values of many attributes, quotes and colons in linear time', () => {
-    for (const value of [`[x ${'"a'.repeat(100_000)}]`, `[x ${'a='.repeat(100_000)}]`, `[x ${"a='".repeat(60_000)}]`, `[e]${'a:'.repeat(100_000)}[/e]`, `[e]${' //'.repeat(60_000)}[/e]`, `${'\n'.repeat(100_000)}x`, `${' \n'.repeat(60_000)}x`, `${'\r'.repeat(100_000)}x`, `${' \r'.repeat(60_000)}x`, `[e]${'%'.repeat(30_000)}${'0a'.repeat(30_000)}[/e]`, `[x a="${'%'.repeat(30_000)}${'0a'.repeat(30_000)}"]`]) {
-      const start = performance.now();
-      check(value);
-      expect(performance.now() - start, `${value.slice(0, 12)}… of ${value.length}`).toBeLessThan(3000);
-    }
-    // A value the tree check refuses never reaches the links; a before-image is read for them all the
-    // same, so the shapes that would refuse go there.
-    for (const before of ['<p '.repeat(80_000), '<p a'.repeat(60_000), `${'\r'.repeat(100_000)}x`]) {
-      const start = performance.now();
-      check('<p>x</p>', before);
-      expect(performance.now() - start, `before ${before.slice(0, 12)}… of ${before.length}`).toBeLessThan(3000);
-    }
+
+  it.each([
+    ['many quotes', (k: number) => `[x ${'"a'.repeat(k)}]`, 6_250],
+    ['many attributes', (k: number) => `[x ${'a='.repeat(k)}]`, 6_250],
+    ['many single quotes', (k: number) => `[x ${"a='".repeat(k)}]`, 3_750],
+    ['many colons in a pair', (k: number) => `[e]${'a:'.repeat(k)}[/e]`, 6_250],
+    ['many slashes in a pair', (k: number) => `[e]${' //'.repeat(k)}[/e]`, 3_750],
+    ['many line feeds', (k: number) => `${'\n'.repeat(k)}x`, 6_250],
+    ['many spaced line feeds', (k: number) => `${' \n'.repeat(k)}x`, 3_750],
+    ['many carriage returns', (k: number) => `${'\r'.repeat(k)}x`, 6_250],
+    ['many spaced carriage returns', (k: number) => `${' \r'.repeat(k)}x`, 3_750],
+    ['many encoded line breaks in a pair', (k: number) => `[e]${'%'.repeat(k)}${'0a'.repeat(k)}[/e]`, 2_000],
+    ['many encoded line breaks in an attribute', (k: number) => `[x a="${'%'.repeat(k)}${'0a'.repeat(k)}"]`, 2_000],
+  ] as const)('reads a value of %s in linear time', (_name, value, k) => {
+    expect(ratioOf((v) => { check(v); }, value, k)).toBeLessThan(LINEAR);
+  });
+
+  // A value the tree check refuses never reaches the links; a before-image is read for them all the
+  // same, so the shapes that would refuse go there. The two paragraph shapes are one tag of ever more
+  // attributes, which the bound refuses before any reader runs: their cost is one count of the
+  // bytes and a parse that stops at the bound, and what they hold is that the bound comes first and
+  // that nothing before it reads the value twice.
+  it.each([
+    ['many open paragraphs', (k: number) => '<p '.repeat(k), 5_000],
+    ['many paragraphs with an attribute', (k: number) => '<p a'.repeat(k), 3_750],
+    ['many carriage returns', (k: number) => `${'\r'.repeat(k)}x`, 6_250],
+  ] as const)('reads a before-image of %s in linear time', (_name, before, k) => {
+    expect(ratioOf((v) => { check('<p>x</p>', v); }, before, k)).toBeLessThan(LINEAR);
   });
 });

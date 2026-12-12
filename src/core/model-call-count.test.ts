@@ -6,6 +6,9 @@ import { withWireRules } from './llm-wire-rules.js';
 import { createLLMClient } from './llm-client.js';
 import { refusingClient } from './contained-providers.js';
 
+/** An Anthropic-form placeholder: a client refuses a key of another form for api.anthropic.com. */
+const ANTHROPIC_TEST_KEY = ['sk', 'ant', 'test', 't'.repeat(24)].join('-');
+
 /** Run `fn` in a fresh run scope and hand it that scope's handle. */
 function inRun<T>(fn: (h: RunScopeHandle) => T): T {
   return openPendingRunGroup(() => fn(currentRunScopeHandle()!));
@@ -205,7 +208,7 @@ describe('createLLMClient wraps every client it returns', () => {
   it('counts an Anthropic client\'s requests', async () => {
     let resolve!: (r: Response) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((r) => { resolve = r; })));
-    const c = createLLMClient({ provider: 'anthropic', apiKey: 'test' });
+    const c = createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_TEST_KEY });
     await inRun(async (h) => {
       const p = c.messages.countTokens({ model: 'claude-x', messages: [{ role: 'user', content: 'hi' }] });
       expect(h.quietSince(), 'counted while open, not marked').toBeNull();

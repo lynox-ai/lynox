@@ -28,7 +28,8 @@ const quiet: TrailSources = {
   questionOfRun: () => false,
   questionInSession: () => false,
   planRunRunning: () => false,
-  bulkRunOpen: () => false,
+  bulkRunAfterWindow: () => 'interrupted',
+  bulkRunTakenBack: () => false,
   approvalOf: () => undefined,
   knowledgeStatus: () => undefined,
 };

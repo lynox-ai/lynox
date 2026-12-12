@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
@@ -455,6 +455,43 @@ describe('CRM', () => {
       const stats = crm.getContactStats();
       const customers = stats.find(s => s['type'] === 'customer');
       expect(customers!['count']).toBe(2);
+    });
+  });
+
+  describe('hasName', () => {
+    it('says whether a contact, a deal or an interaction carries exactly that name, reading no field of it and creating nothing', () => {
+      // Asked before the CRM has a schema: no, and no collection is created for the question.
+      expect(crm.hasName('Dana')).toBe(false);
+      expect(ds.listCollections().map((c) => c.name)).not.toContain('contacts');
+      crm.upsertContact({ name: 'Dana' }, TEST_STAMP);
+      crm.upsertDeal({ title: 'Offer', contact_name: 'Eli' }, TEST_STAMP);
+      crm.logInteraction({ contact_name: 'Finn', type: 'call', channel: 'manual', summary: 'x' }, TEST_STAMP);
+      const db = (ds as unknown as { db: { prepare(sql: string): unknown } }).db;
+      const prepare = db.prepare.bind(db);
+      const prepared: string[] = [];
+      const spy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => { prepared.push(sql); return prepare(sql); });
+      try {
+        expect([crm.hasName('Dana'), crm.hasName('Eli'), crm.hasName('Finn')]).toEqual([true, true, true]);
+        // Exactly: another case, a space at the end, a name nobody carries.
+        expect([crm.hasName('dana'), crm.hasName('Dana '), crm.hasName('Gus')]).toEqual([false, false, false]);
+      } finally {
+        spy.mockRestore();
+      }
+      // Each question reads a collection's description and whether a row is there, nothing else.
+      expect(prepared.length).toBeGreaterThan(0);
+      for (const sql of prepared) {
+        expect(sql, sql).toMatch(/^(SELECT \* FROM ds_collections WHERE name = \?|SELECT 1 FROM "ds_(contacts|deals|interactions)" WHERE "(name|contact_name)" = \? LIMIT 1)$/);
+      }
+      // A collection or column name not of the stored form is not put into a query at all.
+      prepared.length = 0;
+      const again = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => { prepared.push(sql); return prepare(sql); });
+      try {
+        expect(ds.holdsValue('contacts" WHERE 1=1 --', 'name', 'Dana')).toBe(false);
+        expect(ds.holdsValue('contacts', 'name" OR 1=1 --', 'Dana')).toBe(false);
+        expect(prepared).toEqual([]);
+      } finally {
+        again.mockRestore();
+      }
     });
   });
 });

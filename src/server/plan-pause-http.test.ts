@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
-import { LynoxHTTPApi, TAKEOVER_REFUSALS } from './http-api.js';
+import { LynoxHTTPApi, TAKEOVER_REFUSALS, asksShown } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { PLAN_PAUSE_DEFAULT, setPlanPauseForTests, writePause } from '../core/plan-pause.js';
 import type { Engine } from '../core/engine.js';
@@ -476,6 +476,28 @@ describe('the pause is held to its takeover (real engine)', () => {
     expect(taint()).toBe('external-tool');
   });
 
+  it('a workflow\'s stamp counts no person a person erasure took the address of among those who answer', () => {
+    expect(asksShown([{ kind: 'mandate', email: '~TEST-MANDATE-PAUSE', mandateId: 'TEST-MANDATE-PAUSE' }])).toBeNull();
+    expect(asksShown([{ kind: 'mandate', email: '~TEST-MANDATE-PAUSE', mandateId: 'TEST-MANDATE-PAUSE' }, { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'G2' }])).toEqual({ count: 1, name: 'ida@example.invalid' });
+    expect(asksShown([{ kind: 'mandate', email: 'ida@example.invalid', mandateId: 'TEST-MANDATE-PAUSE' }])).toEqual({ count: 1, name: 'ida@example.invalid' });
+  });
+
+  it('the stamp preview counts no person a person erasure took the address of as answering, and the confirm takes the same value', async () => {
+    // The grant is live once its session has been seen.
+    await ask('GET', '/api/triggers', mandateCookie);
+    const id = `erased-asks-${String(++n)}`;
+    engine.getRunHistory()!.insertTrigger({
+      id, title: 'Weekly', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z',
+      createdBy: 'mandate:~TEST-MANDATE-PAUSE', createdMandateId: 'TEST-MANDATE-PAUSE',
+    });
+    const shown = await ask('GET', `/api/tasks/${id}/stamp-preview`, ownerCookie);
+    expect(shown.status).toBe(200);
+    expect(shown.json['asks'] ?? null).toBeNull();
+    expect(JSON.stringify(shown.json)).not.toContain('~');
+    const stamp = await ask('POST', `/api/tasks/${id}/confirm`, ownerCookie, { expect: shown.json['expect'] });
+    expect([stamp.status, typeof stamp.json['confirmed_at']]).toEqual([200, 'string']);
+  });
+
   it('the list shows a plan as paused, and filters on it', async () => {
     const id = pausedPlan();
     const all = await ask('GET', '/api/triggers', ownerCookie);
@@ -485,6 +507,21 @@ describe('the pause is held to its takeover (real engine)', () => {
     const ids = (only.json['triggers'] as Array<{ id: string }>).map((t) => t.id);
     expect(ids).toContain(id);
     expect(ids.every((x) => x.startsWith('paused-'))).toBe(true);
+  });
+
+  it('the list names a person a person erasure took the address of by no address and no pseudonym', async () => {
+    const id = pausedPlan();
+    db().prepare('UPDATE triggers SET paused_for = ? WHERE id = ?').run(JSON.stringify([
+      { mandateId: 'TEST-MANDATE-PAUSE', email: '~TEST-MANDATE-PAUSE', reason: 'revoked', endsAt: 1, roles: ['created'], closedPrompt: false },
+    ]), id);
+    db().prepare("UPDATE triggers SET created_by = 'mandate:~TEST-MANDATE-PAUSE', mandate_editor = 'mandate:~TEST-MANDATE-PAUSE' WHERE id = ?").run(id);
+    const list = await ask('GET', '/api/triggers', ownerCookie);
+    const owner = (list.json['triggers'] as Array<Record<string, unknown>>).find((t) => t['id'] === id);
+    expect(owner?.['paused_who']).toEqual(['']);
+    expect(owner?.['paused_ended']).toEqual([{ email: '', reason: 'revoked', ends_at: '1970-01-01T00:00:01.000Z', warned: false }]);
+    expect(JSON.stringify(owner)).not.toContain('~');
+    // The marks keep their prefix: the view still knows a person with access set the plan up.
+    expect([owner?.['created_by'], owner?.['mandate_editor']]).toEqual(['mandate:', 'mandate:']);
   });
 
   it('the list tells the owner whose access ended, a helper only that it is paused, and neither the stored columns', async () => {

@@ -3,12 +3,15 @@ import Anthropic from '@anthropic-ai/sdk';
 import { createLLMClient, clientForTierSnapshot } from './llm-client.js';
 import { OpenAIAdapter } from './openai-adapter.js';
 
+/** An Anthropic-form placeholder: a client refuses a key of another form for api.anthropic.com. */
+const ANTHROPIC_TEST_KEY = ['sk', 'ant', 'test', 't'.repeat(24)].join('-');
+
 // PR-1b: createLLMClient dispatches on the registry descriptor's wireClient.
 // These assert byte-parity with the previous per-provider branches — the same
 // client kind is constructed for each provider.
 describe('createLLMClient — wire-client dispatch (PR-1b)', () => {
   it('anthropic → real Anthropic client', () => {
-    const c = createLLMClient({ provider: 'anthropic', apiKey: 'sk-test' });
+    const c = createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_TEST_KEY });
     expect(c instanceof Anthropic).toBe(true);
     expect(c instanceof OpenAIAdapter).toBe(false);
   });
@@ -39,7 +42,7 @@ describe('createLLMClient — wire-client dispatch (PR-1b)', () => {
 
   it('an unregistered provider key → Anthropic fallback (matches the old else branch)', () => {
     // @ts-expect-error — exercising the unregistered-key fallback at runtime
-    const c = createLLMClient({ provider: 'totally-unknown', apiKey: 'sk-test' });
+    const c = createLLMClient({ provider: 'totally-unknown', apiKey: ANTHROPIC_TEST_KEY });
     expect(c instanceof Anthropic).toBe(true);
   });
 });
@@ -73,7 +76,7 @@ describe('clientForTierSnapshot — per-slot hybrid client (PR-3b)', () => {
   });
 
   it('a same-provider slot WITH its own key builds a dedicated client', () => {
-    const snap = { provider: 'anthropic', modelId: 'claude-opus-4-6', apiKey: 'slot-key' };
+    const snap = { provider: 'anthropic', modelId: 'claude-opus-4-6', apiKey: ANTHROPIC_TEST_KEY };
     const c = clientForTierSnapshot(snap, ambient, 'anthropic');
     expect(c).not.toBe(ambient);
     expect(c instanceof Anthropic).toBe(true);

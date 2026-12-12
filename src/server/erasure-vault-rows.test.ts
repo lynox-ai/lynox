@@ -21,6 +21,10 @@ import type { SecretStore } from '../core/secret-store.js';
  * map, so an erasure that iterates the map leaves them on disk under its "all user
  * data has been permanently deleted".
  *
+ * Google's own row is not written here: a stored Google token is a live grant, and the
+ * erasure refuses until a revoke removes it (`erasure-preconditions.test.ts`). A JSON row
+ * under another name, written the same way, stands in for it.
+ *
  * A real engine, because the property is the gap between two real objects (the map
  * and the file); a mocked store would hold whichever answer the fixture gave it.
  */
@@ -93,12 +97,12 @@ describe('erasure empties every vault row, including rows written after boot (re
     // two shapes mail and Google write in.
     store.set('ZZ_STORE_SECRET', `s-${randomBytes(6).toString('hex')}`);
     vaultOf().set('MAIL_ACCOUNT_ZZ_PROBE', `p-${randomBytes(6).toString('hex')}`, 'any');
-    vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ refresh_token: `r-${randomBytes(6).toString('hex')}` }), 'any');
+    vaultOf().set('ZZ_DIRECT_JSON', JSON.stringify({ refresh_token: `r-${randomBytes(6).toString('hex')}` }), 'any');
     // Positive control on the premise: the map does not know the two direct writes.
     expect(store.listNames()).toContain('ZZ_STORE_SECRET');
     expect(store.listNames()).not.toContain('MAIL_ACCOUNT_ZZ_PROBE');
-    expect(store.listNames()).not.toContain('GOOGLE_OAUTH_TOKENS');
-    expect(vaultRows()).toEqual(expect.arrayContaining(['GOOGLE_OAUTH_TOKENS', 'MAIL_ACCOUNT_ZZ_PROBE', 'ZZ_STORE_SECRET']));
+    expect(store.listNames()).not.toContain('ZZ_DIRECT_JSON');
+    expect(vaultRows()).toEqual(expect.arrayContaining(['ZZ_DIRECT_JSON', 'MAIL_ACCOUNT_ZZ_PROBE', 'ZZ_STORE_SECRET']));
 
     const res = await fetch(`${baseUrl}/api/data`, {
       method: 'DELETE',

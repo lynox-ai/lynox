@@ -100,6 +100,14 @@ export function workflowAuthorTag(runId: string | undefined): string {
 export const UNKNOWN_RUN_TAG = 'unknown';
 
 /**
+ * The writer a trigger records in `text_by` when the model wrote its title or description through
+ * a tool. It names no principal: whoever's turn it was, the words are the model's, and a surface
+ * that shows the text says so. A person who enters the text over the API is recorded by
+ * {@link principalTag} instead.
+ */
+export const MODEL_TEXT_AUTHOR = 'lynox';
+
+/**
  * Whether a recorded tag names a run rather than a person: a trigger's run, a workflow step, or a
  * run whose author is not known. A trigger such a run created or rewrote acts for the owner (it is
  * not someone else's plan), but its instruction is not words the owner wrote
@@ -126,6 +134,47 @@ export function mandateNeedsOwnerStamp(t: { confirmed_at?: string | undefined; c
  *  the engine itself wrote) is not a mandate. */
 export function isMandateTag(tag: string | null | undefined): boolean {
   return typeof tag === 'string' && tag.startsWith(MANDATE_TAG_PREFIX);
+}
+
+/**
+ * What a person erasure writes in place of the address of a person with access, in a plan's marks
+ * and in a pause's record: this mark and the grant id, never an address. An address always holds
+ * an `@` and the pseudonym never does, so neither can be read as the other.
+ */
+export const ERASED_MANDATE_MARK = '~';
+
+/**
+ * Whether a mandate's address, as a mark or a pause's record holds it, is a pseudonym a person
+ * erasure wrote. Every output to the owner gives no address for it: one test for every place an
+ * address leaves the engine.
+ */
+export function isErasedMandateEmail(email: string | null | undefined): boolean {
+  return typeof email === 'string' && email.startsWith(ERASED_MANDATE_MARK) && !email.includes('@');
+}
+
+/** The pseudonym for one access, by its grant: two accesses of one person stay two. A grant id
+ *  that is missing, or that could read as an address, gives the bare mark. */
+export function erasedMandateEmail(grantId: string | null | undefined): string {
+  return ERASED_MANDATE_MARK + (typeof grantId === 'string' && !grantId.includes('@') ? grantId : '');
+}
+
+/** A mandate's address as an output may name it: none for a pseudonym. */
+export function shownMandateEmail(email: string): string {
+  return isErasedMandateEmail(email) ? '' : email;
+}
+
+/**
+ * Who wrote a plan's text (`text_by`) as an output to the owner may name it: a pseudonym's tag
+ * becomes the prefix and the bare mark, so the heading can say a deleted person wrote it without
+ * the grant id. Any other value is passed as it is.
+ */
+export function shownTextBy(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX + ERASED_MANDATE_MARK : tag;
+}
+
+/** A tag as an output may name it: a pseudonym's tag keeps the prefix and loses the rest. */
+export function shownMandateTag(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX : tag;
 }
 
 /**

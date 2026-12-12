@@ -252,4 +252,12 @@ describe('the frame\'s marks right around a box', () => {
 		const box = parse([frame('Subject “'), value('Re: “Offer”'), frame('”')]).querySelector('bdi')!;
 		expect(seen(box)).toBe('Re: “Offer”');
 	});
+
+	it('a list of addresses in the engine\'s confirmation: each address in its own box with its marks, the tool\'s words, "und" and the line on the yes outside', () => {
+		const doc = parse([frame('Mail senden: Die Empfänger "'), value('a@x.ch'), frame('" und "'), value('b@y.ch'), frame('" hast nicht du genannt. Trotzdem senden?\n\nEin Ja gilt nur für diesen einen Versand.')]);
+		const boxes = [...doc.querySelectorAll('bdi[data-foreign-value]')];
+		expect(boxes.map(seen)).toEqual(['a@x.ch', 'b@y.ch']);
+		for (const box of boxes) expect([...box.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['"', '"']);
+		expect(outside(doc).replace(/\s+/gu, ' ').trim()).toBe('Mail senden: Die Empfänger und hast nicht du genannt. Trotzdem senden? Ein Ja gilt nur für diesen einen Versand.');
+	});
 });

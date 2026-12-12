@@ -205,6 +205,102 @@ describe('a chat message sent again with its key (real engine)', () => {
     expect(runsOf(sid)).toHaveLength(1);
   }, 60_000);
 
+  it('the thread names the key of its live run\'s message, only from that run\'s own slot and only in the key\'s form', async () => {
+    const sid = await newSession();
+    const key = randomUUID();
+    const answer = heldAnswer('answer');
+    const first = run(sid, { task: 'Lange Frage', client_key: key });
+    await until(() => mockProcess.mock.calls.length === 1, 'the first run reached the model');
+    const slot = internals().runningSessions.get(sid)!;
+    const activeRun = async (): Promise<Record<string, unknown> | null> => {
+      const res = await fetch(`${baseUrl}/api/threads/${sid}/messages`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      return (await res.json() as { activeRun: Record<string, unknown> | null }).activeRun;
+    };
+    try {
+      const own = await activeRun();
+      expect(own?.['runId']).toBe(slot.runId);
+      expect(own?.['clientKey']).toBe(key);
+      // A slot that belongs to another run names no key.
+      internals().runningSessions.set(sid, { ...slot, runId: randomUUID() });
+      const foreign = await activeRun();
+      expect(foreign?.['runId']).toBe(slot.runId);
+      expect(foreign).not.toHaveProperty('clientKey');
+      // A key out of form in the slot is not handed on.
+      internals().runningSessions.set(sid, { ...slot, clientKey: 'not a key' });
+      const malformed = await activeRun();
+      expect(malformed?.['runId']).toBe(slot.runId);
+      expect(malformed).not.toHaveProperty('clientKey');
+    } finally {
+      internals().runningSessions.set(sid, slot);
+      answer.open();
+    }
+    expect((await first).status).toBe(200);
+  }, 60_000);
+
+  it('a live run started without a key names none', async () => {
+    const sid = await newSession();
+    const answer = heldAnswer('answer');
+    const first = run(sid, { task: 'Lange Frage' });
+    await until(() => mockProcess.mock.calls.length === 1, 'the run reached the model');
+    try {
+      const res = await fetch(`${baseUrl}/api/threads/${sid}/messages`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      const activeRun = (await res.json() as { activeRun: Record<string, unknown> | null }).activeRun;
+      expect(activeRun?.['runId']).toBe(internals().runningSessions.get(sid)?.runId);
+      expect(activeRun).not.toHaveProperty('clientKey');
+    } finally {
+      answer.open();
+    }
+    expect((await first).status).toBe(200);
+  }, 60_000);
+
+  it('the list of live runs names the key of a run\'s message, only from that run\'s own slot and only in the key\'s form', async () => {
+    const sid = await newSession();
+    const key = randomUUID();
+    const answer = heldAnswer('answer');
+    const first = run(sid, { task: 'Lange Frage', client_key: key });
+    await until(() => mockProcess.mock.calls.length === 1, 'the first run reached the model');
+    const slot = internals().runningSessions.get(sid)!;
+    const listed = async (): Promise<Record<string, unknown> | undefined> => {
+      const res = await fetch(`${baseUrl}/api/runs/active`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      return (await res.json() as { runs: Array<Record<string, unknown>> }).runs.find((r) => r['threadId'] === sid);
+    };
+    try {
+      const own = await listed();
+      expect(own?.['runId']).toBe(slot.runId);
+      expect(own?.['clientKey']).toBe(key);
+      // A slot that belongs to another run names no key.
+      internals().runningSessions.set(sid, { ...slot, runId: randomUUID() });
+      const foreign = await listed();
+      expect(foreign?.['runId']).toBe(slot.runId);
+      expect(foreign).not.toHaveProperty('clientKey');
+      // A key out of form in the slot is not handed on.
+      internals().runningSessions.set(sid, { ...slot, clientKey: 'not a key' });
+      const malformed = await listed();
+      expect(malformed?.['runId']).toBe(slot.runId);
+      expect(malformed).not.toHaveProperty('clientKey');
+    } finally {
+      internals().runningSessions.set(sid, slot);
+      answer.open();
+    }
+    expect((await first).status).toBe(200);
+  }, 60_000);
+
+  it('the list of live runs names no key for a run started without one', async () => {
+    const sid = await newSession();
+    const answer = heldAnswer('answer');
+    const first = run(sid, { task: 'Lange Frage' });
+    await until(() => mockProcess.mock.calls.length === 1, 'the run reached the model');
+    try {
+      const res = await fetch(`${baseUrl}/api/runs/active`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      const listed = (await res.json() as { runs: Array<Record<string, unknown>> }).runs.find((r) => r['threadId'] === sid);
+      expect(listed?.['runId']).toBe(internals().runningSessions.get(sid)?.runId);
+      expect(listed).not.toHaveProperty('clientKey');
+    } finally {
+      answer.open();
+    }
+    expect((await first).status).toBe(200);
+  }, 60_000);
+
   it('a stale slot of the same key is taken over once, and the message runs', async () => {
     const sid = await newSession();
     const key = randomUUID();

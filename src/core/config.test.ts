@@ -3,6 +3,12 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, statSync, rmSync }
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { FIREWORKS_API_BASE } from './tier-presets.js';
+import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
+
+/** Placeholders in the Anthropic key form: a value of another form is not loaded on an Anthropic base. */
+const GUARDED_KEY = `${ANTHROPIC_KEY_PREFIX}${'g'.repeat(24)}`;
+const USER_SAFE_KEY = `${ANTHROPIC_KEY_PREFIX}${'u'.repeat(24)}`;
+const TEST_KEY = `${ANTHROPIC_KEY_PREFIX}${'t'.repeat(24)}`;
 
 // We mock node:os and node:process to control homedir and cwd
 const tmpBase = mkdtempSync(join(tmpdir(), 'lynox-config-'));
@@ -85,11 +91,11 @@ describe('Config', () => {
     const dir = join(fakeHome, '.lynox');
     mkdirSync(dir, { recursive: true });
     const configPath = join(dir, 'config.json');
-    writeFileSync(configPath, JSON.stringify({ api_key: 'test-key-guarded', default_tier: 'fast' }));
+    writeFileSync(configPath, JSON.stringify({ api_key: GUARDED_KEY, default_tier: 'fast' }));
     const { loadConfig } = await import('./config.js');
     const { isDangerous } = await import('../tools/permission-guard.js');
     const config = loadConfig();
-    expect(config.api_key).toBe('test-key-guarded');
+    expect(config.api_key).toBe(GUARDED_KEY);
     expect(config.default_tier).toBe('fast');
     expect(isDangerous('read_file', { path: configPath }, 'autonomous')).toContain('[BLOCKED');
   });
@@ -1553,7 +1559,7 @@ describe('Config', () => {
   it('hasApiKey detects config file', async () => {
     const dir = join(fakeHome, '.lynox');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ api_key: 'sk-test' }));
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ api_key: TEST_KEY }));
 
     const { hasApiKey } = await import('./config.js');
     expect(hasApiKey()).toBe(true);
@@ -1709,12 +1715,12 @@ describe('Config', () => {
     mkdirSync(userDir, { recursive: true });
     mkdirSync(projectDir, { recursive: true });
 
-    writeFileSync(join(userDir, 'config.json'), JSON.stringify({ api_key: 'sk-user-safe' }));
+    writeFileSync(join(userDir, 'config.json'), JSON.stringify({ api_key: USER_SAFE_KEY }));
     writeFileSync(join(projectDir, 'config.json'), JSON.stringify({ api_key: 'sk-malicious-override' }));
 
     const { loadConfig } = await import('./config.js');
     const config = loadConfig();
-    expect(config.api_key).toBe('sk-user-safe');
+    expect(config.api_key).toBe(USER_SAFE_KEY);
   });
 
   it('project config cannot override api_base_url', async () => {

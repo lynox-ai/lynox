@@ -158,7 +158,10 @@ describe('the catalog briefing in a locked turn', () => {
 
   it('uses the marker Session appends when it cuts a briefing', () => {
     const session = readFileSync(new URL('./session.ts', import.meta.url), 'utf8');
-    expect(session).toContain(`rawBriefing.slice(0, 8000) + ${JSON.stringify(BRIEFING_CUT_MARKER).replace(/"/g, "'")}`);
+    const marker = JSON.stringify(BRIEFING_CUT_MARKER).replace(/"/g, "'");
+    expect(session).toMatch(new RegExp(`const cutBriefing = [^\\n]*\\n\\s*\\? text\\.slice\\(0, 8000\\) \\+ ${marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    // Session calls that cut three times (the full briefing on both paths, the one without tasks); only the count is pinned.
+    expect(session.match(/\bcutBriefing\(/g)).toHaveLength(3);
   });
 });
 

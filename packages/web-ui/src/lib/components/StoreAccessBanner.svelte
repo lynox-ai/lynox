@@ -84,11 +84,17 @@
 		<ul class="space-y-2 min-w-0">
 			{#each lines as line (line.profileId)}
 				{@const parts = placeholderParts(tf(line.unknown ? 'store_access.banner_unknown' : line.kind === 'soon' ? 'store_access.banner_soon' : 'store_access.banner_ended', { date: line.date, host: '{host}' }), '{host}')}
+				{@const off = profiles.find((p) => p.id === line.profileId)?.connect_off}
 				<li class="flex items-center gap-3 flex-wrap text-[12px] text-warning" data-testid="store-access-line">
 					<span class="min-w-0 break-words">{parts.before}<WholeValue value={line.host} class="font-mono rounded-[var(--radius-sm)] bg-bg-muted px-1 py-0.5 text-text" testid="store-access-host" />{parts.after}</span>
-					<!-- A full page load: the engine's route answers with a page or a redirect to the provider. -->
-					<a href={connectHref(getApiBase(), line.profileId)} data-sveltekit-reload data-testid="store-access-reconnect"
-						class="shrink-0 rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1 text-[12px] text-accent-text hover:bg-accent/15">{t('apis.reconnect')}</a>
+					{#if off === 'self_hosted' || off === 'switched_off'}
+						<!-- The engine would refuse the reconnect after the sign-in, whatever it carries. -->
+						<span class="min-w-0 break-words" data-testid="store-access-connect-off">{t(off === 'self_hosted' ? 'apis.connect_off_self_hosted' : 'apis.connect_off_reconnect')}</span>
+					{:else}
+						<!-- A full page load: the engine's route answers with a page or a redirect to the provider. -->
+						<a href={connectHref(getApiBase(), line.profileId)} data-sveltekit-reload data-testid="store-access-reconnect"
+							class="shrink-0 rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1 text-[12px] text-accent-text hover:bg-accent/15">{t('apis.reconnect')}</a>
+					{/if}
 				</li>
 			{/each}
 		</ul>

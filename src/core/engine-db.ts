@@ -1827,6 +1827,129 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
+  // v86: who wrote a plan's own text (its title and description), set only where that text is
+  // written. `lynox` when the model wrote it through a tool; the writer's principal tag (`owner`,
+  // `mandate:<email>`) when a person entered it over the API. `created_by` and `edited_by` cannot
+  // answer this: they name who asked, not who formulated, and the stamp overwrites `edited_by`.
+  // NULL on every existing row and wherever no text was written (a workflow plan named by its
+  // workflow): nothing knows who wrote that text, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+   ALTER TABLE triggers ADD COLUMN text_by TEXT;`,
+  // v87: which chats wrote into each saved plan (`trigger`) and workflow (`workflow`),
+  // `content-chats.ts`. A plan or workflow written from a chat carries that chat's words, also
+  // when it never ran from there, so the rule that keeps a chat's words from a reader who may not
+  // read it (`planChatUnreadable`) needs the chats that wrote it, not only the chats its runs
+  // started from. One row per chat and row; every write from a chat adds one, a write from no
+  // chat adds nothing, and the deletion of the plan or workflow removes them in its transaction.
+  // No foreign key: `thread_id` names a chat in history.db, like `last_escalation_thread_id`, and
+  // `row_id` names a row of either table. Empty on every existing database: an older plan is
+  // judged by its runs alone, as before.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   CREATE TABLE IF NOT EXISTS content_chats (
+     kind       TEXT NOT NULL CHECK (kind IN ('workflow', 'trigger')),
+     row_id     TEXT NOT NULL,
+     thread_id  TEXT NOT NULL,
+     PRIMARY KEY (kind, row_id, thread_id)
+   );`,
+  // v88: when a target's verdict row first came on screen on the owner's page (`bulk_targets.seen_at`,
+  // NULL until then), and the cap a run was first approved with
+  // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it), and when the owner
+  // confirmed having looked through a run's verdicts (`bulk_runs.seen_confirmed_at`, offered once each
+  // of its rows came on screen). A judged run above the first-run size on a host and form needs an
+  // earlier one there, approved within it, whose rows all carry the stamp and which the owner
+  // confirmed (`BulkLedger.firstJudgedRunMissing`). A run approved wide
+  // before this step (no cap, or one above the first-run size of 50) is marked -1, which no approval
+  // writes: the rule does not hold it when it writes on, and it is never an earlier run that opens a
+  // host and form for others. A run approved within 50 before this step stays empty: held like a new
+  // one past 50, and no earlier run either.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (88);
+   ALTER TABLE bulk_targets ADD COLUMN seen_at INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN seen_confirmed_at INTEGER;
+   UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
+  // v89: the grant id of the mandate in `text_by`, stored beside it as `created_mandate_id` is
+  // beside `created_by`. A person's erasure reads the grant of each mark that names them; a writer
+  // of a plan's text who no longer holds another mark on it was named only by `text_by`, and their
+  // grant went unseen. Existing rows take the id the erasure took until now: of the first mark of
+  // the same address among the editor's, the creator's and the covered ones, the address after the
+  // `mandate:` prefix compared trimmed and in lower case on both sides. SQLite's trim() takes only
+  // spaces and its lower() folds only ASCII, where the erasure's comparison takes all white space
+  // and folds every letter: a mark that differs from the writer only there gets no id here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (89);
+   ALTER TABLE triggers ADD COLUMN text_by_mandate_id TEXT;
+   UPDATE triggers SET text_by_mandate_id = CASE
+       WHEN substr(mandate_editor, 1, 8) = 'mandate:' AND lower(trim(substr(mandate_editor, 9))) = lower(trim(substr(text_by, 9))) THEN mandate_editor_id
+       WHEN substr(created_by, 1, 8) = 'mandate:' AND lower(trim(substr(created_by, 9))) = lower(trim(substr(text_by, 9))) THEN created_mandate_id
+       WHEN substr(covered_edited_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_edited_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_edited_id
+       WHEN substr(covered_created_by, 1, 8) = 'mandate:' AND lower(trim(substr(covered_created_by, 9))) = lower(trim(substr(text_by, 9))) THEN covered_created_id
+     END
+     WHERE substr(text_by, 1, 8) = 'mandate:';`,
+  // v90: whether the owner had named the file, folder or calendar a mandate's write went to, held
+  // on its attempt row when the write was tried (`AuditEntry.targetNamed`). 1 named, 0 not; NULL on
+  // every other row and on every row written before: what the owner had named then is not known
+  // now, so there is nothing to backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (90);
+   ALTER TABLE audit_log ADD COLUMN target_named INTEGER CHECK (target_named IN (0, 1));`,
+  // v91: emptying a bulk run family idle for 90 days (`BulkLedger.purgeIdleRuns`). On `bulk_runs`:
+  // `purged_at`, when its contents were cleared (NULL: never); `list_form`, the form its list read,
+  // kept when `list_source` goes, so the run's write form and HTML fields stay known; `started_at`,
+  // the owner's last start of its read or judge, an activity like any other. On `bulk_targets`, for
+  // a target whose store added markup: `markup_key_hmac`, a keyed digest of its key, and
+  // `markup_values`, keyed digests of the values the store kept marked with the fingerprint of the
+  // key they were taken under (JSON), so a later run on the same product holding that value is
+  // still refused once key and value are gone. On `bulk_host_probes`: `target_measured`, whether
+  // the probe's one target was of the row's kind and a measured write form, read from that target
+  // before it was emptied. NULL on every existing row: nothing was emptied yet.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (91);
+   ALTER TABLE bulk_runs ADD COLUMN purged_at TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN list_form TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN started_at TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
+   ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
+  // v92: the metafield definitions a Shopify metafield run writes by — namespace, key and the
+  // type read from the store's definition, as JSON — bound by the ledger at the run's first
+  // preview and never from input. Part of the checksum where it is set, and not written once the
+  // run is approved. NULL on every existing run: none writes metafields.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (92);
+   ALTER TABLE bulk_runs ADD COLUMN metafield_types TEXT;`,
+  // v93: the erasure of what one store connection's containers hold, run by
+  // `containment-erasure.ts`, the only writer of the table. One row per run. A row whose
+  // `released_at` is NULL is the erasing mark: while it stands, nothing new is contained for that
+  // connection (the trigger below, under every writer of `contained`), and no token for it is
+  // fetched, refreshed or stored. `phase_no` only grows (`phase` is its name); `state` is
+  // `running`, `failed` or `done`. The JSON columns hold ids only: the containers frozen at the
+  // mark, what was derived from them, and a state and count per sink. `profile_snapshot` holds the
+  // profile as the token purge needs it, no token value, and is blanked at `done`. A failed run
+  // keeps its mark, so the connection stays fenced until the run is done. One open mark per
+  // connection (the partial unique index).
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (93);
+   CREATE TABLE IF NOT EXISTS containment_erasures (
+     id                    TEXT PRIMARY KEY,
+     kind                  TEXT NOT NULL,
+     connection_id         TEXT NOT NULL,
+     cause                 TEXT NOT NULL CHECK (cause IN ('owner_remove')),
+     phase                 TEXT NOT NULL,
+     phase_no              INTEGER NOT NULL,
+     state                 TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done')),
+     failed_step           TEXT,
+     attempts              INTEGER NOT NULL DEFAULT 0,
+     marked_at             TEXT NOT NULL,
+     released_at           TEXT,
+     containers_json       TEXT NOT NULL DEFAULT '{}',
+     derived_json          TEXT NOT NULL DEFAULT '{}',
+     sinks_json            TEXT NOT NULL DEFAULT '{}',
+     profile_snapshot      TEXT,
+     connection_record_id  INTEGER,
+     deadline              TEXT NOT NULL,
+     done_at               TEXT,
+     wal_scrub_pending     INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE UNIQUE INDEX IF NOT EXISTS idx_containment_erasures_open
+     ON containment_erasures (kind, connection_id) WHERE released_at IS NULL;
+   CREATE TRIGGER IF NOT EXISTS contained_not_while_erasing BEFORE INSERT ON contained
+   WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
+   BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

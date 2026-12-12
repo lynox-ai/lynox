@@ -40,7 +40,8 @@ import { join } from 'node:path';
  * The file is opened without following a link, and only a regular file of a lock's size counts as a
  * lock: anything else under that name (a link, a socket, a pipe, a device, an oversized file) is no
  * lock and is removed, the name itself and never what a link points to; a directory is left alone
- * and holds, unchecked. A name that cannot be opened and is none of these fails the take.
+ * and holds, unchecked. A lock file this process may not read (EACCES, EPERM) holds, unchecked, and
+ * is left in place; any other error opening or reading it fails the take.
  *
  * Named remainder: two processes that both find the same dead holder's file at the same instant can
  * both remove it, and the second can remove the first's fresh one. It takes a holder that died and
@@ -86,7 +87,7 @@ export const IMPORT_REFUSED_FOR_RESTORE = 'A restore is running, so this import 
 
 /** The refusal when the holder could not be checked from this process; it replaces the texts above. */
 export const RESTORE_LOCK_UNCHECKED = 'A restore or a migration import holds the data directory, so this one was not started. ' +
-  'It holds it from a process this one cannot check: on another machine or in another container, or on a system where this one cannot read when a process started. ' +
+  'lynox cannot check whether it is still running, for example because it runs in another container or on another machine. ' +
   `If no restore or import is running on this data directory, remove the file ${RESTORE_LOCK_FILE} in the data directory, then start again.`;
 
 /** A lock file that does not parse (a writer that died between creating and writing it) is gone after this long. */
@@ -273,6 +274,28 @@ function removeOwn(path: string): void {
   if (lock !== null && 'info' in lock && lock.info.token === slot.token) unlinkQuiet(path);
 }
 
+/**
+ * Whether reading an existing lock file failed because this process may not read it: a holder it
+ * cannot check, refused as such and left in place. Any other error stays an error.
+ */
+function cannotReadLock(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'EACCES' || code === 'EPERM';
+}
+
+/** TEST ONLY: which errors reading a lock file count as a holder that cannot be checked. */
+export const _cannotReadLockForTests = cannotReadLock;
+
+/** `readLock`, with a file this process may not read as `'unreadable'`. */
+function readLockForTake(path: string): OnDisk | 'unreadable' {
+  try {
+    return readLock(path);
+  } catch (err) {
+    if (cannotReadLock(err)) return 'unreadable';
+    throw err;
+  }
+}
+
 /** Take the lock file at `path`, or say who holds it. A file whose holder is proven gone is removed first. */
 function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | null {
   const info: LockInfo = {
@@ -290,8 +313,9 @@ function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | nu
       fd = openSync(path, 'wx', 0o600);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      const lock = readLock(path);
+      const lock = readLockForTake(path);
       if (lock === null) continue; // released between the two calls: try again
+      if (lock === 'unreadable') return { holder: 'restore', unchecked: true };
       const verdict = judgeOnDisk(lock);
       if (verdict !== null) return verdict;
       unlinkQuiet(path);
@@ -308,8 +332,8 @@ function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | nu
     return null;
   }
   // Twice removed and taken by someone else in between: report what is there now.
-  const lock = readLock(path);
-  return { holder: lock !== null && 'info' in lock ? lock.info.who : 'restore', unchecked: true };
+  const lock = readLockForTake(path);
+  return { holder: lock !== null && lock !== 'unreadable' && 'info' in lock ? lock.info.who : 'restore', unchecked: true };
 }
 
 function onExit(): void {
@@ -324,8 +348,12 @@ export function restoreLockRefusal(holder: RestoreLockHolder, taker: RestoreLock
   return holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE;
 }
 
-/** The result code of a refusal because `holder` holds the lock. */
-export function restoreLockCode(holder: RestoreLockHolder): 'restore_in_progress' | 'import_in_progress' {
+/** The result code of a refusal by a holder that could not be checked: it names no holder, as its text does. */
+export const RESTORE_LOCK_UNCHECKED_CODE = 'restore_lock_unchecked';
+
+/** The result code of a refusal because `holder` holds the lock (unchecked: one code for all, as for the text). */
+export function restoreLockCode(holder: RestoreLockHolder, unchecked = false): 'restore_in_progress' | 'import_in_progress' | typeof RESTORE_LOCK_UNCHECKED_CODE {
+  if (unchecked) return RESTORE_LOCK_UNCHECKED_CODE;
   return holder === 'restore' ? 'restore_in_progress' : 'import_in_progress';
 }
 
@@ -375,12 +403,23 @@ export function releaseRestoreLock(who: RestoreLockHolder): void {
  * holder cannot be checked, and a file that cannot be read, count as held.
  */
 export function restoreLockHeld(dataDir: string): boolean {
-  if (slot.holder !== null) return true;
+  return restoreLockState(dataDir) !== 'free';
+}
+
+/**
+ * The restore lock for `dataDir` as `restoreLockHeld` reads it, with a lock held by a process this
+ * one cannot check, and a lock file that cannot be read, told apart (`unchecked`): waiting does not
+ * end either, so the caller names the file instead.
+ */
+export function restoreLockState(dataDir: string): 'free' | 'held' | 'unchecked' {
+  if (slot.holder !== null) return 'held';
   try {
     const lock = readLock(join(dataDir, RESTORE_LOCK_FILE));
-    return lock !== null && judgeOnDisk(lock) !== null;
+    const refused = lock === null ? null : judgeOnDisk(lock);
+    if (refused === null) return 'free';
+    return refused.unchecked ? 'unchecked' : 'held';
   } catch {
-    return true; // a file that cannot be read (no permission) cannot be shown free
+    return 'unchecked'; // a file that cannot be read (no permission) cannot be shown free
   }
 }
 

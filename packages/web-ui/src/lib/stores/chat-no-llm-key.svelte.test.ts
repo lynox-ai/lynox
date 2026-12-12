@@ -55,6 +55,16 @@ describe('a message sent without an AI provider key', () => {
 		expect(store.getChatError()).toBe('No key is stored for Anthropic yet. Open Settings → Configuration and add one.');
 	});
 
+	it('tells the owner that the stored key is not an Anthropic key, not that none is stored', async () => {
+		i18n.setLocale('de');
+		await sendRefused({ error: 'x', code: 'llm_not_configured', may_configure: true, provider: 'Anthropic', missing: ['key'], key_not_anthropic: true });
+		expect(store.getChatError()).toBe('Der für Anthropic gespeicherte Schlüssel ist kein Anthropic-Schlüssel. Öffne Einstellungen → Konfiguration und trag deinen Anthropic-Schlüssel ein.');
+
+		i18n.setLocale('en');
+		await sendRefused({ error: 'x', code: 'llm_not_configured', may_configure: true, provider: 'Anthropic', missing: ['key'], key_not_anthropic: true });
+		expect(store.getChatError()).toBe('The key stored for Anthropic is not an Anthropic key. Open Settings → Configuration and enter your Anthropic key.');
+	});
+
 	it('names the one settings field the owner still has to fill in', async () => {
 		i18n.setLocale('de');
 		await sendRefused({ error: 'x', code: 'llm_not_configured', may_configure: true, provider: 'Google Vertex AI', missing: ['gcp_project_id'] });

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { bulkRunsOn, bulkRunsSource, bulkRunsTurnedOnBy } from './bulk-switch.js';
+import { bulkRunsOffByOperator, bulkRunsOn, bulkRunsSource, bulkRunsTurnedOnBy } from './bulk-switch.js';
 
 /**
  * Who decides whether bulk runs are on: on a managed
@@ -54,6 +54,32 @@ describe('bulkRunsOn', () => {
     for (const tier of OWNED) {
       expect(bulkRunsTurnedOnBy(tier, true)).toBe('config');
       expect(bulkRunsTurnedOnBy(tier, false)).toBe('config');
+    }
+  });
+});
+
+/** Who turned bulk runs off, for the reason a run they end on stores: the lynox team only on a
+ *  pool tier without its flag, and only where the owner did not turn them off in the config. */
+describe('bulkRunsOffByOperator', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(['managed', 'managed_pro', 'managed_max'] as const)('%s without the flag: the lynox team, unless the owner turned them off', (tier) => {
+    vi.stubEnv('LYNOX_FEATURE_BULK_RUNS', '');
+    expect(bulkRunsOffByOperator({}, tier)).toBe(true);
+    expect(bulkRunsOffByOperator({ bulk_runs_enabled: true }, tier)).toBe(true);
+    expect(bulkRunsOffByOperator({ bulk_runs_enabled: false }, tier)).toBe(false);
+  });
+
+  it('a pool tier with the flag: not off by the lynox team', () => {
+    vi.stubEnv('LYNOX_FEATURE_BULK_RUNS', '1');
+    expect(bulkRunsOffByOperator({}, 'managed')).toBe(false);
+  });
+
+  it.each([undefined, '', 'hosted'] as const)('tier %j: never the lynox team, flag or not', (tier) => {
+    for (const flag of ['', '1']) {
+      vi.stubEnv('LYNOX_FEATURE_BULK_RUNS', flag);
+      expect(bulkRunsOffByOperator({}, tier)).toBe(false);
+      expect(bulkRunsOffByOperator({ bulk_runs_enabled: false }, tier)).toBe(false);
     }
   });
 });

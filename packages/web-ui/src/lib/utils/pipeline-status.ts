@@ -48,6 +48,7 @@ export function selectPendingPromptHead(
 		return {
 			kind: 'permission',
 			question: pendingPermission.question,
+			...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}),
 			promptId: pendingPermission.promptId,
 			options: pendingPermission.options,
 			origin: pendingPermission.origin,

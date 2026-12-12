@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
-import { AuditLog, newCorrelationId } from './audit-log.js';
+import { AuditLog, newCorrelationId, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { buildTrail, nameReads, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
+import { BULK_HALT_REASONS } from './bulk-ledger.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
 
 const EVA = { email: 'eva@kanzlei.example', display: 'Eva Muster', mandateId: 'TEST-GRANT-EVA' };
 
@@ -25,7 +26,8 @@ const quiet: TrailSources = {
   questionOfRun: () => false,
   questionInSession: () => false,
   planRunRunning: () => false,
-  bulkRunOpen: () => false,
+  bulkRunAfterWindow: () => 'interrupted',
+  bulkRunTakenBack: () => false,
   approvalOf: () => undefined,
   knowledgeStatus: () => undefined,
 };
@@ -74,11 +76,77 @@ describe('a bulk run: one entry over its windows', () => {
     expect(entry.targets.atLeast).toBe(true);
   });
 
-  it('reads a run as running only while the ledger holds it open, after a pending window or one still writing', () => {
-    const open: TrailSources = { ...quiet, bulkRunOpen: (id) => id === 'b1' };
-    expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), open)[0] as TrailBulkRun).status).toBe('running');
-    expect((buildTrail(window('b1', null), open)[0] as TrailBulkRun).status).toBe('running');
+  it('reads a run after a pending window, or one still writing, as the ledger has it: running, ended, halted or interrupted', () => {
+    const at: TrailSources = { ...quiet, bulkRunAfterWindow: (id) => (id === 'b1' ? 'running' : id === 'b2' ? 'ended' : 'halted') };
+    expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('running');
+    expect((buildTrail(window('b1', null), at)[0] as TrailBulkRun).status).toBe('running');
+    expect((buildTrail(window('b2', 'outcome=pending written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('ended');
+    expect((buildTrail(window('b3', null), at)[0] as TrailBulkRun).status).toBe('halted');
     expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), quiet)[0] as TrailBulkRun).status).toBe('interrupted');
+    // A window with its own end is read from that end, whatever the ledger says now.
+    expect((buildTrail(window('b1', 'outcome=done written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('done');
+  });
+
+  it('shows a run halted by a check before its writer, after a pending window, as halted, not interrupted', () => {
+    // A run's call ended pending; its next call found the approval expired and halted it before
+    // the writer, so that call wrote no window. The trail reads the halt from the ledger.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'writing', haltReason: BULK_HALT_REASONS.expired }],
+      ['b2', { phase: 'writing', haltReason: BULK_HALT_REASONS.stoppedByOwner }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const pending = (id: string) => buildTrail(window(id, 'outcome=pending written=2 failed=0'), src)[0] as TrailBulkRun;
+    expect([pending('b1').status, pending('b2').status]).toEqual(['halted', 'ended']);
+  });
+
+  it('shows a run the owner took back after a pending window as ended, not interrupted', () => {
+    // A run's call ended pending, the owner stopped it and then took it back. The undo is a run of
+    // its own, so no window of this run says how it ended; the ledger does.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.stoppedByOwner }],
+      ['b2', { phase: 'undone', haltReason: null }],
+      ['b3', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const pending = (id: string) => buildTrail(window(id, 'outcome=pending written=2 failed=0'), src)[0] as TrailBulkRun;
+    const noEnd = buildTrail(window('b2', null), src)[0] as TrailBulkRun;
+    // Taken back wins over any halt the run carried before: no window follows either way.
+    expect([pending('b1').status, pending('b2').status, pending('b3').status, noEnd.status]).toEqual(['ended', 'ended', 'ended', 'ended']);
+    // A window that ended says so itself, also on a run taken back later.
+    expect((buildTrail(window('b1', 'outcome=done written=2 failed=0'), src)[0] as TrailBulkRun).status).toBe('done');
+  });
+
+  it('shows a run the owner took back after a halted window as ended, and one still waiting as before', () => {
+    // A run's last window halted, and the owner then took the run back instead of resuming it. The
+    // undo writes no window of this run, so the halted window stays its last.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.consecutiveFailures }],
+      ['b2', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
+      ['b3', { phase: 'writing', haltReason: BULK_HALT_REASONS.consecutiveFailures }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const ended = (id: string, outcome: string) => (buildTrail(window(id, `outcome=${outcome} written=2 failed=0`), src)[0] as TrailBulkRun).status;
+    expect([ended('b1', 'halted'), ended('b2', 'halted')]).toEqual(['ended', 'ended']);
+    // Not taken back, or not in the ledger at all: the window's own end, as before.
+    expect([ended('b3', 'halted'), ended('b9', 'halted')]).toEqual(['halted', 'halted']);
+    // Only a halt waits for the owner; any other end says itself how the run ended.
+    expect([ended('b1', 'done'), ended('b1', 'refused'), ended('b1', 'stopped'), ended('b1', 'aborted'), ended('b1', 'error')])
+      .toEqual(['done', 'refused', 'ended', 'failed', 'failed']);
+    expect(src.bulkRunTakenBack('b1')).toBe(true);
+    expect(src.bulkRunTakenBack('b3')).toBe(false);
+    expect(src.bulkRunTakenBack('b9')).toBe(false);
+  });
+
+  it('says a planned halt waits for the owner only while the run still stands halted', () => {
+    // A run halted as planned at its cap; the owner then took it back instead of resuming it.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
+      ['b2', { phase: 'writing', haltReason: BULK_HALT_REASONS.expired }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const of = (id: string) => buildTrail(window(id, 'outcome=halted written=4 failed=0 planned=yes'), src)[0] as TrailBulkRun;
+    expect(of('b1')).toMatchObject({ status: 'ended', planned: false });
+    expect(of('b2')).toMatchObject({ status: 'halted', planned: true });
   });
 
   it('maps each outcome of the last window to its status, and tells a planned halt from another', () => {
@@ -381,6 +449,82 @@ describe('a write filed for the owner\'s approval', () => {
     expect(note({ ...quiet, runStatus: () => 'failed', questionOfRun: () => true })).toBe('awaits-answer');
     expect(note(quiet)).toBe('no-result');
     expect(note({ ...quiet, runStatus: () => 'running' })).toBeNull();
+  });
+});
+
+describe('a named read whose id came escaped: the row names the id as sent, and the view no object for it', () => {
+  const ACTIONS: ReadonlyArray<readonly [string, string, string | undefined]> = [
+    ['GET /api/threads/:id', '/api/threads/{id}', 'thread'],
+    ['GET /api/threads/:id/messages', '/api/threads/{id}/messages', 'thread'],
+    ['GET /api/threads/:id/debug-export', '/api/threads/{id}/debug-export', 'thread'],
+    ['GET /api/inbox/items/:id', '/api/inbox/items/{id}', 'mail'],
+    ['GET /api/inbox/items/:id/full', '/api/inbox/items/{id}/full', 'mail'],
+    ['GET /api/inbox/items/:id/thread', '/api/inbox/items/{id}/thread', 'mail'],
+    ['GET /api/inbox/items/:id/audit', '/api/inbox/items/{id}/audit', 'mail'],
+    ['GET /api/inbox/items/:id/context', '/api/inbox/items/{id}/context', 'mail'],
+    ['GET /api/workflows/:id', '/api/workflows/{id}', 'workflow'],
+    ['GET /api/workflows/:id/steps', '/api/workflows/{id}/steps', 'workflow'],
+    ['GET /api/artifacts/:id', '/api/artifacts/{id}', 'artifact'],
+    ['GET /api/subjects/:id/footprint', '/api/subjects/{id}/footprint', 'subject'],
+  ];
+  // Every lookup knows exactly one id, `abc`, by the kind's own name.
+  const asked: string[] = [];
+  const names: TrailNames = {
+    thread: (id) => { asked.push(id); return id === 'abc' ? 'Chat abc' : undefined; },
+    mail: (id) => { asked.push(id); return id === 'abc' ? 'Mail abc' : undefined; },
+    workflow: (id) => { asked.push(id); return id === 'abc' ? { id: 'abc', name: 'Workflow abc' } : undefined; },
+    artifact: (id) => { asked.push(id); return id === 'abc' ? 'Artefakt abc' : undefined; },
+    subject: (id) => { asked.push(id); return id === 'abc' ? 'Eintrag abc' : undefined; },
+    contact: (name) => name === 'Anna',
+  };
+  const rowOf = (action: string, path: string, phase = 'read'): TrailEvent => {
+    const target = requestPathTarget(new URL(`http://h${path}`).pathname, [], readSegmentAsSent(action));
+    return { kind: 'event', id: `event:${path}:${phase}`, action, target, phase, at: '2026-12-06T10:00:00.000Z', person: { email: null, display: null, mandateId: null } };
+  };
+  const nameOf = (e: TrailEvent): string | undefined => (nameReads([e], names)[0] as TrailEvent).name;
+
+  for (const [action, form, kind] of ACTIONS) {
+    it(`${action}: the plain id is named, the id with an escaped letter is not (${String(kind)})`, () => {
+      expect(nameOf(rowOf(action, form.replace('{id}', 'abc')))).toBeDefined();
+      // A refused row in this form is what the refusal writer would write; no named read refuses a
+      // mandate by its stance or scope today (`access-trail-route.test.ts`).
+      for (const phase of ['read', 'refused']) {
+        asked.length = 0;
+        const row = rowOf(action, form.replace('{id}', '%61bc'), phase);
+        expect(row.target).toBe(form.replace('{id}', '%2561bc'));
+        expect(nameOf(row)).toBeUndefined();
+        // Looked up as the handler did: the id as sent.
+        expect(asked).toEqual(['%61bc']);
+      }
+    });
+  }
+
+  it('leaves a contact\'s name undone, as its handler undoes it, and has no segment for a file or another route', () => {
+    for (const leaf of ['interactions', 'deals']) {
+      const action = `GET /api/crm/contacts/:name/${leaf}`;
+      expect(readSegmentAsSent(action)).toBeUndefined();
+      expect(nameOf(rowOf(action, `/api/crm/contacts/%41nna/${leaf}`))).toBe('Anna');
+    }
+    expect(readSegmentAsSent('GET /api/files/read')).toBeUndefined();
+    expect(readSegmentAsSent('GET /api/threads')).toBeUndefined();
+    expect(readSegmentAsSent('HEAD /api/crm/contacts/:name/deals')).toBeUndefined();
+  });
+
+  it('writes a HEAD as its GET: the GET handler ran on the segment as sent', () => {
+    expect(readSegmentAsSent('HEAD /api/artifacts/:id')).toBe(3);
+    expect(readSegmentAsSent('HEAD /api/inbox/items/:id/full')).toBe(4);
+    expect(rowOf('HEAD /api/artifacts/:id', '/api/artifacts/%61bc').target).toBe('/api/artifacts/%2561bc');
+  });
+
+  it('names no object for a masked row whose id came with a key behind an encoded slash', () => {
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    for (const [action, form] of ACTIONS) {
+      asked.length = 0;
+      const row = rowOf(action, form.replace('{id}', `abc%2F${aws}`));
+      expect(row.target, action).not.toContain(aws);
+      expect(nameOf(row), action).toBeUndefined();
+      expect(asked, action).not.toContain('abc');
+    }
   });
 });
 
@@ -733,11 +877,24 @@ describe('trailSources over run history', () => {
   it('asks the worker by run, and the ledger by phase and halt', () => {
     const src = sources(null, {
       runningPlanRun: (t) => (t === 'po-1' ? 'k1' : undefined),
-      bulkState: (id) => ({ b1: { phase: 'writing', haltReason: null }, b2: { phase: 'done', haltReason: null }, b4: { phase: 'writing', haltReason: 'stopped by the owner' }, b5: { phase: 'approved', haltReason: null } } as Record<string, { phase: string; haltReason: string | null }>)[id],
+      bulkState: (id) => ({
+        b1: { phase: 'writing', haltReason: null },
+        b2: { phase: 'done', haltReason: null },
+        b4: { phase: 'writing', haltReason: BULK_HALT_REASONS.stoppedByOwner },
+        b5: { phase: 'approved', haltReason: null },
+        b6: { phase: 'writing', haltReason: BULK_HALT_REASONS.expired },
+        b7: { phase: 'approved', haltReason: BULK_HALT_REASONS.checksum },
+        b8: { phase: 'approved', haltReason: BULK_HALT_REASONS.stoppedByOwner },
+        b9: { phase: 'aborted', haltReason: BULK_HALT_REASONS.atomicStoppedRolledBack },
+        b10: { phase: 'undone', haltReason: null },
+      } as Record<string, { phase: string; haltReason: string | null }>)[id],
     });
     expect([src.planRunRunning('po-1', 'k1'), src.planRunRunning('po-1', 'k2'), src.planRunRunning('po-2', 'k1')]).toEqual([true, false, false]);
-    // A run writing with a halt is stopped (bulk-ledger.ts isStopped): no window follows.
-    expect(['b1', 'b2', 'b3', 'b4', 'b5'].map((id) => src.bulkRunOpen(id))).toEqual([true, false, false, false, true]);
+    // Open and unhalted: another window follows. Halted, approved or writing: no window follows until
+    // the owner resumes it, and the halt says how it stands. Taken back by the owner: ended. Ended
+    // any other way, or not in the ledger: interrupted.
+    expect(['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id) => src.bulkRunAfterWindow(id)))
+      .toEqual(['running', 'interrupted', 'interrupted', 'ended', 'running', 'halted', 'halted', 'ended', 'interrupted', 'ended']);
   });
 });
 
@@ -765,22 +922,51 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
   it('names a workflow by its name', () => {
     expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w-1'))).toBe('Wochenbericht');
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w-1/steps'))).toBe('Wochenbericht');
-    // The run route takes the start of an id and reads the run it finds: named so. The steps route
-    // reads by the exact id only, so a run whose id merely starts so was not read: no name.
-    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBe('Wochenbericht');
+    // Both routes read a person with access's run by the exact id only, so a run whose id merely
+    // starts so was not read: no name.
+    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBeUndefined();
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w/steps'))).toBeUndefined();
   });
 
-  it('names a contact by the name in its route, and a file by its path, without a lookup', () => {
+  it('names a contact by the name in its route only where the CRM knows that exact name, asking no other store', () => {
+    const asked: string[] = [];
+    const other: string[] = [];
+    const known = (names: string[]): TrailNames => ({
+      thread: (id) => { other.push(id); return undefined; }, mail: (id) => { other.push(id); return undefined; },
+      workflow: (id) => { other.push(id); return undefined; },
+      artifact: (id) => { other.push(id); return undefined; }, subject: (id) => { other.push(id); return undefined; },
+      contact: (name) => { asked.push(name); return names.includes(name); },
+    });
+    const deals = (seg: string): TrailEvent => event('GET /api/crm/contacts/:name/deals', `/api/crm/contacts/${seg}/deals`);
+    const crm = known(['Anna Muster', 'Anna  Keller']);
+    expect(nameOf(deals('Anna%20Muster'), crm)).toBe('Anna Muster');
+    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), crm)).toBe('Anna Muster');
+    // A known name that does not show as written (two spaces) is still the contact read.
+    expect(nameOf(deals('Anna%20%20Keller'), crm)).toBe('Anna Keller');
+    // Names that only show like a known one: a zero-width space, a combining grapheme joiner, a
+    // variation selector, another normal form, a Cyrillic letter, a space at the end. Not known: no name.
+    asked.length = 0;
+    for (const odd of ['Anna%E2%80%8B%20Muster', 'Anna%CD%8F%20Muster', 'Anna%EF%B8%8F%20Muster', '%D0%90nna%20Muster', 'Anna%20Muster%20']) {
+      expect(nameOf(deals(odd), crm), odd).toBeUndefined();
+    }
+    expect(nameOf(deals('M%C3%BCller'), known(['Mu\u0308ller']))).toBeUndefined();
+    // The lookup is asked for the name exactly as the handler reads it.
+    expect(asked).toContain('Anna\u200b Muster');
+    // No lookup, or one that throws: no name.
+    expect(nameOf(deals('Anna%20Muster'), { thread: () => undefined, mail: () => undefined, workflow: () => undefined })).toBeUndefined();
+    expect(nameOf(deals('Anna%20Muster'), { ...crm, contact: () => { throw new Error('crm down'); } })).toBeUndefined();
+    // A masked address is not a name, even where the CRM would answer for the placeholder.
+    expect(nameOf(deals('<address>'), known(['<address>']))).toBeUndefined();
+    // No other store was asked for any of these.
+    expect(other).toEqual([]);
+  });
+
+  it('names a file by its path, without a lookup', () => {
     const none: TrailNames = { thread: () => { throw new Error('asked'); }, mail: () => { throw new Error('asked'); }, workflow: () => { throw new Error('asked'); } };
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/Anna%20Muster/deals'), none)).toBe('Anna Muster');
-    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), none)).toBe('Anna Muster');
     expect(nameOf(event('GET /api/files/read', '/api/files/read?path=docs%2Fangebot.md'), none)).toBe('docs/angebot.md');
     expect(nameOf(event('GET /api/files/download', '/api/files/download?path=a.pdf'), none)).toBe('a.pdf');
     // Only the `path` value names the file, wherever it stands in the query.
     expect(nameOf(event('GET /api/files/read', '/api/files/read?other=x&path=a.md'), none)).toBe('a.md');
-    // A masked address is not a name.
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/<address>/deals'), none)).toBeUndefined();
     expect(nameOf(event('GET /api/files/read', '/api/files/read'), none)).toBeUndefined();
   });
 
@@ -807,6 +993,37 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     expect((out!.entries[0] as TrailEvent).name).toBe('Angebot Testfirma');
   });
 
+  it('names an artifact by its title and a knowledge entry by its name at its footprint', () => {
+    const more: TrailNames = {
+      ...names,
+      artifact: (id) => ({ 'e842c045': 'angebot-brunner.md' } as Record<string, string>)[id],
+      subject: (id) => ({ 'b6b27d7b-1': 'Anna Keller' } as Record<string, string>)[id],
+    };
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/e842c045'), more)).toBe('angebot-brunner.md');
+    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/b6b27d7b-1/footprint'), more)).toBe('Anna Keller');
+    // Refused reads are named too, as every other kind.
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/e842c045', 'refused'), more)).toBe('angebot-brunner.md');
+    // Gone: the route with its id is all.
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/gone'), more)).toBeUndefined();
+    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/gone/footprint'), more)).toBeUndefined();
+    // No lookup given, or one that throws: no name.
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/e842c045'))).toBeUndefined();
+    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/b6b27d7b-1/footprint'), { ...more, subject: () => { throw new Error('graph closed'); } })).toBeUndefined();
+    // The artifact list and the subject list name no one object.
+    expect(nameOf(event('GET /api/artifacts', '/api/artifacts'), more)).toBeUndefined();
+    // Shown like every name: one line, cut.
+    const long = { ...more, artifact: () => `angebot\nbrunner ${'y'.repeat(200)}`, subject: () => `Anna\nKeller ${'y'.repeat(200)}` };
+    for (const [e, start] of [
+      [event('GET /api/artifacts/:id', '/api/artifacts/x'), 'angebot brunner '],
+      [event('GET /api/subjects/:id/footprint', '/api/subjects/x/footprint'), 'Anna Keller '],
+    ] as const) {
+      const shown = nameOf(e, long)!;
+      expect(shown.startsWith(start), start).toBe(true);
+      expect(shown, start).toHaveLength(TRAIL_NAME_MAX);
+      expect(shown.endsWith('…'), start).toBe(true);
+    }
+  });
+
   it('shows a name on one line, without control or format characters, and cuts a long one', () => {
     const odd: TrailNames = { ...names, thread: (id) => (id === 'a' ? 'Zeile\neins\u202Ezwei\u0007' : 'x'.repeat(200)) };
     expect(nameOf(event('GET /api/threads/:id', '/api/threads/a'), odd)).toBe('Zeile eins zwei');
@@ -817,3 +1034,121 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
   });
 });
 
+describe('nameReads: a product read of a bulk run, by the title its run stored', () => {
+  const HOST = 'shop.example.myshopify.com';
+  const titles: Record<string, Record<string, string>> = { 'run-1': { 'gid://shopify/Product/7': 'Teekanne Blau' } };
+  const asked: string[] = [];
+  const names: TrailNames = {
+    thread: () => undefined, mail: () => undefined, workflow: () => undefined,
+    bulkTarget: (runId, key) => { asked.push(`${runId} ${key}`); return titles[runId]?.[key]; },
+  };
+  const read = (target: string, runId: string | null = 'run-1'): TrailEvent =>
+    ({ kind: 'event', id: `event:${target}`, action: 'bulk:read', target, phase: 'read', at: '2026-11-29T10:00:00.000Z', person: { email: null, display: null, mandateId: null }, ...(runId === null ? {} : { runId }) });
+  const nameOf = (e: TrailEvent, n: TrailNames = names): string | undefined => (nameReads([e], n)[0] as TrailEvent).name;
+
+  it('the row of a bulk read carries its run, and no other row with a run does', () => {
+    const rows = [
+      row({ action: 'bulk:read', phase: 'read', correlation_id: newCorrelationId(), run_id: 'run-1', target: `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7` }),
+      // Other rows that carry a run id: a route's read, a refused read, a non-read event, and a step.
+      row({ action: 'GET /api/threads/:id', phase: 'read', correlation_id: newCorrelationId(), run_id: 'run-1', target: '/api/threads/t-1' }),
+      row({ action: 'GET /api/inbox/items/:id', phase: 'refused', correlation_id: newCorrelationId(), run_id: 'run-1', target: '/api/inbox/items/m-1' }),
+      row({ action: 'bulk:approve', phase: 'approved', correlation_id: newCorrelationId(), run_id: 'run-1', target: `host=${HOST}` }),
+      row({ action: 'instance:write', phase: 'attempt', correlation_id: newCorrelationId(), run_id: 'run-1', target: 'x' }),
+    ];
+    const entries = buildTrail(rows, quiet) as (TrailEvent | TrailStep)[];
+    expect(entries).toHaveLength(5);
+    expect((entries.find((e) => e.action === 'bulk:read') as TrailEvent).runId).toBe('run-1');
+    const others = entries.filter((e) => e.action !== 'bulk:read');
+    expect(others.map((e) => e.action).sort()).toEqual(['GET /api/inbox/items/:id', 'GET /api/threads/:id', 'bulk:approve', 'instance:write']);
+    for (const e of others) expect(e, e.action).not.toHaveProperty('runId');
+  });
+
+  it('collects the product keys a page asks the ledger for, by run, and no other read', () => {
+    const product = (gid: string): string => `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read ${gid}`;
+    const keys = bulkReadKeys([
+      read(product('gid://shopify/Product/7')),
+      read(product('gid://shopify/Product/7')),
+      read(product('gid://shopify/Product/9')),
+      read(product('gid://shopify/Product/1'), 'run-2'),
+      read(product('gid://shopify/Product/5'), null),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/4`),
+    ]);
+    expect(new Map([...keys].map(([run, set]) => [run, [...set].sort()]))).toEqual(new Map([
+      ['run-1', ['gid://shopify/Product/4', 'gid://shopify/Product/7', 'gid://shopify/Product/9']],
+      ['run-2', ['gid://shopify/Product/1']],
+    ]));
+  });
+
+  it('names a product read by its stored title, asked with the run and the product key', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
+    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+  });
+
+  it('names a read of a product\'s metafields by the same stored title, asked with the run and the product key', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
+    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+  });
+
+  it('names no list read, no image read and no REST read, and asks the ledger nothing for them', () => {
+    asked.length = 0;
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_list`))).toBeUndefined();
+    expect(nameOf(read(`GET api.example.com/v3/items/<key>`))).toBeUndefined();
+    expect(asked).toEqual([]);
+  });
+
+  it('gives no name for a product the run holds no title for, a read without its run, a ledger that throws, or none', () => {
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/8`))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`, null))).toBeUndefined();
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), { ...names, bulkTarget: () => { throw new Error('ledger closed'); } })).toBeUndefined();
+    const { bulkTarget: _gone, ...without } = names;
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), without)).toBeUndefined();
+    // A row of another form (a stray word after the key) names nothing either.
+    expect(nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7 extra`))).toBeUndefined();
+  });
+
+  it('shows a product title like any name: one line, cut at the most', () => {
+    const odd: TrailNames = { ...names, bulkTarget: () => `Tee\nkanne ${'x'.repeat(200)}` };
+    const shown = nameOf(read(`POST ${HOST}/x shopify_product_read gid://shopify/Product/7`), odd)!;
+    expect(shown.startsWith('Tee kanne ')).toBe(true);
+    expect([...shown]).toHaveLength(TRAIL_NAME_MAX);
+  });
+});
+
+describe('a mandate\'s write to a Google file the owner had not named', () => {
+  it('stores the mark on the attempt and shows only that step as not named', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trail-unnamed-'));
+    const db = new EngineDb(join(dir, 'engine.db'));
+    try {
+      const log = new AuditLog(db.getDb());
+      const principal: RequestPrincipal = { kind: 'mandate', ...EVA };
+      const write = (id: string, targetNamed: boolean | undefined): void => {
+        const c = newCorrelationId();
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'attempt', ...(targetNamed !== undefined ? { targetNamed } : {}) });
+        log.record({ principal, correlationId: c, action: 'google_docs:replace', target: `google_docs replace document=${id}`, phase: 'returned' });
+      };
+      write('doc-not-named-01', false);
+      write('doc-named-000001', true);
+      write('doc-before-mark1', undefined);
+      const stored = db.getDb().prepare("SELECT target, target_named FROM audit_log WHERE phase = 'attempt' ORDER BY id").all();
+      expect(stored).toEqual([
+        { target: 'google_docs replace document=doc-not-named-01', target_named: 0 },
+        { target: 'google_docs replace document=doc-named-000001', target_named: 1 },
+        { target: 'google_docs replace document=doc-before-mark1', target_named: null },
+      ]);
+      const { rows, complete } = readTrailPage(db.getDb(), { limit: 50 });
+      const steps = buildTrail(rows, quiet, { complete }).filter((e): e is TrailStep => e.kind === 'step');
+      const marked = steps.filter((s) => s.unnamed === true).map((s) => s.target);
+      expect(marked).toEqual(['google_docs replace document=doc-not-named-01']);
+      expect(steps).toHaveLength(3);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

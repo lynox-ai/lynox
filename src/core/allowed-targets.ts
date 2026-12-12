@@ -16,6 +16,7 @@
 // it share one holder, so what a child or step reads counts for the answer that cites it.
 
 import { fetchedForm } from './search-result-addresses.js';
+import { allowedTargetsKey } from './thread-store.js';
 
 export type CollectedTargetSource = 'listed' | 'read';
 
@@ -25,7 +26,11 @@ export type AllowedTargetSink = (source: CollectedTargetSource, address: string)
 export class AllowedTargets {
   private readonly _seen = new Map<string, CollectedTargetSource>();
 
-  constructor(private readonly _sink?: AllowedTargetSink | undefined) {}
+  /**
+   * @param runId Set only for the holder of a run with no conversation (`runTargetSink`): the run
+   *   whose set this is, so what the run saves (an artifact) can name the set it reads from.
+   */
+  constructor(private readonly _sink?: AllowedTargetSink | undefined, readonly runId?: string | undefined) {}
 
   /** Notes the result addresses of one search. */
   noteListed(addresses: readonly string[]): void {
@@ -74,6 +79,105 @@ export function conversationTargetSink(
     }
     void Promise.resolve().then(() => emit({ type: 'allowed_target', address, source })).catch(() => {});
   };
+}
+
+/**
+ * The sink of a run with no conversation (a saved workflow started from the library, a schedule or
+ * the API): each target is written under the run's own key, `run:<id>`. Nothing is sent live: no
+ * chat watches the run. What the run saves and the thread it asks its questions in read this set.
+ */
+export function runTargetSink(
+  store: () => { addAllowedTarget(key: string, source: CollectedTargetSource, address: string): void } | null | undefined,
+  runId: string,
+): AllowedTargetSink {
+  return (source, address) => {
+    store()?.addAllowedTarget(allowedTargetsKey({ run: runId }), source, address);
+  };
+}
+
+/**
+ * What a run with no chat recorded (`runTargetSink`), for the places that read it by the run's id:
+ * an artifact the run saved and the thread it asked its questions in. Only a run that exists and
+ * that no chat started: an unknown or empty id, or a run started from a chat (which records under
+ * that chat's thread), reads the empty set, so an id never opens anyone else's set.
+ */
+export function headlessRunTargets(
+  runId: string | undefined,
+  originOf: (id: string) => string | null | undefined,
+  recorded: (key: string) => Array<{ address: string; source: CollectedTargetSource }>,
+): Array<{ address: string; source: CollectedTargetSource }> {
+  if (runId === undefined || runId === '') return [];
+  const origin = originOf(runId);
+  if (origin === undefined || (origin !== null && origin !== '')) return [];
+  return recorded(allowedTargetsKey({ run: runId }));
+}
+
+/** How far {@link workflowRunOfSpawnChild} climbs from a sub-agent to the step it was spawned from. */
+const SPAWN_CHAIN_LIMIT = 16;
+
+/** The part of a recorded run row that says where it was spawned from. */
+export interface SpawnLink {
+  readonly run_type: string;
+  readonly session_id: string | null;
+  readonly spawn_parent_id: string | null;
+}
+
+/**
+ * The workflow run a sub-agent ran in: from the recorded run of a sub-agent, up its parents (a
+ * sub-agent of a sub-agent shares its parent's set) to the workflow step it was spawned from, whose
+ * row names its workflow run as both parent and session; then, for a step of a nested workflow
+ * run, up that run's parent runs to the outermost one. A nested run shares its outer run's set,
+ * which is kept under the outermost run's id. Read from the run history only, each row by its exact
+ * id. `undefined` for anything else: a row that is not a sub-agent's, a parent that is missing or
+ * of another kind, a step row whose two names disagree, a workflow run with no row, or a chain
+ * longer than the limit. What the caller then reads is {@link headlessRunTargets} of that run.
+ *
+ * @param parentRunOf The parent run of a workflow run: `null` for a run with none, `undefined` for
+ *   no such run.
+ */
+export function workflowRunOfSpawnChild(
+  child: SpawnLink,
+  runOf: (id: string) => SpawnLink | undefined,
+  parentRunOf: (id: string) => string | null | undefined,
+): string | undefined {
+  let current = child;
+  for (let hop = 0; hop < SPAWN_CHAIN_LIMIT; hop++) {
+    if (current.run_type !== 'single') return undefined;
+    const parentId = current.spawn_parent_id;
+    if (parentId === null || parentId === '') return undefined;
+    const parent = runOf(parentId);
+    if (parent === undefined) return undefined;
+    if (parent.run_type === 'pipeline_step') {
+      const run = parent.spawn_parent_id;
+      return run !== null && run !== '' && parent.session_id === run ? outermostRun(run, parentRunOf) : undefined;
+    }
+    current = parent;
+  }
+  return undefined;
+}
+
+/** The outermost workflow run above `runId`, each by its exact id; `undefined` when a link is missing. */
+function outermostRun(runId: string, parentRunOf: (id: string) => string | null | undefined): string | undefined {
+  let run = runId;
+  for (let hop = 0; hop < SPAWN_CHAIN_LIMIT; hop++) {
+    const parent = parentRunOf(run);
+    if (parent === undefined) return undefined;
+    if (parent === null || parent === '') return run;
+    run = parent;
+  }
+  return undefined;
+}
+
+/**
+ * The targets an artifact's own text names, of a set served with it: a reader of the artifact gets
+ * no address of the run's set that the artifact does not show. An address is named when the text
+ * holds it as recorded, or without the slash the recorded form ends in (`https://x.example/` is
+ * written `https://x.example`). An HTML text writes `&` in an address as `&amp;`, which is read as
+ * `&`. One written in another form is not found and renders as text.
+ */
+export function targetsNamedIn<T extends { address: string }>(text: string, targets: readonly T[]): T[] {
+  const plain = text.replaceAll('&amp;', '&');
+  return targets.filter((t) => plain.includes(t.address) || (t.address.endsWith('/') && plain.includes(t.address.slice(0, -1))));
 }
 
 /**
