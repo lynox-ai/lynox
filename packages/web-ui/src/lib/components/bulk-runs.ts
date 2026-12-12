@@ -907,6 +907,19 @@ export function bulkIsolatedName(name: string): string {
 	return `\u2068${bulkVisibleName(name)}\u2069`;
 }
 
+/** How many screen lines of a judged run's rule lie wholly or partly below its box's bottom edge,
+ *  from each rule line's box. A line cut at the edge counts; a long line wrapped over several
+ *  screen lines counts every one it still hides, rounded up. Zero once the end is in view. */
+export function bulkRuleLinesBelow(lineBoxes: readonly { top: number; bottom: number }[], boxBottom: number, lineHeight: number): number {
+	let n = 0;
+	for (const { top, bottom } of lineBoxes) {
+		if (bottom <= boxBottom + 0.5) continue;
+		const hidden = bottom - Math.max(top, boxBottom);
+		n += Math.max(1, Math.ceil((hidden - 0.5) / lineHeight));
+	}
+	return n;
+}
+
 /** The widest part of a field's own name, in columns of the monospace font, that stays whole in its
  *  box (U-597): a column is at least as wide as such a part, so it never breaks inside. A wider part
  *  breaks where the line ends; held whole it would push the table past the screen. About the width a
