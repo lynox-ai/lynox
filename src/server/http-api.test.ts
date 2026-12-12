@@ -16073,6 +16073,18 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('answers an emptied run as there, never with the not_found code a gone run gets', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const run = await jsonFetch(`/api/bulk/runs/${id}`);
+        expect(run.status).toBe(200);
+        expect(await run.json()).toMatchObject({ purged: true });
+        const targets = await jsonFetch(`/api/bulk/runs/${id}/targets?offset=0&limit=1`);
+        expect(targets.status).toBe(409);
+        expect(((await targets.json()) as { code?: string }).code).toBe('purged');
+      });
+
       it('refuses a page of a spread line\'s hosts of an emptied run with the sentence', async () => {
         repayRateWindow();
         const id = writtenRun();
@@ -16339,6 +16351,16 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('answers a run and its targets with 404 without the not_found code when bulk runs are off', async () => {
+      // The run page reads `not_found` as a run that is gone; bulk runs switched off must not read so.
+      bulkHolder.ledger = null;
+      for (const path of ['/api/bulk/runs/x', '/api/bulk/runs/x/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status, path).toBe(404);
+        expect(((await res.json()) as { code?: string }).code, path).toBeUndefined();
+      }
+    });
+
     it('needs a logged-in session', async () => {
       const id = planRun();
       const res = await fetch(`${baseUrl}/api/bulk/runs/${id}/approve`, {
@@ -16356,6 +16378,15 @@ describe('LynoxHTTPApi', () => {
       const t = await (await jsonFetch(`/api/bulk/runs/${id}/targets?limit=1&offset=1`)).json() as { targets: { key: string }[] };
       expect(t.targets.map((x) => x.key)).toEqual(['k1']);
       expect((await jsonFetch('/api/bulk/runs/nope')).status).toBe(404);
+    });
+
+    it('answers a run it does not hold with 404 and the code not_found, for the run and for its targets', async () => {
+      // The run page tells a run that is gone from bulk runs that are off by this code.
+      for (const path of ['/api/bulk/runs/nope', '/api/bulk/runs/nope/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status).toBe(404);
+        expect(((await res.json()) as { code?: string }).code).toBe('not_found');
+      }
     });
 
     it('serves only the changed targets with changed=1, and every target otherwise', async () => {
