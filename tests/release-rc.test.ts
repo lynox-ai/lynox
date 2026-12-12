@@ -102,7 +102,7 @@ describe('scripts/rc-version.sh', () => {
       const r = rcVersion(dir, PUBLISHED, branch);
       expect(r.status, branch).toBe(1);
       expect(r.out, branch).toBe('');
-      expect(r.err, branch).toMatch(/does not follow v2\.21\.1/);
+      expect(r.err, branch).toMatch(/does not follow v2\.21\.1 \(reachable from HEAD\); a new line is release\/2\.22\.0 or release\/3\.0\.0, a patch is built on release\/2\.21\.0/);
     }
     // on the shipped line 2.21, every branch but release/2.21.0 is refused
     for (const branch of ['release/2.21.1', 'release/2.21.2', 'release/2.21.3']) {

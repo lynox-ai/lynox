@@ -8,7 +8,8 @@
 # instances (staging only, pro image-floor.ts `isRcTag`). So the version has to follow from the
 # branch's history, the same rule as scripts/canary-version.sh, never from package.json. With B the
 # highest published release reachable from HEAD:
-#   - B below X.Y.Z: the branch prepares X.Y.Z, which must be B's next patch, minor or major step.
+#   - B on another line: the branch prepares X.Y.Z, which must be B's next minor or major step (a
+#     next patch is on B's own line, the case below).
 #   - the branch is exactly release/X.Y.0 and B is on its line X.Y: the line has shipped already and
 #     the branch carries a hotfix (patches stay on release/X.Y.0): the rc is B's
 #     next patch. Once a line has shipped, release/X.Y.0 is its ONLY rc source: a branch
@@ -78,9 +79,9 @@ if [ "$ma.$mi" = "$wma.$wmi" ]; then
   version="$next_patch"          # the line has shipped: a hotfix on it
 else
   case "$want" in
-    "$next_patch"|"$next_minor"|"$next_major") version="$want" ;;
+    "$next_minor"|"$next_major") version="$want" ;;
     *)
-      echo "rc-version: release/${want} does not follow ${best} (reachable from HEAD); the next release is ${next_patch}, ${next_minor} or ${next_major}" >&2
+      echo "rc-version: release/${want} does not follow ${best} (reachable from HEAD); a new line is release/${next_minor} or release/${next_major}, a patch is built on release/${ma}.${mi}.0" >&2
       exit 1 ;;
   esac
 fi
