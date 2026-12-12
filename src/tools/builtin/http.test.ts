@@ -9550,6 +9550,17 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(escaped.prompt).not.toHaveBeenCalled();
     });
 
+    // A Content-Type a proxy or a CGI bridge may map from another spelling decides the question's reading too.
+    it('shows a form body as its pairs under a Content-Type sent in another spelling', async () => {
+      for (const name of ['Content.Type', 'ContentType']) {
+        const asked = agent270({});
+        await visible({ url: 'https://h.example/a', method: 'POST', headers: { [name]: 'application/x-www-form-urlencoded' }, body: 'note=two%20words' }, asked.agent);
+        const q = question(asked.prompt, 0);
+        expect(q, name).toContain('note = two words');
+        expect(q, name).not.toContain('note=two%20words');
+      }
+    });
+
     // A part too costly to read every way (READING_BUDGET_CHARS) is not shown,
     // and refused like a hidden secret where one would be: in a mandate's session.
     describe('a part too costly to read for the question', () => {
