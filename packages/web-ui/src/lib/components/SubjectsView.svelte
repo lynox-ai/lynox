@@ -34,6 +34,8 @@
 	let selected = $state<SubjectListItem | null>(null);
 	let footprint = $state<SubjectFootprint | null>(null);
 	let footprintLoading = $state(false);
+	/** Why the footprint could not be read, for its sentence (a 429 says so). */
+	let footprintFailure = $state<unknown>(undefined);
 	let error = $state('');
 	let erasing = $state(false);
 	let erasedIds = $state<Set<string>>(new Set());
@@ -83,14 +85,15 @@
 		if (append) { loadingMore = true; } else { loading = true; }
 		error = '';
 		const offset = append ? subjects.length : 0;
+		let failure: unknown;
 		const result = await listSubjects(getApiBase(), {
 			limit: PAGE_SIZE,
 			offset,
 			...(query ? { q: query } : {}),
-		});
+		}, (cause) => { failure = cause; });
 		if (result === null) {
 			if (!append) subjects = [];
-			error = loadFailedText();
+			error = loadFailedText(failure);
 		} else {
 			subjects = append ? [...subjects, ...result.subjects] : result.subjects;
 			hasMore = offset + result.subjects.length < result.total;
@@ -104,11 +107,13 @@
 		erasing = false;
 		footprint = null;
 		footprintLoading = true;
-		const fp = await fetchSubjectFootprint(getApiBase(), s.id);
+		let failure: unknown;
+		const fp = await fetchSubjectFootprint(getApiBase(), s.id, undefined, (cause) => { failure = cause; });
 		// Drop a stale result: if the user picked another subject while this fetch
 		// was in flight, the newer selection owns `footprint`/`footprintLoading`.
 		if (selected?.id !== s.id) return;
 		footprint = fp;
+		footprintFailure = failure;
 		footprintLoading = false;
 	}
 
@@ -234,7 +239,7 @@
 		{#if footprintLoading}
 			<p class="mt-4 text-text-subtle text-sm">{t('common.loading')}</p>
 		{:else if !footprint}
-			<p class="mt-4 text-text-subtle text-sm">{loadFailedText()}</p>
+			<p class="mt-4 text-text-subtle text-sm">{loadFailedText(footprintFailure)}</p>
 		{:else if footprint.timeline.length === 0 && footprint.memories.length === 0 && footprint.tasks.length === 0}
 			<p class="mt-4 text-text-subtle text-sm">{t('subjects.empty_footprint')}</p>
 		{:else}

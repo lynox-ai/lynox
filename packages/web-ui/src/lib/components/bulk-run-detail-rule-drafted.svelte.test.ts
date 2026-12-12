@@ -10,7 +10,7 @@ import { bulkVisibleText, type BulkRunDetailData, type BulkTarget } from './bulk
 // starts the judging and where they approve its values, the page shows the rule and says who wrote
 // it (U-335). A run without a judge has no rule and no sentence; a mandate is shown neither.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

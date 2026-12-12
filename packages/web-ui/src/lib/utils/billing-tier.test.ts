@@ -65,4 +65,5 @@ describe('keepSettingsItem (shared SettingsIndex + CommandPalette tier gate)', (
 		expect(keepSettingsItem({ selfHostOnly: true, managedOnly: true }, false)).toBe(false);
 		expect(keepSettingsItem({ selfHostOnly: true, managedOnly: true }, null)).toBe(false);
 	});
+
 });

@@ -90,6 +90,8 @@ function engineContext(): ReturnType<typeof createToolContext> {
   // Everything else the run asks of the store answers nothing.
   ctx.runHistory = new Proxy({
     updatePipelineRun: (_id: string, u: Record<string, unknown>) => { runUpdates.push(u); },
+    // The stored row a person with access's run is judged by: saved, so no chat of it is read.
+    getWorkflowExact: (id: string) => (id === WF ? planned() : undefined),
     getWorkflowAuthorship: (id: string) => {
       if (authorship === 'throws') throw new Error('engine.db is gone');
       return id === WF ? authorship : undefined;
@@ -567,8 +569,9 @@ describe("a sibling's later failure keeps the access stop (1184)", () => {
 
 // A capped phase's pool hands out every step it holds. Once a sub-run ended the run
 // for its makers' access, a sibling the pool hands out later does not start, even when a second
-// read of the access would let it. Any other failure or rejection leaves the phase's steps to finish, except under
-// `on_failure: 'stop'`, where the pool starts none it still holds once a step failed.
+// read of the access would let it. Any other failure leaves the phase's steps to finish, except under
+// `on_failure: 'stop'`, where the pool starts none it still holds once a step failed; a gate that
+// was rejected or expired holds them under any `on_failure`.
 describe("a capped phase starts no sibling after the run ended for its makers' access", () => {
   const cappedManifest = (onFailure: 'stop' | 'continue') => ({
     manifest_version: '1.1' as const, name: 'probe', triggered_by: 'test', context: {}, execution: 'parallel' as const,

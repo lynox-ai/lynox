@@ -34,9 +34,9 @@ export type MigrationErrorParams = Readonly<Record<string, string | number | boo
  * a stream that ends without a result, a cancel, a request that does not reach this instance, and a
  * start this instance turned down without a code (a proxy, the auth layer).
  *
- * A cancel asks to check the target first, whatever step it came at: it only stops the browser
- * listening. The engine carries on with the migration (connection, transfer, restore), so whether
- * the target restored the data is not known here.
+ * A cancel asks to check the target first, whatever step it came at. The engine stops before its
+ * next step once the stream closes, but a request already on its way (the restore too) is not
+ * called back, so whether the target restored the data is not known here.
  */
 export const MIGRATION_BROWSER_CODES = {
 	browser_invalid_url: 'none',

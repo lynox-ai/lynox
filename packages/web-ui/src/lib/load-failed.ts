@@ -20,6 +20,11 @@ export function ensureOk(res: Response): Response {
 	return res;
 }
 
+/** Where a read that resolves `null` on failure, rather than rejecting, hands over why it failed:
+ *  the status of a response that was not ok, or what was thrown. Passed on to {@link loadFailedText},
+ *  so a 429 behind such a read is still named as one. */
+export type LoadFailureSink = (cause: unknown) => void;
+
 /** The status a failure carries: a {@link LoadFailedError}'s, a response's, or a bare number;
  *  null for anything else (a network error, a parse error). */
 function statusOf(cause: unknown): number | null {

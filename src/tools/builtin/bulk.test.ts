@@ -476,8 +476,8 @@ describe('where the user finds a planned run', () => {
 
   it('names the menu and the tab exactly as the web UI shows them, in each language', () => {
     for (const lang of ['de', 'en'] as const) {
-      expect(BULK_RUNS_PLACE[lang].menu).toBe(label('nav.activity', lang));
-      expect(BULK_RUNS_PLACE[lang].tab).toBe(label('activity.tab.bulk', lang));
+      expect(BULK_RUNS_PLACE[lang].menu).toBe(label('nav.automation', lang));
+      expect(BULK_RUNS_PLACE[lang].tab).toBe(label('hub.automation.bulk', lang));
       expect(RUN_PLACE_NOTE).toContain(`${BULK_RUNS_PLACE[lang].menu} › ${BULK_RUNS_PLACE[lang].tab}`);
     }
   });

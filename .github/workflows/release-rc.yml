@@ -1,0 +1,186 @@
+name: Release Candidate Image
+
+# Builds a release-candidate image from every new head of a release branch, so the walk and test
+# instances can be pinned to the rc and not to `staging` (rc.N = every new head of the release
+# branch; after each pin, build_sha = the rc's SHA). Tags:
+#   ghcr.io/lynox-ai/lynox:<x.y.z>-rc.<n>   semver, ordered against the control plane's floors
+#   ghcr.io/lynox-ai/lynox:sha-<short>      this commit; written only if the registry does not hold
+#                                           it yet (canary-build.yml writes the same form)
+# <x.y.z> comes from the branch name `release/<x.y.z>` and the published releases reachable from the
+# commit (scripts/rc-version.sh: the next release, or the next patch for a hotfix on a line that has
+# shipped); package.json says nothing. <n> is the first number the registry does not hold yet for
+# that release, so a tag is never overwritten. A run whose commit is no longer the branch head (a
+# re-run of an old run, a run that waited behind a newer push) builds nothing, so a higher <n> never
+# goes to older code.
+# The image reports `<x.y.z>-rc.<n>` as its version (Dockerfile, scripts/stamp-canary-version.mjs).
+#
+# Which instances accept an rc tag is the control plane's decision: test instances only. A change
+# to the tag shape has to change the control plane and the copies in tests/cross-repo-conventions
+# and tests/release-rc. This workflow runs only on a push to `release/**`, never on a dispatch, so
+# an rc tag cannot be built from another ref by this workflow. It guards against a mistake, not
+# against whoever can push a release branch or change this file (the release path's own trust, as
+# for canary-build.yml).
+# It never touches a running instance.
+#
+# Security note on inputs: github.ref_name / github.sha are read into env vars and never
+# interpolated into shell.
+
+on:
+  push:
+    branches:
+      - 'release/**'
+
+# One run per release branch at a time: the next free <n> is read from the registry and then
+# written, so two runs of the same branch must not interleave. A running build is never cancelled;
+# GitHub does cancel a run still WAITING when a newer push queues, so a head superseded before its
+# run started gets no image (the newest head always does).
+concurrency:
+  group: release-rc-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The version is checked against the release tags reachable from HEAD.
+          fetch-depth: 0
+
+      - uses: ./.github/actions/docker-hub-mirror
+
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config: .github/buildkitd.toml
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute rc version + short sha
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/lynox-ai/lynox
+        run: |
+          set -euo pipefail
+          # A commit that is no longer the branch head gets no rc: its number would sort above the
+          # head's. Checked first, so a stale run always ends the same way. ls-remote matches a ref by
+          # its tail (a branch `x/refs/heads/release/…` would be listed too), so the ref is compared
+          # exactly (passed through the environment, so awk does not process escapes in it). A failing
+          # ls-remote stops the step (pipefail); an empty answer means the branch is gone, which is a
+          # stale run too; more than one line cannot be a single head.
+          HEAD_NOW=$(git ls-remote --heads origin "refs/heads/${REF_NAME}" \
+            | WANT_REF="refs/heads/${REF_NAME}" awk '$2 == ENVIRON["WANT_REF"] { print $1 }')
+          if [ -n "$HEAD_NOW" ] && [ "$(printf '%s\n' "$HEAD_NOW" | wc -l)" -ne 1 ]; then
+            echo "::error::origin lists more than one head for ${REF_NAME}; no rc image"
+            exit 1
+          fi
+          if [ "$HEAD_NOW" != "$GITHUB_SHA" ]; then
+            echo "::notice::${GITHUB_SHA} is no longer the head of ${REF_NAME}; no rc image"
+            exit 0
+          fi
+          # Only a published release counts (scripts/rc-version.sh). Unlike a canary, an rc
+          # without a version is no rc at all, so an unreadable list fails the job.
+          RELEASED="${RUNNER_TEMP}/released-tags"
+          gh api "repos/${REPO}/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RELEASED"
+          BASE=$(bash scripts/rc-version.sh "$RELEASED" "$REF_NAME")
+          # Does the registry hold this ref? 0 yes, 1 no. Only the registry's own "not found" for this
+          # ref counts as no; any other answer (auth, network, rate limit, a missing command) stops
+          # the job rather than risk overwriting a tag.
+          held() {
+            local out
+            if out=$(docker buildx imagetools inspect --raw "$1" 2>&1); then return 0; fi
+            case "$out" in
+              *"$1: not found"*|*MANIFEST_UNKNOWN*|*"manifest unknown"*) return 1 ;;
+            esac
+            echo "::error::could not read $1 from the registry; no rc tag is written"
+            printf '%s\n' "$out" | head -n 5 || true
+            exit 1
+          }
+          N=""
+          for n in $(seq 1 9999); do
+            if ! held "${IMAGE}:${BASE}-rc.${n}"; then N="$n"; break; fi
+          done
+          if [ -z "$N" ]; then echo "::error::no free rc number for ${BASE}"; exit 1; fi
+          RC_VERSION="${BASE}-rc.${N}"
+          SHA_TAG="sha-${GITHUB_SHA:0:7}"
+          SHA_REF=""
+          if ! held "${IMAGE}:${SHA_TAG}"; then SHA_REF="${IMAGE}:${SHA_TAG}"; fi
+          echo "rc_version=${RC_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha_ref=${SHA_REF}" >> "$GITHUB_OUTPUT"
+          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "Built tags: ${RC_VERSION}${SHA_REF:+, ${SHA_TAG}}"
+
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        if: steps.meta.outputs.rc_version != ''
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/lynox-ai/lynox:scan-rc
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+            CANARY_VERSION=${{ steps.meta.outputs.rc_version }}
+          # As canary-build.yml: read staging's cache, write none, production stage fresh.
+          no-cache-filters: production
+          cache-from: type=gha,scope=staging-amd64
+
+      - name: Scan image for vulnerabilities
+        if: steps.meta.outputs.rc_version != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/lynox-ai/lynox:scan-rc
+          format: table
+          exit-code: '1'
+          severity: CRITICAL
+          ignore-unfixed: true
+
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        if: steps.meta.outputs.rc_version != ''
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/lynox-ai/lynox:${{ steps.meta.outputs.rc_version }}
+            ${{ steps.meta.outputs.sha_ref }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+            org.opencontainers.image.source=https://github.com/lynox-ai/lynox
+            lynox.rc.branch=${{ github.ref_name }}
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+            CANARY_VERSION=${{ steps.meta.outputs.rc_version }}
+          cache-from: type=gha,scope=staging-amd64
+
+      - name: Summary
+        if: steps.meta.outputs.rc_version != ''
+        env:
+          RC_VERSION: ${{ steps.meta.outputs.rc_version }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "## Release-candidate image pushed"
+            echo ""
+            echo "| Tag | Use for |"
+            echo "|-----|---------|"
+            echo "| \`ghcr.io/lynox-ai/lynox:${RC_VERSION}\` | pin walk and test instances |"
+            echo "| \`ghcr.io/lynox-ai/lynox:${SHA_TAG}\` | this commit (written only if it was not there yet) |"
+            echo ""
+            echo "After the pin, \`/api/health\` must show build_sha \`${GITHUB_SHA}\` and version \`${RC_VERSION}\`."
+          } >> "$GITHUB_STEP_SUMMARY"

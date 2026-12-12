@@ -58,7 +58,7 @@ type Channel = ChannelOutcome | ((row: () => Escalation) => Promise<ChannelOutco
  * sees the trigger's record at send time); ticks the trigger once. `awaitAnswer: false` for a
  * channel that never answers.
  */
-async function failOnce(channels: Channel[], awaitAnswer = true, createdBy?: string, mandateEditor?: string, workflowBy?: string, handTest = false): Promise<{ escalation: () => Escalation; escalated: number; seen: EscalateOpts[]; ended: () => string | null; sent: Array<{ audience?: string | undefined; mandateId?: string | undefined; body: string }> }> {
+async function failOnce(channels: Channel[], awaitAnswer = true, createdBy?: string, mandateEditor?: string, workflowBy?: string, handTest = false, containedOrigin?: string): Promise<{ escalation: () => Escalation; escalated: number; seen: EscalateOpts[]; ended: () => string | null; sent: Array<{ audience?: string | undefined; mandateId?: string | undefined; body: string }> }> {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-escal-'));
   dirs.push(dir);
   const history = new RunHistory(join(dir, 'history.db'));
@@ -87,7 +87,8 @@ async function failOnce(channels: Channel[], awaitAnswer = true, createdBy?: str
   const done = new Promise<void>((r) => { settled = r; });
   const engine = {
     getTaskManager: () => manager,
-    getToolContext: () => ({ containment: null }),
+    // A workflow that ran from a contained chat: not every person with access may read its plan.
+    getToolContext: () => ({ containment: containedOrigin === undefined ? null : { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === containedOrigin)) } }),
     getPromptStore: () => null,
     getRunHistory: () => history,
     getSecretStore: () => null,
@@ -116,6 +117,9 @@ async function failOnce(channels: Channel[], awaitAnswer = true, createdBy?: str
     // A mandate's trigger runs only with the owner's stamp (PRD B5).
     ...(createdBy !== undefined ? { createdBy, createdMandateId: 'M-1', ...(handTest ? {} : { confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner' }) } : {}),
   });
+  if (containedOrigin !== undefined) {
+    history.insertPipelineRun({ id: 'run-from-chat', manifestName: 'W', status: 'completed', manifestJson: '{}', workflowId: 'wf-1', originThreadId: containedOrigin });
+  }
   if (workflowBy !== undefined) {
     engineDb.getDb().prepare('UPDATE workflows SET created_by = ?, created_mandate_id = ? WHERE id = ?').run(workflowBy, 'M-1', 'wf-1');
   }
@@ -139,6 +143,22 @@ async function failOnce(channels: Channel[], awaitAnswer = true, createdBy?: str
   if (awaitAnswer) await done;
   return { escalation, escalated, seen, ended, sent };
 }
+
+// The failure of a plan the people with access may not read (its workflow ran from a contained
+// chat): the owner's alone. They cannot act on what they cannot read.
+describe('the failure of a workflow plan the people with access may not read', () => {
+  it('escalates to the owner\'s devices only', async () => {
+    const r = await failOnce(['delivered'], true, undefined, undefined, undefined, false, 'c-closed');
+    expect(r.seen.map((o) => o.audience)).toEqual(['owner']);
+    expect(r.sent.map((m) => m.audience)).toEqual(['owner']);
+  });
+
+  it('CONTROL: a workflow that ran from no contained chat escalates to every device, as before', async () => {
+    const r = await failOnce(['delivered']);
+    expect(r.seen.map((o) => o.audience)).toEqual([undefined]);
+    expect(r.sent.map((m) => m.audience)).toEqual([undefined]);
+  });
+});
 
 describe('a step id stored before ids had a shape, in the escalation thread', () => {
   // U-314: the thread's body reads as the assistant's own words, so an old id is not shown there.

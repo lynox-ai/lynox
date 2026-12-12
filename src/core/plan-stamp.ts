@@ -163,6 +163,47 @@ export function encodeStamp(at: string, wf: string | null, entries: readonly Sta
   return JSON.stringify({ at, wf, entries } satisfies StoredStamp);
 }
 
+/** Why a run that carries a stamp's connection list does not run the workflow it read last. */
+export const STAMPED_WORKFLOW_MOVED =
+  'Not run: the workflow was confirmed again after this run checked its connections against the owner\'s stamp. A later start reads the confirmation the workflow has then.';
+
+/**
+ * The run reads its workflow twice: once for the plan (`planOfTrigger`, whose confirmation
+ * `stampFromRow` holds the connection list to) and once more where it executes the steps. A
+ * confirmation between the two would run the newer steps under the list of the older one, so
+ * the copy the runner executes must carry the confirmation the list was checked against. The
+ * same holds for whom the run acts for, read with that plan: a mandate's run without a list
+ * passes it too. `stampedWf` is that confirmation; undefined for a run that acts for no mandate.
+ */
+export function stampedWorkflowRefusal(planned: { readonly confirmedAt?: string | null | undefined }, stampedWf: string | null | undefined): string | null {
+  if (stampedWf === undefined) return null;
+  return (planned.confirmedAt ?? null) === stampedWf ? null : STAMPED_WORKFLOW_MOVED;
+}
+
+/**
+ * Whom the run acts for comes from the same read as its confirmation (`planOfTrigger`). A mandate's
+ * change between that read and the runner's, confirmed by the owner in between, would run the
+ * mandate's steps for whom the earlier read named: the owner, with the owner's tools. So the runner
+ * asks, on the copy it executes, whom that copy acts for now, and refuses a copy that acts for
+ * another than the dispatch read (`readOf`, undefined for the owner). A workflow whose authorship
+ * cannot be read is refused too.
+ */
+export function authorshipMovedRefusal(
+  task: TriggerRecord, planned: { readonly id: string }, runHistory: RunHistory | null, readOf: RequestPrincipal | undefined,
+): string | null {
+  let a: ReturnType<RunHistory['getWorkflowAuthorship']> | undefined;
+  try {
+    a = runHistory?.getWorkflowAuthorship(planned.id);
+  } catch {
+    // Read as unreadable, as `planOfTriggerWith` reads a throw: refused, and nothing runs.
+    return STAMPED_WORKFLOW_MOVED;
+  }
+  if (a === undefined) return STAMPED_WORKFLOW_MOVED;
+  const now = planMembers(planMandate(planAuthorshipOf(task)), planMandate(planAuthorshipOfWorkflow(a))).of;
+  const tag = (p: RequestPrincipal | undefined): string => (p === undefined ? 'owner' : principalTag(p));
+  return tag(now) === tag(readOf) ? null : STAMPED_WORKFLOW_MOVED;
+}
+
 /**
  * The list a run may use, read back from the column: null unless the stored value is well formed,
  * was written with the stamp the trigger carries now (`confirmedAt`), and, for a workflow

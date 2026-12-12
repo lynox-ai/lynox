@@ -8,6 +8,7 @@ import { RunHistory } from './run-history.js';
 import { ExactMirror } from './history-markers.js';
 import { MigrationExporter } from './migration-export.js';
 import { MigrationImporter } from './migration-import.js';
+import { storeErasureImportRefusal } from './containment-erasure.js';
 import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey } from './migration-crypto.js';
 
 // An instance that holds the exact marker keeps it across a migration import that replaces its
@@ -116,5 +117,31 @@ describe('migration import — the exact marker', { timeout: 30_000 }, () => {
     expect(readFileSync(join(dst, 'engine.db')).equals(before)).toBe(true);
     expect(state(dst)).toEqual({ engine: true, copy: INSTANCE });
     expect(readdirSync(dst).filter((f) => f.includes('migration-tmp'))).toEqual([]);
+  });
+
+  // An import replaces engine.db, and with it the mark that fences a store connection being
+  // erased: the erasure would lose its record and the connection its fence.
+  it('is refused while a store connection\'s erasure is open, and engine.db stays byte-identical', () => {
+    const src = tmp(); const dst = tmp();
+    seed(src); seed(dst);
+    const raw = new Database(join(dst, 'engine.db'));
+    raw.prepare(
+      "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-1', 'api', 'shop-acme', 'owner_remove', 'enumerated', 2, 'running', 'now', 'later')",
+    ).run();
+    raw.close();
+    const before = readFileSync(join(dst, 'engine.db'));
+    expect(() => importInto(src, dst)).toThrow(storeErasureImportRefusal());
+    expect(readFileSync(join(dst, 'engine.db')).equals(before)).toBe(true);
+  });
+
+  it('the control: a released erasure does not stop the import', () => {
+    const src = tmp(); const dst = tmp();
+    seed(src); seed(dst);
+    const raw = new Database(join(dst, 'engine.db'));
+    raw.prepare(
+      "INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline) VALUES ('e-1', 'api', 'shop-acme', 'owner_remove', 'done', 9, 'done', 'now', 'now', 'later')",
+    ).run();
+    raw.close();
+    importInto(src, dst);
   });
 });

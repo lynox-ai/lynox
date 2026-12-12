@@ -50,7 +50,7 @@ export function isShopifyAdminUrl(url: string): boolean {
  * be recorded as one that reads the store. A missing connection is not among them: that halt is
  * `credential`, as for any host.
  */
-export type StoreAttachRefusal = 'shopifySelfHosted' | 'shopifyNotSetUp' | 'shopifyUnconfirmed' | 'shopifyNotCleared' | 'containmentUnwritable';
+export type StoreAttachRefusal = 'shopifySelfHosted' | 'shopifyNotSetUp' | 'shopifyUnconfirmed' | 'shopifyNotCleared' | 'containmentUnwritable' | 'connectionErasing';
 
 /** A request to a store carried a `secret:` reference, while a store pass would be possible. */
 export const SHOPIFY_CREDENTIAL_REFERENCE =
@@ -71,6 +71,13 @@ export const SHOPIFY_UNCONFIRMED =
 /** The control plane refused the instance. */
 export const SHOPIFY_NOT_CLEARED =
   'lynox has not cleared this instance for Shopify stores right now, so nothing was sent. Retrying does not change that, and do not try to reach the store another way. Tell the user that Shopify is not cleared for their instance right now and that only lynox can clear it.';
+
+/**
+ * The store connection is being erased (`containment-erasure.ts`): nothing new is contained for it,
+ * and no request goes out through it any more.
+ */
+export const CONNECTION_ERASING =
+  'this store connection is being erased at the owner\'s request, so nothing was sent to the store, and nothing will be sent through this connection again. Retrying, another profile or address does not change that. Tell the user that the store connection is being erased.';
 
 /**
  * A redirect from another host to a store. It names no address to send to: the one in the redirect

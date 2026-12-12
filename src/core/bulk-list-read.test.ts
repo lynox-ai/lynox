@@ -89,6 +89,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
     ackHosts: undefined,
     attach: async (_u, headers) => { headers['authorization'] = 'Basic fixture'; return { id: 'fixture', grantId: 'grant-1' }; },
     rateLimit: () => profileLimit,
+    rateLimitFreesInMs: () => null,
     scan: detectSecretInContent,
     connectedAccount: () => false,
     recordRead: null,
@@ -167,6 +168,65 @@ describe('reading a list', () => {
       expect(out.status).toBe('done');
       expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', total: 3, changes: { update: 3 } });
       expect(s.requests.map((r) => `${r.method} ${r.path}${r.search}`)).toEqual([1, 2, 3].map((i) => `GET ${PATH}/${String(i)}`));
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that no longer holds its trigger\'s run lease does not close the list it read, and says it was displaced', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      const out = await runBulkPreview(id, deps({ underLease: () => false }));
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+      expect(ledger.getListRun(id)!.state).toBe('pending');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that holds the lease closes the list with the write it handed the lease', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      const seen: Array<string | null> = [];
+      const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+      expect(out.status).toBe('done');
+      expect(seen).toEqual([null, BULK_HALT_REASONS.listed]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that no longer holds the lease does not close the preview it read, and says it was displaced', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      const out = await runBulkPreview(id, deps({ underLease: () => false }));
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null, unread: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that holds the lease closes the preview with the write it handed the lease', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      const seen: string[] = [];
+      const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.phase); write(); seen.push(ledger.getStatus(id)!.phase); return true; } }));
+      expect(out.status).toBe('done');
+      expect(seen).toEqual(['planned', 'previewed']);
     } finally {
       restore();
     }

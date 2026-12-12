@@ -3,7 +3,7 @@ import { BulkSourceError } from './bulk-plan.js';
 import { validateAgainstSchema } from './llm-helper.js';
 import {
   JUDGE_HTML_OUTPUT_CAP, JUDGE_MAX_AFTER_BYTES, JUDGE_MAX_HTML, JUDGE_MAX_STRING, judgeAfterBound, judgeCallSchema, judgeFields,
-  judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule,
+  judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule, SHOPIFY_CONTEXT_FIELDS, formattedContextOf,
 } from './bulk-judge-rule.js';
 import { htmlFieldsOfFormName } from './bulk-html.js';
 
@@ -215,5 +215,45 @@ describe('normalizeJudgeRule — an HTML field of the run\'s list form takes up 
     expect(judgeMaxOutputTokens(judgeCallSchema(plan({ title: text(2_000) }, 'shopify')))).toBe(8_000);
     // Below the cap the bound decides, as before.
     expect(judgeMaxOutputTokens(plan({ descriptionHtml: text(100) }, 'shopify').schema)).toBe(Math.max(256, judgeAfterBound(plan({ descriptionHtml: text(100) }, 'shopify').schema) + 128));
+  });
+});
+
+describe('normalizeJudgeRule — literal fields need a plain-text source', () => {
+  const schema = { weight: { type: 'number' }, count: { type: 'integer' }, title: { type: 'string', maxLength: 70 } };
+  const opts = { idField: 'id', htmlFields: htmlFieldsOfFormName('shopify'), contextFields: SHOPIFY_CONTEXT_FIELDS };
+  it('refuses a literal rule whose context holds only formatted fields, naming them', () => {
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'], literal: ['title'] }, opts))
+      .toThrow(/needs a plain-text field in judge\.context: "descriptionHtml" is formatted/);
+  });
+  it('takes it with one plain field beside them, and a rule without literal with formatted fields alone', () => {
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml', 'tags'], literal: ['title'] }, opts).literal).toEqual(['title']);
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'] }, opts).literal).toBeUndefined();
+  });
+});
+describe('normalizeJudgeRule — no number field is literal', () => {
+  const schema = { weight: { type: 'number' }, count: { type: 'integer' }, title: { type: 'string', maxLength: 70 } };
+  const opts = { idField: 'id', htmlFields: htmlFieldsOfFormName('shopify'), contextFields: SHOPIFY_CONTEXT_FIELDS };
+  it('refuses a number or an integer field named literal, naming it', () => {
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['weight'] }, opts)).toThrow(/judge\.literal names "weight", a number field/);
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['title', 'count'] }, opts)).toThrow(/judge\.literal names "count", a number field/);
+  });
+  it('takes the number field beside a literal text field, unchecked', () => {
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['tags'], literal: ['title'] }, opts).literal).toEqual(['title']);
+  });
+  it('refuses a field of fixed choices none of which could be found word for word, and takes one with a choice that could', () => {
+    const sizes = { size: { type: 'string', enum: ['38', '40', '-', 'A & B'] }, fit: { type: 'string', enum: ['S', 'M', '38'] } };
+    expect(() => normalizeJudgeRule({ rule: 'r', schema: sizes, context: ['tags'], literal: ['size'] }, opts)).toThrow(/judge\.literal names "size", none of whose choices could ever be found/);
+    expect(normalizeJudgeRule({ rule: 'r', schema: sizes, context: ['tags'], literal: ['fit'] }, opts).literal).toEqual(['fit']);
+  });
+});
+
+describe('formattedContextOf — the read fields a start view names as no source for a literal field', () => {
+  it('names the formatted read fields of each list form, and none for a data store or an image list', () => {
+    expect(formattedContextOf({ context: ['descriptionHtml', 'tags'] }, 'shopify')).toEqual(['descriptionHtml']);
+    expect(formattedContextOf({ context: ['descriptionHtml', 'tags'] }, 'shopify_filtered')).toEqual(['descriptionHtml']);
+    expect(formattedContextOf({ context: ['name', 'description', 'short_description'] }, 'woocommerce')).toEqual(['description', 'short_description']);
+    expect(formattedContextOf({ context: ['alt'] }, 'shopify_media')).toEqual([]);
+    expect(formattedContextOf({ context: ['note'] }, null)).toEqual([]);
+    expect(formattedContextOf({}, 'shopify')).toEqual([]);
   });
 });
