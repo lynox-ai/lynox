@@ -41,3 +41,13 @@ export function apiDeleteNotice(body: unknown, tf: (key: ApiDeleteNoticeKey, var
 	}
 	return lines;
 }
+
+/**
+ * The sentence of a refused delete of a store connection, by the way out the instance has
+ * (`managedWayOut`): an instance lynox runs names lynox support, a self-hosted one says the data
+ * stays. Until the answer is in, or when it failed, the self-hosted sentence shows, which names no
+ * way out that might not exist.
+ */
+export function storeDeleteRefusalKey(way: 'loading' | 'failed' | 'managed' | 'self'): 'apis.delete_store_support' | 'apis.delete_store_support_self' {
+	return way === 'managed' ? 'apis.delete_store_support' : 'apis.delete_store_support_self';
+}

@@ -1,5 +1,7 @@
 import { t, tf } from '../i18n.svelte.js';
-import { visible } from './workflow-stamp.js';
+import { foldSpace, visible } from './workflow-stamp.js';
+import { CLOSING_MARKS as CLOSING } from './value-breaks.js';
+import { printCodePoint } from '../visible-text.js';
 
 /** How many characters of a value someone else wrote a sentence shows, the cut one included. */
 export const SHOWN_VALUE_MAX = 80;
@@ -24,7 +26,7 @@ const VALUE_MARK = /[\uE000-\uE003]/g;
  * it says, it cannot read as lynox's own words.
  */
 export function shownValue(text: string): string {
-	const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+	const chars = Array.from(foldSpace(text));
 	const cut = chars.length > SHOWN_VALUE_MAX ? `${chars.slice(0, SHOWN_VALUE_MAX - 1).join('')}…` : chars.join('');
 	return setApart(visible(cut));
 }
@@ -32,12 +34,25 @@ export function shownValue(text: string): string {
 /**
  * A value between the two marks the view draws as a value set apart, on one line and not cut, with
  * a mark inside it printed as its code point: the box alone, with no character marking of its own.
- * For a sentence that marks characters its own way (the stamp's, by `markHidden`, which its
- * "marked above" note points at), and where a host is read from its end, which a cut would take.
+ * For text marked by `visible`, which prints a typed `<` that starts such a piece, so the typed
+ * text never reads as a mark; text marked by `markHidden` takes {@link setApartMarked}.
  */
 export function setApart(text: string): string {
-	const flat = text.replace(/\s+/g, ' ').trim().replace(VALUE_MARK, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>`);
-	return `${VALUE_OPEN}${flat}${VALUE_CLOSE}`;
+	return apart(text, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>`);
+}
+
+/**
+ * {@link setApart} for text marked by `markHidden`, which prints its marks as `printCodePoint`
+ * does and prints every opening bracket of that form as well. A mark inside the value is printed
+ * the same way, so typed text that spells one never reads as one; printed in `setApart`'s form,
+ * the typed text and the mark would read alike, as nothing in `markHidden` prints a `<`.
+ */
+export function setApartMarked(text: string): string {
+	return apart(text, (c) => printCodePoint(c, true));
+}
+
+function apart(text: string, print: (c: string) => string): string {
+	return `${VALUE_OPEN}${text.replace(/\s+/g, ' ').trim().replace(VALUE_MARK, print)}${VALUE_CLOSE}`;
 }
 
 /**
@@ -46,7 +61,7 @@ export function setApart(text: string): string {
  * folded, joined by commas. Empty when the list names no one.
  */
 export function pausedWhoText(names: readonly string[] | undefined): string {
-	return (names ?? []).map((name) => visible(name.replace(/\s+/g, ' ').trim())).filter((name) => name !== '').join(', ');
+	return (names ?? []).map((name) => (name === '' ? t('mandate.deleted') : visible(foldSpace(name)))).filter((name) => name !== '').join(', ');
 }
 
 /**
@@ -107,11 +122,6 @@ export function segments(line: string): Segment[] {
 	return out;
 }
 
-/**
- * Punctuation that closes on what stands before it: it never starts a line of its own. With the
- * German closing quotes (“ ‘ › « ‹, which open elsewhere): right behind a box, with no space, they close.
- */
-const CLOSING = /^[.,:;!?…)\]’”»“‘›«‹]+/u;
 
 /**
  * A {@link Segment} with the punctuation right behind it (`tail`), which the view keeps on its line;
@@ -225,6 +235,14 @@ export interface TakeoverLine {
 
 const MANDATE_TAG = 'mandate:';
 
+/**
+ * The name a person with access is shown under: their address, or, where a person erasure took it,
+ * a description that stands as a name (U-574). The engine sends no address for such a person.
+ */
+export function personName(name: string): string {
+	return name === '' ? t('mandate.deleted') : name;
+}
+
 /** The address in a mandate tag; the tag itself when it is none. */
 export function nameOfTag(tag: string): string {
 	return tag.startsWith(MANDATE_TAG) ? tag.slice(MANDATE_TAG.length) : tag;
@@ -247,7 +265,7 @@ export function planList(titles: readonly string[]): string {
  * same.
  */
 export function wholeValue(text: string): string {
-	return setApart(visible(text.replace(/\s+/g, ' ').trim()));
+	return setApart(visible(foldSpace(text)));
 }
 
 /** How a sentence shows the values in it: cut, with a list folded past five; or whole and unfolded. */
@@ -268,11 +286,11 @@ type WorkflowRole = 'workflow-created' | 'workflow-edited';
 function roleLines(m: TakeoverMember, workflow: string | null, workflowRoles: ReadonlySet<WorkflowRole>): TakeoverLine[] {
 	const lines: TakeoverLine[] = m.roles
 		.filter((role): role is 'created' | 'edited' => role === 'created' || role === 'edited')
-		.map((role) => ({ kind: 'role' as const, text: tf(`takeover.role.${role}`, { name: shownValue(m.name) }) }));
+		.map((role) => ({ kind: 'role' as const, text: tf(`takeover.role.${role}`, { name: shownValue(personName(m.name)) }) }));
 	// Without a workflow in the preview the line would quote nothing: it is not said.
 	if (workflow === null || !m.roles.some((role) => role === 'workflow-created' || role === 'workflow-edited') || workflowRoles.size === 0) return lines;
 	const key = workflowRoles.size === 2 ? 'takeover.role.workflow-created-edited' : `takeover.role.${[...workflowRoles][0]}`;
-	lines.push({ kind: 'role', text: tf(key, { name: shownValue(m.name), workflow: shownValue(workflow) }) });
+	lines.push({ kind: 'role', text: tf(key, { name: shownValue(personName(m.name)), workflow: shownValue(workflow) }) });
 	return lines;
 }
 
@@ -290,7 +308,7 @@ function f2Line(p: TakeoverPreview): { line: TakeoverLine; by: TakeoverMember; r
 	if (by === undefined) return null;
 	const role = marked !== undefined && from !== null ? from.role : by.roles.includes('workflow-edited') ? 'workflow-edited' : 'workflow-created';
 	const changed = role === 'workflow-edited';
-	const vars = { workflow: shownValue(p.workflow.name), name: shownValue(by.name) };
+	const vars = { workflow: shownValue(p.workflow.name), name: shownValue(personName(by.name)) };
 	const head = tf(changed ? 'takeover.f2.changed' : 'takeover.f2.created', vars);
 	const text = p.alsoReleased.length === 0 ? head : `${head} ${tf('takeover.f2.released', { plans: planList(p.alsoReleased.map((r) => r.title)) })}`;
 	return { line: { kind: 'f2', text }, by, role };
@@ -318,13 +336,13 @@ export function memberChangeLines(changes: readonly TakeoverMemberChange[], list
 	const sameAsListed = (ids: ReadonlySet<string>): boolean => ids.size === listed.size && [...ids].every((id) => listed.has(id));
 	return [...groups.values()].map((g, i) => {
 		const one = g.titles.length === 1;
-		const before = as.value(nameOfTag(g.before));
+		const before = as.value(personName(nameOfTag(g.before)));
 		const plan = as.value(g.titles[0]!);
 		const text = g.after === null
 			? (one ? tf('takeover.change.owner_one', { plan, before })
 				: i === 0 && sameAsListed(g.ids) ? tf('takeover.change.owner_many_listed', { before })
 					: tf('takeover.change.owner_many', { plans: as.list(g.titles), before }))
-			: (one ? tf('takeover.change.member_one', { plan, before, after: as.value(nameOfTag(g.after)) }) : tf('takeover.change.member_many', { plans: as.list(g.titles), before, after: as.value(nameOfTag(g.after)) }));
+			: (one ? tf('takeover.change.member_one', { plan, before, after: as.value(personName(nameOfTag(g.after))) }) : tf('takeover.change.member_many', { plans: as.list(g.titles), before, after: as.value(personName(nameOfTag(g.after))) }));
 		return { kind: 'member_change' as const, text, about: [...g.ids] };
 	});
 }
@@ -338,7 +356,7 @@ function connectionLines(p: TakeoverPreview): TakeoverLine[] {
 	return p.connections.map((c) => ({
 		kind: 'connection' as const,
 		text: tf('takeover.connection', {
-			name: c.by !== null ? shownValue(c.by) : t('takeover.connection_someone'),
+			name: c.by !== null ? shownValue(personName(c.by)) : t('takeover.connection_someone'),
 			provider: shownValue(c.provider),
 			account: c.account !== null && c.account !== '' && c.account.toLowerCase() !== c.by?.toLowerCase() ? ` (${shownValue(c.account)})` : '',
 		}),
@@ -355,7 +373,7 @@ function runsAsLine(p: TakeoverPreview): TakeoverLine {
 	const changed = member?.roles.includes('workflow-edited') === true;
 	return {
 		kind: 'runs_as_member',
-		text: tf(changed ? 'takeover.runs_as_member.changed' : 'takeover.runs_as_member.created', { name: shownValue(name), workflow: p.workflow === null ? '' : shownValue(p.workflow.name) }),
+		text: tf(changed ? 'takeover.runs_as_member.changed' : 'takeover.runs_as_member.created', { name: shownValue(personName(name)), workflow: p.workflow === null ? '' : shownValue(p.workflow.name) }),
 	};
 }
 
@@ -378,7 +396,7 @@ export function takeoverLines(p: TakeoverPreview, formatDate: (iso: string) => s
 	// also under their other access. A person is who the owner reads, uncut: two names that differ
 	// only in whitespace read alike, so they are one person here too, and a hidden character is
 	// printed, so a name that carries one is a person of its own.
-	const person = (name: string): string => visible(name.replace(/\s+/g, ' ').trim());
+	const person = (name: string): string => visible(foldSpace(name));
 	const workflowRoles = new Map<string, Set<WorkflowRole>>();
 	for (const m of p.members) {
 		const roles = workflowRoles.get(person(m.name)) ?? new Set<WorkflowRole>();
@@ -433,7 +451,7 @@ export function endedNotices(plans: ReadonlyArray<{ title: string; paused_ended?
 	// One plan is named by its title: the notice stands above the whole list, not at the plan (ux).
 	return [...byAccess.values()].map(({ ended, titles }) => {
 		const form = titles.length === 1 ? 'one' : 'many';
-		const text = tf(`takeover.notice.${ended.reason}_${form}`, { name: shownValue(ended.email), date: formatDate(ended.ends_at), count: String(titles.length), plan: titles[0] === undefined ? '' : shownValue(titles[0]) });
+		const text = tf(`takeover.notice.${ended.reason}_${form}`, { name: shownValue(personName(ended.email)), date: formatDate(ended.ends_at), count: String(titles.length), plan: titles[0] === undefined ? '' : shownValue(titles[0]) });
 		return ended.reason === 'expired' && !ended.warned ? `${text} ${t('takeover.notice.no_advance')}` : text;
 	});
 }

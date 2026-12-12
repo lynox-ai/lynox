@@ -8,6 +8,7 @@ import { apiSetupTool } from './api-setup.js';
 import { ApiStore, type ApiProfile, type OAuthGrantRecord } from '../../core/api-store.js';
 import { runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { sharedRefreshRefusal } from '../../core/profile-secret-view.js';
+import { tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
@@ -217,10 +218,12 @@ describe('fetch_token on a member\'s connection', () => {
   });
 });
 
-// A working exchange in the member's run, on the member's connection a provider had refused: the
-// provider's erasure still held is cancelled, and its audit row names the member, not the owner.
-describe('fetch_token in the member\'s run after a provider\'s refusal', () => {
-  it('cancels the held erasure of the member\'s own grant, naming the member', async () => {
+// A profile the member set up names a token endpoint of the member's choosing, so a provider's
+// refusal on it writes a closing record, never an erasure: the member's run neither promises an
+// erasure nor finds one to cancel. Whose consent cancels a held erasure is shown on a profile the
+// owner set up (provider-erasure-reconnect.test.ts).
+describe('fetch_token in the member\'s run on the member\'s own profile, after a provider\'s refusal', () => {
+  async function onMemberProfile(response: Response, run: (reply: string, records: () => ReadonlyArray<{ kind: string; holdUntil: string | null; historyState: string }>, cancelRows: () => unknown[]) => void, refusedBefore?: 'closing' | 'erasure', over: Partial<ApiProfile> = {}): Promise<void> {
     const { EngineDb } = await import('../../core/engine-db.js');
     const { ConnectionStore } = await import('../../core/connection-store.js');
     const { GrantLedger } = await import('../../core/grant-ledger.js');
@@ -235,8 +238,8 @@ describe('fetch_token in the member\'s run after a provider\'s refusal', () => {
       store.setConnectionStore(conn);
       store.setGrantLedger(new GrantLedger(db.getDb()));
       store.setAuditLog(new AuditLog(db.getDb()));
-      expect(store.save(crmProfile()).ok).toBe(true);
-      expect(store.markRevokedWithRecord('crm-api', 'fp-refused', new Date(), true)).toBe('erasure');
+      expect(store.save(crmProfile(over)).ok).toBe(true);
+      if (refusedBefore !== undefined) expect(store.markRevokedWithRecord('crm-api', 'fp-refused', new Date(), true)).toBe(refusedBefore);
       const values: Record<string, string> = { CRM_CLIENT_ID: 'client-1', CRM_CLIENT_SECRET: 'secret-1', CRM_API_REFRESH_TOKEN: 'rt-1' };
       const vault = {
         resolve: (n: string) => values[n] ?? null,
@@ -247,7 +250,7 @@ describe('fetch_token in the member\'s run after a provider\'s refusal', () => {
         listNames: () => Object.keys(values),
         maskSecrets: (t: string) => t,
       };
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ access_token: 'at-2', expires_in: 3600 }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
       // The owner released the client pair to the member's profile, for the member's grant.
       const { releaseBinding } = await import('../../core/profile-secret-view.js');
       const agent = agentWith(store, MANDATE, ['M-1'], vault) as unknown as { toolContext: Record<string, unknown> };
@@ -259,22 +262,65 @@ describe('fetch_token in the member\'s run after a provider\'s refusal', () => {
         },
         requestOf: () => undefined, replaceRequests: () => 0, pendingReleases: () => [], activeReleases: () => [], forgetProfile: () => undefined,
       };
-      const reply = await run(agent as never, { action: 'fetch_token', id: 'crm-api' });
-      const record = erasure.erasureRecords(db.getDb(), 'crm-api').find((r) => r.cause === 'provider_revoked')!;
-      expect(record.historyState, reply).toBe('cancelled');
-      expect(db.getDb().prepare("SELECT actor_kind AS a, actor_email AS e, mandate_id AS m FROM audit_log WHERE action = 'connection.erasure.cancel'").all())
-        .toEqual([{ a: 'mandate', e: 'setup@example.org', m: 'M-1' }]);
-      // The row names the profile by its opaque id, not by the slug the model chose; the owner
-      // reads the slug back through the record id.
-      const trail = store.trailIdOf('crm-api');
-      expect(trail).toMatch(/^apf_[0-9a-f]{16}$/);
-      expect(db.getDb().prepare("SELECT target AS t FROM audit_log WHERE action = 'connection.erasure.cancel'").all())
-        .toEqual([{ t: `${trail} ${record.id} lift` }]);
-      expect(db.getDb().prepare('SELECT connection_id AS c FROM connection_records WHERE id = ?').get(record.id)).toEqual({ c: 'crm-api' });
+      const reply = await run_(agent);
+      const records = (): ReadonlyArray<{ kind: string; holdUntil: string | null; historyState: string }> => erasure.erasureRecords(db.getDb(), 'crm-api').filter((r) => r.cause === 'provider_revoked');
+      const cancelRows = (): unknown[] => db.getDb().prepare("SELECT actor_kind AS a, actor_email AS e, mandate_id AS m FROM audit_log WHERE action = 'connection.erasure.cancel'").all();
+      run(reply, records, cancelRows);
     } finally {
       restore();
       db.close();
     }
+  }
+  const run_ = (agent: unknown): Promise<string> => run(agent as never, { action: 'fetch_token', id: 'crm-api' });
+  const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  it('a refusal writes a closing record, and the reply names no erasure', async () => {
+    await onMemberProfile(json(400, { error: 'invalid_grant' }), (reply, records) => {
+      expect(records().map((r) => [r.kind, r.holdUntil]), reply).toEqual([['closing', null]]);
+      expect(reply).not.toMatch(/erasure|will delete|stop this/i);
+    });
+  });
+
+  it('a working exchange after the refusal finds nothing held to cancel, and writes no cancel row', async () => {
+    await onMemberProfile(json(200, { access_token: 'at-2', expires_in: 3600 }), (reply, records, cancelRows) => {
+      expect(reply).toContain('Token exchange OK');
+      expect(records().map((r) => r.kind), reply).toEqual(['closing']);
+      expect(cancelRows()).toEqual([]);
+    }, 'closing');
+  });
+
+  // The way out that stays: on a profile the owner set up, the member's own grant refused holds an
+  // erasure, and a working exchange in the member's run cancels it, naming the member.
+  it('control: on a profile the owner set up, a working exchange in the member\'s run cancels the held erasure of the member\'s grant, naming the member', async () => {
+    await onMemberProfile(json(200, { access_token: 'at-2', expires_in: 3600 }), (reply, records, cancelRows) => {
+      expect(reply).toContain('Token exchange OK');
+      expect(records().map((r) => [r.kind, r.historyState]), reply).toEqual([['erasure', 'cancelled']]);
+      expect(cancelRows()).toEqual([{ a: 'mandate', e: 'setup@example.org', m: 'M-1' }]);
+    }, 'erasure', { created_by: undefined });
+  });
+
+  // Who may stop the erasure is told by the cancel rule itself, for the run that reads the reply.
+  // The grant stamped with the client and refresh token the exchange presents, so a refusal is one.
+  const minted = { minted_by: tokenFingerprint('client-1'), minted_for: tokenFingerprint('rt-1') };
+  it('on a profile the owner set up, the member\'s own grant refused: an erasure, and the reply says the user can stop it', async () => {
+    const { mayCancelProviderErasure } = await import('../../core/connection-erasure.js');
+    expect(mayCancelProviderErasure(MANDATE, MANDATE_GRANT)).toBe(true);
+    await onMemberProfile(json(400, { error: 'invalid_grant' }), (reply, records) => {
+      expect(records().map((r) => r.kind), reply).toEqual(['erasure']);
+      expect(reply).toMatch(/The user can stop this before \d{4}-\d{2}-\d{2} by connecting the profile again and signing in to the provider\./);
+      expect(reply).not.toContain('The owner of this instance can stop this');
+    }, undefined, { created_by: undefined, oauth_grant: { ...MANDATE_GRANT, ...minted } });
+  });
+
+  it('on the owner\'s profile and grant, the member\'s refusal: an erasure, and the reply says only the owner\'s sign-in stops it', async () => {
+    const { mayCancelProviderErasure } = await import('../../core/connection-erasure.js');
+    const ownersGrant = { origin: 'callback', state: 'connected', ...minted } as OAuthGrantRecord;
+    expect(mayCancelProviderErasure(MANDATE, ownersGrant)).toBe(false);
+    await onMemberProfile(json(400, { error: 'invalid_grant' }), (reply, records) => {
+      expect(records().map((r) => r.kind), reply).toEqual(['erasure']);
+      expect(reply).toMatch(/The owner of this instance can stop this before \d{4}-\d{2}-\d{2} by connecting the profile again and signing in to the provider\. A new sign-in by the user does not stop it\./);
+      expect(reply).not.toContain('The user can stop this');
+    }, undefined, { created_by: undefined, oauth_grant: ownersGrant });
   });
 });
 

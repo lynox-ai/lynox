@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
@@ -31,6 +32,7 @@
 		getPendingSecretPrompt,
 		getSecretPromptGeneration,
 		submitSecret,
+		secretSubmitToast,
 		cancelSecret,
 		getPendingMailConnect,
 		getPendingTestQuestion,
@@ -112,12 +114,12 @@
 	import { scheduledTaskTurn } from '../utils/scheduled-task-turn.js';
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
-	import { formatCountdown } from '../utils/time.js';
+	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
-	import { contentBottomOf, contentLeftBelow, linesLeftBelow, readOnStep, splitPromptHead } from '../utils/prompt-head.js';
+	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
 	import PromptQuestionField from './PromptQuestionField.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
@@ -730,6 +732,10 @@
 	 *  below its box's edge. Such a question is rendered markup in a box of fixed height; without a
 	 *  count and a fade the end of it is not seen, and it may be what the yes is for. */
 	let questionBelow = $state(0);
+	/** Set by "read more": the question's box then shows all of it, from its first line, and no
+	 *  longer scrolls on its own. A box that scrolled moved the tool and the act out of sight with
+	 *  nothing to say they were there; a taller card makes the prompt stack scroll as a page. */
+	let questionOpen = $state(false);
 	const questionBelowLabel = $derived(questionBelow === 1 ? t('chat.prompt_read_more_one') : tf('chat.prompt_read_more', { n: String(questionBelow) }));
 	function questionBox(): HTMLElement | null {
 		return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-pending-prompt] [data-prompt-markdown]');
@@ -741,14 +747,29 @@
 		const left = contentLeftBelow({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop, bottom: el.getBoundingClientRect().bottom }, contentBottom);
 		questionBelow = linesLeftBelow(left, parseFloat(getComputedStyle(el).lineHeight) || 22);
 	}
-	/** On by the whole lines seen above the fade (`readOnStep`): no line is passed over. */
+	/** Opens the box to its full height. Its first line stays in view: if the prompt stack has to
+	 *  scroll for the taller card, it is brought to the question's start, not to its end. The button
+	 *  goes once nothing lies below, so focus moves to the card instead of falling to the page. */
 	function readOnQuestion(): void {
-		const el = questionBox();
-		if (!el) return;
-		const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 22;
-		const fade = el.parentElement?.querySelector<HTMLElement>(':scope > [data-prompt-fade]')?.offsetHeight ?? 32;
-		el.scrollBy({ top: readOnStep(el.clientHeight, lineHeight, fade), behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		questionOpen = true;
+		void tick().then(() => {
+			const el = questionBox();
+			const stack = el?.closest<HTMLElement>('[data-chat-stack]');
+			if (!el || !stack) return;
+			// The stack's visible top, or the window's when the stack starts above it (keyboard open).
+			const above = el.getBoundingClientRect().top - Math.max(stack.getBoundingClientRect().top, 0);
+			if (above < 0) stack.scrollBy({ top: above, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+			el.closest<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
+		});
 	}
+	// A new question, or one whose text changed in place, opens closed. Keyed on id and text as one
+	// value, not on the prompt object or its parsed segments, which a reconnect rebuilds for the
+	// same question.
+	const openQuestionKey = $derived.by(() => (pendingPermission ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : ''));
+	$effect(() => {
+		void openQuestionKey;
+		questionOpen = false;
+	});
 	$effect(() => {
 		void pendingPermission?.promptId;
 		void pendingPermission?.question;
@@ -793,7 +814,9 @@
 		void pendingPermission?.promptId;
 		selectedOptions = [];
 	});
-	let answeredPrompts = $state<{ question: string; answer: string }[]>([]);
+	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
+	 *  the bar says what was decided, not which button said it. */
+	let answeredPrompts = $state<{ question: string; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -802,13 +825,17 @@
 		if (!p?.timeoutMs || !p.receivedAt) { promptSecondsLeft = null; return; }
 		const update = () => {
 			const elapsed = Date.now() - p.receivedAt!;
-			const left = Math.max(0, Math.ceil((p.timeoutMs! - elapsed) / 1000));
+			// Rounded down: the card never says more time than there is.
+			const left = Math.max(0, Math.floor((p.timeoutMs! - elapsed) / 1000));
 			promptSecondsLeft = left;
 		};
 		update();
 		const timer = setInterval(update, 1000);
 		return () => clearInterval(timer);
 	});
+
+	/** What the card says about that time: nothing with an hour or more left. */
+	const promptExpiryShown = $derived(promptSecondsLeft !== null ? promptExpiry(promptSecondsLeft) : null);
 
 	// Secret prompt state
 	let secretValue = $state('');
@@ -834,14 +861,8 @@
 
 	async function handleSecretSave() {
 		if (!pendingSecret || !secretValue.trim()) return;
-		const result = await submitSecret(pendingSecret.name, secretValue.trim());
-		if (result === 'saved') {
-			addToast(t('chat.secret_saved'), 'success', 3000);
-		} else if (result === 'managed_blocked') {
-			addToast(t('chat.secret_managed_blocked'), 'error', 7000);
-		} else {
-			addToast(t('chat.secret_vault_error'), 'error', 5000);
-		}
+		const toast = secretSubmitToast(await submitSecret(pendingSecret.name, secretValue.trim()));
+		addToast(t(toast.key), toast.type, toast.ms);
 		secretValue = '';
 		secretConsented = false;
 	}
@@ -923,7 +944,7 @@
 	// streaming spinner with no visible confirmation that their click was
 	// received. We hold the form open in an "in-flight" state for a few
 	// seconds so the click feels like it produced a result.
-	let approvalInflight = $state<{ question: string; answer: 'y' | 'n' } | null>(null);
+	let approvalInflight = $state<{ question: string; state: RunningState } | null>(null);
 	let approvalInflightTimer: ReturnType<typeof setTimeout> | null = null;
 	let recordingSeconds = $state(0);
 	let recordingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1393,18 +1414,19 @@
 		// were stacking the entire decision history above the active prompt
 		// and pushing the chat off-screen. Users only need the last answer
 		// to reconsider via the "edit" button below.
-		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer }];
+		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
+		const state = answeredState(pendingPermission.consent, answer);
+		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
 		// inside replyPermission(), so without this we'd swap straight from
 		// the prompt card to the streaming spinner with no acknowledgment
 		// that the click landed. Hold a transient confirmation in the same
 		// slot until the next assistant token streams or a short timeout.
-		// A click on one of the engine's confirmations, by its key; typed text is no key.
-		const decided = pendingPermission.consent !== undefined ? consentAnswer(pendingPermission.consent, answer) : undefined;
-		// An adjust asks what to change and the run goes on: it is acknowledged as neither.
-		if (decided !== undefined && decided !== 'adjust') {
-			approvalInflight = { question: pendingPermission.question, answer: decided === 'deny' || decided === 'cancel' ? 'n' : 'y' };
+		// It says the bar's state. An adjust asks what to change and the run goes on, and a skip
+		// decided nothing: neither is acknowledged.
+		if (state !== undefined && state !== 'skipped') {
+			approvalInflight = { question: pendingPermission.question, state };
 			if (approvalInflightTimer) clearTimeout(approvalInflightTimer);
 			approvalInflightTimer = setTimeout(() => { approvalInflight = null; approvalInflightTimer = null; }, 6000);
 		}
@@ -2544,15 +2566,15 @@
 			{/if}
 			<!-- A hold_exhausted note's code carries the whole sentence; its detail is the engine's English copy of it. -->
 			{#if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined && budgetLines}
-				<!-- A capped message's note says it in the reader's words; the engine's English
-				     sentence is for debugging and waits behind Details. -->
+				<!-- A capped message's note says it in the reader's words; the engine's sentence
+				     names the amounts again and waits behind Details. -->
 				<details class="mt-1" data-budget-details>
 					<summary class="cursor-pointer text-[11px] text-text-subtle/80">{t('chat.note.budget.details')}</summary>
-					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words" lang="en">{note.detail}</div>
+					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 				</details>
 			{:else if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined}
-				<!-- A blocked run's reason is the engine's English sentence. -->
-				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words" lang={note.code === 'run_blocked' ? 'en' : undefined}>{note.detail}</div>
+				<!-- A blocked run's reason is the engine's sentence, in the instance's language. -->
+				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 			{/if}
 		</div>
 	</div>
@@ -3050,7 +3072,7 @@
 								{userText}
 							{/if}
 							{#if msg.failed}
-								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t(msg.noResponse ? 'chat.send_no_response' : 'chat.send_failed')}</span>
+								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t(msg.noResponse || msg.sendUnconfirmed ? 'chat.send_no_response' : 'chat.send_failed')}</span>
 							{:else if msg.held}
 								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-text-subtle mt-1">{t('chat.send_held')}</span>
 							{:else if msg.queued}
@@ -3653,11 +3675,13 @@
 				{#each answeredPrompts as ap}
 					<div class="flex items-center gap-2 text-xs group">
 						<span class="text-text-subtle flex-1">{ap.question}</span>
-						<span class="text-accent-text font-medium">{ap.answer}</span>
+						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->
+						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>
 						<button
 							onclick={() => { void abortRun().then((stopped) => { if (stopped) { answeredPrompts = []; addToast(t('chat.retry_hint'), 'info'); } }); /* never rejects; a stop that does not arrive is reported instead */ }}
 							class="text-text-subtle hover:text-accent-text transition-colors shrink-0 p-1.5"
 							title={t('chat.edit_answer')}
+							aria-label={t('chat.edit_answer')}
 						>
 							<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" /></svg>
 						</button>
@@ -3674,8 +3698,8 @@
 	{#if approvalInflight && !pendingPermission && !inBatchMode}
 		<div class="border-t border-border bg-bg-subtle px-4 py-3" role="status" aria-live="polite">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto flex items-start gap-2">
-				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.answer === 'y' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-					{#if approvalInflight.answer === 'y'}
+				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.state !== 'denied' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+					{#if approvalInflight.state !== 'denied'}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
 					{:else}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -3688,7 +3712,7 @@
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
 						</svg>
-						<span>{approvalInflight.answer === 'y' ? t('chat.permission_running') : t('chat.permission_denied_running')}</span>
+						<span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>
 					</div>
 				</div>
 			</div>
@@ -3733,7 +3757,7 @@
 						     under it say how many lines, as the engine's own confirmation does. -->
 						<div class="flex flex-1 min-w-0 flex-col">
 						<div class="relative flex min-w-0 flex-col">
-						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
+						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed {questionOpen ? '' : 'max-h-64 overflow-y-auto scrollbar-thin'} [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
 							<!-- Filled by insertChecked: renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts), its links checked on the inserted nodes. -->
 						</div>
 						{#if questionBelow > 0}
@@ -3748,8 +3772,10 @@
 					</div>
 					{/if}
 					<div class="flex items-center gap-1.5 shrink-0 self-start">
-						{#if promptSecondsLeft !== null && promptSecondsLeft !== undefined}
-							<span class="text-[11px] font-mono tabular-nums {promptSecondsLeft < 60 ? 'text-warning' : 'text-text-subtle'}" title={t('chat.prompt_timeout_left')}>{formatCountdown(promptSecondsLeft)}</span>
+						<!-- Only when it matters (under an hour), in words; no aria-live, so a screen reader is
+						     not told every tick. -->
+						{#if promptExpiryShown}
+							<span class="text-[11px] tabular-nums {promptExpiryShown.key === 'chat.prompt_expires_s' ? 'text-warning' : 'text-text-subtle'}" data-prompt-expiry>{tf(promptExpiryShown.key, { n: String(promptExpiryShown.n) })}</span>
 						{/if}
 						{#if !isPermissionGuard && !isDeepConsent && !toolConsent}
 							<button onclick={() => answerPrompt('__dismissed__')} class="p-1.5 rounded text-text-subtle hover:text-text hover:bg-bg-muted transition-colors" aria-label={t('chat.dismiss')}>

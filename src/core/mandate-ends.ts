@@ -95,7 +95,23 @@ export class MandateEnds {
    * revoked it.
    */
   revoke(mandateId: string, atS: number = Math.floor(Date.now() / 1000)): boolean {
-    if (this.revokeStmt.run(mandateId, atS, atS).changes === 0) return false;
+    if (!this.revokeInTransaction(mandateId, atS)) return false;
+    this.announceRevoked(mandateId);
+    return true;
+  }
+
+  /**
+   * {@link revoke} without telling anyone, for a caller's transaction on this database: the row
+   * commits or rolls back with what the caller writes beside it. The caller tells the listeners
+   * with {@link announceRevoked} once its transaction has committed, so one that rolled back has
+   * told no one. Returns whether this call revoked it.
+   */
+  revokeInTransaction(mandateId: string, atS: number = Math.floor(Date.now() / 1000)): boolean {
+    return this.revokeStmt.run(mandateId, atS, atS).changes > 0;
+  }
+
+  /** Tells every revoke listener of a revoke {@link revokeInTransaction} wrote and its transaction committed. */
+  announceRevoked(mandateId: string): void {
     for (const listener of this.revokeListeners) {
       try {
         listener(mandateId);
@@ -103,7 +119,6 @@ export class MandateEnds {
         process.stderr.write(`[lynox] a revoke listener failed for a mandate: ${processErrorText(err)}\n`);
       }
     }
-    return true;
   }
 
   /** Be told of every later revoke. Returns the call that stops it. */

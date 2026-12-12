@@ -5,9 +5,10 @@ import { lockedTierSlots, LockedSlotError } from './config.js';
 import type { UntrustedCause } from './untrusted-signals.js';
 
 import type { Engine, RunContext } from './engine.js';
-import { checkPersistentBudget, getSessionCostCeiling } from './session-budget.js';
+import { checkPersistentBudget, budgetRefusal, getSessionCostCeiling } from './session-budget.js';
 import { formatUsdAmount } from './utils.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
+import { noticeLanguage, RUN_BLOCKED_PREFIX } from './notice-language.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { runSavedWorkflow, type RunSavedWorkflowResult } from '../tools/builtin/pipeline.js';
@@ -131,7 +132,8 @@ export async function runGuardedSavedWorkflow(
   // 1. Persistent daily/monthly cap — same gate Session.run() checks first.
   const budgetCheck = checkPersistentBudget();
   if (!budgetCheck.allowed) {
-    return { ok: false, error: budgetCheck.reason ?? 'Budget exceeded.' };
+    // Read by a person, in the instance's language, as a chat's refusal is.
+    return { ok: false, error: budgetRefusal(budgetCheck, noticeLanguage(engine.config.language)) };
   }
 
   const config = engine.getUserConfig();
@@ -178,7 +180,8 @@ export async function runGuardedSavedWorkflow(
       return { ok: false, error: `Run blocked: ${workflowHoldRefusal(capUsd)}`, refusal: { code: 'hold_exhausted', cap: formatUsdAmount(capUsd) } };
     }
     const reason = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: `Run blocked: ${reason}` };
+    // The hook words its reason in the instance's language; the prefix follows it.
+    return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}` };
   }
   try {
     return await runAdmittedWorkflow(engine, workflowId, params, opts, config, runContext);

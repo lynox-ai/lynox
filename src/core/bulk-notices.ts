@@ -21,6 +21,10 @@ export interface BulkApplyCounts {
 
 export type BulkPhase = 'apply' | 'preview' | 'judge';
 
+/** Why an atomic run rolled back: a target that could not be written, the owner's stop, its time
+ *  budget, or bulk runs turned off by the lynox team (`operator`). */
+export type BulkAtomicCause = 'failed' | 'stopped' | 'time' | 'operator';
+
 /** Which filters a Shopify list names, for its sentences: its group (`both` = type and vendor), a
  *  status alone, or a group read among one status (`group_status`). */
 export type ShopifyFilterKind = 'product_type' | 'vendor' | 'both' | 'status' | 'group_status';
@@ -95,10 +99,14 @@ export interface BulkNotices {
   readonly noExternalTargets: string;
   /** A run not ready to be read, by phase and whether it is halted (B15). */
   notReadyToRead(phase: string, halted: boolean): string;
-  /** How an atomic run ended, by cause and whether its rollback completed (A1–A6). */
-  atomicEnded(cause: 'failed' | 'stopped' | 'time', complete: boolean): string;
+  /** How an atomic run ended, by cause and whether its rollback completed (A1–A6). `undo`: the run
+   *  is an undo; only the lynox team's off words it apart (the undo restored what it took back). */
+  atomicEnded(cause: BulkAtomicCause, complete: boolean, undo?: boolean): string;
   /** An instance without bulk runs (E10). */
   readonly bulkOff: string;
+  /** The push to the owner when the lynox team turned bulk runs off and a run ended on it: the
+   *  fact and the way, since the run page cannot be opened while they are off. */
+  readonly bulkRunsOffPush: string;
   /** A preview or judging pass that threw, with no halt reason to name (E12, E14). */
   readonly previewEnded: string;
   readonly judgeEnded: string;
@@ -216,12 +224,17 @@ const EN: BulkNotices = Object.freeze({
   notReadyToJudge: (phase: string, halted: boolean) => `Bulk run is ${phase}${halted ? ' and halted' : ''} — nothing judged.`,
   noExternalTargets: 'The bulk run has no external targets to read.',
   notReadyToRead: (phase: string, halted: boolean) => `Bulk run is ${phase}${halted ? ' and halted' : ''} — nothing read.`,
-  atomicEnded: (cause: 'failed' | 'stopped' | 'time', complete: boolean) => cause === 'stopped'
+  atomicEnded: (cause: BulkAtomicCause, complete: boolean, undo = false) => cause === 'operator'
+    ? (!complete ? 'Bulk runs turned off by the lynox team. lynox could not take everything back; check the marked targets once bulk runs work again.'
+      : undo ? 'Bulk runs turned off by the lynox team. The undo applied completely or not at all, so nothing is changed.'
+      : 'Bulk runs turned off by the lynox team. The run applied completely or not at all, so lynox took everything back.')
+    : cause === 'stopped'
     ? (complete ? 'Atomic bulk run stopped and rolled back.' : 'Atomic bulk run stopped; the rollback did not complete.')
     : cause === 'time'
       ? (complete ? 'Atomic bulk run out of time and rolled back.' : 'Atomic bulk run out of time; the rollback did not complete.')
       : (complete ? 'Atomic bulk run aborted and rolled back.' : 'Atomic bulk run aborted; the rollback did not complete.'),
   bulkOff: 'Bulk runs are not available on this instance — skipped.',
+  bulkRunsOffPush: 'Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.',
   previewEnded: 'Bulk preview stopped.',
   judgeEnded: 'Bulk judge stopped.',
   writeError: 'The bulk write stopped on an error inside lynox.',
@@ -238,12 +251,16 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   failureRate: 'More than 5% of the targets failed.',
   consecutiveFailures: 'Three targets in a row failed.',
   stoppedByOwner: 'Stopped manually.',
+  bulkRunsOff: 'Bulk runs turned off by the lynox team.',
   maxTargets: 'Reached the approved maximum.',
   awaitingStart: 'Waiting for you to start reading.',
   expired: 'Approval expired.',
   unavailable: 'Target system not reachable, or an error in lynox. The run can be continued; if it halts again right away, the target system is not reachable yet.',
   credential: 'lynox finds no stored access to the target system. Reconnect it under Settings → API connections, or ask lynox in the chat to do so.',
   unauthorized: 'The target system refused the stored access. Once it is reconnected under Settings → API connections, the run can be continued.',
+  // U-551 N3: the cause the host does not give, then the way; the run page has the full step.
+  forbiddenWrite: 'The target system refused to let lynox write a target (HTTP 403) and gave no reason. Check the target, or reconnect the access with write permissions.',
+  forbiddenRead: 'The target system refused to let lynox read (HTTP 403) and gave no reason. If the access lacks permissions, reconnect it. Then the run can continue.',
   blocked: 'This instance is not allowed to reach this target system.',
   contract: 'A target is outside what the run may write.',
   // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
@@ -261,6 +278,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   atomicStoppedRollbackIncomplete: 'Stopped manually, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
   atomicTimeRolledBack: 'Time budget used up; every target written before is undone. Nothing has changed.',
   atomicTimeRollbackIncomplete: 'Time budget used up, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
+  atomicOffRolledBack: 'Bulk runs turned off by the lynox team. The run applied completely or not at all, so lynox took everything back.',
+  atomicOffRollbackIncomplete: 'Bulk runs turned off by the lynox team. lynox could not take everything back; check the marked targets once bulk runs work again.',
   unrecorded: 'A read could not be recorded in the instance\'s log and was therefore not sent.',
   runUnrecorded: 'The run could not be recorded in the instance\'s log; nothing read, nothing written.',
   listed: 'List read. Waiting for the targets to be reviewed and reading to be started.',
@@ -276,6 +295,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   storeAccessEnded: 'lynox could not renew its access to the store. Ask lynox in the chat to connect the store again, then the run can be continued.',
   storeClientMisnamed: 'The Shopify connection keeps the app credentials under other names. Have lynox fix that in the chat, then the run can be continued.',
   formCost: 'The store refused a read as too costly.',
+  metafieldDefinitionRefused: 'lynox cannot write a metafield of this run: the store has no fitting definition for it, or the definition has changed. The run has ended.',
+  metafieldJudgeType: 'A metafield of this run is not a text field, and a run whose values lynox decides writes only text metafields. The run has ended.',
   shopifyReadOff: 'Reading Shopify stores in a bulk run is switched off on this instance.',
   shopifyWriteOff: 'Writing to Shopify stores in a bulk run is switched off on this instance. Once it is on again, the run can be continued.',
   // Why a request to a store got no pass, one sentence per cause and what to do (U-232), as the German one says it.
@@ -285,6 +306,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   shopifyNotCleared: 'Shopify is not cleared for this instance right now. Only lynox can clear it. Once lynox has cleared Shopify, you can continue the run.',
   containmentUnwritable: 'lynox could not record that this run reads the store; nothing was sent. You can continue the run later.',
   shopifyNoApiVersion: 'A setting for Shopify is missing in lynox. Only lynox can fix it (support@lynox.ai).',
+  // owner text: a run halted because its store connection is being erased.
+  connectionErasing: 'The store connection is being erased. The run cannot go on.',
   // True for a run and for an undo alike, which go on differently: the page says how (U-232).
   storeRequestRefused: 'lynox did not send a request of this run to the store: lynox does not let a request of this form through to Shopify. The run\'s page says how to go on.',
   consentOutdated: 'This Shopify connection does not yet let lynox change these fields. Reconnect Shopify (Settings → API connections), then ask lynox in the chat to plan the run again.',
@@ -292,6 +315,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   superseded: 'Another run with judging was started in its place. This one wrote nothing.',
   discarded: 'You discarded this run. lynox wrote nothing.',
   judgeModel: 'The AI provider of this run has no model for judging, or the operator does not allow it.',
+  judgeProvider: 'The AI provider of this run has no model for judging. A run on an Anthropic model can be judged.',
 });
 let enHaltByText: ReadonlyMap<string, string> | undefined;
 function enHaltReason(reason: string): string | undefined {
@@ -314,6 +338,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.failureRate]: 'Über 5 % der Ziele fehlgeschlagen.',
     [BULK_HALT_REASONS.consecutiveFailures]: 'Drei Ziele in Folge fehlgeschlagen.',
     [BULK_HALT_REASONS.stoppedByOwner]: 'Von Hand gestoppt.',
+    [BULK_HALT_REASONS.bulkRunsOff]: 'Massenläufe vom lynox-Team ausgeschaltet.',
     [BULK_HALT_REASONS.maxTargets]: 'Freigegebene Höchstzahl erreicht.',
     [BULK_HALT_REASONS.awaitingStart]: 'Wartet, bis du das Lesen startest.',
     [BULK_HALT_REASONS.expired]: 'Freigabe abgelaufen.',
@@ -322,6 +347,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.unavailable]: 'Zielsystem nicht erreichbar oder Fehler in lynox. Der Lauf lässt sich fortsetzen; hält er gleich wieder an, ist das Zielsystem noch nicht erreichbar.',
     [BULK_HALT_REASONS.credential]: 'lynox findet keinen gespeicherten Zugang zum Zielsystem. Verbinde ihn unter Einstellungen → API-Verbindungen neu oder bitte lynox im Chat darum.',
     [BULK_HALT_REASONS.unauthorized]: 'Das Zielsystem hat den gespeicherten Zugang abgelehnt. Ist er unter Einstellungen → API-Verbindungen neu verbunden, lässt sich der Lauf fortsetzen.',
+    [BULK_HALT_REASONS.forbiddenWrite]: 'Das Zielsystem hat das Schreiben eines Ziels abgelehnt (HTTP 403) und sagt nicht, warum. Prüf das Ziel oder verbinde den Zugang mit Schreibrechten neu.',
+    [BULK_HALT_REASONS.forbiddenRead]: 'Das Zielsystem hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum. Fehlen dem Zugang Rechte, verbinde ihn neu. Dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
     [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
@@ -339,6 +366,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.atomicStoppedRollbackIncomplete]: 'Von Hand gestoppt, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
     [BULK_HALT_REASONS.atomicTimeRolledBack]: 'Zeitbudget aufgebraucht; alle zuvor geschriebenen Ziele sind zurückgenommen. Geändert ist nichts.',
     [BULK_HALT_REASONS.atomicTimeRollbackIncomplete]: 'Zeitbudget aufgebraucht, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
+    [BULK_HALT_REASONS.atomicOffRolledBack]: 'Massenläufe vom lynox-Team ausgeschaltet. Der Lauf galt nur ganz oder gar nicht, darum hat lynox alles zurückgenommen.',
+    [BULK_HALT_REASONS.atomicOffRollbackIncomplete]: 'Massenläufe vom lynox-Team ausgeschaltet. lynox konnte nicht alles zurücknehmen; prüf die markierten Ziele, sobald Massenläufe wieder laufen.',
     [BULK_HALT_REASONS.unrecorded]: 'Ein Lesezugriff liess sich nicht im Protokoll der Instanz festhalten und wurde deshalb nicht gesendet.',
     [BULK_HALT_REASONS.runUnrecorded]: 'Der Lauf liess sich nicht im Protokoll der Instanz festhalten; nichts gelesen, nichts geschrieben.',
     [BULK_HALT_REASONS.listed]: 'Liste gelesen. Wartet, bis die Ziele geprüft sind und das Lesen gestartet wird.',
@@ -355,6 +384,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.storeAccessEnded]: 'lynox konnte den Zugang zum Shop nicht erneuern. Bitte lynox im Chat, den Shop neu zu verbinden, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.storeClientMisnamed]: 'In der Shopify-Verbindung liegen die App-Zugangsdaten unter anderen Namen. Lass das im Chat von lynox anpassen, dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.formCost]: 'Der Shop hat eine Abfrage als zu aufwendig abgelehnt.',
+    [BULK_HALT_REASONS.metafieldDefinitionRefused]: 'Ein Metafeld dieses Laufs kann lynox nicht schreiben: Im Shop fehlt eine passende Definition, oder sie hat sich geändert. Der Lauf ist beendet.',
+    [BULK_HALT_REASONS.metafieldJudgeType]: 'Ein Metafeld dieses Laufs ist kein Textfeld, und ein Lauf, dessen Werte lynox festlegt, schreibt nur Text-Metafelder. Der Lauf ist beendet.',
     [BULK_HALT_REASONS.shopifyReadOff]: 'Lesen von Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet.',
     [BULK_HALT_REASONS.shopifyWriteOff]: 'Schreiben in Shopify-Shops per Massenlauf ist auf dieser Instanz ausgeschaltet. Ist es wieder an, lässt sich der Lauf fortsetzen.',
     // Why a request to a store got no pass, one sentence per cause (U-232).
@@ -364,6 +395,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.shopifyNotCleared]: 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Freigeben kann nur lynox. Sobald lynox Shopify freigegeben hat, kannst du den Lauf fortsetzen.',
     [BULK_HALT_REASONS.containmentUnwritable]: 'lynox konnte nicht festhalten, dass dieser Lauf den Shop liest; gesendet wurde nichts. Du kannst den Lauf später fortsetzen.',
     [BULK_HALT_REASONS.shopifyNoApiVersion]: 'Für Shopify fehlt in lynox eine Einstellung. Beheben kann das nur lynox (support@lynox.ai).',
+    // owner text: a run halted because its store connection is being erased.
+    [BULK_HALT_REASONS.connectionErasing]: 'Die Shop-Verbindung wird gerade gelöscht. Der Lauf kann nicht weitergehen.',
     [BULK_HALT_REASONS.storeRequestRefused]: 'lynox hat eine Anfrage dieses Laufs nicht an den Shop gesendet: Ihre Form lässt lynox nicht zu Shopify durch. Wie es weitergeht, steht auf der Laufseite.',
     // U-281, without the fields (the outcome's summary names them, `consentOutdated`).
     [BULK_HALT_REASONS.consentOutdated]: 'Diese Shopify-Verbindung lässt lynox diese Felder noch nicht ändern. Verbinde Shopify neu (Einstellungen → API-Verbindungen) und plane den Lauf im Chat neu.',
@@ -372,6 +405,7 @@ function deHaltReason(reason: string): string | undefined {
     // Said to the owner, on whose device a push lands (U-324).
     [BULK_HALT_REASONS.discarded]: 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.',
     [BULK_HALT_REASONS.judgeModel]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen, oder der Betreiber erlaubt es nicht.',
+    [BULK_HALT_REASONS.judgeProvider]: 'Der KI-Anbieter dieses Laufs hat kein Modell zum Beurteilen. Ein Lauf mit einem Modell von Anthropic lässt sich beurteilen.',
   });
   return deHaltReasons[reason];
 }
@@ -450,12 +484,17 @@ const DE: BulkNotices = Object.freeze({
   notReadyToJudge: (_phase: string, halted: boolean) => `Massenlauf nicht bereit zum Beurteilen${halted ? ' und angehalten' : ''}; nichts beurteilt.`,
   noExternalTargets: 'Der Massenlauf hat keine externen Ziele zum Lesen.',
   notReadyToRead: (_phase: string, halted: boolean) => `Massenlauf nicht bereit zum Lesen${halted ? ' und angehalten' : ''}; nichts gelesen.`,
-  atomicEnded: (cause: 'failed' | 'stopped' | 'time', complete: boolean) => cause === 'stopped'
+  atomicEnded: (cause: BulkAtomicCause, complete: boolean, undo = false) => cause === 'operator'
+    ? (!complete ? 'Massenläufe vom lynox-Team ausgeschaltet. lynox konnte nicht alles zurücknehmen; prüf die markierten Ziele, sobald Massenläufe wieder laufen.'
+      : undo ? 'Massenläufe vom lynox-Team ausgeschaltet. Die Rücknahme galt nur ganz oder gar nicht, darum ist nichts geändert.'
+      : 'Massenläufe vom lynox-Team ausgeschaltet. Der Lauf galt nur ganz oder gar nicht, darum hat lynox alles zurückgenommen.')
+    : cause === 'stopped'
     ? (complete ? 'Massenlauf (ganz oder gar nicht) gestoppt und zurückgenommen.' : 'Massenlauf (ganz oder gar nicht) gestoppt; das Zurücknehmen gelang nicht ganz. Markierte Ziele unter Massenläufe prüfen.')
     : cause === 'time'
       ? (complete ? 'Massenlauf (ganz oder gar nicht): Zeit abgelaufen, alles zurückgenommen.' : 'Massenlauf (ganz oder gar nicht): Zeit abgelaufen; das Zurücknehmen gelang nicht ganz. Markierte Ziele unter Massenläufe prüfen.')
       : (complete ? 'Massenlauf (ganz oder gar nicht) abgebrochen und zurückgenommen.' : 'Massenlauf (ganz oder gar nicht) abgebrochen; das Zurücknehmen gelang nicht ganz. Markierte Ziele unter Massenläufe prüfen.'),
   bulkOff: 'Massenläufe sind auf dieser Instanz nicht verfügbar; übersprungen.',
+  bulkRunsOffPush: 'Massenläufe vom lynox-Team ausgeschaltet. Sollen sie hier wieder laufen, schreib an support@lynox.ai.',
   previewEnded: 'Vorschau beendet.',
   judgeEnded: 'Beurteilung beendet.',
   writeError: 'Das Schreiben des Massenlaufs hat wegen eines Fehlers in lynox angehalten.',
@@ -511,6 +550,8 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
     shopifyNotCleared: 'Shopify is not cleared for this instance right now. Only lynox can clear it (support@lynox.ai); after that you can approve the run.',
     containmentUnwritable: 'lynox could not record that this run reads the store; nothing was sent. Try approving again later.',
     shopifyNoApiVersion: 'A setting for Shopify is missing in lynox. Only lynox can fix it (support@lynox.ai); until then the run cannot be approved.',
+    // owner text
+    connectionErasing: 'The store connection is being erased. This run cannot be approved.',
   },
   resume: {
     shopifySelfHosted: 'lynox reaches Shopify stores only on instances that lynox runs. This instance is self-hosted, so the run cannot go on here.',
@@ -519,6 +560,8 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
     shopifyNotCleared: 'Shopify is not cleared for this instance right now. Only lynox can clear it (support@lynox.ai).',
     containmentUnwritable: 'lynox could not record that this run reads the store; nothing was sent.',
     shopifyNoApiVersion: 'A setting for Shopify is missing in lynox. Only lynox can fix it (support@lynox.ai).',
+    // owner text
+    connectionErasing: 'The store connection is being erased.',
   },
 });
 /**
@@ -588,7 +631,7 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
   // reads that the owner continues. `from` is where in the sentence that way begins.
   const goingOn = (text: string, from: number, key: string): OwnerWayPart => [text.slice(from), '', ` ${ownerContinues()[lang][key] ?? ''}`];
   switch (reason) {
-    case R.credential: case R.unauthorized: case R.shopifyWriteOff: case R.storeAccessEnded: case R.storeClientMisnamed:
+    case R.credential: case R.unauthorized: case R.forbiddenWrite: case R.forbiddenRead: case R.shopifyWriteOff: case R.storeAccessEnded: case R.storeClientMisnamed:
       return [whole(say.halted('apply', reason))];
     case R.unavailable: {
       const judge = say.halted('judge', reason);

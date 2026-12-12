@@ -103,7 +103,7 @@ describe('a refused bulk_plan in a Shopify form', () => {
   it('the stored form shopify_filtered, named by a planner, is refused as a form and points to the Shopify forms', async () => {
     const HINT = ' target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields) or shopify_media (image alt texts).';
     const answer = await plan({ source_list: { form: 'shopify_filtered', filters: { product_type: 'Tee' }, after: { title: 'x' } } });
-    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media.'), answer).toBe(true);
+    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields.'), answer).toBe(true);
     expect(answer.endsWith(HINT), answer).toBe(true);
     expect(answer).not.toContain('undefined');
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
@@ -113,7 +113,7 @@ describe('a refused bulk_plan in a Shopify form', () => {
   // takes none of the product form's judge checks, and is refused as a form all the same.
   it('the stored form shopify_filtered with a judge is refused as a form, not on its judge', async () => {
     const answer = await plan({ source_list: { form: 'shopify_filtered', filters: { product_type: 'Tee' } }, judge: { rule: 'r', schema: { title: { type: 'number' } } } });
-    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media.'), answer).toBe(true);
+    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields.'), answer).toBe(true);
     expect(answer).not.toContain('judge.schema');
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
   });

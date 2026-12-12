@@ -30,8 +30,7 @@ import type { StampEntry } from './plan-run-context.js';
 import { stampExpect, stampFromRow } from './plan-stamp.js';
 import {
   MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, creatorCovered, editorCovered, isMandateTag, planAuthorshipOf, planMandate, principalHasEnded, principalTag,
-  type RequestPrincipal,
-} from './request-principal.js';
+  type RequestPrincipal, shownMandateEmail, shownMandateTag } from './request-principal.js';
 import {
   COVER_FROM_MARKS, TakeoverUnrecorded, commitTakeover, coverAuditTarget, coverEffects, leaseRunning, marksOf, pausedDbAtOf, pausedForIds,
   release, releasedForDigest, scheduleOf, workflowConfirmedAt, workflowCover, workflowOfPreview, workflowRowOf,
@@ -285,14 +284,16 @@ export function takeoverPreview(deps: TakeoverDeps, id: string): TakeoverPreview
     kind: 'preview',
     preview: {
       expect: plan.expect,
-      members: plan.members,
-      runsAs: principalTag(plan.runsAs),
+      // Every address and tag the owner reads goes through one predicate: none for a person an
+      // erasure took the address of.
+      members: plan.members.map((m) => ({ ...m, name: shownMandateEmail(m.name) })),
+      runsAs: shownMandateTag(principalTag(plan.runsAs)),
       workflow: workflowOfPreview(plan.wf, plan.coverWorkflow),
       workflowGone: plan.trigger.effect === 'run_workflow' && plan.wf === undefined,
-      memberChanges: plan.memberChanges,
+      memberChanges: plan.memberChanges.map((c) => ({ ...c, before: c.before === null ? null : shownMandateTag(c.before), after: c.after === null ? null : shownMandateTag(c.after) })),
       alsoReleased: plan.released.map((r) => ({ id: r.id, title: r.title })),
       connections: plan.connections,
-      connectionBy: plan.connectionBy,
+      connectionBy: plan.connectionBy.map((by) => (by === null ? null : shownMandateEmail(by))),
       schedule: plan.schedule,
       dueAt: plan.dueAt,
     },
@@ -329,7 +330,7 @@ export function takeOver(deps: TakeoverDeps, id: string, expect: string): Takeov
       });
       const after = deps.triggers.getById(id);
       if (after === undefined) throw new TakeoverUnrecorded('the plan is gone');
-      return { kind: 'taken_over', trigger: after, runsAs: principalTag(plan.runsAs) };
+      return { kind: 'taken_over', trigger: after, runsAs: shownMandateTag(principalTag(plan.runsAs)) };
     });
 }
 

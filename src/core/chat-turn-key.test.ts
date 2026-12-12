@@ -48,6 +48,7 @@ import { reloadConfig } from './config.js';
 import { SessionStore } from './session-store.js';
 import { projectMessages } from './render-projection.js';
 import { RunAbortedError } from './agent.js';
+import { closeLoadedContext } from './chat-context.js';
 import { RunUnrecordedError, type Session } from './session.js';
 import type { ToolEntry } from '../types/index.js';
 import type { LynoxConfig } from '../types/config.js';
@@ -326,6 +327,71 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
     expect(end.byKey).toBe('completed');
     // The reason the full record failed is logged, not swallowed.
     expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the answer text'))).toBe(true);
+  });
+
+  it('a log line that throws does not end a finished run as failed: it ends completed with its spend, and the answer reaches the caller', async () => {
+    const full = await fullEnd();
+    expect(full.byKey, 'control: a turn recorded in full reads as run').toBe('completed');
+
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    const update = vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => { throw new Error('log sink gone'); });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(update.mock.calls.some(([, p]) => p.responseText !== undefined), 'control: the full record was tried').toBe(true);
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('kept without the answer text')), 'control: the kept line was tried').toBe(true);
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    expect(end.byKey).toBe('completed');
+  });
+
+  it('a log line that throws after the end was kept does not report the run as still running', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
+      if (typeof m === 'string' && m.includes('kept without the answer text')) throw new Error('log sink gone');
+    });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(endOf(engine, session, KEY).byKey).toBe('completed');
+    const keptAt = warn.mock.calls.findIndex(([m]) => typeof m === 'string' && m.includes('kept without the answer text'));
+    expect(keptAt, 'control: the kept line was tried').toBeGreaterThanOrEqual(0);
+    expect(warn.mock.results[keptAt]?.type, 'control: the kept line is the one that threw').toBe('throw');
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('stays running'))).toBe(false);
+  });
+
+  it('when neither the end nor its warning can be recorded, the answer still reaches the caller and the run is not ended as failed', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.status === 'completed') throw new Error('disk full');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
+      if (typeof m === 'string' && m.includes('stays running')) throw new Error('log sink gone');
+    });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const stayAt = warn.mock.calls.findIndex(([m]) => typeof m === 'string' && m.includes('stays running'));
+    expect(warn.mock.results[stayAt]?.type, 'control: the stays-running line was tried and threw').toBe('throw');
+    expect(endOf(engine, session, KEY).byKey).toBe('running');
   });
 
   it('when the end cannot be recorded at all, the run stays running, a warning names it, and its key does not read it as run', async () => {
@@ -667,5 +733,54 @@ describe('a keyed turn sent again after it did not finish', { timeout: 60_000 },
     expect(keyed).toBe(plain);
     // The question stands twice, as it does after a resend without a key.
     expect(keyed.split('find the numbers').length - 1).toBe(2);
+  });
+});
+
+describe('a turn opened with a loaded context, sent again after it did not finish', { timeout: 60_000 }, () => {
+  // The server puts the loaded context in front of the typed text (`composedTask` in the run
+  // route), so the context travels as part of the turn's question.
+  const LOADED = '[Loaded approval apr-1]\nThe draft to discuss.';
+  const task = `${closeLoadedContext(LOADED)}what is due`;
+  const count = (messages: BetaMessageParam[]): number =>
+    messages.filter((m) => m.role === 'user' && userText(m).includes('[Loaded approval apr-1]')).length;
+
+  it('after a failure: the model gets the context once in the new run, and the history holds it once', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockRejectedValue(new Error('boom'));
+    await expect(session.run(task, { clientKey: KEY })).rejects.toThrow('boom');
+
+    mockProcess.mockReset();
+    mockProcess.mockResolvedValueOnce(endTurn('the invoice'));
+    await expect(session.run(task, { clientKey: KEY })).resolves.toBe('the invoice');
+
+    // The turns' own model calls, not the title call after them: the ones that carry the clock line.
+    const turnCalls = streamParams.filter((p) => p.messages.some((m) => m.role === 'user' && userText(m).includes('[Now:')));
+    expect(turnCalls, 'positive control: one call for the failed turn, one for the new run').toHaveLength(2);
+    const turnCall = turnCalls.at(-1);
+    expect(count(turnCall!.messages), 'the model input of the new run').toBe(1);
+    expect(count(reload(engine, session)), 'the history after a reload').toBe(1);
+  });
+
+  it('after a stop with a kept prefix: each kept question carries its context', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    handler.mockImplementation((input: { n: number }) => Promise.resolve(`result ${String(input.n)}`));
+    mockProcess
+      .mockResolvedValueOnce(toolUse('tu_1', { n: 1 }))
+      .mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+    const turn = session.run(task, { clientKey: KEY });
+    await untilCalls(2);
+    session.abort();
+    await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+    mockProcess.mockResolvedValueOnce(endTurn('found them'));
+    await session.run(task, { clientKey: KEY });
+
+    const history = reload(engine, session);
+    expect(history.filter((m) => m.role === 'user' && userText(m).includes('what is due')), 'positive control: the kept questions').toHaveLength(2);
+    expect(count(history), 'the context with each').toBe(2);
+    // Each at the head of its own question, where the bubble and the title strip it.
+    const questions = history.filter((m) => m.role === 'user' && userText(m).includes('what is due'));
+    expect(questions.map((m) => userText(m).replace(/^\[Now:[^\]]*\]\n\n/, '').startsWith(closeLoadedContext(LOADED))), 'each copy opens its own question').toEqual([true, true]);
   });
 });

@@ -418,7 +418,7 @@ export function getPipelineRunOrigin(db: Database.Database, id: string): string 
   return row === undefined ? undefined : row.origin_thread_id;
 }
 
-export function getPipelineRun(db: Database.Database, id: string): {
+export function getPipelineRun(db: Database.Database, id: string, exact = false): {
   id: string; manifest_name: string; status: string; manifest_json: string;
   total_duration_ms: number; total_cost_usd: number; total_tokens_in: number;
   total_tokens_out: number; step_count: number; parent_run_id: string | null;
@@ -435,8 +435,12 @@ export function getPipelineRun(db: Database.Database, id: string): {
   // and a column added later (`workflow_grant_id`, `started_via` — the latter holds the starting request's
   // auth-origin label) must not reach that response because nobody listed it.
   return db.prepare(
-    "SELECT id, manifest_name, status, manifest_json, total_duration_ms, total_cost_usd, total_tokens_in, total_tokens_out, step_count, parent_run_id, error, workflow_id, started_at, completed_at FROM pipeline_runs WHERE (id = ? OR id LIKE ? ESCAPE '\\') AND status != 'planned'"
-  ).get(id, likePattern) as {
+    // `exact`: only the run with this whole id (a reader other than the owner names a run whole).
+    // Otherwise the run with exactly this id answers before any longer id that starts with it.
+    exact
+      ? "SELECT id, manifest_name, status, manifest_json, total_duration_ms, total_cost_usd, total_tokens_in, total_tokens_out, step_count, parent_run_id, error, workflow_id, started_at, completed_at FROM pipeline_runs WHERE id = ? AND status != 'planned'"
+      : "SELECT id, manifest_name, status, manifest_json, total_duration_ms, total_cost_usd, total_tokens_in, total_tokens_out, step_count, parent_run_id, error, workflow_id, started_at, completed_at FROM pipeline_runs WHERE (id = ? OR id LIKE ? ESCAPE '\\') AND status != 'planned' ORDER BY id = ? DESC LIMIT 1"
+  ).get(...(exact ? [id] : [id, likePattern, id])) as {
     id: string; manifest_name: string; status: string; manifest_json: string;
     total_duration_ms: number; total_cost_usd: number; total_tokens_in: number;
     total_tokens_out: number; step_count: number; parent_run_id: string | null;

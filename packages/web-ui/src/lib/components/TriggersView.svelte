@@ -10,6 +10,7 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
 	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
@@ -24,6 +25,7 @@
 	import { approvalSetupKind, approvalSetupName, type ApprovalSetupLine } from './approvals.js';
 	import { visibleText } from '../visible-text.js';
 	import { clockTime, isCustomSchedule, localSchedule, monthDay } from '../utils/cron-human.js';
+	import { planTextHeading } from '../utils/text-heading.js';
 
 	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
 	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
@@ -58,6 +60,8 @@
 		// schedule a mandate set up or last changed waits for the owner's stamp (`awaitsOwnerStamp`).
 		created_by?: string;
 		edited_by?: string;
+		/** Who wrote the title and description (`lynox`, `owner` or a mandate's tag), for the heading over them. */
+		text_by?: string;
 		// The same, as the lines shown under the title: a helper that set it up or changed it
 		// last, named as the session may read it — by name, or to a helper another helper's mark
 		// as "another person with delegated access" (`GET /api/triggers`). Only the marks on the trigger itself, not on the workflow it
@@ -104,6 +108,9 @@
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
 		recipients_unconfirmed?: boolean;
+		// Someone else's plan, read by a person with access: they may pause it, and only the owner
+		// resumes it (`GET /api/triggers`, sent only where it holds).
+		owner_switches_on?: boolean;
 		// Its workflow ran from a chat this person may not read: no title, no name, no instruction
 		// (`GET /api/triggers`); the list says so in place of the title.
 		chat_unreadable?: boolean;
@@ -140,6 +147,11 @@
 	// waits for a known owner, so a mandate never sees it, not even while neither has answered;
 	// without it the line says the owner confirms, which is true whoever reads it.
 	const ownerActs = $derived(viewer === 'owner' || isOwnerSession());
+	// The reader's own tag from the list (`viewer_tag`), for the heading over a plan's text: a text
+	// the reader wrote reads "entered by you". Until the list says, the owner's session counts as the
+	// owner, as `ownerActs` does; anyone else is not known yet, and no text reads as theirs.
+	let listedViewerTag = $state<string | null>(null);
+	const viewerTag = $derived(listedViewerTag ?? (isOwnerSession() ? 'owner' : null));
 	let loading = $state(true);
 	let error = $state('');
 	// Per-trigger in-flight guard so a double-click can't fire two run-now /
@@ -165,10 +177,11 @@
 		try {
 			const res = await fetch(`${getApiBase()}/triggers`);
 			ensureOk(res);
-			const data = (await res.json()) as { triggers: Trigger[]; viewer?: 'owner' | 'mandate' | 'none' };
+			const data = (await res.json()) as { triggers: Trigger[]; viewer?: 'owner' | 'mandate' | 'none'; viewer_tag?: unknown };
 			if (load < shownLoad) return;
 			shownLoad = load;
 			viewer = data.viewer ?? 'none';
+			listedViewerTag = typeof data.viewer_tag === 'string' && data.viewer_tag !== '' ? data.viewer_tag : null;
 			// A check left open closes once its row stops offering it (the access ended, the plan waits
 			// again, the row left the list): otherwise it would reopen by itself, without a click, when the
 			// row offers it again.
@@ -649,7 +662,8 @@
 	function fmtDate(iso: string): string {
 		// The time is written by `clockTime`, as on the schedule line beside it, so a card has one form.
 		const d = new Date(iso);
-		if (Number.isNaN(d.getTime())) return d.toLocaleString();
+		// A time the engine handed over that is not one reads as unknown, in the card's own language.
+		if (Number.isNaN(d.getTime())) return t('tasks.date_unknown');
 		const locale = getLocale();
 		const day = d.toLocaleDateString(locale === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' });
 		return `${day}, ${clockTime(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, locale)}`;
@@ -830,9 +844,9 @@
 							     lynox's own sentences; the run's result text is never shown here. The host is set
 							     apart as a value, as the plan views set apart what someone else wrote. -->
 							{#if trigger.blocked_reason}
-								{@const parts = blockedReasonParts(trigger.blocked_reason, t)}
+								{@const parts = blockedReasonParts(trigger.blocked_reason, t, { now: new Date(), lang: getLocale() })}
 								{#if parts.before !== '' || parts.host !== null}
-								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]">{label}</span><wbr />{/each}</bdi>{/if}{parts.after}</p>
+								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
 							{/if}
 							<!-- A confirmed watch names its page too: its escalation leaves the address out when
@@ -865,8 +879,11 @@
 										     is shown is what the stamp holds (`StampConfirm`). -->
 										<StampConfirm id={trigger.id} mode="held" cronText={cronToHuman} onstamped={() => void stamped(trigger)} />
 									{:else if showsInstruction(trigger)}
+										{@const head = planTextHeading('instruction', trigger.text_by, viewerTag)}
+										<!-- The heading says who wrote the text; "by you" only to its writer (`planTextHeading`). -->
 										<div class="text-xs text-text-muted" data-consent-instruction>
-											<span class="font-medium" data-consent-label="instruction">{t('triggers.instruction')}:</span>
+											<span class="font-medium" data-consent-label="instruction">{head.heading}:</span>
+											{#if head.byLine !== null}<p class="break-words" data-consent-text-by><MarkedLine text={head.byLine} /></p>{/if}
 											<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{displaySafe(instructionOf(trigger))}</p>
 										</div>
 									{/if}
@@ -931,14 +948,20 @@
 							     the takeover button (or, to a helper, the line under the badge) say. -->
 							<!-- Nor where the policy keeps a watch from its page: the run would read nothing. A
 							     failed run's stored cause keeps it: the next run may read the page. -->
-							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason)}
+							<!-- Nor to a person with access at a plan someone else set up or last changed: the
+							     server starts only their own by hand. No line in its place: the plan keeps its schedule (U-594). -->
+							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason) && trigger.owner_switches_on !== true}
 								<button onclick={() => runNow(trigger)} data-trigger-run-now disabled={busy[trigger.id]} aria-label={t('triggers.run_now')} title={t('triggers.run_now')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] text-accent-text hover:bg-accent/20 transition-opacity disabled:opacity-40">▶ {t('triggers.run_now')}</button>
 							{/if}
 							<!-- Not at a paused plan. Open, it waits for its takeover: next to its badge the switch
 							     read as a second pause, and a helper's is refused. After the takeover it comes
 							     back, and an own pause set before stays. Nor at a completed plan, paused or not: it never
 							     runs again, whatever the switch says, and a switch without effect contradicts its mark (U-275 N2, N6). -->
-							{#if trigger.paused !== true && trigger.status !== 'completed'}
+							<!-- A person with access pauses any plan, and resumes only one of their own: at
+							     someone else's paused plan the resume would be refused, so the line says who resumes it. -->
+							{#if trigger.paused !== true && trigger.status !== 'completed' && trigger.enabled === 0 && trigger.owner_switches_on === true}
+								<span data-trigger-resume-owner-only class="text-[10px] text-text-muted">{t('triggers.resume_owner_only_notice')}</span>
+							{:else if trigger.paused !== true && trigger.status !== 'completed'}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
 							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->

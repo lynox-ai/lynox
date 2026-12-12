@@ -6,6 +6,17 @@ import { setDataDir, reloadConfig, loadConfig } from './config.js';
 import { resetProviderOffList, readProviderResetNotice, clearProviderResetNotice } from './exchange-provider-reset.js';
 import { refusedProviderClass } from './contained-providers.js';
 
+// No preset the engine ships pins Mistral today; a test one stands for the next that would.
+vi.mock('./tier-presets.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./tier-presets.js')>();
+  return {
+    ...real,
+    expandTierPreset: (name: string) => name === 'test-mistral-deep'
+      ? { routing_mode: 'hybrid' as const, tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } }
+      : real.expandTierPreset(name),
+  };
+});
+
 // An instance that picked Mistral in Settings gets the Shopify exchange. Left alone, no model call
 // goes out and the page asks a managed customer for an Anthropic key of their own. The engine now
 // puts the pick back on Anthropic at boot and keeps a notice of it for the line the page shows.
@@ -69,6 +80,109 @@ describe('a Mistral pick on an instance that gets the Shopify exchange', () => {
     writeConfig({ ...MISTRAL, api_base_url: 'https://api.mistral.ai/v1' });
     expect(resetProviderOffList()).not.toBeNull();
     expect(readConfig()['provider']).toBe('anthropic');
+  });
+});
+
+describe('a tier slot or a preset on Mistral', () => {
+  const FIREWORKS = 'https://api.fireworks.ai/inference/v1';
+
+  it('drops a slot that names the registry\'s Mistral, and one on a Mistral host; the other slots stay', () => {
+    writeConfig({ provider: 'anthropic', routing_mode: 'hybrid', tier_set: {
+      deep: { provider: 'mistral', model_id: 'mistral-large-2512' },
+      fast: { provider: 'openai', model_id: 'mistral-small', api_base_url: 'https://api.eu.mistral.ai/v1' },
+      balanced: { provider: 'openai', model_id: 'glm-5', api_base_url: FIREWORKS },
+    } });
+    const notice = resetProviderOffList(new Date('2026-12-09T12:00:00Z'));
+    expect(notice).toEqual({ from: 'Mistral', at: '2026-12-09T12:00:00.000Z' });
+    expect(readConfig()).toEqual({ provider: 'anthropic', routing_mode: 'hybrid', tier_set: {
+      balanced: { provider: 'openai', model_id: 'glm-5', api_base_url: FIREWORKS },
+    } });
+  });
+
+  it('drops the tier set once its last slot goes, and resets a Mistral provider in the same pass', () => {
+    writeConfig({ ...MISTRAL, routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', routing_mode: 'hybrid' });
+  });
+
+  it('drops a preset that pins a slot to Mistral, and keeps one that does not', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'test-mistral-deep' });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic' });
+    writeConfig({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+  });
+
+  it('writes no notice where the dropped slot falls back to a provider that is not Anthropic, and clears one from an earlier boot', () => {
+    writeConfig(MISTRAL);
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readProviderResetNotice()).not.toBeNull();
+    writeConfig({ provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5', routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5', routing_mode: 'hybrid' });
+    expect(readProviderResetNotice()).toBeNull();
+  });
+
+  it('keeps a preset that pins no Mistral when it drops a stored slot; no line where the preset\'s slot runs the tier off Anthropic', () => {
+    vi.stubEnv('LYNOX_MANAGED_FIREWORKS_ENABLED', 'true');
+    vi.stubEnv('FIREWORKS_API_KEY', 'fw-test');
+    writeConfig({ provider: 'anthropic', tier_preset: 'efficient', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(readProviderResetNotice()).toBeNull();
+  });
+
+  it('writes the line where managed hardening drops that preset slot and the tier falls to Anthropic', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'efficient', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(readProviderResetNotice()).not.toBeNull();
+  });
+
+  it('keeps a preset whose Mistral tier an own slot overrides, and drops it once that slot is Mistral too', () => {
+    const own = { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } };
+    writeConfig({ provider: 'anthropic', tier_preset: 'test-mistral-deep', tier_set: own });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'test-mistral-deep', tier_set: own });
+    writeConfig({ provider: 'anthropic', tier_preset: 'test-mistral-deep', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic' });
+  });
+
+  it('reads a config with no provider as Anthropic, and writes the line', () => {
+    writeConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ routing_mode: 'hybrid' });
+    expect(readProviderResetNotice()).not.toBeNull();
+  });
+
+  it('writes no line where a dropped preset leaves its tier to a provider that is not Anthropic', () => {
+    const fireworks = { provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5' };
+    writeConfig({ ...fireworks, tier_preset: 'test-mistral-deep' });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual(fireworks);
+  });
+
+  it('writes the line where a dropped slot falls to a staying preset\'s Anthropic slot', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'max-quality', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'max-quality' });
+  });
+
+  it('writes the line for a provider that moved to Anthropic, also where a preset stays', () => {
+    writeConfig({ ...MISTRAL, tier_preset: 'efficient' });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(readProviderResetNotice()).not.toBeNull();
+  });
+
+  it('leaves a Mistral slot alone without the exchange', () => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    const cfg = { provider: 'anthropic', routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } };
+    writeConfig(cfg);
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual(cfg);
   });
 });
 

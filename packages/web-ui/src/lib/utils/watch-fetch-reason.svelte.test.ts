@@ -26,7 +26,7 @@ describe('the card says a failed watch run\'s cause as the engine does', () => {
       setLocale(lang);
       const engine = WORKER_NOTICES[lang].watchFetchReason(cause as EngineCause);
       expect(watchFetchReason(cause, (key: BlockedReasonKey) => t(key))).toBe(engine);
-      expect(blockedReasonParts({ kind: 'watch_fetch', cause }, (key: BlockedReasonKey) => t(key))).toEqual({ before: engine, host: null, after: '' });
+      expect(blockedReasonParts({ kind: 'watch_fetch', cause }, (key: BlockedReasonKey) => t(key), { now: new Date(), lang })).toEqual({ before: engine, host: null, after: '' });
     });
   }
 
