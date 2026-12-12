@@ -11,15 +11,20 @@ import { randomBytes } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { MANDATE_TAG_PREFIX, erasedMandateEmail, isMandateTag } from './request-principal.js';
 
-/** A mark and the grant id stored beside it. `edited_by` has none: it takes the id of a mark of the same address on its row. */
+/**
+ * A mark and the grant id stored beside it. `edited_by` has none: it takes the id of a mark of the
+ * same address on its row. `text_by` (who wrote the title and description) keeps its own, since
+ * the writer may hold no other mark on the row.
+ */
 const TRIGGER_MARKS = [
   ['created_by', 'created_mandate_id'],
   ['edited_by', null],
   ['mandate_editor', 'mandate_editor_id'],
   ['covered_created_by', 'covered_created_id'],
   ['covered_edited_by', 'covered_edited_id'],
+  ['text_by', 'text_by_mandate_id'],
 ] as const;
-const WORKFLOW_MARKS = TRIGGER_MARKS.filter(([mark]) => mark !== 'edited_by');
+const WORKFLOW_MARKS = TRIGGER_MARKS.filter(([mark]) => mark !== 'edited_by' && mark !== 'text_by');
 
 type Row = Record<string, string | null>;
 
@@ -42,10 +47,17 @@ function namesAddress(tag: string | null | undefined, address: string): boolean 
   return isMandateTag(tag) && sameAddress(tag!.slice(MANDATE_TAG_PREFIX.length), address);
 }
 
-/** The grant id for `edited_by`: of the editor's mark when it names the same address, else of the creator's. */
-function editorGrant(row: Row, address: string): string | null {
-  if (namesAddress(row['mandate_editor'], address)) return row['mandate_editor_id'] ?? null;
-  if (namesAddress(row['created_by'], address)) return row['created_mandate_id'] ?? null;
+/** Where a mark without a grant id of its own takes one: the first mark of the same address on its row. */
+const GRANT_SOURCES: Record<string, ReadonlyArray<readonly [string, string]>> = {
+  // `edited_by`: the editor's, else the creator's.
+  edited_by: [['mandate_editor', 'mandate_editor_id'], ['created_by', 'created_mandate_id']],
+};
+
+/** The grant id for a mark that stores none: of the first mark of the same address in {@link GRANT_SOURCES}, or null when none names it. */
+function borrowedGrant(row: Row, mark: string, address: string): string | null {
+  for (const [source, idCol] of GRANT_SOURCES[mark] ?? []) {
+    if (namesAddress(row[source], address)) return row[idCol] ?? null;
+  }
   return null;
 }
 
@@ -78,7 +90,7 @@ function rewritten(row: Row, marks: ReadonlyArray<readonly [string, string | nul
   const set: Row = {};
   for (const [mark, idCol] of marks) {
     if (!namesAddress(row[mark], address)) continue;
-    const grant = idCol === null ? editorGrant(row, address) : row[idCol] ?? null;
+    const grant = idCol === null ? borrowedGrant(row, mark, address) : row[idCol] ?? null;
     if (grant !== null && grant !== '') grants.add(grant);
     // A mark without a grant gets the one value of this person in this run, not a bare mark two
     // erased people would share.

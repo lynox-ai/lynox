@@ -40,8 +40,11 @@ export function runTaskPrompt(rawTitle: string, rawDescription: string | null | 
  */
 export function runTaskWords(text: string): string | null {
   if (runTaskTitle(text) === null) return null;
-  const body = /<scheduled_task>\n([\s\S]*?)\n<\/scheduled_task>/.exec(text)?.[1];
-  return body === undefined ? null : body.replace(/^Task: /, '');
+  // The fence opens in the lead `runTaskTitle` checked; its end is the first closing tag after it.
+  const open = '<scheduled_task>\n';
+  const from = text.indexOf(open) + open.length;
+  const end = text.indexOf('\n</scheduled_task>', from);
+  return end === -1 ? null : text.slice(from, end).replace(/^Task: /, '');
 }
 
 /**

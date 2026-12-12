@@ -118,12 +118,20 @@ describe('why a background run did not start on an own cap', () => {
     expect(notRunReason('en', cause, self)).toBe('Only $0.02 of the daily budget of $10.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1. You can change it under Settings → Limits.');
   });
 
-  it('names no step for an own cap on a managed plan, whose limits page does not offer the caps', () => {
+  it('names where an own cap changes on a managed plan too, whose limits page offers the caps', () => {
     const managed = { managed: true, selfHosted: false, now, timeZone: zone };
     const cap = { kind: 'cap', ref: { cap: 'daily', limitUSD: 10, spentUSD: 10.5, own: true } } as const;
-    expect(notRunReason('de', cap, managed)).toBe('Dein eigenes Tagesbudget von $10.00 ist erreicht, heute $10.50. Morgen um 01:00 MEZ beginnt ein neuer Tag.');
+    expect(notRunReason('de', cap, managed)).toBe('Dein eigenes Tagesbudget von $10.00 ist erreicht, heute $10.50. Morgen um 01:00 MEZ beginnt ein neuer Tag. Ändern lässt es sich unter Einstellungen → Limits.');
     const small = { kind: 'too_small', cap: 'daily', limitUSD: 10, spentUSD: 9.98, needUSD: 0.05, atLeast: true, own: true } as const;
-    expect(notRunReason('en', small, managed)).toBe('Only $0.02 of the daily budget of $10.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1.');
+    expect(notRunReason('en', small, managed)).toBe('Only $0.02 of the daily budget of $10.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1. You can change it under Settings → Limits.');
+  });
+
+  it('names no step for the plan\'s own cap on a managed plan', () => {
+    const managed = { managed: true, selfHosted: false, now, timeZone: zone };
+    const cap = { kind: 'cap', ref: { cap: 'daily', limitUSD: 25, spentUSD: 25.5 } } as const;
+    expect(notRunReason('de', cap, managed)).toBe('Das Tagesbudget von $25.00 ist erreicht (heute $25.50). Morgen um 01:00 MEZ beginnt ein neuer Tag.');
+    const small = { kind: 'too_small', cap: 'daily', limitUSD: 25, spentUSD: 24.98, needUSD: 0.05, atLeast: true } as const;
+    expect(notRunReason('en', small, managed)).toBe('Only $0.02 of the daily budget of $25.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1.');
   });
 
   it('keeps the ceiling\'s sentences when the cap is not own', () => {

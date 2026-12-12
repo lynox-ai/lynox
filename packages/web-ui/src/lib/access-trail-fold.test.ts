@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { foldInterfacePolls } from './access-trail-fold.js';
 
 type E =
-	| { id: string; kind: 'event'; at: string; auto?: true; count?: number; until?: string; who: string; phase?: string; action?: string; target?: string | null }
+	| { id: string; kind: 'event'; at: string; auto?: true; count?: number; until?: string; who: string; phase?: string; action?: string; target?: string | null; runId?: string }
 	| { id: string; kind: 'step'; at: string; who: string };
 const poll = (id: string, at: string, who = 'ida'): E => ({ id, kind: 'event', at, auto: true, who });
 
@@ -65,6 +65,14 @@ describe('the same read made again, one line with a count (U-306 C)', () => {
 		expect(shape(foldInterfacePolls([read('a', '2026-11-28T10:02:00.000Z'), read('b', '2026-11-28T10:01:00.000Z', { who: 'eva' })], (e) => e.who))).toEqual(['a', 'b']);
 		expect(shape(foldInterfacePolls([read('a', '2026-11-28T10:02:00.000Z'), read('b', '2026-11-28T10:01:00.000Z', { phase: 'refused' })], (e) => e.who))).toEqual(['a', 'b']);
 		expect(shape(foldInterfacePolls([read('a', '2026-11-28T10:02:00.000Z'), step, read('b', '2026-11-28T10:00:00.000Z')], (e) => e.who))).toEqual(['a', 's', 'b']);
+	});
+
+	it('keeps the reads of one target by two bulk runs apart, and folds the repeats within each run', () => {
+		const gid = 'POST shop.example.myshopify.com/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7';
+		const bulk = (id: string, minute: number, runId: string): E => read(id, `2026-11-28T10:0${String(minute)}:00.000Z`, { action: 'bulk:read', target: gid, runId });
+		expect(shape(foldInterfacePolls([bulk('a', 4, 'run-2'), bulk('b', 3, 'run-2'), bulk('c', 2, 'run-1'), bulk('d', 1, 'run-1')], (e) => e.who)))
+			.toEqual(['repeat:ab', 'repeat:cd']);
+		expect(shape(foldInterfacePolls([bulk('a', 2, 'run-2'), bulk('b', 1, 'run-1')], (e) => e.who))).toEqual(['a', 'b']);
 	});
 
 	it('leaves a marked read to the status group, never to a repeat line', () => {

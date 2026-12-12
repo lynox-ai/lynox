@@ -59,12 +59,12 @@
 	}
 
 	// Suggested names — drives the "Add new key" dropdown. Free-text still
-	// works for anything custom (zapier, replicate, etc.). Search-related
-	// keys (TAVILY_API_KEY / SEARCH_API_KEY) intentionally omitted — the
-	// Tavily backend was retired 2026-05-24 and SearXNG uses a URL, not a
-	// key. Suggesting these names would mislead users into thinking they
-	// need a key for search.
+	// works for anything custom (zapier, replicate, etc.). TAVILY_API_KEY /
+	// SEARCH_API_KEY are intentionally omitted — the Tavily backend was retired
+	// 2026-05-24. BRAVE_SEARCH_API_KEY is the one search key the engine reads
+	// (optional; SearXNG uses a URL). It takes effect on the next restart.
 	const SUGGESTED_NAMES = [
+		'BRAVE_SEARCH_API_KEY',
 		'DATAFORSEO_LOGIN',
 		'DATAFORSEO_PASSWORD',
 		'BREVO_API_KEY',

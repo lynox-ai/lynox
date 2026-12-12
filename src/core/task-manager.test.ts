@@ -207,6 +207,18 @@ describe('TaskManager', () => {
   });
 
   describe('update', () => {
+    it('stores the grant of the writer of a new text only from the principal that is that writer', () => {
+      const a: RequestPrincipal = { kind: 'mandate', email: 'a@x.ch', mandateId: 'gA' };
+      const t = tm.create({ title: 'Plan', scheduleCron: '0 9 * * 1', createdBy: 'mandate:a@x.ch', createdMandateId: 'gA' });
+      const grant = (): unknown => (engine.getDb().prepare('SELECT text_by_mandate_id AS g FROM triggers WHERE id = ?').get(t.id) as { g: unknown }).g;
+      tm.update(t.id, { title: 'Plan 2', textBy: 'mandate:a@x.ch' }, undefined, a);
+      expect(grant()).toBe('gA');
+      tm.update(t.id, { title: 'Plan 3', textBy: 'mandate:b@x.ch' }, undefined, a);
+      expect(grant(), 'a writer the principal is not gets no grant of the principal').toBeNull();
+      tm.update(t.id, { title: 'Plan 4', textBy: 'mandate:a@x.ch' });
+      expect(grant(), 'no principal, no grant').toBeNull();
+    });
+
     it('should update fields', () => {
       const task = tm.create({ title: 'Original' });
       const updated = tm.update(task.id, { title: 'Changed', priority: 'urgent' });

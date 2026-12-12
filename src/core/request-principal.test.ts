@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CP_ADMIN_PRINCIPAL, CP_ADMIN_TAG, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, ownedBy, planMandate, planMembers, principalFromTag, principalHasEnded, principalTag, type RequestPrincipal } from './request-principal.js';
+import { CP_ADMIN_PRINCIPAL, CP_ADMIN_TAG, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, ownedBy, planMandate, planMembers, principalFromTag, principalHasEnded, principalTag, shownTextBy, type RequestPrincipal } from './request-principal.js';
 
 const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'setup@example.org' };
 const OTHER: RequestPrincipal = { kind: 'mandate', email: 'other@example.org' };
@@ -127,5 +127,15 @@ describe('planMembers — whom a plan\'s run depends on, and whom it runs for', 
   it('only the workflow\'s mandate', () => {
     const w = at('w@x.example', 'g-w', 1);
     expect(planMembers(undefined, w)).toEqual({ of: w.principal, members: [w.principal] });
+  });
+});
+
+describe('shownTextBy — who wrote a plan\'s text, as the owner reads it', () => {
+  it('a pseudonym a person erasure wrote becomes the prefix and the bare mark, without the grant id', () => {
+    for (const tag of ['mandate:~g1', 'mandate:~n-0a1b2c', 'mandate:~']) expect(shownTextBy(tag), tag).toBe('mandate:~');
+  });
+
+  it('an address, a value with a mark that is still an address, lynox, the owner and a hidden tag pass as they are', () => {
+    for (const tag of ['mandate:a@x.ch', 'mandate:~a@x.ch', 'lynox', 'owner', 'mandate:', '']) expect(shownTextBy(tag), tag).toBe(tag);
   });
 });

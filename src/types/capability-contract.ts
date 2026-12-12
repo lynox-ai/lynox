@@ -97,6 +97,23 @@ export interface CapabilityContract {
   pathPatterns: string[];
   /** Per-parameter bind-time constraints, keyed by parameter name (S1). */
   paramConstraints: Record<string, ParamConstraint>;
+  /**
+   * Files and calendars of the connected account that a person named in the grant dialog,
+   * each shown by name and owner before the acceptance. Only the grant dialog writes this
+   * field (`prepareWorkflowGrant`); a bulk contract never carries it. It lifts nothing by
+   * itself: in the reviewed workflow's own run, while its feature switch is on, a write to
+   * exactly one of these IDs counts as going to a target the owner named (`ContractTargets`).
+   * Absent on every contract that predates it.
+   */
+  targets?: ContractTargets | undefined;
+}
+
+/** The fixed targets of a reviewed contract, each a literal ID as the dialog took it. */
+export interface ContractTargets {
+  /** Google file IDs (a spreadsheet or a document), compared as written. */
+  documents: string[];
+  /** Google calendar IDs, in the normal form of an address (`calendarTargets`). */
+  calendars: string[];
 }
 
 /**

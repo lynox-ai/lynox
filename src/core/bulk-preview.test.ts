@@ -463,6 +463,20 @@ describe('the preview effect', () => {
     }
   });
 
+  it('halts on a 403 to a read as a refused read, not as a refused credential', async () => {
+    const s = shop();
+    s.special.set('/products/1', { status: 403 });
+    const restore = serve(s);
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1' } })));
+      expect((await runBulkPreview(runId, previewDeps(client()))).status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.forbiddenRead);
+      expect(s.requests).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it('halts on a refused credential and on a host that keeps failing, not on one bad target', async () => {
     const s = shop();
     s.special.set('/products/1', { status: 401 });
@@ -857,7 +871,7 @@ describe('the preview effect', () => {
         async get(u, signal) {
           const r = await c.get(u, signal);
           for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) {
-            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
+            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, ownerWatching: true, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
           }
           return r;
         },
@@ -991,6 +1005,8 @@ function workerFor(opts: { ack?: boolean; token?: string | null; costUsd?: numbe
     getRunHistory: () => ({
       updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p, o); },
       underTriggerLease: triggers.underLease.bind(triggers),
+      // No chat wrote a bulk run's trigger (`planChatUnreadable`).
+      getContentChats: (): string[] => [],
     }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
@@ -1074,6 +1090,7 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         getRunHistory: () => ({
           updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => triggers.updateFields(id, p, o),
           underTriggerLease: triggers.underLease.bind(triggers),
+          getContentChats: (): string[] => [],
         }),
         getUserConfig: () => ({}),
         getEngineDb: () => null,

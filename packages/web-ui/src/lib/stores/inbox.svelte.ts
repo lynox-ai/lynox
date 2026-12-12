@@ -280,6 +280,8 @@ export async function applyBulkAction(action: BulkAction): Promise<BulkActionRes
 		return null;
 	}
 	const data = (await res.json()) as { bulkId: string; applied: string[]; skipped: { id: string; reason: string }[] };
+	// A bulk action is the newer action on these items: an earlier hide's toast no longer undoes them.
+	for (const id of data.applied) hiddenByToast.delete(id);
 	// Optimistic removal from each bucket.
 	for (const bucket of ['requires_user', 'draft_ready', 'auto_handled'] as const) {
 		itemsByBucket[bucket] = itemsByBucket[bucket].filter((i) => !data.applied.includes(i.id));
@@ -303,6 +305,9 @@ export async function undoBulk(bulkId: string, currentZone: InboxBucket): Promis
 		addToast(t('inbox.error_bulk_undo'), 'error');
 		return false;
 	}
+	// Which items the undo touched is not in the answer, so every pending hide toast loses its undo,
+	// those of items outside this bulk too: a missing undo is better than one over a restored state.
+	hiddenByToast.clear();
 	// Items that changed since the bulk action stay as they are; say so, with the real numbers.
 	const body = (await res.json().catch(() => ({}))) as { reverted?: unknown; skipped?: unknown };
 	if (typeof body.skipped === 'number' && body.skipped > 0 && typeof body.reverted === 'number') {
@@ -663,7 +668,7 @@ export async function loadInboxItems(
 }
 
 /**
- * Apply a user action (archive / reply / snooze / clear-to-unhandled).
+ * Apply a user action (hide / reply / snooze / clear-to-unhandled).
  * Pass `null` to undo a prior action. Optimistic — rolls back on error.
  * Returns true when the server accepted the action.
  */
@@ -693,16 +698,40 @@ export async function setItemAction(
 		}
 		return false;
 	}
+	// A hide's toast undoes that hide only while it is the item's latest action.
+	const hide = action === 'archived' ? ++hideSeq : undefined;
+	if (hide !== undefined) hiddenByToast.set(id, hide);
+	else hiddenByToast.delete(id);
 	// UNDO (action=null) needs a reload to find which bucket the item moved back to.
 	if (action === null) {
-		lastAction = null;
+		// Undoing one item leaves a pending undo of another in place.
+		if (lastAction === null || lastAction.itemId === id) lastAction = null;
 		await Promise.all([loadInboxCounts(), loadInboxItems('requires_user')]);
 	} else if (found) {
 		itemsByBucket[found.bucket] = itemsByBucket[found.bucket].filter((i) => i.id !== id);
 		if (action === 'archived') lastAction = { kind: 'archive', itemId: id };
 		await loadInboxCounts();
 	}
+	// Hiding changes nothing in the mailbox; the confirmation says so, with its undo. An item the
+	// zone lists do not hold (a snoozed one, or one they have not loaded) is confirmed all the same,
+	// and its undo reloads the snoozed list too, where it may be shown.
+	if (hide !== undefined) {
+		const outsideLists = found === undefined;
+		addToast(t('inbox.hide_mailbox_note'), 'info', 8_000, {
+			label: t('inbox.bulk_undo'),
+			handler: () => void undoHide(id, hide, outsideLists),
+		});
+	}
 	return true;
+}
+
+/** Per item, the hide a toast may still undo: each hide has its own number. */
+const hiddenByToast = new Map<string, number>();
+let hideSeq = 0;
+
+async function undoHide(id: string, hide: number, outsideLists: boolean): Promise<void> {
+	if (hiddenByToast.get(id) !== hide) return;
+	if (await setItemAction(id, null) && outsideLists) await loadSnoozedItems();
 }
 
 export type SnoozePreset = 'later_today' | 'tomorrow_morning' | 'monday_9am' | 'next_week';
@@ -739,6 +768,7 @@ export async function setItemSnooze(
 		addToast(t('inbox.error_snooze'), 'error');
 		return false;
 	}
+	hiddenByToast.delete(id);
 	if (until !== null) {
 		lastAction = { kind: 'snooze', itemId: id };
 	} else {
@@ -752,7 +782,7 @@ export async function setItemSnooze(
 }
 
 /**
- * Reverse the most recent undoable action (archive or snooze). No-op when
+ * Reverse the most recent undoable action (hide or snooze). No-op when
  * the slot is empty. The slot survives an inverse failure so the user can
  * press Z again once the network recovers — `setItem*` only mutates
  * `lastAction` on its own success path, so a failed inverse leaves the

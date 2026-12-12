@@ -152,6 +152,22 @@ export class RunExecutor {
     return aborted;
   }
 
+  /**
+   * Abort every live run in one of `threadIds`, through each run's own abort handle (a takeover's
+   * included, which reaches its spawned children and steps). Answers the runIds aborted, so the
+   * caller can wait until none of them {@link isActive}.
+   */
+  abortThreads(threadIds: readonly string[], reason: PromptClosedReason): string[] {
+    const threads = new Set(threadIds);
+    const aborted: string[] = [];
+    for (const run of [...this.active.values()]) {
+      if (!threads.has(run.threadId)) continue;
+      try { run.abort(reason); } catch { /* abort is best-effort; the run unwinds itself */ }
+      aborted.push(run.runId);
+    }
+    return aborted;
+  }
+
   /** runIds currently executing (for diagnostics / tests). */
   activeRunIds(): string[] {
     return [...this.active.keys()];

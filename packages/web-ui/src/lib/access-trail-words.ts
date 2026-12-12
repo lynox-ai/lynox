@@ -31,6 +31,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/merges': 'merges',
 	'GET /api/bulk/runs/:id': 'bulk_run',
 	'GET /api/bulk/runs/:id/targets': 'bulk_run_targets',
+	'GET /api/bulk/runs/:id/spread-hosts': 'bulk_run_hosts',
 	'GET /api/approvals': 'approvals',
 	'GET /api/workflows/library': 'workflow_library',
 	'GET /api/triggers': 'triggers',
@@ -195,8 +196,9 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/workflows': ['workflow', 'cost'],
 	'GET /api/bulk/runs': ['cost'],
 	'GET /api/merges': ['names'],
-	'GET /api/bulk/runs/:id': ['cost'],
+	'GET /api/bulk/runs/:id': ['cost', 'values'],
 	'GET /api/bulk/runs/:id/targets': ['values'],
+	'GET /api/bulk/runs/:id/spread-hosts': ['values'],
 	'GET /api/approvals': ['mail'],
 	'GET /api/workflows/library': ['workflow'],
 	'GET /api/triggers': ['task', 'result'],
@@ -287,4 +289,73 @@ export function routeText(action: string, target: string | null): string {
 	const method = HTTP_METHOD.exec(action)?.[1];
 	if (method !== undefined && target !== null && target.startsWith('/')) return `${method} ${target}`;
 	return target === null || target === '' ? action : `${action} · ${target}`;
+}
+
+/** The action the engine writes for each read of a bulk run a person with delegated access planned. */
+export const BULK_READ_ACTION = 'bulk:read';
+
+/**
+ * The word of a bulk run's read, by the GraphQL form its row names, each saying all the form
+ * returns (shopify-graphql.ts, a fixed document or one built per call): `POST <host><path> <form> <value>`. A REST read (`GET <host><path>`)
+ * gets none: its row cannot tell a list page from one record (the query is not kept), and only
+ * its path says what kind of record was read, so it keeps its route.
+ */
+const BULK_READ_WORDS: Readonly<Record<string, string>> = {
+	shopify_product_read: 'access_trail.bulk_read.product',
+	shopify_media_read: 'access_trail.bulk_read.media',
+	shopify_products_list: 'access_trail.bulk_read.products_list',
+	shopify_media_list: 'access_trail.bulk_read.media_list',
+	shopify_metafield_definition: 'access_trail.bulk_read.metafield_definition',
+	shopify_metafield_read: 'access_trail.bulk_read.metafields',
+};
+
+/**
+ * What each form's query returns, field by field, as its word says it: held against the query
+ * documents themselves (`access-trail-bulk-reads.svelte.test.ts`), so a field added there turns
+ * the test red until the word says it too.
+ */
+export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
+	shopify_product_read: ['id', 'title', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
+	shopify_media_read: ['id', 'alt'],
+	shopify_products_list: ['id'],
+	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
+	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
+	shopify_metafield_read: ['id', 'title', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
+};
+
+/**
+ * What the view says of a bulk run's read: its word key and the host it read from, or null for a
+ * row whose address did not parse (the engine then writes `<unparsed url>` in its place).
+ */
+export interface BulkRead { readonly key: string; readonly host: string | null }
+
+/** What the engine writes for an address that does not parse, in place of host and path. */
+const UNPARSED_URL = '<unparsed url>';
+
+/**
+ * A bulk read as its row names it, or null for a row this view does not know: then it is shown
+ * by its route, as before. The path, the form and the value stay out of the line (they are the
+ * technical details); the host stays, as it says which system was read.
+ */
+export function bulkRead(action: string, target: string | null): BulkRead | null {
+	if (action !== BULK_READ_ACTION || target === null) return null;
+	const space = target.indexOf(' ');
+	if (space < 0) return null;
+	const method = target.slice(0, space);
+	const rest = target.slice(space + 1);
+	let host: string | null;
+	let form: string | undefined;
+	if (rest.startsWith(`${UNPARSED_URL} `)) {
+		host = null;
+		form = rest.slice(UNPARSED_URL.length + 1).split(' ')[0];
+	} else {
+		const words = rest.split(' ');
+		const at = words[0] ?? '';
+		const slash = at.indexOf('/');
+		host = slash < 0 ? at : at.slice(0, slash);
+		if (host === '') return null;
+		form = words[1];
+	}
+	const key = method === 'POST' ? BULK_READ_WORDS[form ?? ''] : undefined;
+	return key === undefined ? null : { key, host };
 }

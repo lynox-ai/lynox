@@ -78,6 +78,8 @@ describe('the workflow library shows each reader the contract it may read (real 
     save('wf-extra', { kind: 'owner' }, { ...CONTRACT, extraField: 'only-the-owner-reads-this' });
     // A stored contract that is not an object, and a workflow with none.
     save('wf-junk', { kind: 'owner' }, ['api.partner.example']);
+    // A reviewed grant that names fixed targets: what a run writes to without asking.
+    save('wf-targets', { kind: 'owner' }, { version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] } });
     save('wf-none', { kind: 'owner' }, NONE);
     // A workflow whose authorship cannot be read: refused to a mandate as `unreadable`.
     save('wf-unread', { kind: 'owner' });
@@ -128,6 +130,11 @@ describe('the workflow library shows each reader the contract it may read (real 
     // One whose authorship cannot be read: refused the same way, and its contract withheld too.
     expect(cards.get('wf-unread')?.schedule_refusal).toBe('unreadable');
     expect(cards.get('wf-unread')).not.toHaveProperty('capabilityContract');
+  });
+
+  it('gives a mandate the fixed targets a contract names, since the consent shows them', async () => {
+    const cards = await library({ cookie: `lynox_session=${mandateCookie}` });
+    expect(cards.get('wf-targets')?.capabilityContract).toEqual({ version: 1, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] } });
   });
 
   it('gives a mandate only the fields the consent shows, so a field a contract gains is not one of them', async () => {

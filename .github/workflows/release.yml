@@ -17,7 +17,8 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The whole suite in one job: 39.5 min for 2.20.0, past 45 min for 2.21.0.
+    timeout-minutes: 75
     # Scoped for the same reason as ci.yml's `test`: this job downloads a
     # third-party executable, runs it over the checkout, and hands the install
     # action a token.

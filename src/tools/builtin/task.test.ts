@@ -101,6 +101,71 @@ describe('Task Tools', () => {
     });
   });
 
+  describe('the tools record the model as the writer of a plan\'s text', () => {
+    const textBy = (title: string): string | null =>
+      (engine.getDb().prepare('SELECT text_by FROM triggers WHERE title = ?').get(title) as { text_by: string | null }).text_by;
+    const idOf = (title: string): string =>
+      (engine.getDb().prepare('SELECT id FROM triggers WHERE title = ?').get(title) as { id: string }).id;
+
+    it.each([
+      ['a turn the owner typed', (): IAgent => ({ ...makeAgent(), writeAuthor: 'owner' } as IAgent)],
+      ['a trigger\'s run', (): IAgent => ({ ...makeAgent(), writeAuthor: 'trigger:t-1' } as IAgent)],
+      ['a mandate\'s turn', (): IAgent => makeAgent(undefined, { kind: 'mandate', email: 'h@x.ch', mandateId: 'm-1' })],
+    ])('task_create in %s records lynox as the writer', async (_l, agent) => {
+      const out = await taskCreateTool.handler({ title: 'Bericht', description: 'jeden Montag', schedule: '0 9 * * 1', assignee: 'lynox' }, agent());
+      expect(out, 'positive control: the plan was created').not.toMatch(/^Error/);
+      expect(textBy('Bericht')).toBe('lynox');
+    });
+
+    it('task_update that renames a plan records lynox over the person who entered it', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
+      await taskUpdateTool.handler({ task_id: id, title: 'Bericht neu' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(textBy('Bericht neu')).toBe('lynox');
+    });
+
+    it('task_update that rewrites only the description records lynox as well', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch' WHERE id = ?").run(id);
+      await taskUpdateTool.handler({ task_id: id, description: 'jeden Dienstag' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(textBy('Bericht')).toBe('lynox');
+    });
+
+    it('task_update that changes only the schedule keeps the writer of the text', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
+      await taskUpdateTool.handler({ task_id: id, schedule: '0 10 * * 1' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(tm.getTrigger(id)?.schedule_cron, 'positive control: the schedule changed').toBe('0 10 * * 1');
+      expect(textBy('Bericht')).toBe('owner');
+    });
+
+    it('the stamp, the switch and the editor marks keep the writer of the text', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch' WHERE id = ?").run(id);
+      // Each write below is checked to have landed, so a writer that stays is not a write that missed.
+      tm.markEditedBy(id, { kind: 'mandate', email: 'k@x.ch', mandateId: 'm-2' }, true);
+      expect(tm.getTrigger(id), 'positive control: the mandate mark landed').toMatchObject({ edited_by: 'mandate:k@x.ch', mandate_editor: 'mandate:k@x.ch', text_by: 'mandate:h@x.ch' });
+      // The owner's stamp takes a mandate's mark over; the run's mark then lands on the owner's.
+      tm.confirmTrigger(id, undefined, 'owner');
+      expect(tm.getTrigger(id), 'positive control: the stamp landed').toMatchObject({ confirmed_by: 'owner', edited_by: 'owner', text_by: 'mandate:h@x.ch' });
+      expect(tm.getTrigger(id)?.confirmed_at).toBeTruthy();
+      expect(tm.markEditedByRun(id, 'trigger:t-1'), 'positive control: the run mark reached the plan').toBe(true);
+      expect(tm.getTrigger(id), 'positive control: the run mark landed').toMatchObject({ edited_by: 'trigger:t-1', text_by: 'mandate:h@x.ch' });
+      expect(tm.setEnabled(id, false), 'positive control: the switch reached the plan').toBe(true);
+      expect(tm.getTrigger(id)).toMatchObject({ enabled: 0, text_by: 'mandate:h@x.ch' });
+    });
+
+    it('a to-do the tool creates carries no writer column at all', async () => {
+      await taskCreateTool.handler({ title: 'Rückruf', assignee: 'anna' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(engine.getDb().prepare("SELECT COUNT(*) AS n FROM triggers WHERE title = 'Rückruf'").get()).toEqual({ n: 0 });
+      expect(tm.list({}).find((t) => t.title === 'Rückruf'), 'positive control: the to-do exists').toBeDefined();
+    });
+  });
+
   describe('what counts as the owner\'s own instruction after a write', () => {
     const row = (title: string): { id: string; created_by: string | null; created_untrusted: string | null; edited_by: string | null } =>
       engine.getDb().prepare('SELECT id, created_by, created_untrusted, edited_by FROM triggers WHERE title = ?').get(title) as never;
@@ -1097,6 +1162,8 @@ describe('Task Tools', () => {
       expect(await schedule('wf-theirs')).toMatch(/^Error: workflow wf-theirs: Not scheduled/);
     });
 
+    // A person with access names a workflow by its whole id: the start of one names any chat's
+    // workflow, the ones they may not read too. The owner may still name one by its start.
     it('task_create schedules the workflow it checked, not another one a prefix also names', async () => {
       const save = (id: string): void => {
         history.insertPlannedPipeline({ id, name: id, goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, mandate);
@@ -1105,9 +1172,15 @@ describe('Task Tools', () => {
       save('wf-dup-1');
       save('wf-dup-2');
       const { getPipeline } = await import('./pipeline.js');
-      const checked = getPipeline('wf-dup', history)!.id;
-      expect(await taskCreateTool.handler({ title: 'Dup', assignee: 'lynox', workflow_id: 'wf-dup', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate))).toContain('Workflow task created');
-      expect(tm.listTriggers({}).find((x) => x.title === 'Dup')!.pipeline_id).toBe(checked);
+      expect(await taskCreateTool.handler({ title: 'Dup', assignee: 'lynox', workflow_id: 'wf-dup', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate)))
+        .toMatch(/^Error: workflow wf-dup: Not scheduled: lynox found no saved workflow with this id\./);
+      expect(tm.listTriggers({}).find((x) => x.title === 'Dup')).toBeUndefined();
+      expect(await taskCreateTool.handler({ title: 'Dup', assignee: 'lynox', workflow_id: 'wf-dup-2', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate))).toContain('Workflow task created');
+      expect(tm.listTriggers({}).find((x) => x.title === 'Dup')!.pipeline_id).toBe('wf-dup-2');
+      // The owner's start still finds one, and schedules the one it checked.
+      const checked = getPipeline('wf-dup', history, OWNER_PRINCIPAL)!.id;
+      expect(await taskCreateTool.handler({ title: 'Dup owner', assignee: 'lynox', workflow_id: 'wf-dup', schedule: '0 9 * * 1' }, makeAgent())).toContain('Workflow task created');
+      expect(tm.listTriggers({}).find((x) => x.title === 'Dup owner')!.pipeline_id).toBe(checked);
     });
 
     it('task_create refuses a mandate a workflow it cannot find, and lets the owner through to the worker', async () => {
