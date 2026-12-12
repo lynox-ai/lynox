@@ -191,7 +191,13 @@ export function stampedWorkflowRefusal(planned: { readonly confirmedAt?: string 
 export function authorshipMovedRefusal(
   task: TriggerRecord, planned: { readonly id: string }, runHistory: RunHistory | null, readOf: RequestPrincipal | undefined,
 ): string | null {
-  const a = runHistory?.getWorkflowAuthorship(planned.id);
+  let a: ReturnType<RunHistory['getWorkflowAuthorship']> | undefined;
+  try {
+    a = runHistory?.getWorkflowAuthorship(planned.id);
+  } catch {
+    // Read as unreadable, as `planOfTriggerWith` reads a throw: refused, and nothing runs.
+    return STAMPED_WORKFLOW_MOVED;
+  }
   if (a === undefined) return STAMPED_WORKFLOW_MOVED;
   const now = planMembers(planMandate(planAuthorshipOf(task)), planMandate(planAuthorshipOfWorkflow(a))).of;
   const tag = (p: RequestPrincipal | undefined): string => (p === undefined ? 'owner' : principalTag(p));

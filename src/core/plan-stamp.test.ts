@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { encodeStamp, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampedWorkflowRefusal, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
+import { authorshipMovedRefusal, encodeStamp, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampedWorkflowRefusal, stampEntriesFor, stampExpect, stampFromRow, stampListState, stampSubject } from './plan-stamp.js';
 import type { ApiProfile, OAuthGrantRecord } from './api-store.js';
 import { runAsPlanOf } from './plan-run-context.js';
 import { bindingOf, planConnectionState } from './profile-secret-view.js';
@@ -225,5 +225,24 @@ describe('stampedWorkflowRefusal: the copy a run executes carries the confirmati
 
   it('asks nothing of a run that carries no list', () => {
     expect(stampedWorkflowRefusal({ confirmedAt: C2 }, undefined)).toBeNull();
+  });
+});
+
+describe('authorshipMovedRefusal: the copy a run executes acts for whom the plan read named', () => {
+  const TASK = { id: 't-1', effect: 'run_workflow', pipeline_id: 'wf-1', created_by: null } as unknown as TriggerRecord;
+  const OWNER_ROW = {
+    createdBy: null, createdMandateId: null, createdAt: null, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null,
+    coveredCreatedBy: null, coveredCreatedId: null, coveredCreatedAt: null, coveredEditedBy: null, coveredEditedId: null, coveredEditedAt: null,
+  };
+  const reading = (read: () => unknown): RunHistory => ({ getWorkflowAuthorship: read } as unknown as RunHistory);
+
+  it('lets the owner\'s copy run for the owner, and refuses one whose authorship is not there', () => {
+    expect(authorshipMovedRefusal(TASK, { id: 'wf-1' }, reading(() => OWNER_ROW), undefined)).toBeNull();
+    expect(authorshipMovedRefusal(TASK, { id: 'wf-1' }, reading(() => undefined), undefined)).toBe(STAMPED_WORKFLOW_MOVED);
+  });
+
+  it('refuses quietly when reading the authorship throws, as an unreadable one, instead of throwing on', () => {
+    const busy = reading(() => { throw new Error('database is locked'); });
+    expect(authorshipMovedRefusal(TASK, { id: 'wf-1' }, busy, undefined)).toBe(STAMPED_WORKFLOW_MOVED);
   });
 });
