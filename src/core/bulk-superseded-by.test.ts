@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { mintBulkContract } from './bulk-external.js';
 import { parseListSource } from './bulk-list.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 
 // A judged run the owner replaces by starting another one in its place keeps the id of that run,
@@ -69,6 +70,7 @@ describe('a judged run another one replaced', () => {
     expect(ended.phase).toBe('aborted');
     expect(ended.haltReason).toBe(BULK_HALT_REASONS.superseded);
     expect(ended.supersededBy).toBe(second);
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(first))).toBeUndefined();
     expect(ledger.getStatus(second)!.supersededBy).toBeNull();
     expect(ledger.getStatus(bystander)!.supersededBy).toBeNull();
     // The list carries it as the run's page does.
@@ -83,6 +85,25 @@ describe('a judged run another one replaced', () => {
     expect(startJudge(second)).toMatchObject({ ok: false, reason: 'supersede_required' });
     expect(ledger.getStatus(first)!.phase).toBe('planned');
     expect(ledger.getStatus(first)!.supersededBy).toBeNull();
+  });
+
+  it('ends and links no run when its own start finds the run already moved on', () => {
+    const first = listed();
+    expect(startJudge(first).ok).toBe(true);
+    ledger.haltPreview(first, BULK_HALT_REASONS.timeBudget);
+    const second = listed();
+    // Another process starts the newer run between the checks before the write lock and the
+    // start itself: the start then finds nothing to move.
+    const raced = engineDb.getDb().prepare('UPDATE bulk_runs SET halt_reason = NULL WHERE id = ?');
+    const gate = ledger as unknown as { haltDeadReads: () => void };
+    vi.spyOn(gate, 'haltDeadReads').mockImplementationOnce(() => { raced.run(second); });
+    expect(startJudge(second, first)).toMatchObject({ ok: false, reason: 'wrong_phase' });
+    const kept = ledger.getStatus(first)!;
+    expect(kept.phase).toBe('planned');
+    expect(kept.haltReason).toBe(BULK_HALT_REASONS.timeBudget);
+    expect(kept.supersededBy).toBeNull();
+    // Its judge's trigger stays with it, as the one a replacing start would remove.
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(first))).toBeDefined();
   });
 
   it('names no run once the newer run is deleted, instead of one that is gone', () => {

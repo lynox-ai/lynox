@@ -523,7 +523,7 @@ describe('a question longer than its box', () => {
 		i18n.setLocale('de');
 		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
 		await settle();
-		expect(readMore()?.textContent).toContain(i18n.t('chat.prompt_read_more').replace('{n}', '3'));
+		expect(readMore()?.textContent).toContain(i18n.t('common.read_more_lines').replace('{n}', '3'));
 		expect(box().className.split(/\s+/)).toEqual(expect.arrayContaining(['max-h-64', 'overflow-y-auto']));
 		readMore()!.click();
 		await settle();
