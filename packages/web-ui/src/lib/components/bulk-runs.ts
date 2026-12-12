@@ -929,7 +929,6 @@ export function bulkIsolatedName(name: string): string {
 	return `\u2068${bulkVisibleName(name)}\u2069`;
 }
 
-
 /** The widest part of a field's own name, in columns of the monospace font, that stays whole in its
  *  box (U-597): a column is at least as wide as such a part, so it never breaks inside. A wider part
  *  breaks where the line ends; held whole it would push the table past the screen. About the width a
