@@ -460,6 +460,10 @@ export interface IAgent {
    *  knows it (a trigger's, a workflow's, a sub-agent, a helper's thread). Absent: read from the
    *  agent's taint (`readContent`), else unknown. */
   readonly sendOrigin?: import('../core/origin-notices.js').SendOrigin | undefined;
+  /** The hosts the owner was shown when stamping the schedule this run is a run of: a read from one
+   *  of them is not asked about, a send to one is. Never part of the hosts a shell command may
+   *  reach. A sub-agent gets its parent's. Absent: none. */
+  readonly confirmedReadHosts?: ReadonlySet<string> | undefined;
   /** The language of the questions the agent asks in its own words. */
   readonly noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
   /** The thread's persisted record that the conversation read content from outside. */

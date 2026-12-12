@@ -776,6 +776,8 @@ export class Agent implements IAgent {
   readonly allowedTargets: AllowedTargets | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
+  /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
+  confirmedReadHosts?: ReadonlySet<string> | undefined;
   /** See `IAgent.noticeLanguage`. */
   noticeLanguage?: NoticeLanguage | undefined;
   /** See `IAgent.conversationLatch`. */
@@ -1891,6 +1893,7 @@ export class Agent implements IAgent {
     this.writeAuthor = config.writeAuthor ?? null;
     this.ownerKnown = config.ownerKnown;
     this.sendOrigin = config.sendOrigin;
+    this.confirmedReadHosts = config.confirmedReadHosts;
     this.noticeLanguage = config.noticeLanguage;
     this.conversationLatch = config.conversationLatch;
     this.onOriginRefused = config.onOriginRefused;
@@ -5503,6 +5506,9 @@ export class Agent implements IAgent {
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
+    // A read only: a host the owner was shown when stamping this run's schedule. A send to it keeps
+    // asking, and a shell command does not reach it (the shell reads the owner's typed hosts only).
+    if (asRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
     // A document a create call in this conversation made: no outside text chose its ID
     // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
     if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';

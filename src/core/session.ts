@@ -271,6 +271,9 @@ export interface RunOptions {
   /** Where a target this run sends to comes from when the owner did not name it (a trigger's,
    *  a workflow's run). Absent: from a helper's thread, or the agent's taint. */
   sendOrigin?: import('./origin-notices.js').SendOrigin | undefined;
+  /** The hosts the owner was shown when stamping the schedule this run is a run of: reads from them
+   *  are not asked about in this run (`IAgent.confirmedReadHosts`). Absent: none. */
+  confirmedReadHosts?: readonly string[] | undefined;
   /** Who started this run (PRD customer-granted-operator-access D1, §3.13): a mandate's run
    *  gets the mandate's tool lock. ABSENT MEANS "THE SAME AS BEFORE", never "the owner": the
    *  compaction summary run this session starts on its own passes none, and must not lift
@@ -600,6 +603,8 @@ export class Session {
   private _runOwnerInstruction: string | undefined;
   /** Where this run's targets come from when the owner did not name them (`RunOptions.sendOrigin`). */
   private _runSendOrigin: import('./origin-notices.js').SendOrigin | undefined;
+  /** This run's stamped read hosts (`RunOptions.confirmedReadHosts`), for every agent of the run. */
+  private _runConfirmedReadHosts: ReadonlySet<string> | undefined;
   /** The sends the current (or last) run refused because the owner did not name the target. */
   private readonly _originRefusals: import('./origin-notices.js').OriginRefusal[] = [];
   private _userWaitMs = 0;
@@ -1140,6 +1145,8 @@ export class Session {
     if (runOptions?.internal !== true) {
       this._runOwnerInstruction = runOptions?.ownerInstruction;
       this._runSendOrigin = runOptions?.sendOrigin;
+      this._runConfirmedReadHosts = runOptions?.confirmedReadHosts !== undefined && runOptions.confirmedReadHosts.length > 0
+        ? new Set(runOptions.confirmedReadHosts) : undefined;
       this._originRefusals.length = 0;
     }
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
@@ -1577,6 +1584,7 @@ export class Session {
     // Which targets this run counts as owner-known, and where one that is not comes from.
     this.agent.ownerKnown = this._runOwnerKnown();
     this.agent.sendOrigin = this._runSendOrigin;
+    this.agent.confirmedReadHosts = this._runConfirmedReadHosts;
 
     const usageBefore = { ...this.usage };
 
@@ -3432,6 +3440,7 @@ export class Session {
       // The same objects for every agent of this conversation, a rebuilt one included.
       ownerKnown: this._runOwnerKnown(),
       sendOrigin: this._runSendOrigin,
+      confirmedReadHosts: this._runConfirmedReadHosts,
       noticeLanguage: noticeLanguage(this.engine.config.language),
       conversationLatch: this._latch(),
       onOriginRefused: (refusal) => { this._originRefusals.push(refusal); },

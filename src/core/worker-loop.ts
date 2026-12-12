@@ -886,6 +886,22 @@ export class WorkerLoop {
     return effect !== undefined && SHORT_LEASE_EFFECTS.has(effect) ? (this.lease.bulkTtlMs ?? BULK_LEASE_TTL_MS) : this.lease.ttlMs;
   }
 
+  /**
+   * The hosts the owner was shown when stamping this trigger, which its run may read from without
+   * asking: only while the trigger carries the very stamp this run was leased with. None for a
+   * trigger without a stamp, a stamp written without a preview, or one that cannot be read.
+   */
+  #confirmedReadHosts(task: TriggerRecord): readonly string[] {
+    if (!task.confirmed_at) return [];
+    try {
+      const row = this.engine.getRunHistory?.()?.getTriggerConfirmedHosts?.(task.id);
+      if (row === undefined || row.confirmedAt !== task.confirmed_at) return [];
+      return row.confirmedHosts ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Where a target this trigger's run sends to comes from, when its instruction does not count. */
   #triggerSendOrigin(task: TriggerRecord, instructionCounts: boolean): SendOrigin | undefined {
     if (instructionCounts) return undefined;
@@ -4127,12 +4143,14 @@ export class WorkerLoop {
     // not given comes from this trigger, by whom it was set up.
     const instructionCounts = ownerInstructionCounts(task);
     const runOrigin = this.#triggerSendOrigin(task, instructionCounts);
+    const confirmedReadHosts = this.#confirmedReadHosts(task);
     let result: string;
     try {
       result = await session.run(prompt, {
         triggerOrigin: task.source, triggerId: task.id, principal: runAs,
         ...(instructionCounts ? { ownerInstruction: `${task.title}\n${task.description}` } : {}),
         ...(runOrigin !== undefined ? { sendOrigin: runOrigin } : {}),
+        ...(confirmedReadHosts.length > 0 ? { confirmedReadHosts } : {}),
       });
     } catch (err: unknown) {
       // A run that fails, times out or is stopped after a send was refused still says so in its

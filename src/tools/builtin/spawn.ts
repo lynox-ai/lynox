@@ -1919,6 +1919,8 @@ async function executeThinker(
     // the parent's model, and what the child reads add nothing. And the conversation's record of
     // outside reads, which the child sets under the same thread.
     ownerKnown: parentAgent.ownerKnown,
+    // The hosts the owner's stamp of the parent's schedule showed: the child is part of that run.
+    confirmedReadHosts: parentAgent.confirmedReadHosts,
     conversationLatch: parentAgent.conversationLatch,
     noticeLanguage: parentAgent.noticeLanguage,
     onOriginRefused: parentAgent.onOriginRefused,

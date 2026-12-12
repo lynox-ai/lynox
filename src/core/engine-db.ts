@@ -1950,6 +1950,13 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS contained_not_while_erasing BEFORE INSERT ON contained
    WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
+  // v94: the hosts the owner was shown with a stamp of an agent's schedule, as a JSON array of
+  // host names. Written only by the owner's confirm from its preview, in the same statement as the
+  // stamp; every other write of the stamp, and every edit that takes the stamp off, clears it. A
+  // run of that schedule may read from these hosts without asking. NULL on every existing row: no
+  // stamp showed any.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (94);
+   ALTER TABLE triggers ADD COLUMN confirmed_hosts TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
