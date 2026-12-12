@@ -399,6 +399,18 @@ describe('judging metafields', () => {
     const { id } = await judged((record) => (record['material'] === null ? {} : { material: 'Wool' }));
     expect(ledger.getStatus(id)!.changes).toMatchObject({ update: 1, unchanged: 2 });
   });
+
+  it('keeps the numbers of the product\'s texts it read as context as read, and never a digest\'s digits', async () => {
+    fill();
+    // 30 stands in the tags only: neither the title nor a metafield holds it. The digest is all
+    // sevens, a number the product states nowhere.
+    s.products.set(10, { title: 'Blue scarf', tags: ['Wool', 'Wash at 30 °C'], metafields: new Map([['material', { value: 'Cotton', digest: digest('7') }]]) });
+    const { id } = await judged();
+    const [first] = engineDb.getDb().prepare('SELECT source_numbers FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { source_numbers: string | null }[];
+    const kept = JSON.parse(engineDb.dec(first!.source_numbers!)) as string[];
+    expect(kept.filter((k) => k.startsWith('30|'))).not.toEqual([]);
+    expect(kept.filter((k) => k.startsWith('7'))).toEqual([]);
+  });
 });
 
 describe('writing a judged metafield run, and taking it back', () => {
