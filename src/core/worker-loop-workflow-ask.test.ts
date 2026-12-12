@@ -559,10 +559,14 @@ describe('a workflow plan from a contained chat, as the people with access read 
   const NAME = WORKER_NOTICES.en.unsharedChatPlan;
   // As a real workflow run refuses: from the workflow, by its name (`stepOriginConfig`).
   const REFUSAL = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'workflowRun', name: TITLE } };
+  // The owner's other result lines: why the run had no write grant, and a write it was refused. They
+  // stay the owner's: every grant reads only how the run ended and the send it refused.
+  const GRANT_NOTE = 'No write grant: the owner did not confirm this workflow\'s writes.';
+  const WRITE_NOTE = 'A write to the sheet Q4 numbers was refused.';
 
   it('every grant reads the end without the title in its title, and in its body how it ended and the send it refused, by its kind only', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
-    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL] });
+    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL], grantNote: GRANT_NOTE, writeNotes: [WRITE_NOTE] });
     void h.loop.tick();
     await waitUntil('the end to be pushed', () => h.notified.some((m) => m.audience === 'all_mandates'));
     const owner = h.notified.find((m) => m.audience === 'owner')!;
@@ -576,11 +580,16 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(grants.body).toContain('A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
     expect(JSON.stringify(grants)).not.toContain('Mueller');
     expect(JSON.stringify(grants)).not.toContain('x@evil.example');
+    // The owner's other lines are in the run's result, and stay the owner's.
+    expect(owner.body).toContain(GRANT_NOTE);
+    expect(owner.body).toContain(WRITE_NOTE);
+    expect(grants.body).not.toContain(GRANT_NOTE);
+    expect(grants.body).not.toContain(WRITE_NOTE);
   });
 
   it('CONTROL: from a chat every grant may read, every grant reads the plan by its title and the refused send as the owner does', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner', originShared: true });
-    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL] });
+    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL], grantNote: GRANT_NOTE, writeNotes: [WRITE_NOTE] });
     void h.loop.tick();
     await waitUntil('the end to be pushed', () => h.notified.some((m) => m.audience === 'all_mandates'));
     const owner = h.notified.find((m) => m.audience === 'owner')!;
@@ -591,6 +600,9 @@ describe('a workflow plan from a contained chat, as the people with access read 
     const line = owner.body.split('\n').find((l) => l.includes(`The trigger "${TITLE}" did not send to "x@evil.example"`))!;
     expect(line).toBeDefined();
     expect(grants.body.startsWith(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n`)).toBe(true);
+    // The owner's other lines are in the run's result; every grant reads the refused send alone.
+    expect(owner.body).toContain(GRANT_NOTE);
+    expect(owner.body).toContain(WRITE_NOTE);
     expect(grants.body.split('\n').slice(1)).toEqual([line]);
     expect(grants.body).not.toContain('unshared');
   });
