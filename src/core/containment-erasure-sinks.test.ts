@@ -90,6 +90,13 @@ const cost = (runId: string): number | undefined =>
 const containedRows = (): unknown[] => engine.getDb().prepare('SELECT * FROM contained ORDER BY connection_id, container_kind, container_id').all();
 const mirrorRows = (): unknown[] => history.getDb().prepare('SELECT * FROM contained_threads ORDER BY thread_id').all();
 const openMarks = (): number => (engine.getDb().prepare('SELECT COUNT(*) AS n FROM containment_erasures WHERE released_at IS NULL').get() as { n: number }).n;
+const snapshotCount = (runId: string): number =>
+  (history.getDb().prepare('SELECT COUNT(*) AS n FROM wire_snapshots WHERE run_id = ?').get(runId) as { n: number }).n;
+function snapshot(runId: string): void {
+  history.getDb().prepare(`INSERT INTO wire_snapshots (run_id, turn_index, model, provider, system_prompt_hash, user_message,
+    user_message_chars, tool_names, tool_count, max_tokens, ephemeral_tail_present, ephemeral_tail_chars, captured_at)
+    VALUES (?, 0, 'm', 'p', 'h', ?, 1, '[]', 0, 1, 0, 0, 1)`).run(runId, MARK);
+}
 const record = (id: string): { phase: string; state: string; derived_json: string; sinks_json: string } =>
   engine.getDb().prepare('SELECT phase, state, derived_json, sinks_json FROM containment_erasures WHERE id = ?').get(id) as never;
 
@@ -189,7 +196,7 @@ describe('a run that stops part way is finished from its record', () => {
   it('a crash after the engine transaction: the next attempt runs only what is left', async () => {
     const a = containedChat('t-x', X);
     const engineCalls: number[] = [];
-    const engineSink: ContainedSink = { name: 'engine-rows', target: { kind: 'tx', db: 'engine' }, erase: () => { engineCalls.push(1); return 0; } };
+    const engineSink: ContainedSink = { name: 'engine-rows', reads: ['threads'], target: { kind: 'tx', db: 'engine' }, erase: () => { engineCalls.push(1); return 0; } };
     const registry = sinks([engineSink]);
     const e = erasureWith(registry);
     e.seams.afterStage = (_id, stage) => { if (stage === 'engine') throw new Error('crash'); };
@@ -212,43 +219,47 @@ describe('a run that stops part way is finished from its record', () => {
     expect(record(id).phase).toBe('history_done');
   });
 
-  it('a question chat opened after the memory stores were done is marked by the next attempt too', async () => {
-    containedChat('t-x', X);
-    const engineSink: ContainedSink = { name: 'engine-rows', target: { kind: 'tx', db: 'engine' }, erase: () => 0 };
-    const registry = sinks([engineSink]);
-    const e = erasureWith(registry);
-    e.seams.afterStage = (_id, stage) => { if (stage === 'engine') throw new Error('crash'); };
-    const id = await begin(e);
-    expect(JSON.parse(record(id).sinks_json)).toMatchObject({ 'memory-source': { state: 'done' }, 'engine-rows': { state: 'done' } });
-    // Between the attempts a workflow of the chat still going asked a question.
-    history.insertPipelineRun({ id: 'wfrun-after', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 't-x', workflowId: 'wf-after' });
-    threads.createThread('wfrun-after', { title: 'questions' });
+  it('a finished run tried again after the chat\'s workflow added a run erases that run, and runs nothing else again', async () => {
+    const a = containedChat('t-x', X);
+    const pipeline = 'wfrun-going';
+    history.insertPipelineRun({ id: pipeline, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 't-x', workflowId: 'wf-going' });
+    const calls: string[] = [];
+    const probe: ContainedSink = { name: 'probe', reads: ['runs'], target: { kind: 'afterCommit' }, afterCommit: (ctx) => { calls.push(ctx.containerIds.runs.join(',')); } };
+    const registry = sinks([probe]);
+    const id = await begin(erasureWith(registry));
+    expect(record(id).phase).toBe('history_done');
+    expect(calls).toHaveLength(1);
+    // The workflow, still going, ran a step after the chat was erased.
+    const step = history.insertRun({ sessionId: pipeline, spawnParentId: pipeline, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
+    snapshot(step);
     marked = [];
     await erasureWith(registry).runOnce(id);
-    expect(marked).toEqual(['t-x', 'wfrun-after']);
-    expect(threads.getThread('wfrun-after')).toBeUndefined();
-    expect(record(id).phase).toBe('history_done');
+    expect(marked).toEqual([]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.split(',')).toContain(step);
+    expect(snapshotCount(step)).toBe(0);
+    const states = JSON.parse(record(id).sinks_json) as Record<string, { covered?: { runs?: string[] } }>;
+    expect(states['wire-snapshots']!.covered!.runs).toEqual([a.run, a.child, step].sort());
+    // Tried once more with nothing new: no sink runs.
+    await erasureWith(registry).runOnce(id);
+    expect(calls).toHaveLength(2);
   });
 
-  it('a question chat the chat opened between two attempts is erased by the second', async () => {
+  it('a sink recorded done without the ids it ran over runs again', async () => {
     containedChat('t-x', X);
-    memoryFails = true;
-    const e = erasureWith();
-    const id = await begin(e);
-    expect(threads.getThread('t-x')).toBeDefined();
-    // Between the attempts the chat started a workflow that asked a question.
-    history.insertPipelineRun({ id: 'wfrun-late', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 't-x', workflowId: 'wf-late' });
-    threads.createThread('wfrun-late', { title: 'questions' });
-    const late = prompts.insertAskUser('wfrun-late', `${MARK} step question`);
-    memoryFails = false;
-    await e.runOnce(id);
-    expect(threads.getThread('t-x')).toBeUndefined();
-    expect(threads.getThread('wfrun-late')).toBeUndefined();
-    expect(prompts.getById(late)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
-    expect(marked).toEqual(['t-x', 'wfrun-late']);
-    const derived = JSON.parse(record(id).derived_json) as { threads: string[]; pipelines: string[] };
-    expect(derived.threads).toEqual(['t-x', 'wfrun-late']);
-    expect(derived.pipelines).toContain('wfrun-late');
+    const calls: number[] = [];
+    const probe: ContainedSink = { name: 'probe', reads: ['runs'], target: { kind: 'afterCommit' }, afterCommit: () => { calls.push(1); } };
+    const registry = sinks([probe]);
+    const id = await begin(erasureWith(registry));
+    expect(calls).toHaveLength(1);
+    // As a record written before the ids it ran over were kept: done, nothing covered.
+    const states = JSON.parse(record(id).sinks_json) as Record<string, unknown>;
+    states['probe'] = { state: 'done', count: 0 };
+    engine.getDb().prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(states), id);
+    marked = [];
+    await erasureWith(registry).runOnce(id);
+    expect(calls).toHaveLength(2);
+    expect(marked).toEqual([]);
   });
 
   it('a memory store that fails leaves every chat and the record pending; the next attempt completes it', async () => {
@@ -271,7 +282,7 @@ describe('a run that stops part way is finished from its record', () => {
     containedChat('t-x', X);
     let fail = true;
     const calls: string[] = [];
-    const late: ContainedSink = { name: 'late', target: { kind: 'afterCommit' }, afterCommit: () => { calls.push('late'); if (fail) throw new Error('not yet'); } };
+    const late: ContainedSink = { name: 'late', reads: ['runs'], target: { kind: 'afterCommit' }, afterCommit: () => { calls.push('late'); if (fail) throw new Error('not yet'); } };
     const e = erasureWith(sinks([late]));
     const id = await begin(e);
     expect(JSON.parse(record(id).sinks_json)).toMatchObject({ late: { state: 'pending' }, threads: { state: 'done' } });

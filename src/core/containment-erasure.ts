@@ -12,7 +12,7 @@ import { isProvisionedInstance } from './wire-capture.js';
 import type { PromptClosedReason } from './prompt-store.js';
 import type { SecretStoreLike } from '../types/index.js';
 import type { ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
-import type { ContainedSinkOutcome } from './thread-erasure.js';
+import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -195,6 +195,8 @@ export interface ContainmentErasureSeams {
 export interface ErasureSinkState {
   readonly state: 'pending' | 'done';
   readonly count: number;
+  /** The ids, by list, a `done` sink ran over; it runs again over ids it has not seen. */
+  readonly covered?: SinkCoverage | undefined;
 }
 
 interface StoredRow {
@@ -390,25 +392,22 @@ export class ContainmentErasure {
   }
 
   /**
-   * Step (4): the contents, through the sinks, from the record's ids. The ids the chats reach in
-   * history.db (question chats, runs, workflow runs, workflows) are written to `derived_json`
-   * before anything is deleted. Every attempt walks again and adds what it finds to the recorded
-   * ids, twice (before the own sinks and before the transactions): a chat still going between two
-   * attempts may have reached more, and the recorded set never shrinks, so a sink that already
-   * deleted its rows gets the same ids again. A sink already `done` is not run again, unless the
-   * ids grew since the attempt before: then every sink runs over all of them, since a sink done
-   * before never saw the new ones. The run stops with its mark set while any sink is `pending`.
+   * Step (4): the contents, through the sinks, from the record's ids. Every attempt walks
+   * history.db again from the record's chats and joins what it finds with `derived_json`, the
+   * ids recorded so far, which only grows: a workflow of a chat still going between two attempts
+   * may have reached more runs. Each sink's state records the ids it ran over (`covered`); a sink
+   * whose record covers every id it reads now is not run again, any other runs over all of them.
+   * So a finished erasure re-attempted while a workflow of its chats still runs erases the runs
+   * that workflow added since, and nothing else. The run stops with its mark set while any sink
+   * is `pending`.
    */
   private async erase(id: string): Promise<void> {
     const row = this.read(id);
     const registry = this.deps.sinks?.() ?? null;
     const historyDb = this.deps.historyDb?.() ?? null;
     if (row === undefined || registry === null || historyDb === null) return;
-    const sinks = this.readSinks(id);
-    const allDone = registry.names().every((n) => sinks[n]?.state === 'done');
-    const { eraseThreads, threadErasureIds, unionIds } = await import('./thread-erasure.js');
-    const before = this.readDerived(id);
-    // Read, joined with what the record holds, and recorded before any sink runs.
+    const { eraseThreads, threadErasureIds, unionIds, covers } = await import('./thread-erasure.js');
+    // Read, joined with what the record holds, and recorded as what is to be erased.
     const derive = (): ContainedSinkIds => {
       const fresh = threadErasureIds(historyDb, row.containers.threads, row.containers.bulkRuns);
       const recorded = this.readDerived(id);
@@ -421,19 +420,21 @@ export class ContainmentErasure {
       process.stderr.write(`[lynox] containment erasure ${id}: the reach step stopped; the mark stays and the next attempt resumes it\n`);
       return;
     }
-    const grew = before !== null && (Object.keys(first) as Array<keyof ContainedSinkIds>).some((k) => first[k].some((v) => !before[k].includes(v)));
-    if (!grew && allDone && phaseNo(row.phase) >= phaseNo('history_done')) return;
-    const done = grew ? new Set<string>() : new Set(Object.entries(sinks).filter(([, v]) => v.state === 'done').map(([k]) => k));
+    const sinks = this.readSinks(id);
+    const covered: Record<string, SinkCoverage> = {};
+    for (const [name, st] of Object.entries(sinks)) if (st.state === 'done' && st.covered !== undefined) covered[name] = st.covered;
+    const allCovered = registry.all().every((s) => covers(s, covered[s.name], first));
+    if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return;
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
-      for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count };
+      for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count, ...(o.state === 'done' ? { covered: o.covered } : {}) };
       this.deps.db.prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(now), id);
     };
     const phaseOf = { own: 'own_done', engine: 'engine_done', history: 'history_done' } as const;
     const result = await eraseThreads(registry, { history: historyDb, engine: this.deps.db }, {
       kind: row.kind, connectionId: row.connectionId, containerIds: derive,
     }, {
-      done,
+      covered,
       onStage: (stage, outcomes) => {
         record(outcomes);
         this.advance(id, phaseOf[stage]);
@@ -455,9 +456,10 @@ export class ContainmentErasure {
     const r = this.deps.db.prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string } | undefined;
     const out: Record<string, ErasureSinkState> = {};
     try {
-      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown }>;
+      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown }>;
       for (const [k, v] of Object.entries(parsed)) {
-        out[k] = { state: v.state === 'done' ? 'done' : 'pending', count: typeof v.count === 'number' ? v.count : 0 };
+        const covered = coverageFrom(v.covered);
+        out[k] = { state: v.state === 'done' ? 'done' : 'pending', count: typeof v.count === 'number' ? v.count : 0, ...(covered !== undefined ? { covered } : {}) };
       }
     } catch { /* nothing done */ }
     return out;
@@ -549,4 +551,17 @@ export function erasureOpenInFile(path: string): boolean {
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }
+}
+
+/** A recorded coverage, or `undefined` when it is missing or not a map of string lists. */
+function coverageFrom(v: unknown): SinkCoverage | undefined {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out: Record<string, readonly string[]> = {};
+  for (const k of ['threads', 'bulkRuns', 'runs', 'pipelines', 'workflows'] as const) {
+    const list = (v as Record<string, unknown>)[k];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || !list.every((x) => typeof x === 'string')) return undefined;
+    out[k] = list as string[];
+  }
+  return out;
 }

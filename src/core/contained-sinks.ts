@@ -14,13 +14,14 @@
  *   connection, never a second one opened on the same file;
  * - `afterCommit` runs after both transactions, for what is not in a database (files,
  *   process memory) and for what must only happen once the rows are gone.
- * Every step is idempotent: a run that stopped part way is run again from its record.
+ * Every step is idempotent: a run that stopped part way is run again from its record, and a
+ * sink is skipped there only when it already ran over every id it reads (`reads`).
  */
 import type Database from 'better-sqlite3';
 
 /** The ids a sink erases by. Nothing else of the containers is handed over. */
 export interface ContainedSinkIds {
-  /** The chats, and the question chats of the workflows they started. */
+  /** The chats. */
   readonly threads: readonly string[];
   readonly bulkRuns: readonly string[];
   /** Every run the chats made or reached (spawned, batched, a workflow's steps). */
@@ -46,10 +47,13 @@ export interface ContainedSinkCtx {
 interface SinkBase {
   /** Unique within a registry; the key of the sink's state in an erasure's record. */
   readonly name: string;
+  /**
+   * The id lists the sink erases by, and only those. An erasure that finds one of them grown since
+   * the sink ran runs it again; a list left out here would be skipped when it grows.
+   */
+  readonly reads: readonly (keyof ContainedSinkIds)[];
   /** Called once before anything is erased; may load what `afterCommit` needs without awaiting later. */
   prepare?(): Promise<void>;
-  /** After both transactions committed. Idempotent. */
-  afterCommit?(ctx: ContainedSinkCtx): void;
 }
 
 /** Erases inside the transaction it is handed; must not await. */
@@ -65,7 +69,11 @@ export interface ContainedOwnSink extends SinkBase {
   erase(ctx: ContainedSinkCtx): number | Promise<number>;
 }
 
-/** A store that only needs a step after the commit (files, process memory). */
+/**
+ * A store that only needs a step after the commit (files, process memory). Runs after both
+ * transactions committed; idempotent. Only this kind has a step after the commit, so its state
+ * is its own and never stands behind a transaction's.
+ */
 export interface ContainedAfterCommitSink extends SinkBase {
   readonly target: { readonly kind: 'afterCommit' };
   afterCommit(ctx: ContainedSinkCtx): void;

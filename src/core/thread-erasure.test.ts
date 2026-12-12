@@ -14,9 +14,12 @@ import { PromptStore } from './prompt-store.js';
 import { FALLBACK_MARKER } from './connection-erasure.js';
 import { CONTAINED_TOOLS } from './containment.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
-import { ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedSink, type ContainedSinkCtx } from './contained-sinks.js';
 import {
-  ContainedSinkError, ErasureReachError, GROWTH_PASSES, THREAD_CONTENT_SINKS, eraseThreads, registerThreadContentSinks, threadErasureIds,
+  ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedAfterCommitSink, type ContainedOwnSink, type ContainedSink, type ContainedSinkCtx,
+  type ContainedSinkIds, type ContainedTxSink,
+} from './contained-sinks.js';
+import {
+  ContainedSinkError, THREAD_CONTENT_SINKS, coverageOf, eraseThreads, registerThreadContentSinks, threadErasureIds,
   type ThreadContentStores,
 } from './thread-erasure.js';
 import { recordExecutedState, getExecutedResult } from '../tools/builtin/pipeline.js';
@@ -56,16 +59,15 @@ function snapshot(runId: string): void {
     VALUES (?, 0, 'm', 'p', 'h', ?, 1, '[]', 0, 1, 0, 0, 1)`).run(runId, MARK);
 }
 
-interface Seeded { run: string; child: string; pipeline: string; question: string; prompt: string; stepPrompt: string }
+interface Seeded { run: string; child: string; pipeline: string; prompt: string; stepPrompt: string }
 
-/** One chat with a run, a run it spawned, a workflow it started (with a question chat), questions and captures. */
+/** One chat with a run, a run it spawned, a workflow it started (whose step asks under the workflow run's id), questions and captures. */
 function seedChat(t: string): Seeded {
   threads.createThread(t, { title: `chat ${t}` });
   const run = history.insertRun({ sessionId: t, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
   const child = history.insertRun({ spawnParentId: run, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
   const pipeline = `wfrun-${t}`;
   history.insertPipelineRun({ id: pipeline, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: t, workflowId: `wf-${t}` });
-  threads.createThread(pipeline, { title: 'questions' });
   const prompt = prompts.insertAskUser(t, `${MARK} question`);
   const stepPrompt = prompts.insertAskUser(pipeline, `${MARK} step question`);
   snapshot(run);
@@ -74,7 +76,7 @@ function seedChat(t: string): Seeded {
   writeFileSync(join(env['LYNOX_DEBUG_WIRE_RAW_SINK']!, `raw-${child}-t1-2.json`), MARK);
   // Recorded by a retry from another chat: only the workflow's id joins it to this chat.
   recordExecutedState(`wf-${t}`, { originThreadId: `retry-of-${t}` } as never);
-  return { run, child, pipeline, question: pipeline, prompt, stepPrompt };
+  return { run, child, pipeline, prompt, stepPrompt };
 }
 
 function taskText(runId: string): string | undefined {
@@ -122,15 +124,14 @@ describe('the built-in sinks, through one chat delete', () => {
     const b = seedChat('chat-b');
     const result = await deleteChat('chat-a');
     expect(result.ok).toBe(true);
-    // memory-source: both stores marked, for this chat and its workflow's question chat only.
-    expect(marked).toEqual(['chat-a', a.question]);
-    expect(durableMarked).toEqual(['chat-a', a.question]);
+    // memory-source: both stores marked, for this chat only.
+    expect(marked).toEqual(['chat-a']);
+    expect(durableMarked).toEqual(['chat-a']);
     // run-content: the run and the run it spawned are blanked; the rows stay (cost ledger).
     expect(taskText(a.run)).toBe(FALLBACK_MARKER);
     expect(taskText(a.child)).toBe(FALLBACK_MARKER);
-    // threads: the chat and its workflow's question chat are gone.
+    // threads: the chat is gone.
     expect(threads.getThread('chat-a')).toBeUndefined();
-    expect(threads.getThread(a.question)).toBeUndefined();
     // wire-snapshots: of the run and of the run it spawned.
     expect(snapshots(a.run)).toBe(0);
     expect(snapshots(a.child)).toBe(0);
@@ -144,7 +145,6 @@ describe('the built-in sinks, through one chat delete', () => {
     // The other chat: untouched.
     expect(taskText(b.run)).toBe(MARK);
     expect(threads.getThread('chat-b')).toBeDefined();
-    expect(threads.getThread(b.question)).toBeDefined();
     expect(snapshots(b.run)).toBe(1);
     expect(prompts.getById(b.prompt)).toMatchObject({ status: 'pending' });
     expect(getExecutedResult(`wf-chat-b`)).toBeDefined();
@@ -157,7 +157,7 @@ describe('the built-in sinks, through one chat delete', () => {
     const by = Object.fromEntries(result.sinks.map((s) => [s.name, s]));
     expect(Object.keys(by).sort()).toEqual([...THREAD_CONTENT_SINKS].sort());
     expect(result.sinks.every((s) => s.state === 'done')).toBe(true);
-    expect(by['threads']!.count).toBe(2);
+    expect(by['threads']!.count).toBe(1);
     expect(by['wire-snapshots']!.count).toBe(2);
   });
 
@@ -192,7 +192,7 @@ describe('the order, and what a failure leaves', () => {
 
   it('a history sink that throws rolls the whole history transaction back', async () => {
     const a = seedChat('chat-a');
-    const boom: ContainedSink = { name: 'boom', target: { kind: 'tx', db: 'history' }, erase: () => { throw new Error('boom'); } };
+    const boom: ContainedSink = { name: 'boom', reads: ['threads'], target: { kind: 'tx', db: 'history' }, erase: () => { throw new Error('boom'); } };
     const result = await deleteChat('chat-a', registry([boom]));
     expect(result).toMatchObject({ ok: false, stage: 'history' });
     expect(threads.getThread('chat-a')).toBeDefined();
@@ -204,7 +204,7 @@ describe('the order, and what a failure leaves', () => {
 
   it('an engine sink with no engine.db stops before history.db is touched', async () => {
     const a = seedChat('chat-a');
-    const engineSink: ContainedSink = { name: 'engine-rows', target: { kind: 'tx', db: 'engine' }, erase: () => 0 };
+    const engineSink: ContainedSink = { name: 'engine-rows', reads: ['threads'], target: { kind: 'tx', db: 'engine' }, erase: () => 0 };
     const result = await deleteChat('chat-a', registry([engineSink]));
     expect(result).toMatchObject({ ok: false, stage: 'engine' });
     expect(threads.getThread('chat-a')).toBeDefined();
@@ -216,7 +216,7 @@ describe('the order, and what a failure leaves', () => {
     const a = seedChat('chat-a');
     const engineDb = new RunHistory(join(dir, 'engine-stand-in.db')).getDb();
     let fail = true;
-    const engineSink: ContainedSink = { name: 'engine-rows', target: { kind: 'tx', db: 'engine' }, erase: () => { if (fail) throw new Error('engine locked'); return 1; } };
+    const engineSink: ContainedSink = { name: 'engine-rows', reads: ['threads'], target: { kind: 'tx', db: 'engine' }, erase: () => { if (fail) throw new Error('engine locked'); return 1; } };
     const r = registry([engineSink]);
     const run = () => eraseThreads(r, { history: history.getDb(), engine: engineDb }, {
       kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), ['chat-a']),
@@ -242,10 +242,10 @@ describe('the order, and what a failure leaves', () => {
     const engineDb = new RunHistory(join(dir, 'engine-stand-in.db')).getDb();
     engineDb.exec('CREATE TABLE engine_rows (thread_id TEXT); INSERT INTO engine_rows VALUES (\'chat-a\')');
     const engineSink: ContainedSink = {
-      name: 'engine-rows', target: { kind: 'tx', db: 'engine' },
+      name: 'engine-rows', reads: ['threads'], target: { kind: 'tx', db: 'engine' },
       erase: (ctx, tx) => { let n = 0; for (const t of ctx.containerIds.threads) n += tx.prepare('DELETE FROM engine_rows WHERE thread_id = ?').run(t).changes; return n; },
     };
-    const boom: ContainedSink = { name: 'boom', target: { kind: 'tx', db: 'history' }, erase: () => { throw new Error('boom'); } };
+    const boom: ContainedSink = { name: 'boom', reads: ['threads'], target: { kind: 'tx', db: 'history' }, erase: () => { throw new Error('boom'); } };
     const result = await eraseThreads(registry([engineSink, boom]), { history: history.getDb(), engine: engineDb }, {
       kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), ['chat-a']),
     });
@@ -270,7 +270,7 @@ describe('the order, and what a failure leaves', () => {
 
   it('a step after the commit that fails is reported, and the others still run', async () => {
     const a = seedChat('chat-a');
-    const late: ContainedSink = { name: 'late', target: { kind: 'afterCommit' }, afterCommit: () => { throw new ContainedSinkError(['gone wrong']); } };
+    const late: ContainedSink = { name: 'late', reads: ['threads'], target: { kind: 'afterCommit' }, afterCommit: () => { throw new ContainedSinkError(['gone wrong']); } };
     const r = new ContainedSinkRegistry();
     r.register(late);
     registerThreadContentSinks(r, stores());
@@ -285,7 +285,7 @@ describe('the order, and what a failure leaves', () => {
     let late = '';
     const r = new ContainedSinkRegistry();
     r.register({
-      name: 'memory-slow', target: { kind: 'own', store: 'test' },
+      name: 'memory-slow', reads: ['threads'], target: { kind: 'own', store: 'test' },
       erase: async () => { if (late === '') late = history.insertRun({ sessionId: 'chat-a', taskText: MARK, modelTier: 'sonnet', modelId: 'm' }); return 0; },
     });
     registerThreadContentSinks(r, stores());
@@ -295,145 +295,124 @@ describe('the order, and what a failure leaves', () => {
     expect(result.ids.runs).toContain(late);
   });
 
-  it('skips the sinks a run already finished', async () => {
-    seedChat('chat-a');
-    const result = await eraseThreads(registry(), { history: history.getDb(), engine: null }, {
-      kind: 'chat', connectionId: null, containerIds: threadErasureIds(history.getDb(), ['chat-a']),
-    }, { done: new Set(['memory-source', 'threads']) });
-    expect(result.ok).toBe(true);
-    expect(marked).toEqual([]);
-    expect(threads.getThread('chat-a')).toBeDefined();
-  });
-});
-
-describe('question chats', () => {
-  it('erases what the owner said in a question chat too, and its source in memory', async () => {
+  it('skips a sink whose record covers every id it reads, and runs one that has not seen them all', async () => {
     const a = seedChat('chat-a');
-    const turn = history.insertRun({ sessionId: a.question, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
-    snapshot(turn);
-    writeFileSync(join(env['LYNOX_DEBUG_WIRE_SINK']!, `wire-${turn}-t0-3.json`), MARK);
-    const result = await deleteChat('chat-a');
-    expect(result.ok).toBe(true);
-    expect(result.ids.threads).toEqual(['chat-a', a.question]);
-    expect(taskText(turn)).toBe(FALLBACK_MARKER);
-    expect(snapshots(turn)).toBe(0);
-    expect(captureFiles()).not.toContain(`wire-${turn}-t0-3.json`);
-    expect(marked).toContain(a.question);
-  });
-
-  it('follows a question chat that started a workflow of its own, and ends on a cycle', async () => {
-    const a = seedChat('chat-a');
-    // The question chat started a workflow with a question chat; that one points back at chat-a.
-    const next = 'wfrun-next';
-    history.insertPipelineRun({ id: next, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: a.question, workflowId: 'wf-next' });
-    threads.createThread(next, { title: 'questions' });
-    history.insertPipelineRun({ id: 'chat-a', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: next, workflowId: 'wf-back' });
     const ids = threadErasureIds(history.getDb(), ['chat-a']);
-    expect(ids.threads).toEqual(['chat-a', next, a.question].sort());
-    expect(ids.workflows).toEqual(['wf-back', 'wf-chat-a', 'wf-next']);
-  });
-
-  it('refuses to erase a part when the question chats reach further than the bound', async () => {
-    const a = seedChat('chat-a');
-    let from = a.question;
-    for (const n of [1, 2, 3]) {
-      const p = `wfrun-deep-${n}`;
-      history.insertPipelineRun({ id: p, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: from, workflowId: `wf-deep-${n}` });
-      threads.createThread(p, { title: 'questions' });
-      from = p;
-    }
-    const limit = { chats: 4 };
-    expect(() => threadErasureIds(history.getDb(), ['chat-a'], [], { limit })).toThrow(ErasureReachError);
-    expect(threadErasureIds(history.getDb(), ['chat-a'], [], { limit: { chats: 5 } }).threads).toHaveLength(5);
-    const result = await eraseThreads(registry(), { history: history.getDb(), engine: null }, {
-      kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), ['chat-a'], [], { limit }),
+    const r = registry();
+    const sink = (n: string): ContainedSink => r.all().find((s) => s.name === n)!;
+    const result = await eraseThreads(r, { history: history.getDb(), engine: null }, {
+      kind: 'chat', connectionId: null, containerIds: ids,
+    }, {
+      covered: {
+        'memory-source': coverageOf(sink('memory-source'), ids),
+        threads: coverageOf(sink('threads'), ids),
+        // Covered before the chat's spawned run was reached: runs again over both.
+        'wire-snapshots': { runs: [a.run] },
+      },
     });
-    expect(result).toMatchObject({ ok: false, stage: 'reach' });
-    expect(threads.getThread('chat-a')).toBeDefined();
+    expect(result.ok).toBe(true);
+    expect(result.sinks.map((s) => s.name)).not.toContain('memory-source');
+    expect(result.sinks.map((s) => s.name)).not.toContain('threads');
     expect(marked).toEqual([]);
-  });
-
-  it('keeps a question chat the caller does not admit, with what was said in it and the question waiting there', async () => {
-    const a = seedChat('chat-a');
-    const turn = history.insertRun({ sessionId: a.question, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
-    const kept = new Set<string>();
-    const result = await eraseThreads(registry(), { history: history.getDb(), engine: null }, {
-      kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), ['chat-a'], [], { admit: () => false, kept }),
-    });
-    expect(result.ok).toBe(true);
-    expect([...kept]).toEqual([a.question]);
-    expect(result.ids.threads).toEqual(['chat-a']);
-    expect(threads.getThread('chat-a')).toBeUndefined();
-    expect(threads.getThread(a.question)).toBeDefined();
-    expect(taskText(turn)).toBe(MARK);
-    expect(marked).toEqual(['chat-a']);
-    expect(result.ids.pipelines).not.toContain(a.question);
-    expect(prompts.getById(a.stepPrompt)).toMatchObject({ status: 'pending' });
-  });
-
-  it('a question chat opened while the memory stores were marked is marked too before it is deleted', async () => {
-    seedChat('chat-a');
-    const r = new ContainedSinkRegistry();
-    let opened = false;
-    r.register({
-      name: 'memory-slow', target: { kind: 'own', store: 'test' },
-      erase: async () => {
-        if (!opened) {
-          opened = true;
-          history.insertPipelineRun({ id: 'wfrun-mid', manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 'chat-a', workflowId: 'wf-mid' });
-          threads.createThread('wfrun-mid', { title: 'questions' });
-        }
-        return 0;
-      },
-    });
-    registerThreadContentSinks(r, stores());
-    const result = await deleteChat('chat-a', r);
-    expect(result.ok).toBe(true);
-    expect(result.ids.threads).toContain('wfrun-mid');
-    expect(marked).toContain('wfrun-mid');
-    expect(threads.getThread('wfrun-mid')).toBeUndefined();
-  });
-
-  it('chats that keep reaching more while they are erased stop the delete with every chat there', async () => {
-    seedChat('chat-a');
-    const r = new ContainedSinkRegistry();
-    let n = 0;
-    r.register({
-      name: 'memory-busy', target: { kind: 'own', store: 'test' },
-      erase: async () => {
-        n += 1;
-        history.insertPipelineRun({ id: `wfrun-busy-${n}`, manifestName: 'm', status: 'running', manifestJson: '{}', originThreadId: 'chat-a', workflowId: `wf-busy-${n}` });
-        threads.createThread(`wfrun-busy-${n}`, { title: 'questions' });
-        return 0;
-      },
-    });
-    registerThreadContentSinks(r, stores());
-    const result = await deleteChat('chat-a', r);
-    expect(result).toMatchObject({ ok: false, stage: 'reach' });
-    // The memory stores ran once per read that grew, up to the bound.
-    expect(n).toBe(GROWTH_PASSES);
     expect(threads.getThread('chat-a')).toBeDefined();
-    expect(threads.getThread('wfrun-busy-1')).toBeDefined();
+    expect(result.sinks.find((s) => s.name === 'wire-snapshots')).toMatchObject({ state: 'done', count: 2, covered: { runs: [a.child, a.run].sort() } });
+    expect(snapshots(a.child)).toBe(0);
+  });
+
+  it('a done sink records the ids it ran over, by the lists it reads', async () => {
+    const a = seedChat('chat-a');
+    const result = await deleteChat('chat-a');
+    if (!result.ok) throw new Error('fixture: the delete failed');
+    const by = Object.fromEntries(result.sinks.map((s) => [s.name, s]));
+    expect(by['memory-source']!.covered).toEqual({ threads: ['chat-a'] });
+    expect(by['wire-snapshots']!.covered).toEqual({ runs: [a.child, a.run].sort() });
+    expect(by['prompts']!.covered).toEqual({ threads: ['chat-a'], pipelines: [a.pipeline] });
+    expect(by['pipeline-memory']!.covered).toEqual({ threads: ['chat-a'], workflows: ['wf-chat-a'] });
+  });
+
+  it('chats that differ in the second read stop the delete with every chat there', async () => {
+    const a = seedChat('chat-a');
+    let reads = 0;
+    const result = await eraseThreads(registry(), { history: history.getDb(), engine: null }, {
+      kind: 'chat', connectionId: null,
+      containerIds: () => { reads += 1; return threadErasureIds(history.getDb(), reads === 1 ? ['chat-a'] : ['chat-a', 'chat-x']); },
+    });
+    expect(result).toMatchObject({ ok: false, stage: 'reach' });
+    expect(reads).toBe(2);
+    expect(marked).toEqual(['chat-a']);
+    expect(threads.getThread('chat-a')).toBeDefined();
+    expect(taskText(a.run)).toBe(MARK);
+  });
+
+  it('runs that grow between the two reads re-run no own sink and are erased by the transactions', async () => {
+    seedChat('chat-a');
+    let late = '';
+    let ownRuns = 0;
+    const r = new ContainedSinkRegistry();
+    r.register({
+      name: 'memory-slow', reads: ['threads'], target: { kind: 'own', store: 'test' },
+      erase: async () => { ownRuns += 1; if (late === '') late = history.insertRun({ sessionId: 'chat-a', taskText: MARK, modelTier: 'sonnet', modelId: 'm' }); return 0; },
+    });
+    registerThreadContentSinks(r, stores());
+    const result = await deleteChat('chat-a', r);
+    expect(result.ok).toBe(true);
+    expect(ownRuns).toBe(1);
+    expect(marked).toEqual(['chat-a']);
+    expect(result.sinks.find((s) => s.name === 'wire-snapshots')!.covered!.runs).toContain(late);
+  });
+
+  it('a sink that cannot be loaded erases nothing', async () => {
+    const a = seedChat('chat-a');
+    const broken: ContainedSink = {
+      name: 'unloadable', reads: ['runs'], target: { kind: 'afterCommit' },
+      prepare: () => Promise.reject(new Error('module not found')), afterCommit: () => undefined,
+    };
+    const result = await deleteChat('chat-a', registry([broken]));
+    expect(result).toMatchObject({ ok: false, stage: 'reach' });
+    expect(marked).toEqual([]);
+    expect(threads.getThread('chat-a')).toBeDefined();
+    expect(taskText(a.run)).toBe(MARK);
   });
 });
 
 describe('the registry', () => {
   it('refuses a second sink of the same name', () => {
     const r = registry();
-    expect(() => r.register({ name: 'threads', target: { kind: 'afterCommit' }, afterCommit: () => undefined })).toThrow(/registered already/);
+    expect(() => r.register({ name: 'threads', reads: ['threads'], target: { kind: 'afterCommit' }, afterCommit: () => undefined })).toThrow(/registered already/);
   });
 
   it('a sink stamped by connection answers 0 for a chat delete, and that is not a failure', async () => {
     seedChat('chat-a');
     const calls: Array<string | null> = [];
     const stamped: ContainedSink = {
-      name: 'stamped-tables', target: { kind: 'own', store: 'tables' },
+      name: 'stamped-tables', reads: ['threads'], target: { kind: 'own', store: 'tables' },
       erase: (ctx: ContainedSinkCtx) => { calls.push(ctx.connectionId); return ctx.connectionId === null ? 0 : 5; },
     };
     const result = await deleteChat('chat-a', registry([stamped]));
     expect(calls).toEqual([null]);
     expect(result.ok).toBe(true);
-    expect(result.sinks.find((s) => s.name === 'stamped-tables')).toEqual({ name: 'stamped-tables', state: 'done', count: 0 });
+    expect(result.sinks.find((s) => s.name === 'stamped-tables')).toEqual({ name: 'stamped-tables', state: 'done', count: 0, covered: { threads: ['chat-a'] } });
+  });
+
+  it('each built-in sink reads exactly the id lists it declares', async () => {
+    seedChat('chat-a');
+    const full: ContainedSinkIds = { threads: ['chat-a'], bulkRuns: ['bulk-1'], runs: ['run-1'], pipelines: ['wfrun-1'], workflows: ['wf-1'] };
+    for (const sink of registry().all()) {
+      const read = new Set<string>();
+      const containerIds = new Proxy(full, { get: (o, k) => { if (typeof k === 'string') read.add(k); return Reflect.get(o, k); } });
+      const ctx: ContainedSinkCtx = { kind: 'chat', connectionId: null, containerIds };
+      await sink.prepare?.();
+      if (sink.target.kind === 'own') await (sink as ContainedOwnSink).erase(ctx);
+      else if (sink.target.kind === 'tx') {
+        const tx = history.getDb();
+        try { tx.transaction(() => { (sink as ContainedTxSink).erase(ctx, tx); throw new Error('roll back'); })(); } catch { /* rolled back */ }
+      } else (sink as ContainedAfterCommitSink).afterCommit(ctx);
+      expect([...read].sort(), sink.name).toEqual([...sink.reads].sort());
+    }
+  });
+
+  it('every built-in own sink reads the chats and nothing else', () => {
+    for (const sink of registry().all()) if (sink.target.kind === 'own') expect(sink.reads, sink.name).toEqual(['threads']);
   });
 
   it('erases nothing for no ids', async () => {
@@ -458,7 +437,7 @@ describe('the registry', () => {
     [FOLLOW_UP_TOOL_NAME]: ['threads'],
     ask_user: ['run-content', 'prompts'],
     spawn_agent: ['run-content'],
-    run_workflow: ['run-content', 'threads', 'prompts', 'pipeline-memory'],
+    run_workflow: ['run-content', 'prompts', 'pipeline-memory'],
     bulk_status: 'reads only',
   };
 

@@ -7961,38 +7961,22 @@ export class LynoxHTTPApi {
       this.reclaimRunSlot(params['id']!, 'thread_deleted');
       this.sessionStore.reset(params['id']!);
       // The chat's content goes through the same sinks a store connection's erasure uses
-      // (`thread-erasure.ts`), with the question chats of the workflows it started, which are
-      // deleted with it: what was learned in them is marked as coming from a deleted chat first,
-      // then engine.db's rows go, then, in one history.db transaction, the content of their runs
-      // is blanked (the runs stay: they are the cost ledger), the chats are deleted and the
-      // captured wire snapshots go. A failure up to there answers 500 with every chat still
-      // there, and deleting again runs every step again. After the commit their questions are
-      // withdrawn, the workflows' step outputs forgotten and the debug capture's files unlinked.
-      // A run or workflow still going is not stopped here; what it writes later is blanked as it
-      // lands. A contained chat keeps its `contained` rows: they hold ids only.
-      // A question chat that is not the requester's (a mandate deleting its chat, whose
-      // workflow asked the owner) is kept, and the answer names it.
+      // (`thread-erasure.ts`): what was learned in it is marked as coming from a deleted chat
+      // first, then engine.db's rows go, then, in one history.db transaction, the content of its
+      // runs is blanked (the runs stay: they are the cost ledger), the chat is deleted and the
+      // captured wire snapshots go. A failure up to there answers 500 with the chat still there,
+      // and deleting again runs every step again. After the commit its questions are withdrawn,
+      // the workflows' step outputs forgotten and the debug capture's files unlinked. A run or
+      // workflow still going is not stopped here; what it writes later is blanked as it lands.
+      // A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();
       if (!requireService(res, runHistory, 'Run history')) return;
-      const principal = this._principalOf(_req);
-      const kept = new Set<string>();
-      // Decided once per question chat for this request, as the chat's own check is: the ids are
-      // read twice, and a chat admitted by the first read is erased, not reported as kept.
-      const admitted = new Map<string, boolean>();
-      const admit = (p: string): boolean => {
-        let ok = admitted.get(p);
-        if (ok === undefined) {
-          ok = isOwnerPrincipal(principal) || [threadStore.getThread(p), ...this._liveRunRows(p)].every((row) => ownedBy(row, principal));
-          admitted.set(p, ok);
-        }
-        return ok;
-      };
-      const { eraseThreads, threadErasureIds, ErasureReachError } = await import('../core/thread-erasure.js');
+      const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
       const erased = await eraseThreads(
         engine.getContainedSinks(),
         { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
-        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id], [], { admit, kept }) },
+        { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
       );
       if (!erased.ok && erased.stage === 'own') {
         process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
@@ -8002,29 +7986,13 @@ export class LynoxHTTPApi {
         });
         return;
       }
-      if (!erased.ok && erased.stage === 'reach' && erased.error instanceof ErasureReachError) {
-        process.stderr.write(`[lynox:thread-delete] Not deleted, thread ${id.slice(0, 8)} reaches ${erased.error.reachedChats} chats through its workflows' question chats\n`);
-        jsonResponse(res, 500, { error: 'The chat was not deleted: through its workflows it reaches more question chats than one delete takes. Delete some of those chats first.' });
-        return;
-      }
       if (!erased.ok) {
         process.stderr.write(`[lynox:thread-delete] Not deleted, removing the chat and the content of its runs failed for thread ${id.slice(0, 8)}: ${errorText(erased.error, errorTextReduced(engine.getToolContext().containment, { threadId: id }))}\n`);
         jsonResponse(res, 500, { error: 'The chat was not deleted: removing it and the content of its runs ran into an error.' });
         return;
       }
-      // A question chat deleted with it may have had a run going too: its slot and session go.
-      for (const t of erased.ids.threads) {
-        if (t === id) continue;
-        this.reclaimRunSlot(t, 'thread_deleted');
-        this.sessionStore.reset(t);
-      }
       for (const sink of erased.sinks) {
         if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed: ${(sink.failed ?? []).join('; ')}\n`);
-      }
-      if (kept.size > 0) {
-        process.stderr.write(`[lynox:thread-delete] kept ${kept.size} question chat(s) of deleted thread ${id.slice(0, 8)}: started by someone else\n`);
-        jsonResponse(res, 200, { ok: true, kept: [...kept].sort().map((threadId) => ({ threadId, reason: 'not_yours' })) });
-        return;
       }
       jsonResponse(res, 200, { ok: true });
     }, OWN));
