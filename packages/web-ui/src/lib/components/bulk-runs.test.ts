@@ -2566,6 +2566,16 @@ describe('bulkHiddenSegments', () => {
 		expect(textOf(s)).toBe(bulkValueText(v));
 	});
 
+	it('prints the typed text of a printed code point apart, as the value shows it, also beside a mark', () => {
+		const open = String.fromCodePoint(0x27E8);
+		const close = String.fromCodePoint(0x27E9);
+		const v = `Wa\u00adsser ${open}U+202E${close}rof`;
+		const s = bulkHiddenSegments(v, [0x00ad], i18n);
+		expect(s.filter((p) => 'mark' in p)).toHaveLength(1);
+		expect(textOf(s)).toBe(`Wa\u00adsser ${open}U+27E8${close}U+202E${close}rof`);
+		expect(textOf(s)).toBe(bulkValueText(v));
+	});
+
 	// The mark is the page's: the segments' text is the value as the preview shows it, never more.
 	it('keeps the value\'s text whole beside the marks', () => {
 		for (const v of ['Wasser\u00adfilter', '<p title="a\u00adb">Wa\u00adsser</p>', 'x ❤\ufe0f \u200b', 'Ketab\u200cha\u200e.', '']) {

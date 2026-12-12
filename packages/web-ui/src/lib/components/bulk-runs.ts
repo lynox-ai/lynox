@@ -3,7 +3,7 @@
 // The translator comes in as an argument: i18n is a Svelte module, and these stay testable
 // without the Svelte plugin.
 
-import { visibleText } from '../visible-text.js';
+import { printCodePoint, visibleText } from '../visible-text.js';
 import { hiddenCharIndexes, inPlaceReferences } from '../hidden-chars.js';
 import { startDomainOf } from './bulk-start-domains.js';
 import { fillTemplate } from '../i18n-fill.js';
@@ -2522,7 +2522,8 @@ export function bulkHiddenSegments(text: string, codePoints: readonly number[], 
 		const kinds: number[] = [];
 		for (const c of segment) {
 			const cp = c.codePointAt(0)!;
-			if (shown.has(at)) pending += `⟨${codePointName(cp)}⟩`;
+			const printed = printCodePoint(c, shown.has(at));
+			if (printed !== c) pending += printed;
 			else {
 				pending += c;
 				if (marked.has(cp) && !kinds.includes(cp)) kinds.push(cp);
