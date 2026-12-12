@@ -146,7 +146,7 @@ describe('the reads the web UI makes by itself besides its polls (U-306 B1(b), C
   it('marks each of them as read by the interface, and only in the read phase', () => {
     const quiet: TrailSources = {
       runStatus: () => undefined, questionOfRun: () => false, questionInSession: () => false,
-      planRunRunning: () => false, bulkRunAfterWindow: () => 'interrupted', approvalOf: () => undefined, knowledgeStatus: () => undefined,
+      planRunRunning: () => false, bulkRunAfterWindow: () => 'interrupted', bulkRunTakenBack: () => false, approvalOf: () => undefined, knowledgeStatus: () => undefined,
     };
     let n = 0;
     const rows: TrailRow[] = [...INTERFACE_READS].flatMap((action) => (['read', 'refused'] as const).map((phase) => {
@@ -167,7 +167,7 @@ describe('the reads the web UI makes by itself besides its polls (U-306 B1(b), C
 describe('the mark in the owner\'s view', () => {
   const quiet: TrailSources = {
     runStatus: () => undefined, questionOfRun: () => false, questionInSession: () => false,
-    planRunRunning: () => false, bulkRunAfterWindow: () => 'interrupted', approvalOf: () => undefined, knowledgeStatus: () => undefined,
+    planRunRunning: () => false, bulkRunAfterWindow: () => 'interrupted', bulkRunTakenBack: () => false, approvalOf: () => undefined, knowledgeStatus: () => undefined,
   };
   let id = 1;
   const row = (action: string, phase: string, target: string | null = action.slice(action.indexOf(' ') + 1)): TrailRow => ({

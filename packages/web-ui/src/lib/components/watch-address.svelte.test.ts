@@ -33,8 +33,10 @@ function render(props: Record<string, unknown>): HTMLElement {
 
 // Each piece its own box, broken inside only when longer than a line; `<wbr>` only between pieces.
 // That a fitting address stays whole is a rendering fact jsdom cannot check; this pins the markup.
-const W = (x: string): string => `<span class="inline-block max-w-full break-all">${x}</span>`;
-const H = (x: string): string => `<span class="inline-block max-w-full break-all font-medium text-text">${x}</span>`;
+// Inside a piece a hyphen stays with the character after it (`G`), so no line ends right after it.
+const W = (x: string): string => `<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]">${x}</span>`;
+const H = (x: string): string => `<span class="inline-block max-w-full break-all [overflow-wrap:anywhere] font-medium text-text">${x}</span>`;
+const G = (x: string): string => `<span data-hyphen-glued="" class="whitespace-nowrap">${x}</span>`;
 const markup = (el: Element): string => el.innerHTML.replace(/<!---->/g, '');
 
 describe('a watched page\'s address', () => {
@@ -42,7 +44,7 @@ describe('a watched page\'s address', () => {
 		const el = render({ host: 'https://preise.lieferant-beispiel.ch', rest: '/preise/heizoel' });
 		expect(el.textContent).toBe('https://preise.lieferant-beispiel.ch/preise/heizoel');
 		expect(markup(el)).toBe(
-			`${H('https://')}<wbr>${H('preise.')}<wbr>${H('lieferant-beispiel.')}<wbr>${H('ch')}`
+			`${H('https://')}<wbr>${H('preise.')}<wbr>${H(`lieferant${G('-b')}eispiel.`)}<wbr>${H('ch')}`
 			+ `<wbr>${W('/')}<wbr>${W('preise/')}<wbr>${W('heizoel')}`,
 		);
 	});

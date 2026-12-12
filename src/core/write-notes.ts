@@ -8,16 +8,25 @@
 
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
-import { effectiveWriteMethod, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
+import { effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
+import { currentCallMask } from './call-connection.js';
+import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
 
 /** Start of the line that names a write an unattended run was not granted. */
 export const UNGRANTED_WRITE_PREFIX = 'Not granted for an unattended run:';
 /** Start of the message for a write that was sent and then redirected off its grant. */
 export const WRITE_POSSIBLY_LANDED_PREFIX = 'Write possibly landed:';
 
-/** Scheme, host (with port) and path — never the query, which may carry values. */
+/**
+ * Scheme, host (with port) and path — never the query, which may carry values. Inside a call,
+ * the host or the path is left out where it holds a stored value in any form the parser gives it
+ * (`urlWithHidden`): the URL a note names may carry values filled in, and the mask the result
+ * passes later finds a value only in its stored form.
+ */
 export function urlForNote(raw: string): string {
+  const mask = currentCallMask();
+  if (mask !== undefined) return mask(urlWithHidden(raw, false, mask));
   try {
     const u = new URL(raw);
     return `${u.protocol}//${u.host}${u.pathname}`;
@@ -103,7 +112,15 @@ export function refusedReviewedHeaders(input: unknown, contract: CapabilityContr
   if (headers === null || typeof headers !== 'object') return undefined;
   const refused = Object.keys(headers).filter((name) => !isReviewedHeaderName(name));
   if (refused.length === 0 || !contractGrants('http_request', rest, contract)) return undefined;
-  if (typeof rest.url === 'string' && isOutboundEffectWrite(rest.url, typeof rest.method === 'string' ? rest.method : 'GET')) return undefined;
+  const { body } = rest as { body?: unknown };
+  if (typeof rest.url === 'string') {
+    const method = typeof rest.method === 'string' ? rest.method : 'GET';
+    if (isOutboundEffectWrite(rest.url, method)) return undefined;
+    // The body as given and as the tool sends it, as the gate reads it (`gateBodyReadings` in http.ts).
+    const repaired = typeof body === 'string' ? repairStrayCloseTag(body, headers as Readonly<Record<string, string>>) : null;
+    const readings = typeof body !== 'string' ? undefined : repaired === null ? body : [body, repaired.body];
+    if (isOutboundEffectFieldWrite(rest.url, method, readings, headers as Readonly<Record<string, string>>)) return undefined;
+  }
   return refused;
 }
 

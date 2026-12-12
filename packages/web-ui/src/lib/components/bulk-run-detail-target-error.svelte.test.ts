@@ -150,6 +150,8 @@ const errorTexts = (): string[] => [...target.querySelectorAll('[data-testid="bu
 const SENTENCES: Record<string, { de: string; en: string }> = {
 	read_failed: { de: 'lynox konnte dieses Ziel nicht lesen.', en: 'lynox could not read this target.' },
 	write_failed: { de: 'Beim Schreiben dieses Ziels kam ein Fehler zurück. Ob die Änderung trotzdem angekommen ist, ist offen. Sieh beim Anbieter nach.', en: 'Writing this target returned an error. Whether the change arrived anyway is unclear. Check at the provider.' },
+	// U-551 N2: a 403 to one target after the pass wrote others; the change did not arrive, whatever a settle did.
+	forbidden: { de: 'Der Anbieter hat das Schreiben abgelehnt (HTTP 403) und sagt nicht, warum. Die Änderung ist nicht angekommen.', en: 'The provider refused the write (HTTP 403) and does not say why. The change did not arrive.' },
 	path_changed: { de: 'Der Ort dieses Ziels hat sich seit dem Lesen geändert. lynox hat es nicht geschrieben.', en: 'Where this target lives changed since it was read. lynox did not write it.' },
 	redirect: { de: 'Der Anbieter hat mit einer Weiterleitung geantwortet. lynox folgt keiner Weiterleitung. Ob die Änderung angekommen ist, ist offen. lynox sendet sie nicht noch einmal. Sieh beim Anbieter nach.', en: 'The provider answered with a redirect. lynox never follows one. Whether the change arrived is unclear. lynox does not send it again. Check at the provider.' },
 	secret: { de: 'Die Anfrage hätte etwas enthalten, das wie ein Passwort oder Schlüssel aussieht. lynox hat sie nicht gesendet.', en: 'The request would have carried something that looks like a password or key. lynox did not send it.' },
@@ -164,7 +166,7 @@ const NOT_ARRIVED: Record<string, { de: string; en: string }> = {
 // A failed write on a local run, where no send is ever refused: it points to the target, not to a provider.
 const LOCAL_WRITE_FAILED = { de: 'Beim Schreiben dieses Ziels kam ein Fehler zurück. Ob die Änderung trotzdem gespeichert ist, ist offen. Sieh im Ziel nach.', en: 'Writing this target returned an error. Whether the change was saved anyway is unclear. Check the target.' };
 const OTHER = { de: 'Bei diesem Ziel ist etwas schiefgegangen.', en: 'Something went wrong with this target.' };
-const WRITE_CODES = ['write_failed', 'path_changed', 'redirect', 'secret', 'conflict', 'sent_unknown'] as const;
+const WRITE_CODES = ['write_failed', 'forbidden', 'path_changed', 'redirect', 'secret', 'conflict', 'sent_unknown'] as const;
 
 describe('the error of a target, in the preview', () => {
 	let locale: ReturnType<typeof getLocale>;
@@ -319,11 +321,13 @@ describe('the error of a target, in the preview', () => {
 		const i18n = { t };
 		setLocale('de');
 		expect(bulkTargetErrorText({ error: 'conflict', undone: true, applied: false }, false, i18n)).toBe(SENTENCES['conflict']!.de);
+		// A refused write never arrived: a rollback after it leaves its sentence as it is.
+		expect(bulkTargetErrorText({ error: 'forbidden', undone: true, applied: false, sendUnclear: false }, false, i18n)).toBe(SENTENCES['forbidden']!.de);
 		expect(bulkTargetErrorText({ error: 'write_failed', undone: true, applied: true, sendUnclear: true }, false, i18n)).toBe(SENTENCES['write_failed']!.de);
 	});
 
 	it('says the other codes the same whether or not a send to the target is unclear', async () => {
-		const others = ['read_failed', 'path_changed', 'secret', 'conflict', 'sent_unknown'] as const;
+		const others = ['read_failed', 'forbidden', 'path_changed', 'secret', 'conflict', 'sent_unknown'] as const;
 		run = writeRun(others.flatMap((c, i) => [{ ...unread(2 * i, c), sendUnclear: false }, { ...unread(2 * i + 1, c), sendUnclear: true }]));
 		await render();
 		expect(errorTexts()).toEqual(others.flatMap((c) => [SENTENCES[c]!.de, SENTENCES[c]!.de]));

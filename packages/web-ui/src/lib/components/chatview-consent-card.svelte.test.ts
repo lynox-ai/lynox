@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ANSWERED_RUNNING_KEY } from '../utils/answered-state.js';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
@@ -163,6 +164,97 @@ describe('the engine\'s own confirmation', () => {
 		expect(target.textContent).toContain(i18n.t('chat.permission_denied_running'));
 	});
 
+	// The acknowledgement says the same state as the bar after it: an answer that allowed nothing
+	// is not acknowledged as "allowed". Only a refusal draws the cross instead of the tick.
+	for (const locale of ['de', 'en'] as const) {
+		for (const [options, consent, button, state, running] of [
+			[['deep', 'balanced', 'cancel'], 'deep', 'chat.consent_allow_deep', 'deep-allowed', 'chat.running_deep_allowed'],
+			[['deep', 'balanced', 'cancel'], 'deep', 'chat.consent_run_balanced', 'balanced', 'chat.running_balanced'],
+			[['as-text', 'as-formulas', 'cancel'], 'formula', 'chat.consent.write_text', 'as-text', 'chat.running_as_text'],
+			[['as-text', 'as-formulas', 'cancel'], 'formula', 'chat.consent.write_formulas', 'as-formulas', 'chat.running_as_formulas'],
+			[['as-text', 'as-formulas', 'cancel'], 'formula', 'chat.consent.dont_write', 'denied', 'chat.permission_denied_running'],
+		] as const) {
+			it(`${locale}: ${consent} ${state} is acknowledged as ${state} while the run goes on`, async () => {
+				i18n.setLocale(locale);
+				const bar = await renderPrompt([...options], consent);
+				await click(bar, i18n.t(button));
+				const ack = target.querySelector<HTMLElement>('[data-answered-running]');
+				expect(ack?.getAttribute('data-answered-running')).toBe(state);
+				expect(ack?.textContent).toBe(i18n.t(running));
+				expect(target.textContent).not.toContain(i18n.t('chat.permission_running'));
+				const icon = ack?.closest('[role="status"]')?.querySelector('svg');
+				expect(icon?.classList.contains(state === 'denied' ? 'text-text-subtle' : 'text-success')).toBe(true);
+				// A cross for a refusal, a tick for everything else.
+				expect(icon?.querySelector('path')?.getAttribute('d')).toBe(state === 'denied' ? 'M6 18L18 6M6 6l12 12' : 'M5 13l4 4L19 7');
+			});
+		}
+	}
+
+	for (const locale of ['de', 'en'] as const) {
+		for (const [key, state] of [['allow', 'allowed'], ['deny', 'denied']] as const) {
+			it(`${locale}: a ${key} answered before the next question shows its state, not the button's label`, async () => {
+				i18n.setLocale(locale);
+				const bar = await renderPrompt(['allow', 'deny'], 'guard');
+				await click(bar, i18n.t(key === 'allow' ? 'chat.allow' : 'chat.deny'));
+				run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+				await settle();
+				svelte.flushSync();
+				const answered = target.querySelector<HTMLElement>('[data-answered]');
+				expect(answered?.dataset['answeredState']).toBe(state);
+				expect(answered?.textContent).toBe(i18n.t(state === 'allowed' ? 'chat.answered_allowed' : 'chat.answered_denied'));
+				expect(answered?.className).not.toContain('accent');
+				expect(answered?.classList.contains('text-text-muted')).toBe(true);
+				// The way back is named for a screen reader too, not only by its tooltip.
+				expect(answered?.parentElement?.querySelector('button')?.getAttribute('aria-label')).toBe(i18n.t('chat.edit_answer'));
+				// The open card below still asks with its buttons.
+				expect(buttons(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
+			});
+		}
+	}
+
+	it('de: a deep run on Balanced says so, not "allowed"', async () => {
+		i18n.setLocale('de');
+		const bar = await renderPrompt(['deep', 'balanced', 'cancel'], 'deep');
+		await click(bar, i18n.t('chat.consent_run_balanced'));
+		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		expect(target.querySelector<HTMLElement>('[data-answered]')?.textContent).toBe('Mit Ausgewogen weiter');
+	});
+
+	it('de: a skipped question says skipped, not its internal answer', async () => {
+		i18n.setLocale('de');
+		// Only a question the model wrote can be skipped; a confirmation has no skip.
+		await renderPrompt(['Liste A', 'Liste B']);
+		const dismiss = target.querySelector<HTMLButtonElement>(`[data-prompt-kind="permission"] button[aria-label="${i18n.t('chat.dismiss')}"]`);
+		if (!dismiss) throw new Error('no dismiss button on the card — the fixture is wrong');
+		dismiss.click();
+		await settle();
+		expect(replies.map((r) => r.answer)).toEqual(['__dismissed__']);
+		// A skip decided nothing: no acknowledgement that something runs or was denied.
+		expect(target.querySelector('[data-answered-running]')).toBeNull();
+		for (const key of Object.values(ANSWERED_RUNNING_KEY)) expect(target.textContent).not.toContain(i18n.t(key));
+		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const answered = target.querySelector<HTMLElement>('[data-answered]');
+		expect(answered?.textContent).toBe('Übersprungen');
+		expect(target.textContent).not.toContain('__dismissed__');
+	});
+
+	it('an answer to a question the model wrote stays the answer given, in plain text', async () => {
+		i18n.setLocale('de');
+		const bar = await renderPrompt(['Liste A', 'Liste B']);
+		await click(bar, 'Liste A');
+		run.send('prompt', { question: 'Und welches Datum?', options: ['Heute', 'Morgen'], promptId: 'p2', agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		const answered = target.querySelector<HTMLElement>('[data-answered]');
+		expect(answered?.dataset['answeredState']).toBeUndefined();
+		expect(answered?.textContent).toBe('Liste A');
+		expect(answered?.classList.contains('text-text-muted')).toBe(true);
+	});
+
 	it('an answer the engine reads as none of the keys is said, not a silent no', async () => {
 		i18n.setLocale('de');
 		await renderPrompt(['allow', 'deny'], 'guard');
@@ -265,7 +357,7 @@ describe('a tool\'s own confirmation', () => {
 		field.value = 'ja';
 		field.dispatchEvent(new Event('input', { bubbles: true }));
 		await settle();
-		expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Diese Frage beantwortest du mit ihren Knöpfen. Dein Text bleibt hier, bis du geantwortet hast.');
+		expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Antworte mit den Knöpfen. Dein Text bleibt hier.');
 		expect(replies).toEqual([]);
 	});
 
@@ -311,7 +403,7 @@ describe('a tool\'s own confirmation', () => {
 			await settle();
 			expect(replies, 'nothing was answered').toEqual([]);
 			expect(target.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(typed);
-			expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Diese Frage beantwortest du mit ihren Knöpfen. Dein Text bleibt hier, bis du geantwortet hast.');
+			expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Antworte mit den Knöpfen. Dein Text bleibt hier.');
 			expect(target.querySelector('[data-prompt-kind="permission"]')).not.toBeNull();
 		});
 	}
@@ -376,5 +468,169 @@ describe('the model\'s batched questions', () => {
 		const bar = await renderPrompt(['allow', 'deny'], 'guard', batch);
 		expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
 		expect(target.textContent).not.toContain('Continue?');
+	});
+});
+
+// A question in markup taller than its box: "read more" opens the box to its full height instead of
+// scrolling it, so the line with the tool and the act never leaves the card. Layout is not computed
+// here; the heights are the ones measured at 390 px (box 256, content 301, line 22).
+describe('a question longer than its box', () => {
+	const BOX = 256;
+	const CONTENT = 301;
+	let boxTop = 0;
+	let openShift = 0;
+	let stackTop = 0;
+	const restore: [string, PropertyDescriptor | undefined][] = [];
+	const scrolled: { el: string; top: number }[] = [];
+	const isBox = (el: Element): boolean => el.hasAttribute('data-prompt-markdown');
+	const open = (el: Element): boolean => !el.className.includes('max-h-64');
+	const box = (): HTMLElement => target.querySelector<HTMLElement>('[data-prompt-markdown]')!;
+	const readMore = (): HTMLButtonElement | null => target.querySelector<HTMLButtonElement>('[data-prompt-read-more]');
+	const LONG = '**Google Drive: Datei verschieben:** Die Datei „Q3.xlsx“ verschieben.\n\nZweiter Absatz.\n\nSoll ich die Datei verschieben?';
+
+	beforeEach(() => {
+		boxTop = 0;
+		openShift = 0;
+		stackTop = 0;
+		scrolled.length = 0;
+		const proto = HTMLElement.prototype;
+		for (const prop of ['clientHeight', 'scrollHeight', 'getBoundingClientRect', 'scrollBy']) restore.push([prop, Object.getOwnPropertyDescriptor(proto, prop)]);
+		Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return isBox(this) ? (open(this) ? CONTENT : BOX) : 0; } });
+		Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isBox(this) ? CONTENT : 0; } });
+		Object.defineProperty(proto, 'getBoundingClientRect', { configurable: true, value(this: HTMLElement) {
+			const at = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) });
+			// Opening moves the box by `openShift` (the stack's layout settles after the update): a
+			// position read before the update would miss it.
+			const top = (el: Element): number => boxTop + (open(el) ? openShift : 0);
+			if (isBox(this)) return at(top(this), this.clientHeight);
+			const owner = this.parentElement;
+			if (owner && isBox(owner)) return at(top(owner), CONTENT);
+			if (this.hasAttribute('data-chat-stack')) return at(stackTop, 0);
+			return at(0, 0);
+		} });
+		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
+			scrolled.push({ el: this.hasAttribute('data-chat-stack') ? 'stack' : isBox(this) ? 'box' : this.tagName, top: opts.top ?? 0 });
+		} });
+	});
+	afterEach(() => {
+		for (const [prop, desc] of restore.splice(0)) {
+			if (desc) Object.defineProperty(HTMLElement.prototype, prop, desc);
+			else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
+		}
+	});
+
+	it('read more opens the box to its full height; it no longer scrolls, and the button goes', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		expect(readMore()?.textContent).toContain(i18n.t('chat.prompt_read_more').replace('{n}', '3'));
+		expect(box().className.split(/\s+/)).toEqual(expect.arrayContaining(['max-h-64', 'overflow-y-auto']));
+		readMore()!.click();
+		await settle();
+		const cls = box().className.split(/\s+/);
+		expect(cls).not.toContain('max-h-64');
+		expect(cls).not.toContain('overflow-y-auto');
+		expect(scrolled.filter((s) => s.el === 'box')).toEqual([]);
+		box().dispatchEvent(new Event('scroll'));
+		await settle();
+		expect(readMore()).toBeNull();
+		expect(box().textContent).toContain('Google Drive: Datei verschieben:');
+	});
+
+	it('when the taller card moves the question\'s start above the stack, the stack goes back to it', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		openShift = -40;
+		readMore()!.click();
+		await settle();
+		expect(scrolled).toEqual([{ el: 'stack', top: -40 }]);
+	});
+
+	it('a stack that starts above the window is measured from the window\'s top', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		stackTop = -100;
+		openShift = -30;
+		readMore()!.click();
+		await settle();
+		expect(scrolled).toEqual([{ el: 'stack', top: -30 }]);
+	});
+
+	it('focus moves to the card when the button it was on goes', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.focus();
+		readMore()!.click();
+		await settle();
+		expect(document.activeElement).toBe(target.querySelector('[data-pending-prompt]'));
+	});
+
+	it('control: a start still in view is left where it is', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		boxTop = 12;
+		readMore()!.click();
+		await settle();
+		expect(scrolled).toEqual([]);
+	});
+
+	it('a question that replaces an open one before it is answered opens closed', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		run.send('prompt', { question: `${LONG}\n\nNoch ein Absatz.`, options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(replies).toEqual([]);
+		expect(box().className.split(/\s+/)).toContain('max-h-64');
+	});
+
+	it('the same question whose text changes in place opens closed', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		run.send('prompt', { question: `${LONG}\n\nGeändert.`, options: ['confirm', 'cancel'], promptId: 'p1', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(box().textContent).toContain('Geändert.');
+		expect(box().className.split(/\s+/)).toContain('max-h-64');
+	});
+
+	it('the same question sent again, as a new prompt object, stays open', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		const before = store.getPendingPermission();
+		run.send('prompt', { question: LONG, options: ['confirm', 'cancel'], promptId: 'p1', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		// The resend was taken: the store holds a new object for the same question.
+		expect(store.getPendingPermission()).not.toBe(before);
+		expect(store.getPendingPermission()?.promptId).toBe('p1');
+		expect(box().className.split(/\s+/)).not.toContain('max-h-64');
+	});
+
+	it('the next question opens closed again', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		replies.length = 0;
+		await click(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!, i18n.t('chat.consent_cancel'));
+		run.send('prompt', { question: LONG, options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(box().className.split(/\s+/)).toContain('max-h-64');
 	});
 });

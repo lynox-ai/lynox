@@ -203,7 +203,7 @@ describe('PresetClientForm', () => {
 		await open();
 		const box = target.querySelector<HTMLElement>('[data-testid="preset-redirect-uri"]')!;
 		expect(box.textContent).toBe('https://tenant.example/api/oauth/callback');
-		const W = (x: string): string => `<span class="inline-block max-w-full break-all">${x}</span>`;
+		const W = (x: string): string => `<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]">${x}</span>`;
 		expect(box.innerHTML.replace(/<!---->/g, '')).toBe(['https://', 'tenant.', 'example/', 'api/', 'oauth/', 'callback'].map(W).join('<wbr>'));
 		expect(box.classList.contains('inline-block') && box.classList.contains('max-w-full')).toBe(true);
 		// The text is the whole address, `<wbr>` adds no character, and the line keeps `select-all` for a copy.
@@ -216,6 +216,16 @@ describe('PresetClientForm', () => {
 
 		expect(target.textContent).toContain('Failed to load. Is the engine reachable?');
 		expect(target.querySelector('input')).toBeNull();
+	});
+
+	it.each([
+		[429, 'Too many requests in a short time. Wait a moment, then reload the page.'],
+		[503, 'Failed to load. Is the engine reachable?'],
+	])('names the cause of a failed load by its status (%i)', async (status, text) => {
+		getStatus = status;
+		await open();
+
+		expect(target.querySelector('.text-danger')?.textContent).toBe(text);
 	});
 
 	it.each([

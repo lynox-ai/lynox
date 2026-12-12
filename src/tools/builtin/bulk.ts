@@ -1,7 +1,7 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
-import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
+import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
@@ -15,8 +15,8 @@ import {
   dataStoreColumns,
 } from '../../core/bulk-plan.js';
 import { htmlFieldsOfFormName } from '../../core/bulk-html.js';
-import { JUDGE_MAX_HTML, contextFieldsOfListForm, judgeFields, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
-import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
+import { JUDGE_MAX_HTML, SHOPIFY_CONTEXT_FIELDS, contextFieldsOfListForm, judgeFields, judgesMetafieldsOfListForm, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
+import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
 import { chatThreadOf } from './private-thread.js';
 import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-names.js';
 import { scanToolResult } from '../../core/output-guard.js';
@@ -96,9 +96,9 @@ export function formatDropped(dropped: readonly BulkDroppedRun[]): string[] {
     // `datetime('now')` is UTC; to the minute is enough to tell plans apart for a person.
     return `run ${d.id} (${d.targetSystem}, ${size}, created ${d.createdAt.slice(0, 16)} UTC${d.replaced ? ', already replaced by a run the user started' : ''})`;
   }).join('; ');
-  return [`To keep at most ${String(BULK_MAX_PREVIEWED_RUNS)} unapproved plans, recording this one discarded ` +
+  return [`To keep at most ${String(BULK_MAX_PREVIEWED_RUNS)} unapproved plans, recording this one removed ` +
     `${dropped.length === 1 ? 'an older unapproved plan' : `${String(dropped.length)} older unapproved plans`}: ${runs}. ` +
-    'Nothing of a discarded plan is kept: tell the user which plans are gone, described by system, size and date rather than by run id, ' +
+    'Nothing of a removed plan is kept: tell the user which plans are gone, described by system, size and date rather than by run id, ' +
     'and offer to plan again any that is still wanted and was not replaced.'];
 }
 
@@ -246,8 +246,8 @@ function refusePlannerStartDomains(input: BulkPlanInput): void {
 
 /** The Shopify forms a planner may name. The stored `shopify_filtered` is not one: parseListSource
  *  refuses it, and it has no rules of its own to say. */
-function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM {
-  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM;
+function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM {
+  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM;
 }
 
 /** What a Shopify form takes, said with every refusal of a plan in that form: its checks stop at
@@ -256,6 +256,7 @@ function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM |
 const SHOPIFY_FORM_RULES: Record<string, string> = {
   shopify: `Form shopify plans the products of target_host (<store>.myshopify.com), all of them or those of some product types and/or vendors and/or statuses: no path, id_field or write_method. All of them means every product in every status, gift cards included. To leave out drafts and archived products, name status active — it leaves out unlisted products too, an active product is not always published, and a gift card can be active, so a status does not leave gift cards out. source_list.filters may name product_type, vendor, status or several; status is one of ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} as written, or a list of 2 or more of them; a status narrows a group, it never replaces it: for the products of one type or vendor, name that too, with the status beside it; product_type and vendor each take one value as text or several (2 to ${String(SHOPIFY_LIST_FILTER_MAX_VALUES)}) as a list, of which a product matches any one — one run for several groups, not a run per group; each value as the store shows it (letter case of A-Z aside, nothing else), which may hold ${SHOPIFY_FILTER_VALUE_RULE} (a value that does not fit is refused, never changed); source_list.after sets only ${SHOPIFY_WRITABLE_FIELDS.join(', ')}, each as text or null, descriptionHtml only as text that is not empty; a judge (then without after) sets only the same fields, each of type "string".`,
   shopify_media: `Form shopify_media plans the images of the products of target_host (<store>.myshopify.com): no path, filters, id_field, write_method or judge; source_list.after sets only ${SHOPIFY_MEDIA_WRITABLE_FIELDS.join(', ')}, as text of at most ${String(SHOPIFY_ALT_MAX_CHARS)} characters or null. For product fields, use form shopify.`,
+  shopify_metafields: `Form shopify_metafields plans metafields of the products of target_host (<store>.myshopify.com), every product: no path, filters, id_field or write_method; source_list.after sets 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, each named metafield:custom.<key> (the key as the store's metafield definition names it: lower-case letters, digits and _) and set to text that is not empty. Only a metafield the store has a definition for, of a plain type (text, number, true/false, date, dimension, weight or volume), can be written: lynox reads its type from the store when the run is started, and a field without one stops the run before anything is written. A judge (then without after) decides 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} such metafields per product, each of type "string", from the product's own data: judge.context names what it reads (${SHOPIFY_CONTEXT_FIELDS.join(', ')}), judge.literal names every metafield it decides, and a value is written only where it stands word for word in that context. A judged run writes only text metafields (single or multi line): a field of another type stops it before anything is judged.`,
 };
 
 /** Record a run whose targets come from a list on the host (PRD bulk-loop §3.2): nothing
@@ -473,7 +474,7 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
         throw new ShopifyAccessRefusal(SHOPIFY_MEDIA_NO_SCOPE[access.kind](access.host, form === 'shopify_media' ? 'image alt texts' : "this store's products", access.cause ?? 'unbound'));
       }
     }
-    if (judgeInput !== undefined && form !== 'shopify') throw new BulkSourceError(`source_list.form ${form} does not take judge yet: give the fields to set in source_list.after.`);
+    if (judgeInput !== undefined && form !== 'shopify' && form !== 'shopify_metafields') throw new BulkSourceError(`source_list.form ${form} does not take judge yet: give the fields to set in source_list.after.`);
     if (input.write_method !== undefined) throw new BulkSourceError(`source_list.form ${form} does not take write_method: the engine writes a store with its own form.`);
     // The planner's own after-state only: a judge's template plans every field as null until its
     // verdict, which the step that settles it holds to the same rule (`emptiesDescription`).
@@ -487,7 +488,10 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     const raw = typeof listInput === 'object' && listInput !== null ? listInput as Record<string, unknown> : {};
     if (raw['after'] !== undefined) throw new BulkSourceError('With judge, source_list takes no "after": the model decides each target\'s values.');
     const idField = typeof raw['id_field'] === 'string' ? raw['id_field'] : 'id';
-    judge = normalizeJudgeRule(judgeInput, { idField, contextFields: contextFieldsOfListForm(raw['form']), htmlFields: htmlFieldsOfFormName(raw['form']), source: ruleSource });
+    judge = normalizeJudgeRule(judgeInput, {
+      idField, contextFields: contextFieldsOfListForm(raw['form']), htmlFields: htmlFieldsOfFormName(raw['form']), source: ruleSource,
+      metafields: judgesMetafieldsOfListForm(raw['form']),
+    });
     // A store takes its product fields as text: a verdict of another type would be judged and paid
     // for, then refused by the write document for the whole run. A field the store cannot be
     // written is left to the Shopify parse below, which names the fields that can.
@@ -499,9 +503,9 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     // Every listed element is planned with the rule's template — its fields F, null — until its verdict.
     listInput = { ...raw, after: judgeTemplate(judge) };
   }
-  const source = parseListSource(host, listInput, input.write_method ?? 'PATCH', detectSecretInContent);
+  const source = parseListSource(host, listInput, input.write_method ?? 'PATCH', detectSecretInContent, { judged: judge !== undefined });
   const out = ledger.recordExternalListPlan({
-    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, source, readContract: listReadContract(host, source), judge,
+    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, source, readContract: listReadContract(host, source), judge,
   });
   if (!out.ok) {
     throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -543,8 +547,8 @@ const JUDGE_COLUMN_TYPES: Record<string, readonly string[]> = {
 // a run without the way the page has.
 // tests/online/bulk-plan-run-place-eval.test.ts counts the places a reply names, right and wrong.
 export const BULK_RUNS_PLACE = {
-  en: { menu: 'Activity & Cost', tab: 'Bulk runs' },
-  de: { menu: 'Aktivität & Kosten', tab: 'Massenläufe' },
+  en: { menu: 'Automation', tab: 'Bulk runs' },
+  de: { menu: 'Automation', tab: 'Massenläufe' },
 } as const;
 
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
@@ -616,6 +620,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       'You get back counts only. The user reviews the per-target before/after and approves the run outside this chat — you cannot apply it. ' +
       'atomic: true when the targets only make sense together — the run is then written whole or rolled back, and can only be undone whole. ' +
       'judge: instead of giving each target\'s new values, give a rule and the fields it decides; a model then decides the values per target, after the user started the run with a spend limit. ' +
+      'With judge, the run\'s preview is the only one: do not write new values, sample texts or character counts for the targets into the chat, before or after planning — the judge decides its own values. Say which targets, which fields and which rule the run has, and that the user sees each new value in the run\'s preview. ' +
       'With judge, only each source row\'s target is read (no "after"), and target_system must be "data_store" or "http".',
     input_schema: {
       type: 'object' as const,
@@ -635,7 +640,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           // keyword lookup in a chat opened from a read-only one. A plan that breaks one gets them all
           // with its refusal (`SHOPIFY_FORM_RULES`), since the checks name only the first they meet.
           properties: {
-            form: { type: 'string', enum: ['woocommerce', 'shopify', 'shopify_media'], description: 'The API\'s list form. Default woocommerce. shopify: the products of the store at target_host (<store>.myshopify.com); shopify_media: the images of its products, only where the store connection may write files (scope write_files or write_themes).' },
+            form: { type: 'string', enum: ['woocommerce', 'shopify', 'shopify_media', 'shopify_metafields'], description: 'The API\'s list form. Default woocommerce. shopify: the products of the store at target_host (<store>.myshopify.com); shopify_media: the images of its products, only where the store connection may write files (scope write_files or write_themes); shopify_metafields: metafields of its products, named metafield:custom.<key> in after.' },
             path: { type: 'string', description: 'The list\'s path, e.g. /wp-json/wc/v3/products. Not for the Shopify forms.' },
             filters: { type: 'object', description: `Filter name → value, names of the form only (woocommerce: category, tag, status, sku, type, stock_status; values are 1–64 letters, digits, - or _). shopify: product_type, vendor, status or several. product_type and vendor each one value, or a list of 2–${String(SHOPIFY_LIST_FILTER_MAX_VALUES)} values of which a product matches any one; each value as the store shows it (letter case of A-Z aside, nothing else). status: ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} or a list of them; without it every status is read, gift cards included. Not for shopify_media.` },
             id_field: { type: 'string', description: 'The top-level field of an element holding its id. Default id.' },
@@ -649,11 +654,12 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           type: 'object',
           description: 'A rule a model applies to each target instead of a given "after".',
           properties: {
-            rule: { type: 'string', description: 'What to decide for each target, in plain words (up to 4000 characters). Give rule or rule_artifact.' },
+            rule: { type: 'string', description: 'What to decide for each target, in plain words (up to 4000 characters). Write it in the language the user writes to you in, whatever language the targets\' fields are in: a German request gets a German rule. Give rule or rule_artifact. It assumes nothing about the user\'s business or products that the user did not say: no trade, product kind or audience guessed from a name. For text fields it says to state only facts the target\'s data holds, no quality or environmental words beyond them, and to write shorter where the data is thin.' },
             rule_artifact: { type: 'string', description: 'Instead of rule: the id of a saved markdown or text artifact that holds the rule (artifact_list shows ids). Its text is taken as saved, character for character. Use this whenever the rule is already saved, or must be kept word for word; type rule only for a short rule of your own. Not under an access.' },
             schema: { type: 'object', description: `The fields the model sets, field name → {type: "string", maxLength} or {type: "string", enum: [...]} or {type: "number"|"integer"} or {type: "boolean"}. No pattern, no lists or nested objects; at most 20 fields. Set each text field's maxLength near the longest text the run writes in it: the list form's HTML fields (shopify: descriptionHtml; woocommerce: description, short_description) may take up to ${String(JUDGE_MAX_HTML)} together, and in a list run a larger maxLength makes the run hold fewer targets.` },
             tier: { type: 'string', enum: ['fast', 'balanced', 'deep'], description: 'Which tier places the call (its provider, its limit). The model that judges is set per provider, not by the tier. Default fast.' },
             context: { type: 'array', items: { type: 'string' }, description: 'Optional: other fields of each target the model reads to decide, but never sets — not a field of schema, not the id field; at most 20. The user sees them before starting the run, and they go to the model too.' },
+            literal: { type: 'array', items: { type: 'string' }, description: 'Fields of schema whose value must stand word for word (or as the same number) in the context: name every field that takes a fact from the data, such as a weight, a measure, a material, a colour or a code. A value not found there is not written, and the model may leave such a field out. Needs context, and only plain-text context fields count: a formatted description (HTML) is never a source for it, so name a plain field such as the tags, the title or the product type. Leave literal out for a field the model words itself (a title, a description, a SEO text).' },
           },
           required: ['schema'],
         },
@@ -765,7 +771,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const method = input.write_method ?? 'PATCH';
         if (!(BULK_WRITE_METHODS as readonly string[]).includes(method)) throw new BulkSourceError('write_method must be PATCH, PUT or POST.');
         const out = ledger.recordExternalPlan({
-          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
+          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
         });
         if (!out.ok) {
           throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -788,7 +794,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       }
 
       const status = ledger.recordDryRun({
-        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, targetSystem: input.target_system, scope, targets,
+        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets,
         targetCollection: input.target_system === 'data_store' ? input.target_collection ?? null : null,
         atomic: input.atomic === true,
         judge,
@@ -819,7 +825,8 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;
       if (err instanceof BulkSourceError) throw new BulkPlanRefusal(`Error: ${err.message}${shopifyHostHint(input, agent)}`);
-      // The cap refuses a planner who is not the owner; its text is ux's and names no run.
+      // The cap refuses a planner who is not the owner, or a planning the owner does not watch; its
+      // text is fixed and names no run.
       if (err instanceof BulkPreviewCapError) throw new BulkPlanRefusal(`Error: ${err.message}`);
       // Data-store errors name the collection or filter column the caller passed —
       // the caller's own strings, not a target's content. A failure no branch above foresaw may

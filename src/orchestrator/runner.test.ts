@@ -28,7 +28,10 @@ import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR, WORKFLOW_QUESTION_
 import { RunHistory } from '../core/run-history.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunHooks, RunState, AgentOutput, GateAdapter, GateDecision, GateSubmitParams } from '../types/orchestration.js';
-import { GateRejectedError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError } from '../types/orchestration.js';
+import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from './run-source.js';
+import { failureAccount } from '../core/escalation-failure.js';
+import { WORKER_NOTICES } from '../core/worker-notices.js';
 import type { LynoxUserConfig, ToolEntry, CapabilityContract } from '../types/index.js';
 import { withGrantId, grantIdOf } from '../types/capability-contract.js';
 import type { SessionCounters } from '../types/agent.js';
@@ -666,10 +669,46 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(['s3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
   });
 
+  it.each([
+    ['continue', 'rejected', () => new GateRejectedError('s0', 'no')],
+    ['notify', 'rejected', () => new GateRejectedError('s0', 'no')],
+    ['continue', 'expired', () => new GateExpiredError('s0')],
+    ['notify', 'expired', () => new GateExpiredError('s0')],
+  ] as const)('under on_failure: %s, a gate %s in a capped phase starts none of the held steps', async (onFailure, _how, gateError) => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-gate', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s1'] },
+      ],
+      gate_points: [], on_failure: onFailure,
+    };
+    mockSpawnInline
+      .mockImplementationOnce(async () => { throw gateError(); })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+      });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(gateError().message);
+    // s1 was already running and finishes; nothing the pool still held started, nor the next phase.
+    expect(started).toEqual(['s0', 's1']);
+    expect(state.outputs.get('s1')?.result).toBe('s1-r');
+    expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
   it('under on_failure: stop, a sibling rejected after the failure does not lift the hold', async () => {
-    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The rejection writes
-    // the run's status after the failure ('rejected'); the steps the pool hands out after that
-    // must still not start, so the hold cannot rest on the status.
+    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The owner's no becomes
+    // the run's cause ('rejected'); the steps the pool hands out after that must still not start,
+    // so the hold cannot rest on the status.
     const manifest: Manifest = {
       manifest_version: '1.1', name: 'wide-fail-then-reject', triggered_by: 'test', context: {},
       agents: [
@@ -691,8 +730,245 @@ describe('runManifest — v1.1 parallel execution', () => {
       hooks: { onStepStart: (id) => { started.push(id); } },
     });
     expect(state.status).toBe('rejected');
+    expect(state.error).toBe(new GateRejectedError('s1', 'no').message);
     expect(started).toEqual(['s0', 's1']);
     expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  // The cause a run names when steps of one phase end badly under `stop`: step i ends with the
+  // i-th cause after 10 + 15 * i ms. A stop or a caller's end is raised by the step itself just
+  // before it ends, so it reaches the run through that step, as a real one would.
+  type Cause = 'fail' | 'reported' | 'reject' | 'expire' | 'access' | 'check' | 'stop' | 'caller' | 'question';
+  const runCauses = async (causes: readonly Cause[]): Promise<{ state: RunState; account: ReturnType<typeof failureAccount> }> => {
+    const dir = mkdtempSync(join(tmpdir(), 'runner-cause-'));
+    const h = new RunHistory(join(dir, 'history.db'));
+    try {
+      const ids = causes.map((_, i) => `s${i}`);
+      const manifest: Manifest = {
+        manifest_version: '1.1', name: 'causes', triggered_by: 'test', context: {},
+        agents: [
+          ...ids.map((id) => ({ id, agent: id, runtime: 'inline' as const, task: 't' })),
+          { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ids },
+        ],
+        gate_points: [], on_failure: 'stop',
+      };
+      const stop = new AbortController();
+      const end = new AbortController();
+      const wait = { unanswered: false, unansweredBecause: undefined as 'expired' | 'not_asked' | 'thread_deleted' | undefined, paused: 0, pausedMs: () => 0 };
+      const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+      const ending = (cause: Cause, id: string, ms: number) => async () => {
+        await later(ms);
+        switch (cause) {
+          case 'fail': throw new Error(`${id} broke`);
+          case 'reported': return { result: '', tokensIn: 1, tokensOut: 1, durationMs: 1, reportedFailure: `${id} could not` };
+          case 'reject': throw new GateRejectedError(id, 'no');
+          case 'expire': throw new GateExpiredError(id);
+          case 'access': throw new NestedRunEndedError(WORKFLOW_ENDED_MID_RUN_ERROR, `${id} sub-run ended`);
+          case 'check': throw new NestedRunEndedError(WORKFLOW_END_CHECK_FAILED_ERROR, `${id} sub-run check failed`);
+          case 'stop': stop.abort(); throw new Error(`${id} aborted`);
+          case 'caller': end.abort(); throw new Error(`${id} aborted`);
+          case 'question': wait.unanswered = true; throw new Error(`${id} aborted`);
+        }
+      };
+      causes.forEach((cause, i) => { mockSpawnInline.mockImplementationOnce(ending(cause, ids[i]!, 10 + 15 * i)); });
+      const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+        parentTools: [], runHistory: h, stopSignal: stop.signal, endSignal: end.signal, questionWait: wait });
+      expect(state.outputs.has('p')).toBe(false);
+      const rows = h.getPipelineStepResults(state.runId).filter((r) => r.error !== null);
+      const account = failureAccount({
+        error: state.error, errorReportedBy: state.errorReportedBy?.stepId,
+        stepErrors: rows.map((r) => ({ stepId: r.step_id, error: r.error ?? undefined })),
+      }, WORKER_NOTICES.en);
+      return { state, account };
+    } finally {
+      h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const REJECTED = (id: string): string => new GateRejectedError(id, 'no').message;
+  const EXPIRED = (id: string): string => new GateExpiredError(id).message;
+  const en = WORKER_NOTICES.en;
+  // What a run that ended with one cause reads as: status, error, the reporting step, and the
+  // escalation's run line.
+  const endOf = (cause: Cause, id: string): { status: RunState['status']; error: string; reportedBy: string | undefined; runLine: string } => {
+    switch (cause) {
+      case 'fail': return { status: 'failed', error: `${id} broke`, reportedBy: undefined, runLine: en.stepFailed(id) };
+      case 'reported': return { status: 'failed', error: `${id} could not`, reportedBy: id, runLine: en.stepReported(id) };
+      case 'reject': return { status: 'rejected', error: REJECTED(id), reportedBy: undefined, runLine: en.stepDeclined(id) };
+      case 'expire': return { status: 'rejected', error: EXPIRED(id), reportedBy: undefined, runLine: EXPIRED(id) };
+      case 'access': return { status: 'failed', error: WORKFLOW_ENDED_MID_RUN_ERROR, reportedBy: undefined, runLine: WORKFLOW_ENDED_MID_RUN_ERROR };
+      case 'check': return { status: 'failed', error: WORKFLOW_END_CHECK_FAILED_ERROR, reportedBy: undefined, runLine: WORKFLOW_END_CHECK_FAILED_ERROR };
+      case 'stop': return { status: 'failed', error: WORKFLOW_STOPPED_ERROR, reportedBy: undefined, runLine: WORKFLOW_STOPPED_ERROR };
+      case 'caller': return { status: 'failed', error: WORKFLOW_CALLER_ENDED_ERROR, reportedBy: undefined, runLine: WORKFLOW_CALLER_ENDED_ERROR };
+      case 'question': return { status: 'failed', error: WORKFLOW_QUESTION_UNANSWERED_ERROR, reportedBy: undefined, runLine: WORKFLOW_QUESTION_UNANSWERED_ERROR };
+    }
+  };
+
+  // The rule, written down here as a table and not taken from runner.ts. Causes arrive in order;
+  // the run names the first. A rejection replaces a cause that is no decision (a failure, a
+  // reported failure, an expiry), unless a stop, a caller's end, an unanswered question or a
+  // sub-run's end for its makers' access (an ended access or a failed check of it) is in force,
+  // whether or not it is the named cause. Nothing else is ever replaced.
+  const NO_DECISION: ReadonlySet<Cause> = new Set(['fail', 'reported', 'expire']);
+  const IN_FORCE: ReadonlySet<Cause> = new Set(['stop', 'caller', 'question', 'access', 'check']);
+  const referenceCause = (causes: readonly Cause[]): number => {
+    let named = -1;
+    let inForce = false;
+    causes.forEach((cause, i) => {
+      if (named === -1) named = i;
+      else if (cause === 'reject' && !inForce && NO_DECISION.has(causes[named]!)) named = i;
+      if (IN_FORCE.has(cause)) inForce = true;
+    });
+    return named;
+  };
+
+  // Readable examples of the rule; the loop below checks every sequence against the table.
+  const CAUSE_ORDER: ReadonlyArray<readonly Cause[]> = [
+    ['fail', 'fail'], ['fail', 'reject'], ['reported', 'reject'], ['reject', 'fail'], ['reject', 'reported'],
+    ['reject', 'reject'], ['expire', 'fail'], ['fail', 'expire'], ['expire', 'reject'], ['reject', 'expire'],
+    ['reported', 'fail'], ['reject', 'access'], ['access', 'reject'], ['reject', 'stop'], ['stop', 'reject'],
+    ['reject', 'caller'], ['caller', 'reject'], ['fail', 'stop', 'reject'], ['fail', 'access', 'reject'],
+    ['question', 'reject'], ['fail', 'question', 'reject'],
+  ];
+  const EXAMPLE_ENDS: ReadonlyArray<readonly [string, number]> = [
+    ['fail fail', 0], ['fail reject', 1], ['reported reject', 1], ['reject fail', 0], ['reject reported', 0],
+    ['reject reject', 0], ['expire fail', 0], ['fail expire', 0], ['expire reject', 1], ['reject expire', 0],
+    ['reported fail', 0], ['reject access', 0], ['access reject', 0], ['reject stop', 0], ['stop reject', 0],
+    ['reject caller', 0], ['caller reject', 0], ['fail stop reject', 0], ['fail access reject', 0],
+    ['question reject', 0], ['fail question reject', 0],
+  ];
+
+  it('the reference table names, for each example, the cause the rule says the run ends with', () => {
+    expect(CAUSE_ORDER.map((c) => [c.join(' '), referenceCause(c)])).toEqual(EXAMPLE_ENDS);
+  });
+
+  it.each(CAUSE_ORDER.map((c) => [c.join(' → '), c] as const))('under on_failure: stop, %s ends the run with the cause the rule names, its reporter and escalation line', async (_name, causes) => {
+    const { state, account } = await runCauses(causes);
+    const i = referenceCause(causes);
+    const want = endOf(causes[i]!, `s${i}`);
+    expect(state.status).toBe(want.status);
+    expect(state.error).toBe(want.error);
+    expect(state.errorReportedBy?.stepId).toBe(want.reportedBy);
+    expect(account.runError).toBe(want.runLine);
+  });
+
+  // Every sequence of one to three causes from the classes the rule speaks of, in one setting: a
+  // phase without a cap under `stop`, each cause thrown by a step's run (a stop, a caller's end
+  // and an unanswered question are raised by the step just before it ends, the question with no
+  // reason given; an ended access and a failed check of it arrive as a sub-run's end). `reported`
+  // is a failure like `fail` and stays in the examples.
+  // Outside this setting the table is not checked: a capped phase (whose held steps a gate halt
+  // keeps from starting), `continue` and `notify`, a sequential run,
+  // an ended access found by a step's start check, and gates answered through the gate adapter
+  // rather than thrown by the step, and a question with a reason given: one that expired (it ends
+  // the run with the same text as the one here), one that was not asked and one whose thread was
+  // deleted (they end the run like the one here, with texts of their own).
+  const CLASSES: readonly Cause[] = ['fail', 'expire', 'reject', 'stop', 'caller', 'question', 'access', 'check'];
+  const sequences: Cause[][] = [];
+  for (const a of CLASSES) {
+    sequences.push([a]);
+    for (const b of CLASSES) {
+      sequences.push([a, b]);
+      for (const c of CLASSES) sequences.push([a, b, c]);
+    }
+  }
+
+  it('enumerates every sequence of one to three causes, each once (8 + 64 + 512)', () => {
+    expect(sequences).toHaveLength(584);
+    expect(new Set(sequences.map((c) => c.join(' '))).size).toBe(584);
+    expect(sequences.every((c) => c.length >= 1 && c.length <= 3 && c.every((x) => CLASSES.includes(x)))).toBe(true);
+  });
+
+  it.each(sequences.map((c) => [c.join(' → '), c] as const))('every sequence: %s ends the run as the reference table says', async (_name, causes) => {
+    const { state, account } = await runCauses(causes);
+    const i = referenceCause(causes);
+    const want = endOf(causes[i]!, `s${i}`);
+    expect({ status: state.status, error: state.error, reportedBy: state.errorReportedBy?.stepId, runLine: account.runError })
+      .toEqual({ status: want.status, error: want.error, reportedBy: want.reportedBy, runLine: want.runLine });
+  });
+
+  // s0 fails while s1, a gate point, still runs or already waits at its gate.
+  const gatedSiblingOfFailure = async (s1Delay: number, s0Delay: number): Promise<{ state: RunState; submitted: string[]; errors: Map<string, Error>; s1Row: ReturnType<RunHistory['getPipelineStepResults']>[number] | undefined }> => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'gate-after-stop', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s1'] },
+      ],
+      gate_points: ['s1'], on_failure: 'stop',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(s0Delay); throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => { await later(s1Delay); return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const submitted: string[] = [];
+    const gateAdapter: GateAdapter = {
+      submit: async (p: GateSubmitParams) => { submitted.push(p.stepId); return 'approval-id'; },
+      // The owner answers after s0 has failed, and says no.
+      waitForDecision: async (): Promise<GateDecision> => { await later(40); return { status: 'rejected', reason: 'no' }; },
+    };
+    const errors = new Map<string, Error>();
+    const dir = mkdtempSync(join(tmpdir(), 'runner-gate-'));
+    const h = new RunHistory(join(dir, 'history.db'));
+    try {
+      const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+        parentTools: [], gateAdapter, runHistory: h, hooks: { onError: (id, e) => { errors.set(id, e); } },
+      });
+      const rows = h.getPipelineStepResults(state.runId);
+      return { state, submitted, errors, s1Row: rows.find((r) => r.step_id === 's1') };
+    } finally {
+      h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('under on_failure: stop, a sibling that reaches its gate after the failure is not put to the owner, and its row keeps its cost', async () => {
+    const { state, submitted, errors, s1Row } = await gatedSiblingOfFailure(30, 5);
+    expect(submitted).toEqual([]);
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    // Its output is not used, its end is named as a skipped gate, and its row keeps what it cost.
+    expect(state.outputs.has('s1')).toBe(false);
+    expect(errors.get('s1')?.message).toBe('Gate skipped for step "s1": the run had already ended');
+    expect(s1Row?.status).toBe('failed');
+    expect(s1Row?.error).toBe('Gate skipped for step "s1": the run had already ended');
+    expect(s1Row?.tokens_in).toBe(1);
+    expect(s1Row?.cost_usd).toBeGreaterThan(0);
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
+  it('under on_failure: stop, a gate already put to the owner before the failure stays put, and its rejection becomes the run\'s cause', async () => {
+    const { state, submitted } = await gatedSiblingOfFailure(1, 20);
+    expect(submitted).toEqual(['s1']);
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(new GateRejectedError('s1', 'no').message);
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
+  it('under on_failure: continue, a sibling that reaches its gate after a rejection ended the run is not put to the owner and records no output', async () => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'gate-after-reject', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+      ],
+      gate_points: ['s1'], on_failure: 'continue',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(5); throw new GateRejectedError('s0', 'no'); })
+      .mockImplementationOnce(async () => { await later(30); return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const submitted: string[] = [];
+    const gateAdapter: GateAdapter = {
+      submit: async (p: GateSubmitParams) => { submitted.push(p.stepId); return 'approval-id'; },
+      waitForDecision: async (): Promise<GateDecision> => ({ status: 'approved' }),
+    };
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], gateAdapter });
+    expect(submitted).toEqual([]);
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(new GateRejectedError('s0', 'no').message);
+    expect(state.outputs.has('s1')).toBe(false);
   });
 
   it('under on_failure: stop, a retry does not hold back a step it already has an output for', async () => {
@@ -871,7 +1147,7 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(state.outputs.get('c')?.result).toBe('rc');
   });
 
-  it('on_failure=notify: hook + channel fire on parallel error', async () => {
+  it('on_failure=notify runs as continue on a parallel error: the sibling runs, and nothing is reported beyond the row', async () => {
     const manifest: Manifest = {
       manifest_version: '1.1',
       name: 'notify-parallel',
@@ -899,8 +1175,10 @@ describe('runManifest — v1.1 parallel execution', () => {
     ch.unsubscribe(handler);
 
     expect(state.status).toBe('completed');
-    expect(onStepNotify).toHaveBeenCalledWith('a', expect.any(Error));
-    expect(messages.length).toBe(1);
+    expect(state.outputs.get('a')?.error).toBeDefined();
+    expect(state.outputs.get('b')?.result).toBe('rb');
+    expect(onStepNotify).not.toHaveBeenCalled();
+    expect(messages).toEqual([]);
   });
 
   it('gate rejection in parallel: halts after phase', async () => {
@@ -966,8 +1244,8 @@ describe('runManifest — v1.0 backwards compatibility', () => {
   });
 });
 
-describe('runManifest — on_failure: notify', () => {
-  it('continues and fires onStepNotify hook', async () => {
+describe('runManifest — on_failure: notify runs as continue', () => {
+  it('runs the remaining steps and does not call onStepNotify', async () => {
     const manifest: Manifest = {
       ...MANIFEST,
       on_failure: 'notify',
@@ -986,10 +1264,10 @@ describe('runManifest — on_failure: notify', () => {
     expect(state.status).toBe('completed');
     expect(state.outputs.get('step-1')?.error).toBeDefined();
     expect(state.outputs.get('step-2')?.result).toBe('ok');
-    expect(onStepNotify).toHaveBeenCalledWith('step-1', expect.any(Error));
+    expect(onStepNotify).not.toHaveBeenCalled();
   });
 
-  it('publishes to lynox:dag:notify diagnostics channel', async () => {
+  it('publishes nothing on the old lynox:dag:notify channel', async () => {
     const manifest: Manifest = {
       ...MANIFEST,
       on_failure: 'notify',
@@ -1006,13 +1284,7 @@ describe('runManifest — on_failure: notify', () => {
     await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses: new Map() });
     ch.unsubscribe(handler);
 
-    expect(messages.length).toBe(1);
-    const msg = messages[0] as Record<string, unknown>;
-    expect(msg['stepId']).toBe('step-1');
-    expect(msg['agentName']).toBe('agent-a');
-    expect(msg['manifestName']).toBe('test-flow');
-    expect(msg['error']).toContain('has not run yet');
-    expect(msg['runId']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(messages).toEqual([]);
   });
 
   it('on_failure: continue does NOT fire onStepNotify', async () => {

@@ -8,6 +8,7 @@ import { validateContractAgainstSteps } from '../../orchestrator/contract-valida
 import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
+import { chatThreadOf } from './private-thread.js';
 
 interface UpdateWorkflowInput {
   workflow_id?: string | undefined;
@@ -79,7 +80,7 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     }
     if (input.goal !== undefined && (typeof input.goal !== 'string' || input.goal.trim() === '')) return 'Error: "goal" must be non-empty text.';
 
-    const planned = getPipeline(input.workflow_id, runHistory);
+    const planned = getPipeline(input.workflow_id, runHistory, agent.principal);
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
     }
@@ -237,7 +238,8 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     try {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'update_workflow_steps#change', kind: 'change', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal), ifReturned);
+        // The chat the steps are rewritten in wrote its words too (`content-chats.ts`).
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
       });
     } catch (err: unknown) {
       return `Error: Could not save the edited workflow: ${getErrorMessage(err)}`;
