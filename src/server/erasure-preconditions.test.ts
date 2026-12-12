@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
+import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests, releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
 import { handleRunBackfillMetadata, type InboxApiDeps } from '../integrations/inbox/api.js';
-import type { Engine } from '../core/engine.js';
+import { Engine, GoogleConnectionBusyError } from '../core/engine.js';
 import { GoogleAuth } from '../integrations/google/google-auth.js';
 import { scopeToDir } from '../core/scope-resolver.js';
 import type { SecretVault } from '../core/secret-vault.js';
@@ -35,10 +35,13 @@ vi.mock('imapflow', () => {
 });
 // The claim's control-plane call, held open by the test so it can be overtaken by an erasure.
 const cpFetchMock = vi.hoisted(() => vi.fn());
-vi.mock('../core/connector-egress.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../core/connector-egress.js')>()),
-  cpFetch: cpFetchMock,
-}));
+// Google's own endpoints, passed through unless a test answers them itself.
+const googleFetchMock = vi.hoisted(() => vi.fn());
+vi.mock('../core/connector-egress.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../core/connector-egress.js')>();
+  googleFetchMock.mockImplementation(original.googleFetch);
+  return { ...original, cpFetch: cpFetchMock, googleFetch: googleFetchMock };
+});
 vi.mock('nodemailer', () => ({
   default: { createTransport: vi.fn().mockImplementation(() => ({ sendMail: vi.fn(), close: vi.fn(), verify: vi.fn() })) },
 }));
@@ -317,7 +320,241 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     expect(await expectRefused('google_connected')).toContain('{"delete_drive_backups": true}');
     expect((await call('POST', '/api/google/revoke')).status).toBe(200);
     expect(google().isAuthenticated()).toBe(false);
+
+    // A token in the vault that the credential did not take (a pair removed, no handle) is a live
+    // grant at Google all the same: the erasure waits until a revoke removes it.
+    vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-not-taken-xxxxxxxx' }));
+    expect(google().holdsGrant).toBe(false);
+    try {
+      await expectRefused('google_connected');
+    } finally {
+      vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+    }
   }, 60_000);
+
+  it('a token no credential took after a restart without a pair blocks the erasure, the revoke reaches Google on a credential without the service account, and leaves no credential behind', async () => {
+    // As after a restart without a client pair: the boot built no credential, so neither the
+    // engine nor the mail context holds one, and the vault still holds the grant's token.
+    const engine = engineOf() as unknown as { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
+    const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
+    const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
+    engine._googleAuth = null;
+    engine._googleAuthHeld = false;
+    ctx.googleAuth = null;
+    const refreshToken = 'refresh-after-restart-xxxxxxxx';
+    vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: refreshToken }));
+    googleFetchMock.mockClear();
+    googleFetchMock.mockImplementationOnce(async () => new Response('{}', { status: 200 }));
+    // A service account configured in the env, which the revoke's credential must not carry: a
+    // disconnect must never leave the agent's Google tools with a credential they lacked.
+    vi.stubEnv('GOOGLE_SERVICE_ACCOUNT_KEY', '/nonexistent/service-account.json');
+    type Create = (pair: unknown, opts?: unknown) => Promise<GoogleAuth>;
+    const creator = engineOf() as unknown as { _createGoogleAuth: Create };
+    const original: Create = creator._createGoogleAuth.bind(creator);
+    const built: GoogleAuth[] = [];
+    const spy = vi.spyOn(creator, '_createGoogleAuth').mockImplementation(async (pair, opts) => {
+      const auth = await original(pair, opts);
+      built.push(auth);
+      return auth;
+    });
+    try {
+      expect(engineOf().getGoogleAuth(), 'fixture: no credential holds it').toBeNull();
+      await expectRefused('google_connected');
+
+      const revoked = await call('POST', '/api/google/revoke');
+      expect(revoked.status).toBe(200);
+      expect(revoked.body['revoked_at_google']).toBe(true);
+      const [url, init] = googleFetchMock.mock.calls[0] as [string, { body: URLSearchParams }];
+      expect(url).toBe('https://oauth2.googleapis.com/revoke');
+      expect(init.body.get('token')).toBe(refreshToken);
+      expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+      // The revoke's credential holds nothing of its own (the token was not one it may take), and
+      // it must not fall back to the service account for what the route still asks of it.
+      expect(built, 'one credential, built for the revoke').toHaveLength(1);
+      expect(built[0]!.usesServiceAccount()).toBe(false);
+      // The revoke's credential was never installed: no slot field changed, nothing to resolve.
+      expect(engine._googleAuth).toBeNull();
+      expect(engine._googleAuthHeld).toBe(false);
+      expect(engineOf().getGoogleAuth()).toBeNull();
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllEnvs();
+      vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+      engine._googleAuth = saved.instance;
+      engine._googleAuthHeld = saved.held;
+      ctx.googleAuth = saved.mail;
+    }
+  }, 60_000);
+
+  describe('a revoke of a token no credential took holds every creation back', () => {
+    type Slots = { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
+    // As after a restart without a client pair: the boot built no credential, so neither the
+    // engine nor the mail context holds one, and the vault still holds the grant's token. The
+    // client pair is in the env again, so a reload now builds a credential that would take it.
+    async function withUntakenToken(
+      body: (revokeAnswer: { release: () => void }) => Promise<void>,
+      extra: Record<string, string> = {},
+    ): Promise<void> {
+      const engine = engineOf() as unknown as Slots;
+      const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
+      const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
+      engine._googleAuth = null;
+      engine._googleAuthHeld = false;
+      ctx.googleAuth = null;
+      vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-held-back-xxxxxxxx', ...extra }));
+      let release!: () => void;
+      const answered = new Promise<Response>((resolve) => { release = () => { resolve(new Response('{}', { status: 200 })); }; });
+      googleFetchMock.mockClear();
+      googleFetchMock.mockImplementationOnce(async () => answered);
+      try {
+        await body({ release });
+      } finally {
+        release();
+        vaultOf().delete('GOOGLE_OAUTH_TOKENS');
+        engine._googleAuth = saved.instance;
+        engine._googleAuthHeld = saved.held;
+        ctx.googleAuth = saved.mail;
+      }
+    }
+    const revokeInFlight = async (): Promise<void> => {
+      for (let i = 0; i < 200 && googleFetchMock.mock.calls.length === 0; i++) await new Promise((r) => setImmediate(r));
+      expect(googleFetchMock, 'fixture: the revoke is waiting for Google').toHaveBeenCalledTimes(1);
+    };
+
+    it('a reload during the revoke builds only after it, and its credential never holds the revoked token', async () => {
+      await withUntakenToken(async ({ release }) => {
+        const engine = engineOf() as unknown as Slots;
+        const revoking = call('POST', '/api/google/revoke');
+        await revokeInFlight();
+        let reloaded = false;
+        const reloading = engineOf().reloadGoogle().then((ok) => { reloaded = true; return ok; });
+        for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+        expect(reloaded, 'the reload waits for the revoke').toBe(false);
+        expect(engine._googleAuth, 'and builds nothing meanwhile').toBeNull();
+
+        release();
+        expect((await revoking).body['revoked_at_google']).toBe(true);
+        await reloading;
+        const built = engine._googleAuth;
+        expect(built, 'the reload built after the revoke').not.toBeNull();
+        expect(built!.holdsGrant, 'without the revoked token').toBe(false);
+        expect(built!.isAuthenticated()).toBe(false);
+        expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+      });
+    }, 60_000);
+
+    it('the claim path waits for the revoke too, and gets a credential without the revoked token', async () => {
+      // A token with the control plane's refresh handle: a credential the claim built without a
+      // pair would take it, so only the wait keeps it out of the claim's credential.
+      process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'inst_revoke_wait';
+      try {
+        await withUntakenToken(async ({ release }) => {
+          const engine = engineOf() as unknown as Slots;
+          const revoking = call('POST', '/api/google/revoke');
+          await revokeInFlight();
+          let claimed = false;
+          const claiming = engineOf().ensureGoogleAuth().then((g) => { claimed = true; return g; });
+          for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+          expect(claimed, 'the claim waits for the revoke').toBe(false);
+          expect(engine._googleAuth, 'and builds nothing meanwhile').toBeNull();
+
+          release();
+          expect((await revoking).status).toBe(200);
+          const google = await claiming;
+          expect(google, 'the claim gets a credential after the revoke').not.toBeNull();
+          expect(google!.holdsGrant, 'without the revoked token').toBe(false);
+          expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+        }, { refresh_handle: 'handle-held-back-xxxxxxxx' });
+      } finally {
+        delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+      }
+    }, 60_000);
+
+    it('a revoke that starts while a credential is being built waits for it and revokes on that credential', async () => {
+      await withUntakenToken(async ({ release }) => {
+        type Create = (pair: unknown, opts?: unknown) => Promise<GoogleAuth>;
+        const engine = engineOf() as unknown as Slots & { _createGoogleAuth: Create };
+        const original: Create = engine._createGoogleAuth.bind(engine);
+        let open!: () => void;
+        const gate = new Promise<void>((resolve) => { open = resolve; });
+        let builds = 0;
+        const spy = vi.spyOn(engine, '_createGoogleAuth').mockImplementation(async (pair, opts) => {
+          builds += 1;
+          if (builds === 1) await gate;
+          return original(pair, opts);
+        });
+        // A pass-through, so the test knows the revoke reached the engine before it looks for a wait.
+        const entered = vi.spyOn(engineOf(), 'withGoogleAuthToRevoke');
+        try {
+          const reloading = engineOf().reloadGoogle();
+          for (let i = 0; i < 200 && builds === 0; i++) await new Promise((r) => setImmediate(r));
+          expect(builds, 'fixture: the reload is building').toBe(1);
+          const revoking = call('POST', '/api/google/revoke');
+          for (let i = 0; i < 200 && entered.mock.calls.length === 0; i++) await new Promise((r) => setImmediate(r));
+          expect(entered, 'fixture: the revoke reached the engine').toHaveBeenCalledTimes(1);
+          for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+          expect(googleFetchMock, 'the revoke waits for the creation').not.toHaveBeenCalled();
+
+          open();
+          await reloading;
+          const built = engine._googleAuth;
+          expect(built?.holdsGrant, 'fixture: the creation took the stored token').toBe(true);
+          await revokeInFlight();
+          release();
+          expect((await revoking).body['revoked_at_google']).toBe(true);
+          expect(builds, 'the revoke used that credential and built none of its own').toBe(1);
+          expect(built!.holdsGrant).toBe(false);
+          expect(vaultOf().has('GOOGLE_OAUTH_TOKENS')).toBe(false);
+        } finally {
+          // Never leave the creation pending: every later creation in this file would wait on it.
+          open();
+          entered.mockRestore();
+          spy.mockRestore();
+        }
+      });
+    }, 60_000);
+
+    it('a revoke on its own credential still removes the Google connection row', async () => {
+      // The revoke's credential has no hooks, so the engine announces the disconnect itself: it is
+      // the only thing on this path that removes the row the earlier credential wrote.
+      const internals = engineOf() as unknown as {
+        _connectionStore: { get: (id: string) => { kind: string } | undefined } | null;
+        _onGoogleTokenChange: (event: { reason: 'grant'; tokenData: { scopes: string[]; expires_at: number } }) => void;
+      };
+      const store = internals._connectionStore;
+      if (store === null) throw new Error('fixture: the engine opened no connection store');
+      await withUntakenToken(async ({ release }) => {
+        internals._onGoogleTokenChange({ reason: 'grant', tokenData: { scopes: [], expires_at: Date.now() + 3_600_000 } });
+        expect(store.get('google')?.kind, 'fixture: the row an earlier credential wrote').toBe('google');
+        const revoking = call('POST', '/api/google/revoke');
+        await revokeInFlight();
+        release();
+        expect((await revoking).status).toBe(200);
+        expect(store.get('google')).toBeUndefined();
+      });
+    }, 60_000);
+
+    it('a creation that waits too long fails with a sentence to retry, and builds nothing beside the revoke', async () => {
+      const wait = Engine.GOOGLE_REVOKE_WAIT_MS;
+      Engine.GOOGLE_REVOKE_WAIT_MS = 50;
+      try {
+        await withUntakenToken(async ({ release }) => {
+          const engine = engineOf() as unknown as Slots;
+          const revoking = call('POST', '/api/google/revoke');
+          await revokeInFlight();
+          await expect(engineOf().reloadGoogle()).rejects.toBeInstanceOf(GoogleConnectionBusyError);
+          const answer = await call('POST', '/api/google/reload');
+          expect(answer.status).toBe(503);
+          expect(String(answer.body['error'])).toContain('Try again in a moment');
+          expect(engine._googleAuth, 'nothing was built beside the revoke').toBeNull();
+          release();
+          expect((await revoking).status).toBe(200);
+        });
+      } finally {
+        Engine.GOOGLE_REVOKE_WAIT_MS = wait;
+      }
+    }, 60_000);
+  });
 
   it('refuses while the inbox classifies, reads in an account, or backfills', async () => {
     const rt = engineOf().getInboxRuntime();
@@ -469,17 +706,67 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
   }, 60_000);
 
   it('refuses while the restore lock is held, as after a successful restore before its exit', async () => {
-    expect(takeRestoreLock('restore')).toBeNull();
+    expect(takeRestoreLock('restore', dir)).toBeNull();
     try {
       await expectRefused('backup_running');
     } finally {
       releaseRestoreLock('restore');
     }
-    expect(takeRestoreLock('import')).toBeNull();
+    expect(takeRestoreLock('import', dir)).toBeNull();
     try {
       await expectRefused('backup_running');
     } finally {
       releaseRestoreLock('import');
+    }
+  }, 60_000);
+
+  it('refuses while another process on this data dir holds the restore lock file, and not once its holder is gone', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => true, startTicks: () => '1000' });
+      await expectRefused('backup_running');
+      _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => false, startTicks: () => null });
+      const blockedBy = (api as unknown as { erasureBlockedBy: (e: Engine, b: () => boolean) => { code: string } | null }).erasureBlockedBy(engineOf(), () => false);
+      expect(blockedBy?.code).not.toBe('backup_running');
+      // Read only: the check removed nothing.
+      expect(existsSync(lockFile)).toBe(true);
+    } finally {
+      _resetRestoreLockForTests();
+      rmSync(lockFile, { force: true });
+    }
+  }, 60_000);
+
+  it('refuses with its own code, naming the lock file, while a holder it cannot check holds the restore lock file', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: 'host:elsewhere', bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      const error = await expectRefused('restore_lock_unchecked');
+      expect(error).toContain(`remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`);
+      expect(error).not.toContain('Wait until');
+      // Read only: the check removed nothing.
+      expect(existsSync(lockFile)).toBe(true);
+    } finally {
+      rmSync(lockFile, { force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(process.getuid?.() === 0)('refuses with the same code, naming the lock file, while the restore lock file cannot be read', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    chmodSync(lockFile, 0o000);
+    try {
+      const error = await expectRefused('restore_lock_unchecked');
+      expect(error).toContain(`remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`);
+    } finally {
+      chmodSync(lockFile, 0o600);
+      rmSync(lockFile, { force: true });
     }
   }, 60_000);
 

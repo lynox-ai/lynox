@@ -11,7 +11,7 @@ import { BULK_MANDATE_KEYS, bulkMandateI18n, type BulkMerge, type BulkRunDetailD
 // says once who can act. The owner's session keeps every button. A sentence that names an act
 // of the owner's ("you approved", "you took out") names the owner to a mandate.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled

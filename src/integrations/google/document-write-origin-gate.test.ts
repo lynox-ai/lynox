@@ -369,7 +369,8 @@ describe('a file this conversation created', () => {
     expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);
     sent.length = 0;
     const result = await call(agent, 'google_drive', { action: 'move', file_id: `./${NEW_DRIVE_ID}`, target_folder_id: 'SharedFolder_0123456789' });
-    expect(String(result.content)).toContain('Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.');
+    // Refused by the origin check, whose question cannot name a file it cannot read: before the handler.
+    expect(String(result.content)).toContain('Not done: a file or folder ID of this call is missing or is not a bare Google file ID');
     // Not even the read of the file's folders.
     expect(sent).toEqual([]);
     expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);

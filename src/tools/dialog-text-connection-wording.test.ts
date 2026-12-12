@@ -44,8 +44,8 @@ describe('the API connection questions say connection', () => {
 
   it('asks to release a vault key to a connection, and refers to it as the connection', () => {
     const p = { name: 'CRM_TOKEN', trailId: 'crm-api', author: 'mandate:abc', slots: [], hosts: ['api.crm.example'], more: 0, viewed: undefined, version: 'v1', clientId: false, held: true };
-    expect(flattenPrompt(API_SETUP_DIALOG.en.release(word, p))).toMatch(/^⚠ API: release the vault key CRM_TOKEN to API connection crm-api\? It was set up in the session of mandate:abc\. /);
-    expect(flattenPrompt(API_SETUP_DIALOG.de.release(word, p))).toMatch(/^⚠ API: Den Vault-Schlüssel CRM_TOKEN für die API-Verbindung crm-api freigeben\? Sie wurde in der Sitzung von mandate:abc eingerichtet\. /);
+    expect(flattenPrompt(API_SETUP_DIALOG.en.release(word, p))).toMatch(/^⚠ API: release the vault key “CRM_TOKEN” to API connection crm-api\? It was set up in the session of mandate:abc\. /);
+    expect(flattenPrompt(API_SETUP_DIALOG.de.release(word, p))).toMatch(/^⚠ API: Den Vault-Schlüssel „CRM_TOKEN“ für die API-Verbindung crm-api freigeben\? Sie wurde in der Sitzung von mandate:abc eingerichtet\. /);
   });
 
   it('says why no authorization address could be derived, about the connection', () => {

@@ -3,8 +3,8 @@
 	import Icon from '../primitives/Icon.svelte';
 	import MarkedLine from './MarkedLine.svelte';
 	import { fillTemplate } from '../i18n-fill.js';
-	import { shownWhole } from '../utils/plan-takeover.js';
-	import { modeKey, onFailureKey, templateText, timeoutText, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
+	import { personName, shownWhole } from '../utils/plan-takeover.js';
+	import { CONTRACT_OFF_KEY, contractOffState, modeKey, onFailureKey, templateText, timeoutText, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 	import { allowedLines } from '../utils/stamp-contract.js';
 	import { effortName, thinkingName, tierName } from '../utils/tier-words.js';
 	import { MARKED_PART_FOCUS, markedPart } from '../utils/dialog-sticky.js';
@@ -30,6 +30,8 @@
 	const WRAP = '[overflow-wrap:anywhere]';
 	// Ids that name each marked part by its mark and its title (markedPart).
 	const uid = $props.id();
+	// An engine that sends no switch state reads as all on: nothing is said to be off.
+	const contractOff = $derived(contractOffState({ requests: (p.contract?.length ?? 0) > 0, targets: p.targets !== null }, { requests: p.contractOn?.requests !== false, targets: p.contractOn?.targets !== false }));
 </script>
 
 <!-- A tier by its name, as the settings show it; a model the step names by its id, set apart, as it is. -->
@@ -60,7 +62,7 @@
 		{/if}
 		{#if p.asks}
 			<!-- Who may answer its questions on a schedule besides the owner: a name only when it is one person; with more, each plan's stamp says who. -->
-			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks" data-asks-count={p.asks.count} class="col-span-2 {WRAP}"><MarkedLine text={p.asks.name !== null ? fillTemplate(t('workflow_library.stamp.asks_one'), { name: shownWhole(p.asks.name) }) : fillTemplate(t('workflow_library.stamp.asks_many'), { n: String(p.asks.count) })} /></dd>
+			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks" data-asks-count={p.asks.count} class="col-span-2 {WRAP}"><MarkedLine text={p.asks.name !== null ? fillTemplate(t('workflow_library.stamp.asks_one'), { name: shownWhole(personName(p.asks.name)) }) : fillTemplate(t('workflow_library.stamp.asks_many'), { n: String(p.asks.count) })} /></dd>
 		{:else if asksNone}
 			<dt class="sr-only">{t('workflow_library.stamp.asks')}</dt><dd data-testid="stamp-asks-none" class="col-span-2 {WRAP}">{t('workflow_library.stamp.asks_none')}</dd>
 		{/if}
@@ -90,18 +92,29 @@
 		</ul>
 	{/if}
 
-	{#if p.contract !== null && p.contract.length === 0}
-		<!-- A contract that grants nothing says so, so the missing list does not read as unknown (U-451). -->
+	{#if p.contract !== null && p.contract.length === 0 && p.targets === null}
+		<!-- A contract that grants nothing says so, so the missing list does not read as unknown (U-451).
+		     One that names only fixed targets still writes without asking, so it never says this. -->
 		<p data-testid="stamp-contract-none" class="mt-3 text-xs text-text-subtle">{t('workflow_library.contract_none')}</p>
-	{:else if p.contract !== null}
+	{:else if p.contract !== null || p.targets !== null}
 		<div class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 mt-3 text-xs">
-			<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t('workflow_library.schedule_contract_title')}</p>
+			<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t(contractOff.allOff ? 'workflow_library.schedule_contract_saved_title' : 'workflow_library.schedule_contract_title')}</p>
 			<ul class="space-y-0.5 text-text-subtle font-mono">
 				<!-- Keyed by position: a cross product can list the same tuple twice. -->
-				{#each p.contract as line, i (i)}
+				{#each p.contract ?? [] as line, i (i)}
 					<li class="break-all">{visible(line)}</li>
 				{/each}
+				{#each p.targets?.documents ?? [] as id, i (i)}
+					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+				{/each}
+				{#each p.targets?.calendars ?? [] as id, i (i)}
+					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
+				{/each}
 			</ul>
+			<!-- A part whose switch is off on this instance lifts nothing in a run. -->
+			{#if contractOff.off !== null}
+				<p data-testid="stamp-contract-off" class="mt-1 text-text-subtle">{t(CONTRACT_OFF_KEY[contractOff.off])}</p>
+			{/if}
 		</div>
 	{/if}
 </div>

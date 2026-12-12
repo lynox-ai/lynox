@@ -9,7 +9,7 @@
 import { t } from '../i18n.svelte.js';
 import { fillTemplate } from '../i18n-fill.js';
 import { markHidden, marksHidden, watchOf } from './trigger-consent.js';
-import { setApart } from './plan-takeover.js';
+import { setApartMarked } from './plan-takeover.js';
 
 /** `GET /api/tasks/:id/stamp-preview` (owner only). */
 export interface StampPreview {
@@ -31,6 +31,11 @@ export interface StampPreview {
 	};
 	/** The address of the mandate the plan acts for; null when it acts for none. */
 	by: string | null;
+	/**
+	 * Who wrote the title and description (`lynox`, `owner` or `mandate:<address>`), for the heading
+	 * above them (`planTextHeading`). Not part of `expect`. Null when nothing names a writer.
+	 */
+	text_by?: string | null | undefined;
 	/**
 	 * For a workflow schedule: its name, whether it is confirmed, and whether the person it runs for
 	 * lost access (absent from an older engine: not ended). Null for any other.
@@ -67,9 +72,12 @@ export function readPreview(raw: unknown): StampPreview | null {
 	if (!Array.isArray(c) || !c.every((e) => isObj(e) && typeof e['id'] === 'string' && typeof e['profile'] === 'string' && typeof e['provider'] === 'string' && strOrNull(e['account']))) return null;
 	// Who else answers is part of what the owner consents to: absent or null (an older engine, a plan
 	// that asks only the owner) is no line; any other shape refuses the preview, so a fault never
-	// reads as "only you". The preview is taken as sent, like every other field.
+	// reads as "only you". The preview is taken as sent, like every other field. An empty name is
+	// a person a person erasure took the address of: the view names them "deleted person".
 	const a = raw['asks'];
-	if (a !== undefined && a !== null && !(typeof a === 'string' && a !== '')) return null;
+	if (a !== undefined && a !== null && typeof a !== 'string') return null;
+	// `text_by` is not checked here: it only picks the heading (`planTextHeading`), which reads an
+	// absent value or one of another shape (an older engine) as no known writer, not as a fault.
 	return raw as unknown as StampPreview;
 }
 
@@ -112,11 +120,12 @@ export function usesConnections(row: StampRow): boolean {
  * A value someone else wrote (a person's name, a provider read from a host, an account's label) as
  * the stamp's sentences show it: marked by `markHidden` and by nothing else, the set {@link hiddenIn}
  * checks, so every mark has its "marked above" note and a name with an emoji or a joiner reads as
- * written; then set apart (`setApart`), so a label cannot read as lynox's words. Not cut: a host is
- * read from its end. The view draws it with `MarkedLine`.
+ * written; then set apart (`setApartMarked`), so a label cannot read as lynox's words. A mark of
+ * the box inside the value prints in the same form, without a note: it hides nothing, the box is
+ * drawn by it. Not cut: a host is read from its end. The view draws it with `MarkedLine`.
  */
 function foreignValue(text: string): string {
-	return setApart(markHidden(text));
+	return setApartMarked(markHidden(text));
 }
 
 /**
@@ -143,7 +152,8 @@ function connectionText(c: StampPreview['connections'][number]): string {
  */
 export function connectionsParts(p: StampPreview): { lead: string; items: string[] } | null {
 	if (p.connections.length === 0) return null;
-	const vars = { person: says(p.by) ? foreignValue(p.by) : t('takeover.connection_someone') };
+	// `''`: a person an erasure took the address of, named by lynox's description in the same box (U-574).
+	const vars = { person: says(p.by) ? foreignValue(p.by) : p.by === '' ? foreignValue(t('mandate.deleted')) : t('takeover.connection_someone') };
 	const template = t('stamp.connections');
 	const at = template.indexOf('{connections}');
 	const texts = p.connections.map(connectionText);

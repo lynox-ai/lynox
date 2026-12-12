@@ -188,6 +188,16 @@ export function promptValue(text: string): PromptText {
 }
 
 /**
+ * Wrap a string of the system's own words as FRAME, for a sentence that picks its fixed words from
+ * a table (a noun, a verb) instead of writing every combination as one template. Only for text
+ * this code wrote: never for anything an input, a model or a third party chose, which stays a
+ * value (`pv`'s `${...}`).
+ */
+export function promptFrame(text: string): PromptText {
+  return { [PROMPT_TEXT_BRAND]: true, segments: text === '' ? [] : [{ kind: 'frame', text }] };
+}
+
+/**
  * A block shown on the instance only: `value` inside a code fence the FRAME opens (so a line
  * break in the value shows, and nothing in it can close the fence: it stays a text node).
  * Fence and value are both marked, so the copy that leaves the box carries neither.

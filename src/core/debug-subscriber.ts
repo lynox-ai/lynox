@@ -13,7 +13,6 @@ const CHANNEL_GROUPS: Record<string, string> = {
   'lynox:cost:warning':            'cost',
   'lynox:llm:call':                'llm',
   'lynox:goal:update':             'goal',
-  'lynox:dag:notify':              'dag',
 
   'lynox:memory:store':            'memory',
   'lynox:memory:extraction':       'memory',
@@ -103,9 +102,6 @@ function formatMessage(channelName: string, msg: unknown): string {
       return `[${ts}] ${padded}  status=${s(goal?.['status'])} completed=${s(goal?.['completedCount'])}/${s(goal?.['totalCount'] ?? '?')} cost=$${s(goal?.['totalCost'])}`;
     }
 
-    case 'lynox:dag:notify':
-      return `[${ts}] ${padded}  manifest=${s(data['manifestName'])} step=${s(data['stepId'])} error=${trunc(s(data['error']), 200)}`;
-
     case 'lynox:memory:store': {
       // Truncate content heavily — could contain user data
       const content = typeof data['content'] === 'string' ? trunc(data['content'] as string, 80) : '';
@@ -166,7 +162,7 @@ const _subscriptions: { ch: { unsubscribe(fn: (msg: unknown) => void): unknown }
 /**
  * Parse LYNOX_DEBUG env var into a set of enabled groups.
  * - "1" or "true" or "*" → all groups
- * - "tool,spawn,dag" → specific groups only
+ * - "tool,spawn,goal" → specific groups only
  * - falsy → disabled
  */
 export function parseDebugFilter(value: string | undefined): Set<string> | null {

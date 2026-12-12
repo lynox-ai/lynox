@@ -17,7 +17,9 @@
 // Matching is by exact normalized token (`send-target.ts`): a host never matches a subdomain or a
 // suffix, an address never a substring, a document ID never part of another. A document ID counts
 // from the typed words and the instruction only, as a bare token or in the address of the document
-// on docs.google.com; contacts and the send log are mail sources and name no document. A source that throws says nothing; no source's failure
+// on docs.google.com or of the file or folder on drive.google.com; a calendar ID counts from them
+// only too, as the address it is written as (an address the owner typed as a recipient therefore
+// counts as a calendar as well); contacts and the send log are mail sources and name neither. A source that throws says nothing; no source's failure
 // makes a target known.
 
 import type { RowSource } from './data-store.js';
@@ -35,6 +37,12 @@ export interface OwnerKnownReader {
    * A source that throws names nothing.
    */
   typedHosts?(): string[];
+  /**
+   * Whether the instruction of the trigger whose run this is names the target word for word (its
+   * ID, or an address that holds it), not the owner's other sources. A source that throws names
+   * nothing.
+   */
+  namedInInstruction?(target: SendTarget): boolean;
 }
 
 export interface OwnerKnownSources {
@@ -64,11 +72,12 @@ const DOCUMENT_ID_IN_TEXT = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-
  */
 const DOCS_PATH = /^\/(?:a\/[^/]+\/)?(?:document|spreadsheets)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
 const DOCS_HOST = 'docs.google.com';
-/** The path of a file on drive.google.com, for its ID: `/file/d/<id>`. */
-const DRIVE_PATH = /^\/file\/d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
+/** The path of a file or a folder on drive.google.com, for its ID: `/file/d/<id>`, or
+ *  `/drive/folders/<id>` with an account index (`/drive/u/<n>/folders/<id>`) where Google puts one. */
+const DRIVE_PATH = /^\/(?:file\/d|drive\/(?:u\/\d+\/)?folders)\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
 const DRIVE_HOST = 'drive.google.com';
 
-/** The ID the address of a document, a spreadsheet or a Drive file holds, on Google's own host, or `null`. */
+/** The ID the address of a document, a spreadsheet or a Drive file or folder holds, on Google's own host, or `null`. */
 function documentIdOfUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -121,7 +130,9 @@ export function targetsInText(text: string): { mail: Set<string>; host: Set<stri
 function namedIn(texts: readonly string[], target: SendTarget): boolean {
   for (const text of texts) {
     const found = targetsInText(text);
-    if ((target.kind === 'mail' ? found.mail : target.kind === 'document' ? found.document : found.host).has(target.value)) return true;
+    // A calendar ID is written as an address: the owner names it as one.
+    const tokens = target.kind === 'mail' || target.kind === 'calendar' ? found.mail : target.kind === 'document' ? found.document : found.host;
+    if (tokens.has(target.value)) return true;
   }
   return false;
 }
@@ -171,6 +182,15 @@ export class OwnerKnownTargets implements OwnerKnownReader {
       if (sentToOwnerKnown !== undefined && ask(() => sentToOwnerKnown(target.value))) return 'known';
     }
     return unreadable ? 'unreadable' : 'foreign';
+  }
+
+  namedInInstruction(target: SendTarget): boolean {
+    if (this._instruction === undefined) return false;
+    try {
+      return namedIn([this._instruction], target);
+    } catch {
+      return false;
+    }
   }
 
   typedHosts(): string[] {

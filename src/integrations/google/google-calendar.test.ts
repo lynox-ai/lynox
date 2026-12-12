@@ -519,13 +519,22 @@ describe('google_calendar tool', () => {
       expect(result).toContain('deleted');
     });
 
-    it('keeps the event id inside its path segment, and names another calendar', async () => {
+    it('rejects an event id that is not a plain identifier before asking or sending', async () => {
+      const tool = createCalendarTool(() => createMockAuth());
+      const agent = createMockAgent('confirm');
+      const result = await tool.handler({ action: 'delete_event', event_id: '../../x@group.calendar.google.com/events/ev2', calendar_id: 'team@group.calendar.google.com' }, agent);
+      expect(result).toBe('Error: "event_id" is not a plain event identifier. Pass the event ID as list_events gives it. Nothing was done.');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(agent.promptUser).not.toHaveBeenCalled();
+    });
+
+    it('names another calendar in its question', async () => {
       const tool = createCalendarTool(() => createMockAuth());
       mockFetch.mockResolvedValueOnce({ ok: true });
       const agent = createMockAgent('confirm');
-      await tool.handler({ action: 'delete_event', event_id: '../../x@group.calendar.google.com/events/ev2', calendar_id: 'team@group.calendar.google.com' }, agent);
-      expect(String(mockFetch.mock.calls[0]![0])).toContain('/events/..%2F..%2Fx%40group.calendar.google.com%2Fevents%2Fev2');
-      expect(flattenPrompt((agent.promptUser as ReturnType<typeof vi.fn>).mock.calls[0]![0] as PromptText)).toBe('Delete event ../../x@group.calendar.google.com/events/ev2\nCalendar: team@group.calendar.google.com\nThis cannot be undone.');
+      await tool.handler({ action: 'delete_event', event_id: 'ev2', calendar_id: 'team@group.calendar.google.com' }, agent);
+      expect(String(mockFetch.mock.calls[0]![0])).toContain('/calendars/team%40group.calendar.google.com/events/ev2');
+      expect(flattenPrompt((agent.promptUser as ReturnType<typeof vi.fn>).mock.calls[0]![0] as PromptText)).toBe('Delete event ev2\nCalendar: team@group.calendar.google.com\nThis cannot be undone.');
     });
   });
 

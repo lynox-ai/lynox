@@ -116,6 +116,13 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         // later saves: an edit from another chat does not move where the artifact came from.
         ...(threadId ? { threadId } : {}),
       }), ifReturned);
+      // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
+      // run saved this version is noted in run history; any other save clears the note for its
+      // version. Best-effort: the save already holds, and a version with no note shows every
+      // address as text.
+      try {
+        agent.toolContext.runHistory?.recordArtifactRun(artifact.id, artifact.version, !threadId ? agent.allowedTargets?.runId : undefined, input.content);
+      } catch { /* the version shows no run's links */ }
       // Only an id the store chose: one passed in is the model's.
       if (!input.id && !artifact.overwrite) w.created('save', artifact.id);
 
@@ -123,6 +130,8 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       // new artifact, and the model must not report it as an update (ux U-138). The first line
       // ends in "(id: …, vN)." and starts as isSuccessfulSaveResult expects: the chat reads the
       // id from that line end, and the eviction its start.
+      // Unless a file already stood under that id: the store kept it as a version and replaced
+      // it, and that is reported as the update it is.
       const path = store.pathFor(artifact.id);
       const lines = artifact.overwrite
         ? [`Updated artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`]
@@ -205,6 +214,10 @@ export const artifactDeleteTool: ToolEntry<ArtifactDeleteInput> = {
 
     return withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) => {
       const deleted = w.run('delete', () => store.delete(input.id), ifTrue);
+      // The notes of which run saved which version go with the artifact.
+      if (deleted) {
+        try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
+      }
       return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
     });
   },
@@ -287,6 +300,10 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
     if (!restored) {
       return `Could not restore — artifact ${input.id} or version ${String(input.version)} not found. Use artifact_history to see available versions.`;
     }
+    // The restored text is a new version no run saved: clear any note for that version number.
+    try {
+      agent.toolContext.runHistory?.recordArtifactRun(restored.id, restored.version, undefined, restored.content);
+    } catch { /* the hash still binds an old note to the text that run saved */ }
     return (
       `Restored "${restored.title}" to the content of v${input.version} ` +
       `(now saved as v${restored.version}, id: ${restored.id}). The previous content is kept in history, so this is reversible.`

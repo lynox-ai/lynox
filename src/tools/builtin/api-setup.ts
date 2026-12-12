@@ -30,7 +30,7 @@ import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTo
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
-import { connectCallText, builtInPresetOf, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
+import { connectCallText, builtInPresetOf, presetBaseOffApi, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
 import { checkRedirectTarget } from '../../core/oauth-redirect-guard.js';
 import { isCountrySecondLevel } from '../../core/public-suffix.js';
 import { delegatedRenewalWay, fetchWithValidatedRedirects, readBodyLimited, MAX_REQUESTS_PER_SESSION, oauthGrantIsUserDelegated, providerNotFollowed } from './http.js';
@@ -50,7 +50,8 @@ import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal,
 import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
-import { erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
+import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled, mayCancelProviderErasure } from '../../core/connection-erasure.js';
+import { containmentErasureEnabled, isStoreProfileId, STORE_REMOVAL_OWNER_ONLY_TEXT, storeRemovalSupportText, storeUnreadableText } from '../../core/containment-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -191,6 +192,64 @@ function isPlainRecord<T>(value: T): value is T & Readonly<Record<string, unknow
 }
 
 /**
+ * The fields `sent` names, and every field of `stored` it leaves out. A `null` in `sent` removes the field.
+ * Built with `Object.fromEntries`, which defines each field as the object's own: an assignment of a
+ * field named `__proto__` would set the object's prototype instead, and the key-name checks, which
+ * read own fields only, would not see what it carries.
+ */
+function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const kept = Object.entries(stored ?? {}).filter(([key]) => !Object.hasOwn(sent, key) || sent[key] === undefined);
+  const given = Object.entries(sent).filter(([, value]) => value !== undefined && value !== null);
+  return Object.fromEntries([...kept, ...given]);
+}
+
+/**
+ * The sign-in an `update` saves. A model asked to change one thing (the rate limit) sent `auth`
+ * back with its type and keys only, and the save took that as the whole sign-in: the basic format
+ * and both key names were gone, and every later call over the connection failed. So a field the
+ * update leaves out of `auth` keeps its stored value when the type stays the same, and `null`
+ * removes it. `auth.oauth` is kept the same way, one level down; an object inside it (the
+ * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent. So
+ * is an update that sends the sign-in somewhere else (another base origin, token endpoint or
+ * provider); the caller checks that with `sameCredentialEndpoints` on what this returns.
+ */
+function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
+  const same: unknown = stored !== undefined && stored.type === sent.type ? stored : undefined;
+  const given: unknown = sent;
+  if (!isPlainRecord(given)) return sent;
+  const kept = isPlainRecord(same) ? same : undefined;
+  const auth = keptOrSent(kept, given);
+  const storedOAuth: unknown = kept?.['oauth'];
+  const sentOAuth: unknown = given['oauth'];
+  if (isPlainRecord(sentOAuth)) auth['oauth'] = keptOrSent(isPlainRecord(storedOAuth) ? storedOAuth : undefined, sentOAuth);
+  return auth as unknown as ApiAuth;
+}
+
+/**
+ * Whether two profiles send their credentials to the same places: the origin of `base_url` and
+ * the whole token endpoint (`credentialEndpoints`, what a release is given for). A path on the
+ * same origin is not another place. A stored field kept for an update that moves either one would
+ * send a credential where the user, asked about the move, was not shown that credential going.
+ */
+function sameCredentialEndpoints(a: ApiProfile, b: ApiProfile): boolean {
+  const before = credentialEndpoints(a);
+  const after = credentialEndpoints(b);
+  return before.length > 0 && before.length === after.length && before.every((e) => after.includes(e));
+}
+
+/**
+ * `profile` with the case-insensitive parameters of its built-in provider lower-cased, as the save
+ * stores them (`normalizedPresetParams`). Only for comparing where an update's sign-in goes: the
+ * save still checks what was written.
+ */
+function asSaved(profile: ApiProfile): ApiProfile {
+  const preset = builtInPresetOf(profile);
+  const oauth = profile.auth?.oauth;
+  if (!preset || !profile.auth || !oauth || !isPlainRecord(oauth.preset_params)) return profile;
+  return { ...profile, auth: { ...profile.auth, oauth: { ...oauth, preset_params: normalizedPresetParams(preset, oauth.preset_params) } } };
+}
+
+/**
  * The refusal for a `base_url` that names another API version than the one its built-in provider
  * pins (`adminApiVersion`, read under `<apiPathPrefix>api/<version>`), else `null`. A base without
  * a version in its path passes: it names none, so it names no other one.
@@ -252,6 +311,18 @@ function notThroughProvider(provider: OAuthPreset): string {
   return `the API of ${provider.label} is connected only through this engine's built-in "${provider.id}" provider, which shows the user what lynox may do there before a write access and asks every write with what it sends. A profile with another sign-in, a pasted token included, would reach the same account past both. Use auth.type "oauth2" with auth.oauth.preset_id "${provider.id}"${withParams}, then api_setup action "connect".`;
 }
 
+/** Why a profile on a built-in provider needs its base on the provider's API, and which base that
+ *  is. Names only the engine's own provider and hosts, never a value of the profile. */
+function baseOffApiReason(provider: OAuthPreset): string {
+  if (provider.apiOnDerivedHost === true && provider.host.kind === 'template') {
+    return `a profile on the built-in "${provider.id}" provider sends its token only to the store its own ${provider.host.param} names: base_url has to be https on ${provider.host.template}, with that ${provider.host.param}, no port and no user name. Name the ${provider.host.param} in auth.oauth.preset_params ${presetParamsForModel(provider)} and save base_url on that host.`;
+  }
+  if (provider.apiHosts.length === 0) {
+    return `the built-in "${provider.id}" provider names no API host in this engine, so no profile on it can be saved.`;
+  }
+  return `a profile on the built-in "${provider.id}" provider sends its token only to ${provider.label}'s API: base_url has to be https on ${provider.apiHosts.join(' or ')}, with no port and no user name. Save it with that host; you do not need to ask the user which one.`;
+}
+
 function validateProfile(profile: ApiProfile): string | null {
   for (const field of REQUIRED_FIELDS) {
     if (!profile[field] || (typeof profile[field] === 'string' && (profile[field] as string).trim() === '')) {
@@ -275,6 +346,12 @@ function validateProfile(profile: ApiProfile): string | null {
   // request as well (`http_request`), so a profile saved before this check holds nothing.
   const provider = providerNotFollowed(profile);
   if (provider) return `Invalid profile: ${notThroughProvider(provider)}`;
+  // The other direction: a profile on the provider sends its sign-in's token to its base_url, so
+  // the base is the provider's API and nothing else. A profile stored with a base elsewhere before
+  // this check gets the token there only when the owner bound the provider's app to that base
+  // (`slotMayReach`); this keeps such a base from being saved at all.
+  const offApi = presetBaseOffApi(profile);
+  if (offApi) return `Invalid base_url: ${baseOffApiReason(offApi)}`;
   if (profile.auth) {
     if (!VALID_AUTH_TYPES.has(profile.auth.type)) {
       return `Invalid auth.type "${profile.auth.type}": must be none, basic, bearer, header, query, or oauth2`;
@@ -477,13 +554,17 @@ function validateProfile(profile: ApiProfile): string | null {
       }
     }
   }
-  if (profile.rate_limit) {
-    const rl = profile.rate_limit;
-    if (rl.requests_per_second !== undefined && (rl.requests_per_second < 0 || !Number.isFinite(rl.requests_per_second))) {
-      return 'Invalid rate_limit.requests_per_second';
+  // A limit written as text ("600/min") was stored as text, and the limiter reads no number from it.
+  const rl: unknown = profile.rate_limit;
+  if (rl !== undefined && rl !== null) {
+    if (!isPlainRecord(rl)) {
+      return 'Invalid rate_limit: must be an object of numbers, for example {"requests_per_minute": 600}, not text';
     }
-    if (rl.requests_per_minute !== undefined && (rl.requests_per_minute < 0 || !Number.isFinite(rl.requests_per_minute))) {
-      return 'Invalid rate_limit.requests_per_minute';
+    for (const field of ['requests_per_second', 'requests_per_minute', 'requests_per_hour', 'requests_per_day'] as const) {
+      const value = rl[field];
+      if (value !== undefined && (typeof value !== 'number' || value < 0 || !Number.isFinite(value))) {
+        return `Invalid rate_limit.${field}`;
+      }
     }
   }
   if (profile.response_shape) {
@@ -2167,6 +2248,53 @@ function autonomousDeleteRefusal(id: unknown): string {
 }
 
 /**
+ * The delete of a store connection: the erasure of what its containers hold
+ * (`containment-erasure.ts`), started here and not awaited. Refused while that is switched off,
+ * and for anyone but the owner, and asked before every start, also where no profile is stored.
+ * The answer names the erasure's id.
+ */
+async function eraseStoreConnection(agent: IAgent, id: string, existing: ApiProfile | undefined): Promise<string> {
+  if (!containmentErasureEnabled()) return `Error: ${storeRemovalSupportText()}`;
+  if (!isOwnerPrincipal(agent.principal)) return `Error: ${STORE_REMOVAL_OWNER_ONLY_TEXT}`;
+  const erasure = agent.toolContext?.containmentErasure;
+  if (!erasure) return `Error: store connection "${id}" was not removed: this engine has no database to record its erasure in. Nothing was changed.`;
+  // Asked before every start, also for an id no settings are stored under: the erasure deletes the
+  // chats and runs that hold what the connection read.
+  if (!agent.promptUser) {
+    return `Blocked: removing store connection "${id}" needs the user's confirmation, and no interactive prompt is available here. Nothing was deleted.`;
+  }
+  const promptUser = agent.promptUser;
+  const runSignal = agent.runSignal;
+  const said = API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'];
+  const word = toolWordFrame('api_setup', agent.dialogLanguage ?? 'en');
+  let question: ReturnType<typeof said.eraseHeldOnly>;
+  if (existing) {
+    let host = '';
+    try { host = new URL(existing.base_url).hostname; } catch { /* no host to name */ }
+    const tokens = recordedWrites(existing).length;
+    const loses = tokens > 0 ? said.losesTokens(tokens) : said.losesSettings;
+    question = said.deleteProfile(word, singleLine(String(existing.name)), id, host, loses);
+  } else {
+    question = said.eraseHeldOnly(word, singleLine(id));
+  }
+  const answer = await inSessionPromptChain(agent.sessionCounters, () => runSignal?.aborted
+    ? Promise.resolve(null)
+    : promptUser(pv`${question}`, consentOptions('guard'), consentMeta('guard')));
+  if (answer === null) { noteOwnStopSentence(); return `Blocked: store connection "${id}" not removed — the run was stopped before the question was asked.`; }
+  const outcome = decideConsent('guard', answer);
+  if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: store connection "${id}" not removed — user declined.`);
+  const begun = erasure.begin(id);
+  switch (begun.kind) {
+    case 'off': return `Error: ${storeRemovalSupportText()}`;
+    case 'refused': return `Error: ${begun.text}`;
+    case 'unreadable': return `Error: ${storeUnreadableText()} (record ${begun.id})`;
+    case 'existing': return `The erasure of store connection "${id}" is already under way (erasure ${begun.id}). Nothing new was started.`;
+    case 'started': return `Started erasing store connection "${id}" (erasure ${begun.id}): what lynox read from the store is being erased, and the connection goes once that is done. Tell the user the erasure has started.`;
+    case 'not_store': return `Error: "${id}" is not a store connection any more. Nothing was changed; ask for the delete again.`;
+  }
+}
+
+/**
  * Everything a new profile may do, in the fields and the order of {@link securityChanges}, each
  * as it is (no arrow from nothing). For a create that has nothing stored to be compared with but
  * whose secrets may already go to its addresses: there no other question names its grant.
@@ -2274,7 +2402,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
   },
   definition: {
     name: 'api_setup',
-    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
+    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object. On update, an `auth` field you leave out keeps its stored value while auth.type stays the same; set it to null to remove it.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -2514,6 +2642,12 @@ ${draftJson}
             const until = provider.apiOnDerivedHost === true ? 'every request through it is refused until then' : 'reading through it works until then';
             return `Error: the stored profile "${input.id}" cannot be refined: ${notThroughProvider(provider)} Change this profile with api_setup action="update"; ${until}.`;
           }
+          // A stored profile on a provider with its base off the provider's API: the reason names
+          // only the engine's own provider and hosts, so it is said as well.
+          const offApi = presetBaseOffApi(existing);
+          if (offApi) {
+            return `Error: the stored profile "${input.id}" cannot be refined: ${baseOffApiReason(offApi)} Change this profile with api_setup action="update".`;
+          }
           return `Error: the stored profile "${input.id}" does not pass validation on its own, so it cannot be refined. Its values are not repeated here. Replace it with api_setup action="update" and a complete profile.`;
         }
         return `Validation error after refine: ${err}`;
@@ -2562,6 +2696,34 @@ ${draftJson}
       // `"undefined"` quoted at it. A value that is there and wrong is still refused.
       const sentVersion: unknown = profile.provenance?.schema_version;
       if (profile.provenance && (sentVersion === '2' || sentVersion === undefined)) profile.provenance = { ...profile.provenance, schema_version: 2 };
+      // Read before the sign-in below is merged: lends sees the profile as it will be saved. Every
+      // correction of a field outside `auth` belongs above that block; one below it would make
+      // the check refuse what the save accepts, and the update would drop the stored sign-in.
+      // (The corrections below it touch `auth` only, which the check replaces with the stored one.)
+      // An update keeps the sign-in fields it does not name (`updatedAuth`). Only from a stored
+      // sign-in that passes validation: a profile loaded from a file is not validated on the way
+      // in, and a refusal below quotes the value it refuses, which must be one the model wrote.
+      // The stored sign-in is checked inside the profile this update sends, not inside the stored
+      // one, so a stored field the update replaces (a limit saved as text) does not keep the
+      // sign-in from the very save that repairs it. And only from one this save's author made:
+      // the owner's save of a mandate's profile replaces it and says what it kept
+      // (`adoptionNote`), so it takes none of the mandate's keys without naming them; another's
+      // save of a profile is refused below anyway.
+      if (input.action === 'update' && isPlainRecord(profile.auth)) {
+        const stored = agent.toolContext?.apiStore?.storedProfile(profile.id);
+        const author = isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal);
+        const lends = stored !== undefined && stored.created_by === author && validateProfile({ ...profile, auth: stored.auth }) === null;
+        const merged = lends ? updatedAuth(stored.auth, profile.auth) : undefined;
+        // An update that moves where the sign-in goes (another base origin, token endpoint or
+        // provider parameter) is a new sign-in: it keeps no stored field, no secret slot included.
+        // The update is compared as it will be saved: a value the provider reads without regard to
+        // case is stored in lower case below, so "Acme" names the store a saved "acme" does. The
+        // stored profile is compared as it is: one in capitals never passed a save, its endpoints do
+        // not derive, and it lends nothing, as the token check before the save also reads it.
+        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, asSaved({ ...profile, auth: merged }))
+          ? merged
+          : updatedAuth(undefined, profile.auth);
+      }
       // A built-in provider's app names are the provider's, so a profile that leaves them out gets
       // them rather than a refusal. Only a missing name is filled: one the model wrote reaches the
       // check below as written, and a different name is refused there.
@@ -3009,7 +3171,9 @@ ${draftJson}
             return `Error: this update of profile "${profile.id}" changes where its credentials go, or where the tokens it read from another profile's refresh slot go. The tokens it holds were minted for the old destinations or may belong to that other profile's account, so ${left.join(', ')} must be emptied first, and that was not possible here.${done} Nothing was saved. Ask the user to remove ${left.length === 1 ? 'that secret' : 'those secrets'} first, or to make this change.`;
           }
         }
-        const saved = w.run('save', () => apiStore.save(profile, apisDir, { trailId: freshTrailId }), ifOk);
+        // An owner's save of a mandate's profile adopts it like `adopt_connection`: the token
+        // endpoint the mandate chose stays the mandate's until the owner saves another one.
+        const saved = w.run('save', () => apiStore.save(profile, apisDir, { trailId: freshTrailId, endpointFromMandate: adopted !== undefined }), ifOk);
         // A refusal used to arrive here as `isNew`, so the tool answered "Created
         // … saved and activated immediately" for a profile that was never stored.
         // Fail-closed in effect, false-confident in report — and the only trace was
@@ -3312,6 +3476,13 @@ ${draftJson}
       // Before the question: a delete that would have to leave a token behind is not asked about.
       const blocked = existing ? apiStore.deleteRefusal(existing, agent.secretStore, isOwnerPrincipal(agent.principal) ? 'owner' : 'other') : null;
       if (blocked !== null) return `Error: ${blocked}`;
+      // A store connection is removed only by erasing what its containers hold
+      // (`containment-erasure.ts`): refused while that is switched off, and only the owner's. An
+      // entry under its id that the boot could not read is not deleted either; the erasure records
+      // it as one lynox support has to erase.
+      if (isStoreProfileId(apiStore, agent.toolContext?.containment ?? null, id)) {
+        return eraseStoreConnection(agent, id, existing);
+      }
       // An entry the boot could not read holds every name it carries until it is deleted
       // (`unreadableHolds`); a delete frees them all, and whose they are cannot be told. Only the
       // owner, asked like any other delete.
@@ -3922,15 +4093,23 @@ ${draftJson}
         if (kind === 'grant-revoked' && presentedFp !== undefined) {
           // The refusal and its record land together (a provider's erasure, held, or a closing
           // record); a write that fails records neither, and says so.
+          const refusedAt = new Date();
+          let recordKind: string | undefined;
           try {
-            apiStore?.markRevokedWithRecord(input.id, presentedFp, new Date(), stampApplies, apisDir);
+            recordKind = apiStore?.markRevokedWithRecord(input.id, presentedFp, refusedAt, stampApplies, apisDir);
           } catch (err: unknown) {
             // Only a refused save's own reason goes back; any other error may name a path on the
             // instance, and this reply reaches the model and the chat.
             const reason = err instanceof SaveRefused ? err.reason : 'a storage error';
             return `Token exchange failed with HTTP ${exchanged.status}: the provider refused the refresh token read from "${refreshKey}" as revoked, but storing that verdict failed (${reason}), so nothing was recorded. Do not call fetch_token again unchanged: check the profile with api_setup first. ${responseBody}`;
           }
-          return `${revokedGrantMessage(input.id, refreshKey, refreshTokenKey(input.id), undefined, tokenPreset !== undefined)}\n\n${responseBody}`;
+          // An erasure the refusal started is named with its dates, so a chat that never opens the
+          // API page still learns of it. Who may stop it is the cancel rule itself, asked of this
+          // run's principal and the grant the refusal was recorded on (the one the profile holds).
+          const scheduled = recordKind === 'erasure'
+            ? ` ${scheduledErasureText(refusedAt, mayCancelProviderErasure(agent.principal, apiStore?.get(input.id)?.oauth_grant))}`
+            : '';
+          return `${revokedGrantMessage(input.id, refreshKey, refreshTokenKey(input.id), undefined, tokenPreset !== undefined)}${scheduled}\n\n${responseBody}`;
         }
         if (kind === 'client-misconfigured') {
           return `Token exchange failed with HTTP ${exchanged.status}: the provider rejected this API's client configuration, not the user's grant. The stored grant is kept, and retrying unchanged will not help. ${responseBody}\n\n${notOurs} Check: client_id / client_secret values, app install state on the target store, scope grants, organization-vs-store linkage.`;
@@ -4173,7 +4352,7 @@ ${draftJson}
         ? Promise.resolve(null)
         : promptUser(
           API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].release(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), {
-            name: shownName, trailId, author: singleLine(author), slots, hosts, more, version,
+            name: shapedForLog(name, VAULT_NAME_SHAPE, 64), trailId, author: singleLine(author), slots, hosts, more, version,
             viewed: viewed === undefined ? undefined : { clock: releaseClock(viewed.at, agent.userTimezone), unchanged: viewed.binding === bindingOf(profile) },
             clientId: role === 'oauth.client_id_key', held,
           }),
@@ -4283,7 +4462,9 @@ ${draftJson}
       delete grant.connected_mandate_id;
       const next: ApiProfile = { ...current, oauth_grant: grant };
       delete next.created_by;
-      const saved = apiStore.save(next, apisDir);
+      // The token endpoint is still the mandate's choice: the save marks it, so a provider's
+      // refusal through it starts no erasure until the owner saves an endpoint of their own.
+      const saved = apiStore.save(next, apisDir, { endpointFromMandate: isMandateAuthored(current) });
       if (!saved.ok) return `Error: the connection of API profile "${id}" was not adopted: ${saved.reason}`;
       growBindings(agent, adoptGrowth.grow);
       agent.toolContext?.secretReleases?.forgetProfile(id);
@@ -4458,4 +4639,19 @@ export function connectOpensLine(host: string, pageWrites: readonly string[], he
   // page, where it is binding text; a description here is something the model would paraphrase.
   const button = `a button that continues to ${host}`;
   return `It first opens a page on this instance ${writes === '' ? `with ${button}` : `${writes}, and ${button}`}`;
+}
+
+/**
+ * The sentences `fetch_token` adds when a provider's refusal started an erasure: the two dates of
+ * the record, as `YYYY-MM-DD`, in the API page's terms, and who can stop it before the first one.
+ * `readerMayCancel` is `mayCancelProviderErasure` for the run's principal and the refused grant,
+ * the rule a new consent is held to: a reply may reach the run of a mandate on the owner's grant,
+ * whose new sign-in cancels nothing, and that run is told so.
+ */
+export function scheduledErasureText(refusedAt: Date, readerMayCancel: boolean): string {
+  const day = (ms: number): string => new Date(refusedAt.getTime() + ms).toISOString().slice(0, 10);
+  const stop = readerMayCancel
+    ? `The user can stop this before ${day(PROVIDER_HOLD_MS)} by connecting the profile again and signing in to the provider.`
+    : `The owner of this instance can stop this before ${day(PROVIDER_HOLD_MS)} by connecting the profile again and signing in to the provider. A new sign-in by the user does not stop it.`;
+  return `The provider rejected the stored grant, so lynox will delete part of what it exchanged with the provider over this connection from the history of the runs: no earlier than ${day(PROVIDER_HOLD_MS)} and no later than ${day(ERASURE_DEADLINE_MS)}. ${stop}`;
 }

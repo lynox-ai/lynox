@@ -14,8 +14,11 @@
 import { domainToASCII } from 'node:url';
 
 export interface SendTarget {
-  readonly kind: 'mail' | 'host' | 'document';
+  readonly kind: 'mail' | 'host' | 'document' | 'calendar';
   readonly value: string;
+  /** What a Drive ID stands for in its call, a file or a folder: only the question's words read it,
+   *  never whether the target is known. */
+  readonly role?: 'file' | 'folder' | undefined;
 }
 
 /**
@@ -100,6 +103,42 @@ const DOCUMENT_ID = /^[A-Za-z0-9_-]{10,}$/;
 export function documentTargets(id: unknown): SendTarget[] {
   if (typeof id !== 'string' || !DOCUMENT_ID.test(id)) throw new UnknownSendTargetError('document');
   return [{ kind: 'document', value: id }];
+}
+
+/** The part of a calendar ID before its `@`: letters, digits and `. _ % + # -` (a holiday calendar has a `#`). */
+const CALENDAR_LOCAL = /^[A-Za-z0-9._%+#-]+$/;
+
+/** The calendar every account has, and the one a call without `calendar_id` writes to. */
+export const PRIMARY_CALENDAR = 'primary';
+
+/**
+ * The calendar a write goes to, as a list: empty for the account's own (`primary`, or no ID), else
+ * one target. A Google calendar ID has the form of a mail address (`…@group.calendar.google.com`,
+ * or a person's address); it is compared in that address's normal form, as Google compares it. Any
+ * other shape (empty, a link, a path) cannot be read, and unknown counts as foreign.
+ */
+export function calendarTargets(id: unknown): SendTarget[] {
+  if (id === undefined || id === PRIMARY_CALENDAR) return [];
+  if (typeof id !== 'string') throw new UnknownSendTargetError('calendar');
+  // The part before the `@` in the characters Google's calendar IDs use: a link or a path, whose
+  // last `@` would otherwise read as one, is no calendar ID.
+  const at = id.lastIndexOf('@');
+  const asAddress = at > 0 && CALENDAR_LOCAL.test(id.slice(0, at)) ? normalizeMailTarget(id) : null;
+  if (asAddress === null || id.trim() !== id) throw new UnknownSendTargetError('calendar');
+  return [{ kind: 'calendar', value: asAddress.value }];
+}
+
+/** Whether `id` is a document ID as written: the one shape {@link documentTargets} reads. */
+export function isLiteralDocumentId(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  try { return documentTargets(id)[0]?.value === id; } catch (err: unknown) { if (err instanceof UnknownSendTargetError) return false; throw err; }
+}
+
+/** Whether `id` is a calendar ID in its normal form, as {@link calendarTargets} reads it; never `primary`. */
+export function isLiteralCalendarId(id: unknown): boolean {
+  // Not a string is no ID: `calendarTargets` reads no ID as the account's own calendar.
+  if (typeof id !== 'string') return false;
+  try { return calendarTargets(id)[0]?.value === id; } catch (err: unknown) { if (err instanceof UnknownSendTargetError) return false; throw err; }
 }
 
 /**

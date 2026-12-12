@@ -1,5 +1,5 @@
 import { t, tf } from '../i18n.svelte.js';
-import { memberChangeLines, nameOfTag, SHOWN, WHOLE, shownValue, wholeValue, type TakeoverMemberChange, type ValueStyle } from './plan-takeover.js';
+import { memberChangeLines, nameOfTag, personName, SHOWN, WHOLE, shownValue, wholeValue, type TakeoverMemberChange, type ValueStyle } from './plan-takeover.js';
 import { parseStampPreview, type StampChanges, type StampPreview, type StampStep } from './workflow-stamp.js';
 
 /**
@@ -115,7 +115,7 @@ export function parseWorkflowTakeoverPreview(body: unknown): WorkflowTakeoverPre
 /** The line of one mark in the dialog's head: who, in which role, and whether their access ended. */
 export function markLine(m: WorkflowTakeoverMark, as: ValueStyle = SHOWN): string {
 	if (m.undetermined) return t(m.role === 'workflow-created' ? 'workflow_library.takeover.undetermined.created' : 'workflow_library.takeover.undetermined.edited');
-	const who = tf(m.role === 'workflow-created' ? 'takeover.role.created' : 'takeover.role.edited', { name: as.value(m.name) });
+	const who = tf(m.role === 'workflow-created' ? 'takeover.role.created' : 'takeover.role.edited', { name: as.value(personName(m.name)) });
 	return `${who} · ${m.ended ? t('workflow_library.takeover.access_ended') : t('workflow_library.takeover.still_access')}`;
 }
 
@@ -183,7 +183,7 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview, as: ValueStyle
 			kind: 'connection',
 			about: [`profile:${c.profileId}`],
 			text: tf('workflow_library.takeover.connection', {
-				name: as.value(c.by),
+				name: as.value(personName(c.by)),
 				provider: as.value(c.provider),
 				// The account in brackets, unless it is the person's own address, already named.
 				account: c.account !== null && c.account !== '' && c.account.toLowerCase() !== c.by.toLowerCase() ? ` (${as.value(c.account)})` : '',
@@ -223,7 +223,7 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview, as: ValueStyle
 	const byPerson = new Map<string, Array<{ id: string; title: string }>>();
 	for (const c of toOwner) byPerson.set(c.before!, [...(byPerson.get(c.before!) ?? []), { id: c.id, title: c.title }]);
 	for (const [before, named] of byPerson) {
-		const person = as.value(nameOfTag(before));
+		const person = as.value(personName(nameOfTag(before)));
 		lines.push({
 			kind: 'released',
 			about: ids(named),

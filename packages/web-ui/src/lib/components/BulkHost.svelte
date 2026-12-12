@@ -11,8 +11,10 @@
 <script lang="ts">
 	import { BULK_HOST_BOX, bulkBoxParts } from './bulk-runs.js';
 
-	let { value, testid = 'bulk-host' }: { value: string; testid?: string } = $props();
+	// `bound`: punctuation follows the box on its last line (U-550 N1), inside a `whitespace-nowrap`
+	// span; the box then wraps on its own and leaves the room of one character for it.
+	let { value, testid = 'bulk-host', bound = false }: { value: string; testid?: string; bound?: boolean } = $props();
 	const parts = $derived(bulkBoxParts(value));
 </script>
 
-<code class="{BULK_HOST_BOX} inline-block max-w-full" data-testid={testid}>{#each parts as part, i (i)}{@const word = part.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{part.slice(word.length)}{#if i < parts.length - 1 && word.length === part.length}<wbr />{/if}{/each}</code>
+<code class="{BULK_HOST_BOX} inline-block {bound ? 'max-w-[calc(100%-1ch)] whitespace-normal' : 'max-w-full'}" data-testid={testid}>{#each parts as part, i (i)}{@const word = part.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{part.slice(word.length)}{#if i < parts.length - 1 && word.length === part.length}<wbr />{/if}{/each}</code>

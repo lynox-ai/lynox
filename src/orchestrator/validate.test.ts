@@ -74,7 +74,8 @@ describe('validateManifest', () => {
 
   it('throws when agents array exceeds the absolute sanity ceiling (schema backstop)', () => {
     // The policy cap (MAX_STEPS=20, config-overridable via max_workflow_steps) is
-    // enforced on the run paths in pipeline.ts, NOT in the zod schema — so 21
+    // enforced on the run paths in pipeline.ts and on nested lists in runner.ts,
+    // NOT in the zod schema — so 21
     // agents no longer throws here. The schema keeps ABSOLUTE_MAX_STEPS as a
     // sanity backstop against pathological manifests regardless of config.
     const overSanity = Array.from({ length: ABSOLUTE_MAX_STEPS + 1 }, (_, i) => ({

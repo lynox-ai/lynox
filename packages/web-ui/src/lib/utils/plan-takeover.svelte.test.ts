@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { takeoverLines as markedLines, refusalText as markedRefusal, endedNotices as markedNotices, pausedWhoText, planList, plainText, segments, shownValue, nameOfTag, type TakeoverPreview, type TakeoverMember } from './plan-takeover.js';
+import { takeoverLines as markedLines, refusalText as markedRefusal, endedNotices as markedNotices, pausedWhoText, planList, plainText, segments, shownValue, shownWhole, wholeValue, nameOfTag, type TakeoverPreview, type TakeoverMember } from './plan-takeover.js';
 import { setLocale, getLocale } from '../i18n.svelte.js';
 
 const before = getLocale();
@@ -515,6 +515,38 @@ describe('the marks around a value someone else wrote', () => {
 	});
 });
 
+describe('a value that holds the typed text of a printed code point', () => {
+	// Built from code points, so the source holds no raw invisible character.
+	const c = (point: number): string => String.fromCodePoint(point);
+	it('shows it apart from a value with the character itself, in every form a value is shown', () => {
+		const typed = 'Ended<U+202E>one';
+		const real = `Ended${c(0x202e)}one`;
+		for (const show of [shownValue, wholeValue, shownWhole]) {
+			expect(show(typed), show.name).not.toBe(show(real));
+			expect(plainText(show(typed)), show.name).toBe('Ended<U+003C>U+202E>one');
+			expect(plainText(show(real)), show.name).toBe('Ended<U+202E>one');
+		}
+	});
+
+	it('shows a value with whitespace that is printed apart from one with a plain space, in every form a value is shown', () => {
+		for (const point of [0x000b, 0x000c, 0x2028, 0x2029, 0xfeff]) {
+			const hidden = `Ended${c(point)}one`;
+			for (const show of [shownValue, wholeValue, shownWhole]) {
+				expect(show(hidden), `${show.name} ${point}`).not.toBe(show('Ended one'));
+				expect(plainText(show(hidden)), `${show.name} ${point}`).toBe(`Ended<U+${point.toString(16).toUpperCase().padStart(4, '0')}>one`);
+			}
+		}
+	});
+
+	it('shows the typed text of a printed mark apart from the mark itself', () => {
+		const typed = 'a<U+E000>b';
+		const real = `a${c(0xe000)}b`;
+		expect(shownValue(typed)).not.toBe(shownValue(real));
+		expect(plainText(shownValue(real))).toBe('a<U+E000>b');
+		expect(plainText(shownValue(typed))).toBe('a<U+003C>U+E000>b');
+	});
+});
+
 describe('Run now\'s toast: whose access ended, where no box can be drawn', () => {
 	// Built from code points, so the source holds no raw invisible character.
 	const c = (cp: number): string => String.fromCodePoint(cp);
@@ -532,5 +564,19 @@ describe('Run now\'s toast: whose access ended, where no box can be drawn', () =
 	});
 	it('CONTROL: a plain address stays as it is', () => {
 		expect(pausedWhoText(['ida@example.invalid'])).toBe('ida@example.invalid');
+	});
+});
+
+describe('a person a person erasure took the address of (engine sends no address)', () => {
+	it('is named "gelöschte Person" in the box where the address stood, in the notice, the dialog and the toast', () => {
+		const notice = markedNotices([{ title: 'Wochenreport', paused_ended: [{ email: '', reason: 'revoked', ends_at: '2026-01-01T00:00:00.000Z', warned: false }] }], fmt)[0]!;
+		expect(notice).toContain(shownValue('gelöschte Person'));
+		const lines = markedLines(preview({ members: [{ name: '', roles: ['created'], ended: true, reason: 'revoked' }], connections: [{ id: 'c', profile: 'CRM', provider: 'crm.example', account: 'x', by: '' }] }), fmt);
+		const text = lines.map((l) => l.text).join('\n');
+		expect(text).toContain(shownValue('gelöschte Person'));
+		expect(text).not.toContain('~');
+		expect(pausedWhoText([''])).toBe('gelöschte Person');
+		setLocale('en');
+		expect(pausedWhoText(['', 'ida@x.ch'])).toBe('deleted person, ida@x.ch');
 	});
 });

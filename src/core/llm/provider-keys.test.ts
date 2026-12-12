@@ -15,11 +15,17 @@ import {
   migrateLegacyEndpointKey,
 } from './provider-keys.js';
 import type { TierSet } from '../../types/config.js';
+import { ANTHROPIC_KEY_PREFIX } from './anthropic-key-shape.js';
+
+/** A placeholder in the form of an Anthropic key: only such a value is sent to api.anthropic.com. */
+const VAULT_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'v'.repeat(24)}`;
+const USER_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'u'.repeat(24)}`;
+const LEGACY_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'l'.repeat(24)}`;
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SecretVault } from '../secret-vault.js';
+import { SecretVault, VaultKeyMismatchError } from '../secret-vault.js';
 import { SecretStore } from '../secret-store.js';
 
 describe('VAULT_SLOT_BY_PROVIDER', () => {
@@ -386,7 +392,8 @@ describe('migrateLegacyEndpointKey — a real vault opened with a foreign key', 
     const stamp = readUnder(keyA, MARKER);
     expect(stamp).not.toBeNull();
 
-    expect(boot(keyB, 'http://localhost:11434/v1')).toBeNull();   // wrong key
+    // A wrong key does not open the vault at all (its key check), so nothing runs under it.
+    expect(() => boot(keyB, 'http://localhost:11434/v1')).toThrow(VaultKeyMismatchError);
     expect(readUnder(keyA, MARKER)).toBe(stamp);
 
     // Back on the vault's key, after a switch to Ollama: the marker still reads,
@@ -395,30 +402,33 @@ describe('migrateLegacyEndpointKey — a real vault opened with a foreign key', 
     expect(readUnder(keyA, 'OLLAMA_API_KEY')).toBeNull();
   });
 
-  it('decides on the first boot even under a foreign key, and later carries nothing', () => {
+  it('a boot under a foreign key is refused before the migration and stamps nothing', () => {
     // The carry is only safe on the first boot, while `api_base_url` still names the
-    // endpoint the key was used with. A foreign key cannot read the legacy key, so that
-    // boot carries nothing; a later boot, perhaps after a switch, must not try again.
+    // endpoint the key was used with. A foreign key no longer opens the vault, so its boot
+    // never reaches the migration: the first boot under the vault's own key decides.
     const seed = new SecretVault({ path: dbPath, masterKey: keyA });
     seed.set('MISTRAL_API_KEY', 'mistral-secret');
     seed.close();
 
-    expect(boot(keyB, 'https://api.mistral.ai/v1')).toBeNull();
-    expect(boot(keyA, 'http://localhost:11434/v1')).toBeNull();   // switched to Ollama
+    expect(() => boot(keyB, 'https://api.mistral.ai/v1')).toThrow(VaultKeyMismatchError);
+    expect(readUnder(keyA, MARKER)).toBeNull();
+    expect(boot(keyA, 'https://api.mistral.ai/v1')).toBeNull();
+    expect(readUnder(keyA, MARKER)).not.toBeNull();
+    expect(boot(keyA, 'http://localhost:11434/v1')).toBeNull();   // switched to Ollama later
     expect(readUnder(keyA, 'OLLAMA_API_KEY')).toBeNull();
   });
 
-  it('does not carry later even when the endpoint stayed the same (the price of the rule)', () => {
-    // The other side of the test above: a vLLM user whose first boot had the wrong key
-    // is back on the vault's key with the same endpoint. A second run would be right
-    // here, but it cannot be told from the case above, so the key is entered again.
+  it('a refused boot under a foreign key does not cost the carry on the same endpoint', () => {
+    // A vLLM user whose first boot had the wrong key is back on the vault's key with the
+    // same endpoint. Before the key check the foreign boot stamped the marker and the key had
+    // to be entered again; now that boot is refused, and the first real boot carries it.
     const seed = new SecretVault({ path: dbPath, masterKey: keyA });
     seed.set('MISTRAL_API_KEY', 'my-vllm-key');
     seed.close();
 
-    expect(boot(keyB, 'http://localhost:8000/v1')).toBeNull();
-    expect(boot(keyA, 'http://localhost:8000/v1')).toBeNull();
-    expect(readUnder(keyA, 'VLLM_API_KEY')).toBeNull();
+    expect(() => boot(keyB, 'http://localhost:8000/v1')).toThrow(VaultKeyMismatchError);
+    boot(keyA, 'http://localhost:8000/v1');
+    expect(readUnder(keyA, 'VLLM_API_KEY')).toBe('my-vllm-key');
   });
 
   it('takes only the vault row as the marker, not a value injected through the env', () => {
@@ -487,19 +497,19 @@ describe('resolveProviderApiKey', () => {
   it('vault wins over userConfig.api_key (legacy field) for anthropic', () => {
     const result = resolveProviderApiKey({
       provider: 'anthropic',
-      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? 'from-vault' : null) },
+      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? VAULT_ANTHROPIC_KEY : null) },
       userConfig: { api_key: 'from-userconfig' },
     });
-    expect(result).toBe('from-vault');
+    expect(result).toBe(VAULT_ANTHROPIC_KEY);
   });
 
   it('falls back to userConfig.api_key ONLY for anthropic — openai never reads it', () => {
     const anthropicResult = resolveProviderApiKey({
       provider: 'anthropic',
       secretStore: { resolve: () => null },
-      userConfig: { api_key: 'legacy-anthropic-key' },
+      userConfig: { api_key: LEGACY_ANTHROPIC_KEY },
     });
-    expect(anthropicResult).toBe('legacy-anthropic-key');
+    expect(anthropicResult).toBe(LEGACY_ANTHROPIC_KEY);
 
     const openaiResult = resolveProviderApiKey({
       provider: 'openai',
@@ -622,9 +632,9 @@ describe('resolveProviderApiKey — legacy config.api_key is base-provider gated
     const result = resolveProviderApiKey({
       provider: 'anthropic',
       secretStore: null,
-      userConfig: { provider: 'anthropic', api_key: 'sk-ant' },
+      userConfig: { provider: 'anthropic', api_key: LEGACY_ANTHROPIC_KEY },
     });
-    expect(result).toBe('sk-ant');
+    expect(result).toBe(LEGACY_ANTHROPIC_KEY);
   });
 
   it('DOES lend config.api_key when userConfig.provider is undefined (legacy anthropic default preserved)', () => {
@@ -633,9 +643,9 @@ describe('resolveProviderApiKey — legacy config.api_key is base-provider gated
     const result = resolveProviderApiKey({
       provider: 'anthropic',
       secretStore: null,
-      userConfig: { api_key: 'sk-ant' },
+      userConfig: { api_key: LEGACY_ANTHROPIC_KEY },
     });
-    expect(result).toBe('sk-ant');
+    expect(result).toBe(LEGACY_ANTHROPIC_KEY);
   });
 
   it('env/vault still win over the legacy fallback on an anthropic-base tenant', () => {
@@ -659,10 +669,10 @@ describe('resolveProviderApiKey — legacy config.api_key is base-provider gated
     // it is correctly returned; the base-gate only guards the config.api_key leg.
     const result = resolveProviderApiKey({
       provider: 'anthropic',
-      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? 'sk-ant-vault' : null) },
+      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? VAULT_ANTHROPIC_KEY : null) },
       userConfig: { provider: 'openai', api_key: 'mistral-base-key' },
     });
-    expect(result).toBe('sk-ant-vault');
+    expect(result).toBe(VAULT_ANTHROPIC_KEY);
   });
 
   it('non-anthropic providers never read config.api_key regardless of base (unchanged)', () => {
@@ -781,7 +791,7 @@ describe('enrichTierSetCreds (hybrid per-slot vault-key injection)', () => {
 // self-host keep env > vault, because there the user supplies the key.
 describe('resolveProviderApiKey — on a pool tier only the pool key counts', () => {
   const vault = (entries: Record<string, string>) => ({ resolve: (n: string) => entries[n] ?? null });
-  const USER_KEYS = vault({ ANTHROPIC_API_KEY: 'user-anthropic', MISTRAL_API_KEY: 'user-mistral', OPENAI_API_KEY: 'user-openai' });
+  const USER_KEYS = vault({ ANTHROPIC_API_KEY: USER_ANTHROPIC_KEY, MISTRAL_API_KEY: 'user-mistral', OPENAI_API_KEY: 'user-openai' });
 
   beforeEach(() => {
     vi.stubEnv('LYNOX_BILLING_TIER', '');
@@ -816,17 +826,17 @@ describe('resolveProviderApiKey — on a pool tier only the pool key counts', ()
 
   it('a pool tier refuses the legacy config key when the pool key is missing', () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
-    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: 'user-config-key' } })).toBeUndefined();
+    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: LEGACY_ANTHROPIC_KEY } })).toBeUndefined();
   });
 
   it('managed BYOK (hosted) still uses the key the user stored', () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
-    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: USER_KEYS })).toBe('user-anthropic');
+    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: USER_KEYS })).toBe(USER_ANTHROPIC_KEY);
     expect(resolveProviderApiKey({ provider: 'openai', apiBaseURL: 'https://api.mistral.ai/v1', secretStore: USER_KEYS })).toBe('user-mistral');
   });
 
   it('self-host still uses the vault, then the legacy config key', () => {
     expect(resolveProviderApiKey({ provider: 'openai', apiBaseURL: 'https://api.mistral.ai/v1', secretStore: USER_KEYS })).toBe('user-mistral');
-    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: 'user-config-key' } })).toBe('user-config-key');
+    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: LEGACY_ANTHROPIC_KEY } })).toBe(LEGACY_ANTHROPIC_KEY);
   });
 });
