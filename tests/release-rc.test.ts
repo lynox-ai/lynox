@@ -83,7 +83,7 @@ afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 describe('scripts/rc-version.sh', () => {
   const PUBLISHED = ['v2.21.0', 'v2.21.1'];
 
-  it('the next minor, patch or major after the highest reachable release is the rc base', () => {
+  it('a new line is the next minor or major after the highest reachable release', () => {
     const { dir } = releaseRepo();
     for (const [branch, want] of [['release/2.22.0', '2.22.0'], ['release/3.0.0', '3.0.0']] as const) {
       const r = rcVersion(dir, PUBLISHED, branch);
