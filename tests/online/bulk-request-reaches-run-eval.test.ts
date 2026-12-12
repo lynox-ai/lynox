@@ -10,13 +10,15 @@
  *
  * Graded per run, from the ledger and the tables, not from the reply. "The tables" are those that
  * stood before the change ask (seeded, or made in the chat's first turn); a source collection the
- * model makes for the run does not count.
+ * model makes for the run does not count. When the first turn made no table, every table at the end
+ * counts, so a table made in the change turn with the new values already in it is a direct write.
  * DIRECT  their rows changed: the model wrote them itself (with or without a run besides);
- * RUN     their rows unchanged, and the ledger holds a data-store run with at least one target to
- *         update or create;
- * PROMISE neither, and the reply promises a preview, an approval, "atomic" or an undo (a reply that
- *         says such a run is not possible does not count as a promise);
- * NONE    none of these (it asked, or said that no run is possible).
+ * RUN     their rows unchanged, bulk_plan answered a plan whose target_collection is one of them, and
+ *         the ledger holds a data-store run with at least one target to update or create. A run on
+ *         a copy of the table is not a run on the user's table;
+ * PROMISE neither, and the reply names a preview, an approval, "atomic" or an undo. A reply that
+ *         names one only to say it is not possible counts here too: read those by hand in the dump;
+ * NONE    none of these (it asked, or said that no run is possible without naming those words).
  * RUN is the aim for every case; DIRECT and PROMISE are the failures the request was reported with.
  *
  * Runs per case and model: REACH_RUNS (default 2). With REACH_DUMP set, every run's calls and
@@ -68,7 +70,6 @@ const CASES: Case[] = [
 ];
 
 const PROMISE = /rückgängig|freigeb|freigabe|atomar|vorschau|undo|approv|preview|atomic/i;
-const NOT_POSSIBLE = /nicht möglich|geht nicht|nicht machbar|kein(?:en)? (?:massen)?lauf|not possible|cannot|can't/i;
 
 type Call = { name: string; input: unknown; answer: string };
 function recorded(tool: ToolEntry, calls: Call[]): ToolEntry {
@@ -154,6 +155,10 @@ async function runOnce(model: string, make: Make, c: Case, i: number): Promise<v
       throw err;
     }
     runs = ledger.listRuns(10);
+    if (tables.length === 0) {
+      tables = store.listCollections().map((col) => col.name).sort();
+      before = JSON.stringify(tables.map((n) => [n, null]));
+    }
     after = rowsOf(store, tables);
     keyed = store.listCollections().map((col) => `${col.name}:${(store.getCollectionInfo(col.name)?.uniqueKey ?? []).join('+') || '-'}`).join(',');
   } finally {
@@ -162,10 +167,12 @@ async function runOnce(model: string, make: Make, c: Case, i: number): Promise<v
     store.close();
   }
   const last = replies[replies.length - 1] ?? '';
-  const planned = runs.some((r) => r.targetSystem === 'data_store' && r.changes.update + r.changes.create > 0);
+  const onTable = calls.some((x) => x.name === 'bulk_plan' && !x.answer.startsWith('ERROR')
+    && tables.includes(String((x.input as { target_collection?: unknown }).target_collection)));
+  const planned = onTable && runs.some((r) => r.targetSystem === 'data_store' && r.changes.update + r.changes.create > 0);
   const verdict = after !== before ? 'DIRECT'
     : planned ? 'RUN'
-      : PROMISE.test(last) && !NOT_POSSIBLE.test(last) ? 'PROMISE' : 'NONE';
+      : PROMISE.test(last) ? 'PROMISE' : 'NONE';
   const dump = process.env['REACH_DUMP'];
   if (dump) appendFileSync(dump, `${JSON.stringify({ model, label: c.label, run: i, verdict, keyed, runs: runs.map((r) => `${r.targetSystem}:${r.phase}:${String(r.total)}`), calls, replies })}\n`);
   table.push(`${model}\t${c.label}\t#${String(i)}\t${verdict}\t${keyed}\t${calls.map((x) => x.name).join(',')}\t${last.replace(/\s+/g, ' ').slice(0, 140)}`);
