@@ -257,6 +257,8 @@ describe('the targets table', () => {
 		const title = row(1)?.querySelector('[data-testid="bulk-target-title"]');
 		expect(id?.classList.contains('block')).toBe(true);
 		expect(id?.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+		// The name stands in the name box, as a Shopify title does.
+		expect(title?.classList.contains('inline-block')).toBe(true);
 		expect(title !== null && title !== undefined && id !== null && id !== undefined && (title.compareDocumentPosition(id) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 	});
 
@@ -277,6 +279,18 @@ describe('the targets table', () => {
 		expect(row(2)?.querySelector('[data-testid="bulk-target-key"]')?.textContent).toBe(variation);
 		expect(target.querySelector('table [data-testid="bulk-target-title"]')).toBeNull();
 		expect(target.querySelector('table [data-testid="bulk-target-woo-id"]')).toBeNull();
+	});
+
+	it('names a WooCommerce product an undo deletes by its name, with its id below, not by its address', async () => {
+		run = makeRun({ kind: 'undo', phase: 'previewed', undone: 0, sourceRunId: 'r0', total: 1, applied: 0, haltReason: null, haltKey: null, probe: null,
+			changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [{ ...wooTarget('Teekanne Gusseisen 0,8 l', KEY, 1), change: 'delete', diff: { kind: 'none' } } as BulkTarget];
+		await render();
+		const list = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement;
+		expect(list?.querySelector('[data-testid="bulk-target-title"]')?.textContent).toBe('Teekanne Gusseisen 0,8 l');
+		expect(list?.querySelector('[data-testid="bulk-target-woo-id"]')?.textContent).toBe(tf('bulk.target.woo_id', { n: '11' }));
+		expect(list?.querySelector('[data-testid="bulk-target-key"]')).toBeNull();
+		expect(list?.textContent).not.toContain('/wp-json/');
 	});
 
 	it('shows a name as text, its hidden characters visible', async () => {
