@@ -5,9 +5,9 @@
 # The workflow appends `-rc.<N>` (N: the first number the registry does not hold yet).
 #
 # The control plane orders an rc tag by semver against its floors and lets it run on its test
-# instances (staging only, pro image-floor.ts `isRcTag`). So the version has to follow from the
-# branch's history, the same rule as scripts/canary-version.sh, never from package.json. With B the
-# highest published release reachable from HEAD:
+# instances only. So the version has to follow from the branch's history, the same rule as
+# scripts/canary-version.sh, never from package.json. With B the highest published release
+# reachable from HEAD:
 #   - B on another line: the branch prepares X.Y.Z, which must be B's next minor or major step (a
 #     next patch is on B's own line, the case below).
 #   - the branch is exactly release/X.Y.0 and B is on its line X.Y: the line has shipped already and

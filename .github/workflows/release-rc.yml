@@ -14,8 +14,8 @@ name: Release Candidate Image
 # goes to older code.
 # The image reports `<x.y.z>-rc.<n>` as its version (Dockerfile, scripts/stamp-canary-version.mjs).
 #
-# Which instances accept an rc tag is the control plane's decision (pro image-floor.ts
-# `isRcTag`/`rcAllowedFor`: staging test instances only). This workflow
+# Which instances accept an rc tag is the control plane's decision: test instances only.
+# A change to the tag shape has to change both sides. This workflow
 # runs only on a push to `release/**`, never on a dispatch, so an rc tag cannot be built from
 # another ref by this workflow. It guards against a mistake, not against whoever can push a
 # release branch or change this file (the release path's own trust, as for canary-build.yml).
@@ -178,7 +178,7 @@ jobs:
             echo ""
             echo "| Tag | Use for |"
             echo "|-----|---------|"
-            echo "| \`ghcr.io/lynox-ai/lynox:${RC_VERSION}\` | pin walk and test instances (staging test instances) |"
+            echo "| \`ghcr.io/lynox-ai/lynox:${RC_VERSION}\` | pin walk and test instances |"
             echo "| \`ghcr.io/lynox-ai/lynox:${SHA_TAG}\` | this commit (written only if it was not there yet) |"
             echo ""
             echo "After the pin, \`/api/health\` must show build_sha \`${GITHUB_SHA}\` and version \`${RC_VERSION}\`."

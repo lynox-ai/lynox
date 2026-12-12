@@ -1,10 +1,9 @@
 /**
  * The release-candidate image (`.github/workflows/release-rc.yml`): every new head of a
  * branch `release/<x.y.z>` gets `<x.y.z>-rc.<n>` and `sha-<short>`, so walk and test instances can be
- * pinned to the rc. The control plane lets exactly this shape run on its staging test
- * instances (pro image-floor.ts `isRcTag`) and orders it by semver against its floors, so the
- * version has to follow from the branch's history (`scripts/rc-version.sh`), and `<n>` must never
- * reuse a tag the registry already holds.
+ * pinned to the rc. The control plane lets this tag shape run on test instances only and orders it
+ * by semver against its floors, so the version has to follow from the branch's history
+ * (`scripts/rc-version.sh`), and `<n>` must never reuse a tag the registry already holds.
  *
  * Everything that runs is run here: the script against throwaway repositories, the stamp against a
  * throwaway package.json, and the workflow's REAL `run:` block, taken from the YAML by a parser,
@@ -22,9 +21,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'scripts/rc-version.sh');
 const STAMP = join(ROOT, 'scripts/stamp-canary-version.mjs');
 
-// pro packages/managed/src/domain/image-floor.ts `isRcTag`, and the control plane's general tag
-// checks (lib/semver-floor.ts SEMVER_RE, services/update-manager.ts VALID_VERSION_RE). Copied, so a
-// change there has to be made here too.
+// The control plane's rc tag shape and its general tag checks. Copied, so a change to the shape
+// has to change both sides.
 const PRO_RC_TAG_RE = /^\d+\.\d+\.\d+-rc\.\d+$/;
 const PRO_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
 const PRO_VALID_VERSION_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;

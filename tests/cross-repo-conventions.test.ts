@@ -80,9 +80,8 @@ const PUBLISHING_WORKFLOWS = ['release.yml', 'staging.yml', 'canary-build.yml', 
 
 /**
  * The release-candidate channel (release-rc.yml) publishes `<x.y.z>-rc.<n>` and `sha-<short>`.
- * Unlike a canary tag, the control plane DOES match this form: pro packages/managed/src/domain/image-floor.ts
- * `isRcTag` lets exactly this shape run on its staging test instances. Copied, so a change there has to be
- * made here too.
+ * Unlike a canary tag, the control plane DOES match this form: it lets this tag shape run on test
+ * instances only. Copied, so a change to the shape has to change both sides.
  */
 const PRO_RC_TAG_RE = /^\d+\.\d+\.\d+-rc\.\d+$/;
 
@@ -522,8 +521,8 @@ describe('image tag seam', () => {
   });
 
   it('only release-rc.yml names the rc shape: no other workflow can write an rc tag by mistake', () => {
-    // The control plane trusts an `-rc.` tag by its shape on staging (pro image-floor.ts `isRcTag`),
-    // on the condition that only the release-branch workflow writes one.
+    // The control plane lets an `-rc.` tag run on test instances only; that holds only while the
+    // release-branch workflow is the one that writes this shape.
     const naming = workflowFiles().filter((f) => /-rc\./.test(readFileSync(resolve(workflowDir, f), 'utf8')));
     expect(naming).toEqual(['release-rc.yml']);
   });
