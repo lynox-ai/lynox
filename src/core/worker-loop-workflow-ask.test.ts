@@ -578,6 +578,23 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(JSON.stringify(grants)).not.toContain('x@evil.example');
   });
 
+  it('CONTROL: from a chat every grant may read, every grant reads the plan by its title and the refused send as the owner does', async () => {
+    const h = makeHarness({ title: TITLE, originChatBy: 'owner', originShared: true });
+    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL] });
+    void h.loop.tick();
+    await waitUntil('the end to be pushed', () => h.notified.some((m) => m.audience === 'all_mandates'));
+    const owner = h.notified.find((m) => m.audience === 'owner')!;
+    const grants = h.notified.find((m) => m.audience === 'all_mandates')!;
+    expect(grants.title).toBe(`\u2713 ${TITLE}`);
+    // How it ended in the fixed sentence, then the refused send in the owner's own line: the plan by
+    // its name, the target as it is. No word of an unshared chat, which this is not.
+    const line = owner.body.split('\n').find((l) => l.includes(`The trigger "${TITLE}" did not send to "x@evil.example"`))!;
+    expect(line).toBeDefined();
+    expect(grants.body.startsWith(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n`)).toBe(true);
+    expect(grants.body.split('\n').slice(1)).toEqual([line]);
+    expect(grants.body).not.toContain('unshared');
+  });
+
   it('a failed run of a plan for a person with access, from their own contained chat, tells them under its title and without its errors', async () => {
     const h = makeHarness({ title: TITLE, mandatePlan: true, originChatBy: 'mandate:eva@kanzlei.example' });
     wf.step = async (opts) => ({ ok: true, status: 'failed', error: 'step two threw', runId: opts.runId });
