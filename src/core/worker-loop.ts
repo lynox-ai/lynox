@@ -2704,9 +2704,11 @@ export class WorkerLoop {
               // agents on it, so it has a stop handle — set at the hand-over.
               entry.readsSignal = true;
               this.#stopIfStarterEnded(entry, starter, task.id);
-              // The confirmation the stamp's list was checked against, when the run carries a list:
-              // the runner refuses a copy of the workflow confirmed since (`stampedWorkflowRefusal`).
-              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, stamp !== null ? stampedWf : undefined);
+              // The confirmation this plan was read with, whenever the run acts for a mandate (with a
+              // list or without): its principal and its list come from that read, so the runner
+              // refuses a copy of the workflow confirmed since (`stampedWorkflowRefusal`). The
+              // owner's own run acts for nobody else and reads the copy it finds.
+              await this.executePipeline(task, starter, entry.ownerStop.signal, entry.event, entry.planOf !== undefined ? stampedWf : undefined);
               break;
             case 'run_agent':
               // Consent gate (triggers-consent) — DEFENSE-IN-DEPTH backstop to the
@@ -4523,8 +4525,8 @@ export class WorkerLoop {
       // reference the stored text would: a moved reference becomes a run name, never `params`.
       // Only an id or an `input_from` entry outside the shape, whose text no run substitutes into,
       // is read as its run name there.
-      // Asked of the copy the runner executes: with a stamp's connection list, that copy must
-      // carry the confirmation the list was checked against (`stampedWorkflowRefusal`).
+      // Asked of the copy the runner executes: for a run that acts for a mandate, that copy must
+      // carry the confirmation its plan was read with (`stampedWorkflowRefusal`).
       checkWorkflow: (p: PlannedPipeline) => {
         const moved = stampedWorkflowRefusal(p, stampedWf);
         if (moved !== null || event === undefined) return moved;
@@ -4602,7 +4604,7 @@ export class WorkerLoop {
       return;
     }
 
-    // The owner confirmed the workflow again between the list check and the runner's read
+    // The owner confirmed the workflow again between the plan's read and the runner's
     // (`stampedWorkflowRefusal`): an expected state, not a fault, so nothing goes to Bugsink. Recorded
     // as a failure, so a one-shot is tried again and reads the new confirmation, and is told once,
     // after its last attempt; a schedule runs at its next time, a webhook trigger at its next event.

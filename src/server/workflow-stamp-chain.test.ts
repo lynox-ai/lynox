@@ -10,7 +10,7 @@ import { reloadConfig } from '../core/config.js';
 import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
 import { encodeStamp, STAMPED_WORKFLOW_MOVED } from '../core/plan-stamp.js';
 import type { Engine } from '../core/engine.js';
-import type { RequestPrincipal } from '../core/request-principal.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../core/request-principal.js';
 import { awaitsStampRefusal, confirmOutcome, parseStampPreview } from '../../packages/web-ui/src/lib/utils/workflow-stamp.js';
 
 /**
@@ -320,6 +320,83 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     const messages = (): string[] => reported.errors.map((e) => (e instanceof Error ? e.message : String(e)));
     await vi.waitFor(() => { expect(messages().some((m) => m.includes(workflowAwaitsStampResult(wf)))).toBe(true); }, { timeout: 10_000 });
     expect(messages(), 'the refusal was not reported to the error tracker').not.toContain(STAMPED_WORKFLOW_MOVED);
+  }, 120_000);
+
+  /** Confirms the workflow `wf` again between the worker's read and the runner's, once, with new steps. */
+  const confirmAgainBeforeRun = (again: () => Promise<void>): { hook: { onBeforeRun: () => Promise<void> }; done: () => boolean } => {
+    let landed = false;
+    return {
+      hook: { onBeforeRun: async (): Promise<void> => { if (landed) return; landed = true; await again(); } },
+      done: () => landed,
+    };
+  };
+  const tickWith = async (tid: string, hook: { onBeforeRun: () => Promise<void> }): Promise<void> => {
+    engine.registerHooks(hook);
+    try {
+      await tickOnce(tid);
+    } finally {
+      const hooks = engine.getHooks();
+      hooks.splice(hooks.indexOf(hook), 1);
+    }
+  };
+
+  it('a mandate\'s run without a connection list refuses a workflow the owner confirmed again after the worker read it: it would act for whom the older plan named', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Summarise the week');
+    const shown = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: shown.json['expect'] })).status).toBe(200);
+    const firstConfirmation = engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt ?? null;
+    const tid = `trg-${randomBytes(4).toString('hex')}`;
+    engine.getRunHistory()!.insertTrigger({
+      id: tid, title: 'Weekly report', scheduleCron: '0 9 * * 1', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      source: 'cron', effect: 'run_workflow', pipelineId: wf, createdBy: `mandate:${EMAIL}`, createdMandateId: GRANT,
+    });
+    // The owner's stamp of the schedule, with no connection listed.
+    expect(engine.getRunHistory()!.setTriggerConfirmedAt(tid, new Date().toISOString(), 'owner')).toBe(true);
+    const between = confirmAgainBeforeRun(async () => {
+      await save(wf, 'Summarise the week and mail it to everyone');
+      const again = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+      expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: again.json['expect'] })).status).toBe(200);
+    });
+    await tickWith(tid, between.hook);
+    expect(between.done(), 'the owner confirmed again between the two reads').toBe(true);
+    expect(engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt, 'a new confirmation').not.toBe(firstConfirmation);
+    expect(ran.tasks, 'no step ran for the plan read before the new confirmation').toEqual([]);
+    expect([trigger(tid)['last_run_status'], trigger(tid)['last_run_result']]).toEqual(['failed', STAMPED_WORKFLOW_MOVED]);
+
+    // The next run reads the new confirmation, and the stamped steps run for the mandate.
+    await tickOnce(tid);
+    expect(ran.tasks).toEqual([['Summarise the week and mail it to everyone']]);
+    expect(ran.principals).toEqual([expect.objectContaining({ kind: 'mandate', mandateId: GRANT })]);
+    expect(trigger(tid)['last_run_status']).toBe('success');
+  }, 120_000);
+
+  it('the owner\'s own run, which acts for no mandate, runs the copy it finds when the workflow was confirmed again after the worker read it', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    const ownerSave = async (task: string): Promise<void> => {
+      engine.getRunHistory()!.insertPlannedPipeline({
+        id: wf, name: 'Weekly report', goal: 'report', steps: [{ id: 's1', task }] as never,
+        reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), template: true,
+      }, OWNER_PRINCIPAL);
+      const { forgetPipeline } = await import('../tools/builtin/pipeline.js');
+      forgetPipeline(wf);
+    };
+    await ownerSave('Summarise the week');
+    expect(engine.getRunHistory()!.setWorkflowConfirmedAt(wf, '2026-06-01T00:00:00.000Z')).toBe(true);
+    const tid = `trg-${randomBytes(4).toString('hex')}`;
+    engine.getRunHistory()!.insertTrigger({
+      id: tid, title: 'Weekly report', scheduleCron: '0 9 * * 1', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      source: 'cron', effect: 'run_workflow', pipelineId: wf,
+    });
+    const between = confirmAgainBeforeRun(async () => {
+      await ownerSave('Summarise the week and file it');
+      expect(engine.getRunHistory()!.setWorkflowConfirmedAt(wf, '2026-06-02T00:00:00.000Z')).toBe(true);
+    });
+    await tickWith(tid, between.hook);
+    expect(between.done(), 'the workflow was confirmed again between the two reads').toBe(true);
+    expect(engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt).toBe('2026-06-02T00:00:00.000Z');
+    expect(ran.tasks, 'the owner\'s run is not refused for a confirmation it never held a list or a mandate to').toEqual([['Summarise the week and file it']]);
+    expect(trigger(tid)['last_run_status']).toBe('success');
   }, 120_000);
 
   /**

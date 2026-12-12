@@ -171,8 +171,9 @@ export const STAMPED_WORKFLOW_MOVED =
  * The run reads its workflow twice: once for the plan (`planOfTrigger`, whose confirmation
  * `stampFromRow` holds the connection list to) and once more where it executes the steps. A
  * confirmation between the two would run the newer steps under the list of the older one, so
- * the copy the runner executes must carry the confirmation the list was checked against.
- * `stampedWf` is that confirmation; undefined when the run carries no list.
+ * the copy the runner executes must carry the confirmation the list was checked against. The
+ * same holds for whom the run acts for, read with that plan: a mandate's run without a list
+ * passes it too. `stampedWf` is that confirmation; undefined for a run that acts for no mandate.
  */
 export function stampedWorkflowRefusal(planned: { readonly confirmedAt?: string | null | undefined }, stampedWf: string | null | undefined): string | null {
   if (stampedWf === undefined) return null;
