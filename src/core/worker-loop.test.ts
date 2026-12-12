@@ -4476,8 +4476,8 @@ describe('WorkerLoop', () => {
   it('tells a run refused for a confirmation that moved in the words the owner reads, per kind and language', () => {
     expect(WORKER_NOTICES.de.workflowConfirmedAgainScheduled).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Der nächste geplante Lauf nutzt die neue Bestätigung. Du musst nichts tun.');
     expect(WORKER_NOTICES.en.workflowConfirmedAgainScheduled).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next scheduled run uses the new confirmation. You don\'t need to do anything.');
-    expect(WORKER_NOTICES.de.workflowConfirmedAgainOnce).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Soll er noch laufen, bitte lynox im Chat, ihn neu einzuplanen.');
-    expect(WORKER_NOTICES.en.workflowConfirmedAgainOnce).toBe('This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. If it should still run, ask lynox in a chat to schedule it again.');
+    expect(WORKER_NOTICES.de.workflowConfirmedAgainOnce).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet, und er wird nicht wiederholt. Neu einplanen kann ihn der Inhaber dieser Instanz.');
+    expect(WORKER_NOTICES.en.workflowConfirmedAgainOnce).toBe('This workflow was confirmed again while a run was starting, so that run did not start, and it will not be tried again. The owner of this instance can schedule it again.');
     expect(WORKER_NOTICES.de.workflowConfirmedAgainEvent).toBe('Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung.');
     expect(WORKER_NOTICES.en.workflowConfirmedAgainEvent).toBe('This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation.');
   });
