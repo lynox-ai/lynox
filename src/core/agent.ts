@@ -108,6 +108,7 @@ import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { resolveToolPath } from './workspace.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
 import { openResolvedRead, oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
+import { insertDefinitionFor } from '../tools/builtin/data-store.js';
 import type {
   BetaMessageParam,
   BetaTool,
@@ -3999,6 +4000,8 @@ export class Agent implements IAgent {
     // reorder-proof. Flag OFF stays byte-identical to today's registration order —
     // Slice 1 is a true no-op for every tenant not using the feature (no
     // fleet-wide re-write on the release that carries this dormant slice).
+    // data_store_insert names bulk_plan only in a request that offers it.
+    const offersBulkPlan = this.tools.some(t => t.definition.name === 'bulk_plan' && !this._withheldEntry(t));
     const mappedTenantTools: BetaTool[] = this._suppressTools
       ? []
       : this.tools
@@ -4006,6 +4009,7 @@ export class Agent implements IAgent {
           // A locked turn sends a tool's locked definition where it has one: its owner text
           // sends the model to collect a key there, where none is entered (U-185).
           .map(t => (this._toolLock !== null && t.lockedDefinition !== undefined ? t.lockedDefinition : t.definition))
+          .map(d => insertDefinitionFor(d, offersBulkPlan))
           .map(d => (lazyToolsActive && LAZY_DEFERRED_TOOLS.has(d.name)
             ? { ...d, defer_loading: true }
             : d));

@@ -8,9 +8,12 @@ import {
   dataStoreInsertTool,
   dataStoreQueryTool,
   dataStoreListTool,
+  dataStoreInsertBulkTool,
+  INSERT_BULK_ROUTING_NOTE,
+  insertDefinitionFor,
 } from './data-store.js';
 import { createToolContext } from '../../core/tool-context.js';
-import type { IAgent } from '../../types/index.js';
+import type { IAgent, ToolEntry } from '../../types/index.js';
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 
 const mockAgent = {
@@ -517,5 +520,38 @@ describe('DataStore tools', () => {
       expect(dataStoreQueryTool.definition.eager_input_streaming).toBe(true);
       expect(dataStoreListTool.definition.eager_input_streaming).toBe(true);
     });
+  });
+});
+
+// A local engine run: asked to raise the prices of a category by 5 %, one model wrote the rows itself
+// in 5 of 7 runs, with no preview and no approval. A run that holds bulk_plan gets a data_store_insert
+// that sends a change of several existing rows there; a run without it keeps the plain one.
+describe('data_store_insert and bulk_plan', () => {
+  it('names bulk_plan only in the definition for a run that holds it', () => {
+    expect(dataStoreInsertTool.definition.description).not.toContain('bulk_plan');
+    expect(dataStoreInsertBulkTool.definition.description).toBe(`${dataStoreInsertTool.definition.description} ${INSERT_BULK_ROUTING_NOTE}`);
+    expect(INSERT_BULK_ROUTING_NOTE).toContain('values in rows that already exist and more than one row changes, plan it with bulk_plan instead');
+    expect(INSERT_BULK_ROUTING_NOTE).toContain('even if they did not ask for a preview');
+    expect(dataStoreInsertBulkTool.handler).toBe(dataStoreInsertTool.handler);
+    expect(dataStoreInsertBulkTool.undo).toBe(dataStoreInsertTool.undo);
+  });
+
+  it('picks the bulk definition when the request offers bulk_plan, the plain one when not', () => {
+    for (const d of [dataStoreInsertTool.definition, dataStoreInsertBulkTool.definition]) {
+      expect(insertDefinitionFor(d, true)).toBe(dataStoreInsertBulkTool.definition);
+      expect(insertDefinitionFor(d, false)).toBe(dataStoreInsertTool.definition);
+    }
+  });
+
+  it('returns any other definition as it is, also one named data_store_insert', () => {
+    const foreign = { ...dataStoreInsertTool.definition, description: 'x' };
+    expect(insertDefinitionFor(foreign, true)).toBe(foreign);
+    expect(insertDefinitionFor(dataStoreQueryTool.definition, true)).toBe(dataStoreQueryTool.definition);
+  });
+
+  it('never changes the shared definition', () => {
+    const before = dataStoreInsertTool.definition.description;
+    insertDefinitionFor(dataStoreInsertTool.definition, true);
+    expect(dataStoreInsertTool.definition.description).toBe(before);
   });
 });
