@@ -40,10 +40,11 @@ const SITES: readonly Site[] = [
   { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
   { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
   { file: 'core/engine.ts', fn: '_initIntegrations', names: 'audience' },
-  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
-  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
-  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
-  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  // An escalation's report is free text: the owner's devices only, on each of its four ways.
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'audience' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'audience' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'audience' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'audience' },
   { file: 'core/escalation.ts', fn: 'sendWakeup', names: 'passes through' },
   { file: 'core/notification-router.ts', fn: 'notify', names: 'passes through' },
   { file: 'core/notification-router.ts', fn: 'sendTo', names: 'passes through' },
@@ -55,9 +56,12 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: '#holdForLockedSlot', names: 'audience' },
   // A run the lynox team's off halted: the owner is told, once per turning off.
   { file: 'core/worker-loop.ts', fn: '#endOperatorStop', names: 'audience' },
-  // A failed workflow run whose plan the people with access may not read: the escalation is the
-  // owner's, and the person the run is for hears it where they may read the plan.
+  // A failed workflow run: the escalation is the owner's, and the person the run is for hears it
+  // where they may read the plan.
   { file: 'core/worker-loop.ts', fn: 'executePipeline', names: 'audience' },
+  // A watch's finding: the escalation is the owner's, and the person with access the watch is for
+  // hears only that it found a change.
+  { file: 'core/worker-loop.ts', fn: 'executeWatch', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'notify', names: 'passes through' },
@@ -87,8 +91,9 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
   // Only the owner confirms a plan: the consent reminder.
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
-  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
-  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  // The paused-plan notice and the advance warning before a grant's end: the owner's (plan-pause.ts, `OwnerNotice`).
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
   { file: 'core/workflow-questions.ts', fn: '#notify', names: 'audience' },
   { file: 'core/workflow-questions.ts', fn: '#notify', names: 'audience' },
   { file: 'integrations/inbox/inbox-reminder-poller.ts', fn: 'tick', names: 'audience' },
@@ -96,7 +101,10 @@ const SITES: readonly Site[] = [
   { file: 'integrations/mail/escalation-mail-channel.ts', fn: 'send', names: 'passes through' },
   { file: 'integrations/push/web-push-channel.ts', fn: 'sendDetailed', names: 'passes through' },
   { file: 'integrations/push/web-push-channel.ts', fn: 'send', names: 'passes through' },
-  { file: 'server/http-api.ts', fn: '_registerRoutes', names: 'broadcast', why: 'the test push: a mandate\'s to its own devices (sendDetailed\'s onlyFor), the owner\'s to every live device as it always was; which other reader it has is open' },
+  { file: 'integrations/push/web-push-channel.ts', fn: 'subscriptionCount', names: 'passes through' },
+  // The test push, counted and sent: each to their own devices, the owner's to the owner's.
+  { file: 'server/http-api.ts', fn: '_registerRoutes', names: 'audience' },
+  { file: 'server/http-api.ts', fn: '_registerRoutes', names: 'audience' },
 ];
 
 /** The name of the function, method or arrow binding a node sits in. */

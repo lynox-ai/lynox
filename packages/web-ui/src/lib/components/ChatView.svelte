@@ -736,7 +736,7 @@
 	 *  longer scrolls on its own. A box that scrolled moved the tool and the act out of sight with
 	 *  nothing to say they were there; a taller card makes the prompt stack scroll as a page. */
 	let questionOpen = $state(false);
-	const questionBelowLabel = $derived(questionBelow === 1 ? t('chat.prompt_read_more_one') : tf('chat.prompt_read_more', { n: String(questionBelow) }));
+	const questionBelowLabel = $derived(questionBelow === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(questionBelow) }));
 	function questionBox(): HTMLElement | null {
 		return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-pending-prompt] [data-prompt-markdown]');
 	}

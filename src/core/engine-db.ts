@@ -1950,6 +1950,16 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS contained_not_while_erasing BEFORE INSERT ON contained
    WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
+  // v94: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
+  // bulk-unsourced.ts), encrypted, as a JSON list of `value|unit` keys and never as text: the
+  // preview marks a number the new text states that neither the before-image nor this read carries.
+  // NULL on every existing target (read before it was kept) and on one whose read did not plan.
+  // And the owner's acknowledgement that a target's list of such claims came on screen: encrypted,
+  // the hash of exactly the claims it listed, bound to the run and the target (U-638). Apart from
+  // `seen_at`, which counts a judged run's verdicts.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (94);
+   ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN unsourced_ack TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
