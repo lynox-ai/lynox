@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_TARGET_TITLE_MAX, isWooProductKey } from './bulk-ledger.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
-import { decodeNameEntities, runBulkPreview, wooProductNameOf, type BulkPreviewDeps } from './bulk-preview.js';
+import { decodeNameEntities, runBulkPreview, wooProductNameOf, wooProductSlugOf, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
@@ -94,6 +94,26 @@ describe('wooProductNameOf', () => {
     expect(wooProductNameOf(WOO(11), ['Teekanne'])).toBeUndefined();
     expect(wooProductNameOf(WOO(11), null)).toBeUndefined();
     expect(wooProductNameOf('not a url', { name: 'Teekanne' })).toBeUndefined();
+  });
+});
+
+// Beside the name, the slug tells two products of one name apart on the run's page (U-685).
+describe('wooProductSlugOf', () => {
+  it('takes the slug a named product\'s read answered, as the address bar shows it', () => {
+    expect(wooProductSlugOf(WOO(11), { name: 'Teekanne', slug: 'teekanne-2' })).toBe('teekanne-2');
+    expect(wooProductSlugOf(WOO(11), { name: 'Grüntee', slug: 'gr%c3%bcntee' })).toBe('grüntee');
+    // One that does not decode stays as it came.
+    expect(wooProductSlugOf(WOO(11), { name: 'Tee', slug: 'tee-%zz' })).toBe('tee-%zz');
+  });
+
+  it('takes none for another target, a product without a name or a slug, or an answer that is not a record', () => {
+    expect(wooProductSlugOf(OTHER(11), { name: 'Teekanne', slug: 'teekanne' })).toBeUndefined();
+    expect(wooProductSlugOf(`https://${HOST}/wp-json/wc/v3/products/11/variations/3`, { name: 'Rot', slug: 'rot' })).toBeUndefined();
+    expect(wooProductSlugOf(WOO(11), { slug: 'teekanne' })).toBeUndefined();
+    expect(wooProductSlugOf(WOO(11), { name: 'Teekanne' })).toBeUndefined();
+    expect(wooProductSlugOf(WOO(11), { name: 'Teekanne', slug: '  ' })).toBeUndefined();
+    expect(wooProductSlugOf(WOO(11), { name: 'Teekanne', slug: 7 })).toBeUndefined();
+    expect(wooProductSlugOf(WOO(11), null)).toBeUndefined();
   });
 });
 
@@ -224,6 +244,25 @@ describe('a WooCommerce bulk target read by the preview', () => {
       ]);
       // The name is shown, never written or compared: the before-image holds the written field only.
       expect(preview[0]!.before).toEqual({ absent: false, value: { regular_price: '13.00' } });
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the slug beside the name, and serves it beside a name another product of the run holds', async () => {
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/41', { id: 41, name: 'Teekanne', slug: 'teekanne', regular_price: '1.00' }],
+      ['/wp-json/wc/v3/products/42', { id: 42, name: 'teekanne ', slug: 'teekanne-2', regular_price: '1.00' }],
+      ['/wp-json/wc/v3/products/43', { id: 43, name: 'Tasse', slug: 'tasse', regular_price: '1.00' }],
+    ]);
+    const restore = serve(items);
+    try {
+      const keys = [WOO(41), WOO(42), WOO(43)];
+      const runId = planRun(keys.map((target) => ({ target, after: { regular_price: '2.00' } })));
+      expect((await runBulkPreview(runId, deps(client(keys)))).status).toBe('done');
+      expect(ledger.getPreview(runId).map((t) => [t.title, t.titleShared, t.handle])).toEqual([
+        ['Teekanne', true, 'teekanne'], ['teekanne ', true, 'teekanne-2'], ['Tasse', undefined, undefined],
+      ]);
     } finally {
       restore();
     }

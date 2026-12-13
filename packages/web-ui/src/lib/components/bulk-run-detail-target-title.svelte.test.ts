@@ -104,6 +104,57 @@ describe('a product target in the preview', () => {
 	});
 });
 
+// Two products of one title read the same; the route marks such a title as shared and serves the
+// handle with it, and the page sets it beside the title, dimmed (U-685). Without a handle the
+// product's number stands there.
+describe('a product whose title another target of the run holds', () => {
+	const shared = (n: number, title: string, handle?: string): BulkTarget =>
+		({ ...seo(n, title), titleShared: true, ...(handle === undefined ? {} : { handle }) }) as BulkTarget;
+	const seconds = (): string[] => [...target.querySelectorAll('[data-testid="bulk-target-second"]')].map((e) => e.textContent ?? '');
+
+	it('carries its handle beside the title, dimmed and set left to right, and a title of its own carries nothing', async () => {
+		targets = [shared(1, 'Gift Card', 'gift-card'), seo(2, 'Bio-Tee')];
+		await render();
+		// The space before the dot does not break, so the dot stays with the title.
+		expect(titles()).toEqual(['Gift Card\u00A0· gift-card', 'Bio-Tee']);
+		expect(seconds()).toEqual(['\u00A0· gift-card']);
+		const second = target.querySelector('[data-testid="bulk-target-second"]')!;
+		expect(second.classList.contains('text-text-subtle')).toBe(true);
+		const handle = second.querySelector('bdi[data-testid="bulk-target-handle"]')!;
+		expect(handle.getAttribute('dir')).toBe('ltr');
+		// Inside the title, so a long name and its handle wrap as one, and before the link.
+		expect(second.closest('[data-testid="bulk-target-title"]')).not.toBeNull();
+	});
+
+	it('carries the product\'s number where the read gave no handle, in German and in English', async () => {
+		const before = getLocale();
+		try {
+			setLocale('de');
+			targets = [shared(8123456789, 'Gift Card'), shared(2, 'Gift Card', 'gift-card-2')];
+			await render();
+			expect(seconds()).toEqual(['\u00A0· Nr. 8123456789', '\u00A0· gift-card-2']);
+			expect(target.querySelectorAll('[data-testid="bulk-target-handle"]')).toHaveLength(1);
+			if (component) unmount(component);
+			component = undefined;
+			target.textContent = '';
+			setLocale('en');
+			await render();
+			expect(seconds()).toEqual(['\u00A0· No. 8123456789', '\u00A0· gift-card-2']);
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('shows a handle holding markup or a direction mark as visible text, never as an element', async () => {
+		targets = [shared(1, 'Gift Card', '<b>x</b>\u202Egnirts'), shared(2, 'Gift Card', 'gift-card-2')];
+		await render();
+		const handle = target.querySelector('[data-testid="bulk-target-handle"]')!;
+		expect(handle.querySelector('b')).toBeNull();
+		expect(handle.textContent).toContain('<b>x</b>');
+		expect(handle.textContent).not.toContain('\u202E');
+	});
+});
+
 describe('the link below a product\'s title', () => {
 	it('is "In Shopify öffnen" in German and "Open in Shopify" in English', () => {
 		const before = getLocale();

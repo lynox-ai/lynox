@@ -644,11 +644,12 @@ export function shopifyTargetBeforeImage(form: ShopifyWriteForm, data: unknown, 
 /**
  * A product's metafields `fields` as one read answered them: each field's value (`null` for one
  * the product does not have) and the `compareDigest` a write of it must still find (`null` there
- * too), and the product's title to name it by. Every field must answer as the one asked for, with
- * text and a digest, or the answer is not one lynox can write from.
+ * too), and the product's title to name it by, with its handle to tell it from another of that
+ * title. Every field must answer as the one asked for, with text and a digest, or the answer is not
+ * one lynox can write from.
  */
 export function shopifyMetafieldBeforeImage(data: unknown, gid: string, fields: readonly string[]):
-  { value: Record<string, string | null>; digests: Record<string, string | null>; title: string | null } | { invalid: BulkInvalidReason } {
+  { value: Record<string, string | null>; digests: Record<string, string | null>; title: string | null; handle: string | null } | { invalid: BulkInvalidReason } {
   const keys = shopifyMetafieldKeysOf(fields);
   if (keys === null || !isPlainObject(data) || !Object.hasOwn(data, 'product')) return { invalid: 'before_not_object' };
   const product = data['product'];
@@ -666,7 +667,24 @@ export function shopifyMetafieldBeforeImage(data: unknown, gid: string, fields: 
     digests[field] = m['compareDigest'];
   }
   const title = typeof product['title'] === 'string' ? product['title'] : null;
-  return { value, digests, title };
+  return { value, digests, title, handle: shopifyProductHandleOf(data) };
+}
+
+/** The handle a product read answered (`shopify_product_read` and the metafield reads ask for it):
+ *  what tells two products of one title apart on the run's page. Null without a product or a
+ *  handle as text. */
+export function shopifyProductHandleOf(data: unknown): string | null {
+  const product = isPlainObject(data) && isPlainObject(data['product']) ? data['product'] : null;
+  return product !== null && typeof product['handle'] === 'string' ? product['handle'] : null;
+}
+
+/** A product read's answer without its handle: the handle is the store's address of the product,
+ *  not text the product states, so its digits are no source a new text could take a number from
+ *  (`sourceTokensOf`). Any other answer as it came. */
+export function shopifyReadWithoutHandle(data: unknown): unknown {
+  if (!isPlainObject(data) || !isPlainObject(data['product']) || !Object.hasOwn(data['product'], 'handle')) return data;
+  const { handle: _handle, ...product } = data['product'];
+  return { ...data, product };
 }
 
 /**

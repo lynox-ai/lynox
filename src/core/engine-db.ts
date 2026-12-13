@@ -1976,6 +1976,12 @@ const MIGRATIONS: string[] = [
   // stamp showed any.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (96);
    ALTER TABLE triggers ADD COLUMN confirmed_hosts TEXT;`,
+  // v97: a bulk target's handle (a WooCommerce product's slug), encrypted, as the same read that
+  // gave its title answered it. Shown only beside a title another target of the run shares, so the
+  // owner can tell the two apart; emptied with the run's other content. NULL on every existing row
+  // and wherever a read gave no title: such a target is told apart by its number.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (97);
+   ALTER TABLE bulk_targets ADD COLUMN target_handle TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

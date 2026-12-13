@@ -1184,6 +1184,10 @@ export interface BulkTarget {
 	 *  read. Optional: an older engine sends none, nor does an image target, any other target or a
 	 *  product without one. Text, never markup. */
 	title?: string | undefined;
+	/** Another target of the run holds the same title: the page tells the two apart (U-685). */
+	titleShared?: true | undefined;
+	/** Beside `titleShared` only: the product's handle (a WooCommerce product's slug) as the same read answered. */
+	handle?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;

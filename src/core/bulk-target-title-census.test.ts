@@ -16,7 +16,7 @@ const SELECT_ALL = /SELECT\s+(?:\w+\.)?\*[^`'"]*\bFROM\s+bulk_targets\b/gi;
 /** Every file that names the column today, with why that is not a way to a model. */
 const EXPECTED: Record<string, { count: number; why: string }> = {
   'src/core/engine-db.ts': { count: 1, why: 'the migration that adds the column' },
-  'src/core/bulk-ledger.ts': { count: 22, why: 'recordRead writes it from the store\'s read, on a target left out for what it holds too (and its doc names it); targetTitles reads at most five for shopifyTitlesNotFound, which compares them with the titles the filter names and hands on only those filter values, a model only their count; getPreview reads it for the targets route (the owner and read-only mandates); planUndo copies it, still encrypted, from the source target to the undo target; targetTitlesOf reads it for the owner\'s access log only (`GET /api/access-trail`, owner only, through nameReads, never into a row); purgeIdleRuns sets it to NULL when a family is emptied' },
+  'src/core/bulk-ledger.ts': { count: 27, why: 'recordRead writes it from the store\'s read, on a target left out for what it holds too (and its doc names it); targetTitles reads at most five for shopifyTitlesNotFound, which compares them with the titles the filter names and hands on only those filter values, a model only their count; getPreview reads it for the targets route (the owner and read-only mandates), and sharedTitlesOf for getPreview only, to mark the targets whose title another target shares; planUndo copies it, still encrypted, from the source target to the undo target; targetTitlesOf reads it for the owner\'s access log only (`GET /api/access-trail`, owner only, through nameReads, never into a row); purgeIdleRuns sets it to NULL when a family is emptied' },
   'src/core/export-tables.ts': { count: 1, why: 'the customer\'s data export decrypts it' },
 };
 
@@ -60,5 +60,27 @@ describe('the stored target title', () => {
       if ((readFileSync(file, 'utf-8').match(SELECT_ALL)?.length ?? 0) > 0) found.push(relative(ROOT, file).split('\\').join('/'));
     }
     expect(found, 'A SELECT * over bulk_targets would hand the stored title to whatever reads the row; name the columns.').toEqual([]);
+  });
+});
+
+// A target's stored handle (`bulk_targets.target_handle`, a WooCommerce product's slug) is for people
+// in the same way: it tells two targets of one title apart on the run's page and goes nowhere else.
+// The same count, for the same reason: a new mention is looked at before it can reach a model.
+const HANDLE = /\btarget_handle\b/g;
+const HANDLE_EXPECTED: Record<string, { count: number; why: string }> = {
+  'src/core/engine-db.ts': { count: 1, why: 'the migration that adds the column' },
+  'src/core/bulk-ledger.ts': { count: 14, why: 'recordRead writes it beside the title from the store\'s read (and its doc names it); getPreview reads it for the targets route only, and serves it only beside a title another target shares; planUndo copies it, still encrypted, from the source target to the undo target; purgeIdleRuns sets it to NULL when a family is emptied' },
+  'src/core/export-tables.ts': { count: 1, why: 'the customer\'s data export decrypts it' },
+};
+
+describe('the stored target handle', () => {
+  it('is named only where it is written from the store\'s read, shown on the targets route, copied to an undo, emptied, or exported', () => {
+    const found: Record<string, number> = {};
+    for (const file of sources(join(ROOT, 'src'))) {
+      const n = readFileSync(file, 'utf-8').match(HANDLE)?.length ?? 0;
+      if (n > 0) found[relative(ROOT, file).split('\\').join('/')] = n;
+    }
+    const expected = Object.fromEntries(Object.entries(HANDLE_EXPECTED).map(([f, { count }]) => [f, count]));
+    expect(found, 'A file started or stopped naming target_handle. If it hands the handle to a model (a tool result, a status text, the judge), it must not; otherwise update HANDLE_EXPECTED with the reason.').toEqual(expected);
   });
 });

@@ -3246,7 +3246,7 @@ describe('the context C of a judged Shopify run (PRD shopify-preset §20.2 item 
 
   it('reads the product with a fixed document that also asks for type, vendor, status and tags, and grants it byte for byte', () => {
     expect(SHOPIFY_READ_DOCUMENTS.shopify_product_read)
-      .toBe('query($id: ID!) { product(id: $id) { id title descriptionHtml productType vendor status tags seo { title description } } }');
+      .toBe('query($id: ID!) { product(id: $id) { id title handle descriptionHtml productType vendor status tags seo { title description } } }');
     expect(JSON.parse(shopifyProductReadBody(gid(7))!))
       .toEqual({ query: SHOPIFY_READ_DOCUMENTS.shopify_product_read, variables: { id: gid(7) } });
   });
@@ -3674,6 +3674,23 @@ describe('a product target\'s title', () => {
     const id = await previewed();
     expect(raw(id)).toEqual([null, null]);
     expect(ledger.getPreview(id).map((t) => 'title' in t)).toEqual([false, false]);
+  });
+
+  // Two products of one title read the same on the page; the handle the same read answered tells them
+  // apart (U-685). It is the product's address, not text it states: no source for a number.
+  it('keeps the handle the store answered beside the title, serves it beside a shared title only, and takes no number from it', async () => {
+    fill(3);
+    Object.assign(s.products.get(10)!, { title: 'Gift Card', handle: 'gift-card-500' });
+    Object.assign(s.products.get(20)!, { title: 'Gift Card', handle: 'gift-card-250' });
+    Object.assign(s.products.get(30)!, { handle: 't3' });
+    const id = await previewed();
+    expect(ledger.getPreview(id).map((t) => [t.title, t.titleShared, t.handle])).toEqual([
+      ['Gift Card', true, 'gift-card-500'], ['Gift Card', true, 'gift-card-250'], ['T3', undefined, undefined],
+    ]);
+    const cells = engineDb.getDb().prepare('SELECT target_handle AS h, source_numbers AS n FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { h: string | null; n: string | null }[];
+    expect(cells.map((c) => c.h === null ? null : engineDb.dec(c.h))).toEqual(['gift-card-500', 'gift-card-250', 't3']);
+    expect(cells.every((c) => c.h === null || !c.h.includes('gift'))).toBe(true);
+    for (const c of cells) expect(c.n === null ? '' : engineDb.dec(c.n)).not.toMatch(/500|250/);
   });
 
   it('keeps at most 255 code points and never cuts inside a character', () => {
