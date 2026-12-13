@@ -2756,6 +2756,9 @@ export function bulkSkippedHead(
 	run: Pick<BulkRun, 'changes' | 'deselected' | 'judge'>,
 	shopify: boolean,
 	i18n: BulkI18n,
+	/** The reason every target shares stands once over the table ({@link bulkSharedInvalid}): the
+	 *  sentence then does not send the owner to each target for it. */
+	sharedReason = false,
 ): { text: string | null; nothing: boolean } {
 	const n = run.changes.invalid;
 	const m = run.deselected;
@@ -2763,7 +2766,9 @@ export function bulkSkippedHead(
 	const judged = n > 0 && run.judge !== null ? ` ${i18n.t(shopify ? 'bulk.skipped.judged' : 'bulk.skipped.judged_targets')}` : '';
 	if (bulkWriting(run) === 0) {
 		// "All" holds only where every target is one lynox leaves out.
-		const text = n > 0 && m === 0 && run.changes.unchanged === 0 ? i18n.tf(bulkOne(`bulk.nothing.all_skipped_${noun}`, n), { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
+		const all = n > 0 && m === 0 && run.changes.unchanged === 0;
+		const key = all && sharedReason && !shopify ? 'bulk.nothing.all_skipped_targets_shared' : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
+		const text = all ? i18n.tf(key, { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
 		return { text: text + judged, nothing: true };
 	}
 	if (n > 0 && m > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.both_${noun}`, n), { n: String(n), m: String(m) }) + judged, nothing: false };

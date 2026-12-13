@@ -169,11 +169,25 @@ describe('a data-store run names its table', () => {
 		expect(target.querySelector('[data-testid="bulk-columns"]')).toBeNull();
 	});
 
-	it('reasons that differ stay in their rows', async () => {
+	it('reasons that differ stay in their rows, and the approval sends the owner to each target for them', async () => {
 		const mixed = [badValue('B01', 0), badValue('B02', 1), { ...badValue('B03', 2), error: 'unknown_column' }];
 		await detail(hopeless, mixed);
 		expect(target.querySelector('[data-testid="bulk-invalid-shared"]')).toBeNull();
 		expect(target.querySelectorAll('[data-testid="bulk-invalid-text"]')).toHaveLength(3);
+		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben. Die Gründe stehen bei jedem Ziel.');
+	});
+
+	it('with the shared reason over the table, the approval does not send the owner to each target', async () => {
+		await detail(hopeless, KEYS.map(badValue));
+		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.');
+		expect(target.textContent).not.toContain('Die Gründe stehen bei jedem Ziel');
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		setLocale('en');
+		await detail(hopeless, KEYS.map(badValue));
+		expect(target.textContent).toContain('lynox skips all 3 targets, so there is nothing to approve. Ask lynox in the chat to plan the run again once you have fixed the cause.');
+		expect(target.textContent).not.toContain('The reason is shown on each target');
 	});
 });
 
