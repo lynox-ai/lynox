@@ -509,6 +509,9 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 				if (/bulkInvalidText\($/.test(before)) continue;
 				// The target's address names the program the sentence names (bulkEffectApp); nothing of it is shown.
 				if (hit[0] === 'target.key' && /^bulkInvalidText\(target\.error, [^{}()]*\{[^{}]*, target: $/.test(before)) continue;
+				// A markup line is set whole: bulkMarkupItemText marks every hidden character in it
+				// itself, and a second pass would mark the marks (tested in the approval view).
+				if (hit[0] === 'markupLine.code' && before.trim() === '' && after.trim() === '') continue;
 				// A key of an object literal names a placeholder; it shows nothing.
 				if (/^\s*:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue;
 				// A test of the value, not a display of it: a length or a comparison.

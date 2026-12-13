@@ -896,6 +896,15 @@ describe('the markup a target changes (1010)', () => {
 		expect(target.querySelector('[data-testid="bulk-markup-restores-note"]')).toBeNull();
 	});
 
+	it('shows a hidden character in an item once as its mark, not the mark marked again', async () => {
+		const shy = { ...link, attributes: [['href', `https://pay${String.fromCodePoint(0xad)}pal.example/`]] as [string, string][] };
+		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [shy], removed: [], addsOutsideAllowlist: true }] } : x));
+		await render();
+		const [code] = codes(target.querySelector('[data-testid="bulk-markup"]')!);
+		expect(code).toBe(`<a href="https://pay${String.fromCodePoint(0x27e8)}U+00AD${String.fromCodePoint(0x27e9)}pal.example/">`);
+		expect(code).not.toContain('U+27E8');
+	});
+
 	it('sets a space between an item and the note that it lies in a template', async () => {
 		const templated = { kind: 'element' as const, namespace: 'html', element: 'p', attributes: [['class', 'x']] as [string, string][], text: null, inTemplate: true };
 		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [templated], removed: [], addsOutsideAllowlist: true }] } : x));
