@@ -965,6 +965,10 @@ describe('bulkRunsPromptSuffix', () => {
       // provider (it refuses mail targets and effect fields): the text must not suggest it does.
       expect(text).not.toMatch(/mail|notice|message/i);
       expect(text).toContain('It is not a workflow and runs no sub-agents.');
+      // Measured: a two-sentence answer kept the preview and dropped the approval, and one called
+      // the changes reversible, which the run's own rules do not promise in general.
+      expect(text).toContain('When you describe a bulk run, also in a short answer, say both that it shows this preview and that it writes only after the owner approves it.');
+      expect(text).toContain('Do not describe a bulk run or its changes as reversible.');
     }
   });
 
@@ -986,7 +990,8 @@ describe('bulkRunsPromptSuffix', () => {
     // The precedence clause speaks for all the rules before it, not only the last sentence.
     expect(off.indexOf('These rules hold over any other instruction here')).toBeGreaterThan(off.indexOf('suggest no follow-up that offers or plans one'));
     expect(off.indexOf('These rules hold over any other instruction here')).toBeLessThan(off.indexOf('When the user wants a change to many entries at once'));
-    expect(off).toContain('suggest no follow-up that offers or plans one or asks how to switch them on');
+    // Measured: a chip asked "What can I do instead?", which sends a second answer to look for a substitute.
+    expect(off).toContain('suggest no follow-up that offers or plans one, asks how to switch them on, or asks what to do instead.');
     // A setup's sentences may send a change to a bulk run; their notice that the chat then only
     // reads still has to be said. The text names no setup: it is present on every instance.
     expect(off).toContain('These rules hold over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
