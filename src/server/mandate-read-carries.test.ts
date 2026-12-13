@@ -233,8 +233,14 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/inbox/items/:id/thread': { messages: 'interaction', ...mailOf('mail'), bodyMd: 'mail', toJson: 'mail', ccJson: 'mail' },
   'GET /api/inbox/contacts/:email': { name: 'contact' },
   'GET /api/tasks': { title: 'tasks', description: 'tasks', tags: 'tasks', due_date: 'tasks' },
-  // A bulk run's trigger: the run's id, and the store host it works on.
-  'GET /api/triggers': { title: 'task', description: 'task', 'triggers.bulk_run_id': 'state', 'triggers.bulk_host': 'host' },
+  // A bulk run's trigger: the run's id, and the store host it works on. A watch's config, stored as
+  // one text: the watched page's address and what it looks for there. Why a watch is held names the
+  // page's host. A workflow plan: the workflow's id, and the parameter values bound to it.
+  'GET /api/triggers': {
+    title: 'task', description: 'task', 'triggers.bulk_run_id': 'state', 'triggers.bulk_host': 'host',
+    'triggers.watch_config': ['host', 'task'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host',
+    'triggers.pipeline_id': 'state', 'triggers.pipeline_params': 'values',
+  },
   'GET /api/artifacts': { title: 'artifact', description: 'artifact', artifacts: 'state' },
   'GET /api/artifacts/:id': { title: 'artifact', description: 'artifact', content: 'artifact' },
   'GET /api/crm/deals': { title: 'deals', contact_name: 'deals', due_date: 'deals', value: 'deals' },
@@ -659,6 +665,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     tasks.create({ title: 'Brunner anrufen', description: 'Wegen der Offerte' });
     const plan = tasks.create({ title: 'Wochenbericht', description: 'Bericht an Brunner senden', scheduleCron: '0 8 * * 1', taskType: 'scheduled', confirmedAt: new Date().toISOString() });
     tasks.recordTaskRun(plan.id, 'Bericht gesendet', 'success');
+    // A watch on a page and what it looks for there, and a scheduled workflow with a bound parameter,
+    // through the same calls the plan tools make.
+    tasks.createWatch({ title: 'Preise beobachten', description: 'Melden, wenn der Preis sinkt', watchUrl: 'https://example.com/preise', watchSelector: '.preis' });
+    tasks.createPipelineTask({ title: 'Wochenbericht senden', pipelineId: 'w-carries', pipelineParams: JSON.stringify({ kunde: 'Brunner' }), scheduleCron: '0 9 * * 1' });
     need(e.getPromptStore(), 'prompt store').insertAskUser(THREAD, 'Welcher Preis gilt?', ['100', '120']);
 
     // A merge of two entries, and the kept one anchored to the chat, so its footprint has a chat.
@@ -818,6 +828,12 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       authType: 'imap', type: 'business', personaPrompt: 'Freundlich und knapp',
     });
     inner().sessionStore.sessions.set(THREAD, { getChangesetManager: () => changes });
+
+    // The operator narrows the network to a list without the watched page's host, as config.json and a
+    // reload set it: the watch made before is now held, and the plan list says why, naming that host.
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ bulk_runs_enabled: true, subject_graph_enabled: true, network_policy: 'allow-list', network_allowed_hosts: ['api.example.invalid'] }));
+    reloadConfig();
+    await e.reloadUserConfig();
   }
 
   beforeAll(async () => {
@@ -1001,6 +1017,23 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       const list = await ask(pathOf('GET /api/bulk/runs'));
       const runs = (JSON.parse(await list.text()) as { runs: { targetCollection: unknown }[] }).runs;
       expect(runs.map((r) => r.targetCollection)).toContain('kunden');
+    });
+
+    it('the plan list: a watch\'s page and what it looks for, why it is held, and a workflow\'s bound values reach a mandate', async () => {
+      const res = await ask(pathOf('GET /api/triggers'));
+      type Plan = { title: string; watch_config?: unknown; blocked_reason?: unknown; pipeline_params?: unknown };
+      const plans = (JSON.parse(await res.text()) as { triggers: Plan[] }).triggers;
+      const watch = plans.find((p) => p.title === 'Preise beobachten')!;
+      expect(typeof watch.watch_config).toBe('string');
+      expect(JSON.parse(watch.watch_config as string)).toMatchObject({ url: 'https://example.com/preise', selector: '.preis' });
+      expect(watch.blocked_reason).toEqual({ kind: 'watch_allow_list', host: 'example.com' });
+      const flow = plans.find((p) => p.title === 'Wochenbericht senden')!;
+      expect(JSON.parse(flow.pipeline_params as string)).toEqual({ kunde: 'Brunner' });
+      const only = (row: Plan): Measured => measure('GET /api/triggers', 'application/json', JSON.stringify({ triggers: [row] }));
+      const config = only({ title: '', watch_config: watch.watch_config });
+      expect([config.reached.get('host'), config.reached.get('task')]).toEqual(['triggers.watch_config', 'triggers.watch_config']);
+      expect(only({ title: '', blocked_reason: watch.blocked_reason }).reached.get('host')).toBe('triggers.blocked_reason');
+      expect(only({ title: '', pipeline_params: flow.pipeline_params }).reached.get('values')).toBe('triggers.pipeline_params');
     });
 
     it('a stream: a kind its declaration leaves out is red, and an unknown event or field is unplaced', async () => {

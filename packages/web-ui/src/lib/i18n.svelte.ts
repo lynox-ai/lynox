@@ -2660,7 +2660,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.technical_details': { de: 'Technische Angaben', en: 'Technical details' },
 	'access_trail.read.approvals': { de: 'Mails zur Freigabe', en: 'Emails awaiting approval' },
 	'access_trail.read.workflow_library': { de: 'Gespeicherte Workflows mit Schritten und Aufträgen', en: 'Saved workflows with their steps and instructions' },
-	'access_trail.read.triggers': { de: 'Liste der Pläne mit Auftrag, letztem Ergebnis und, bei Massenläufen, der Adresse des Dienstes', en: 'List of plans with their instruction, last result and, for bulk runs, the service\'s address' },
+	'access_trail.read.triggers': { de: 'Liste der Pläne mit Aufträgen, Parametern mit ihren Werten, letztem Ergebnis und den Adressen der Dienste und beobachteten Seiten', en: 'List of plans with their instructions, parameters with their values, last result and the addresses of services and watched pages' },
 	'access_trail.read.inbox_items': { de: 'Mails im Posteingang', en: 'Emails in the inbox' },
 	'access_trail.read.inbox_cold_start': { de: 'Stand des Nachladens des Posteingangs', en: 'Inbox loading status' },
 	'access_trail.read.inbox_rules': { de: 'Regeln des Posteingangs', en: 'Inbox rules' },

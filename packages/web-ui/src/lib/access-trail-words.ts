@@ -176,8 +176,8 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	workflow: { de: /Workflow/, en: /workflow/i },
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
 	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
-	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address/i },
-	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses/ },
+	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address(?!es of services)/i },
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses|addresses of services/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -206,7 +206,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/bulk/runs/:id/spread-hosts': ['values'],
 	'GET /api/approvals': ['mail'],
 	'GET /api/workflows/library': ['workflow', 'steps', 'task'],
-	'GET /api/triggers': ['task', 'result', 'host'],
+	'GET /api/triggers': ['task', 'result', 'host', 'values'],
 	'GET /api/inbox/items': ['mail'],
 	'GET /api/inbox/cold-start': ['state'],
 	'GET /api/inbox/rules': ['rules'],

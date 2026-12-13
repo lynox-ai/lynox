@@ -128,10 +128,15 @@ describe('the word names what the read returns (U-306 N1)', () => {
 		// A word that leads with "Adressen:" / "addresses:" names a person's address, also when the service's follows.
 		const both = { de: 'API-Verbindungen mit Adressen: die Adressen der Dienste', en: 'API connections with addresses: the services\' addresses' };
 		expect(unnamed('GET /api/api-profiles', ['address', 'host'], (l) => both[l])).toEqual([]);
-		// The plan list names the service's address of a bulk run, and no person's.
-		const plans = { de: 'Liste der Pläne mit Auftrag, letztem Ergebnis und, bei Massenläufen, der Adresse des Dienstes', en: 'List of plans with their instruction, last result and, for bulk runs, the service\'s address' };
+		// The plan list names the addresses of services and watched pages, and no person's.
+		const plans = { de: 'Liste der Pläne mit Aufträgen, Parametern mit ihren Werten, letztem Ergebnis und den Adressen der Dienste und beobachteten Seiten', en: 'List of plans with their instructions, parameters with their values, last result and the addresses of services and watched pages' };
 		expect(unnamed('GET /api/triggers', ['host'], (l) => plans[l])).toEqual([]);
 		expect(unnamed('GET /api/triggers', ['address'], (l) => plans[l])).toEqual(['GET /api/triggers: address (de)', 'GET /api/triggers: address (en)']);
+		// The narrow EN addition for a service's address does not take a mailbox's.
+		expect(CARRY_TERMS.host.en.test('addresses of the mail accounts')).toBe(false);
+		// The narrow EN exclusion for services leaves a person's addresses named.
+		expect(CARRY_TERMS.address.en.test('addresses of the mail accounts')).toBe(true);
+		expect(CARRY_TERMS.address.en.test('mail accounts with their addresses')).toBe(true);
 	});
 
 	it('takes a table\'s name as a name, and an address of a service or a mailbox not (control)', () => {
