@@ -18,6 +18,7 @@ import { chatThreadOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 import { containedThreadStates } from '../../core/containment.js';
 import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
+import { instructionTakenIn } from './taken-in.js';
 
 /** save_workflow's answer when the session analysis names a parameter outside the allowed form. */
 export const SESSION_PARAM_NAME_REFUSAL =
@@ -297,7 +298,7 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   const sourceId = existing.id;
   return withInstanceWrite(agent, { site: 'save_workflow#copy', kind: 'create', store: 'workflows', target: () => [['workflow', reusableId], ['from', sourceId]], main: ['pipeline'] }, (w) => {
     // The chat it is saved from wrote its words (`content-chats.ts`); the source's chats stay the source's.
-    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent)), ifReturned);
+    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent, existing)), ifReturned);
     w.created('pipeline', reusableId);
     storePipeline(reusableId, reusable);
 
@@ -451,7 +452,7 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     // copy was stored. Only `insertProcess` is caught; an error from any write before it,
     // `storePipeline` included, still answers "not saved".
     return withInstanceWrite(agent, { site: 'save_workflow#session', kind: 'create', store: 'workflows', target: () => [['workflow', pipelineId]], main: ['pipeline'] }, (w) => {
-      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
+      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent)), ifReturned);
       w.created('pipeline', pipelineId);
       storePipeline(pipelineId, planned);
       record.promotedToPipelineId = pipelineId;

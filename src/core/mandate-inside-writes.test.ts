@@ -307,7 +307,7 @@ const planFor = (over: Partial<PlannedPipeline> = {}): PlannedPipeline => ({
 
 const workflowHistory = (over: Record<string, unknown> = {}): object => ({
   insertPlannedPipeline: vi.fn(), insertProcess: vi.fn(),
-  getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
+  workflowTakenIn: () => 'none', workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
   getAvgStepCostByModelTier: vi.fn(() => ({})), getRun: vi.fn(() => ({ id: 'run-1', session_id: 'thread-1' })),
   getSessionToolCalls: vi.fn(() => [
     { id: 'tc0', run_id: 'run-0', tool_name: 'http_request', input_json: '{}', output_json: '', duration_ms: 1, sequence_order: 0 },
@@ -646,7 +646,7 @@ const FIXTURES: Fixture[] = [
       _resetPipelineStore();
       const row = { id: 'wf-1', manifest_json: JSON.stringify(planFor()) };
       return {
-        ctx: { runHistory: { obj: workflowHistory({ getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'getTriggersByPipelineId'] } },
+        ctx: { runHistory: { obj: workflowHistory({ workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId'] } },
         spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore(),
       };
     } },

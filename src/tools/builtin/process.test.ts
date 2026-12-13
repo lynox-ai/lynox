@@ -55,7 +55,7 @@ function makeMockRunHistory() {
       processes.set(record.id, record);
     }),
     getProcess: vi.fn().mockImplementation((id: string) => processes.get(id)),
-    getPlannedPipeline: vi.fn().mockReturnValue(undefined),
+    workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn().mockReturnValue(undefined),
     insertPlannedPipeline: vi.fn(),
     getAvgStepCostByModelTier: vi.fn().mockReturnValue({}),
     // The chats a workflow ran from (`promoteRefusal`): none, so a promote is judged as before.

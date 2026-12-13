@@ -511,6 +511,9 @@ function measureStaticPrefixTokens(): number {
 // one-column key that is not a subject column, and that rows carrying their own id get it. A table
 // made in chat without one cannot be changed by a bulk run, and the model learns that only here,
 // before it creates the table.
+// A run that holds bulk_plan gets `data_store_insert` with one more sentence (`insertMatchedToBulk`,
+// ~69 tokens). bulk_plan is flag-gated and not measured here, so neither is that sentence: a default
+// tenant does not pay it.
 const STATIC_PREFIX_BUDGET = 24216;
 
 /**

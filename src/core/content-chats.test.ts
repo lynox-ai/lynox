@@ -74,11 +74,11 @@ describe('the chats that wrote a plan or a workflow', () => {
       const path = join(dir, 'old.db');
       new EngineDb(path, '').close();
       const raw = new Database(path);
-      raw.exec('ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
+      raw.exec('ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 87;');
       raw.close();
       const e = new EngineDb(path, '');
       try {
-        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(94);
+        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(95);
         expect(e.getDb().prepare('SELECT * FROM content_chats').all()).toEqual([]);
       } finally {
         e.close();
@@ -226,10 +226,16 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(history.getContentChats('workflow', chatless.workflow_id)).toEqual([]);
     });
 
+    it('plan_task keeps on the workflow what its chat had read, and nothing for a chat that read nothing', async () => {
+      const plan = async (a: IAgent): Promise<string> => (JSON.parse(await planTaskTool.handler({ summary: 'Planned', phases: [{ name: 'One', steps: ['Do it'] }] }, { ...a, promptUser: undefined } as IAgent)) as { workflow_id: string }).workflow_id;
+      expect(history.workflowTakenIn(await plan({ ...agent({ current: 'c-read' }), conversationLatch: { isSet: () => true } } as unknown as IAgent))).toBe('conversation');
+      expect(history.workflowTakenIn(await plan(agent({ current: 'c-clean' })))).toBe('none');
+    });
+
     it('every other caller that saves a workflow passes the chat it runs in', () => {
-      // Every call in the engine's sources, with at most one nested call among its arguments. A
-      // call this cannot read (deeper nesting) fails the count below rather than slipping past.
-      const CALL = /\.insertPlannedPipeline\([^()]*(?:\([^()]*\))?[^()]*\)/g;
+      // Every call in the engine's sources, its arguments nested at most one call deep. A call
+      // this cannot read (deeper nesting) fails the count below rather than slipping past.
+      const CALL = /\.insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;
       // Files whose calls save a workflow from no chat, each with the reason. None today: a new
       // caller that has no chat to pass is added here, by name, with why.
       const EXEMPT: Readonly<Record<string, string>> = {};
@@ -246,16 +252,29 @@ describe('the chats that wrote a plan or a workflow', () => {
         if (found.length > 0) callers.add(rel);
         for (const call of found) calls.push([rel, call]);
       }
-      // The scan reads the tools it is known to cover: save_workflow (both ways), import, update, plan.
+      // Each also passes what that chat had read (`instructionTakenIn`), so a run of the saved
+      // workflow starts from it. The scan reads the tools it is known to cover: save_workflow (both ways), import, update, plan.
       for (const file of ['tools/builtin/process.ts', 'tools/builtin/import-workflow.ts', 'tools/builtin/update-workflow.ts', 'tools/builtin/plan-task.ts']) {
         expect(callers.has(file), file).toBe(true);
       }
       expect(calls.length).toBeGreaterThanOrEqual(5);
       // An exempt file that no longer calls it leaves the list.
       for (const file of Object.keys(EXEMPT)) expect(callers.has(file), file).toBe(true);
+      const takenInCalls = new Map<string, { agent: string; calls: number }>();
       for (const [file, call] of calls) {
         if (EXEMPT[file] !== undefined) continue;
-        expect(call, file).toMatch(/, chatThreadOf\([A-Za-z_$][\w$]*\)\)$/);
+        // Either inline, or a `takenIn` the same file takes from `instructionTakenIn` of that agent
+        // (update_workflow_steps reads it before the call marks the chat, see there).
+        const m = /, chatThreadOf\(([A-Za-z_$][\w$]*)\), (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn))\)$/.exec(call);
+        expect(m, `${file}: ${call}`).not.toBeNull();
+        if (m?.[2] !== undefined) takenInCalls.set(file, { agent: m[1] ?? '', calls: (takenInCalls.get(file)?.calls ?? 0) + 1 });
+      }
+      // Such a file names `takenIn` nowhere else: one declaration from `instructionTakenIn`, then
+      // only these calls. A second binding (a shadow, a parameter, a reassignment) adds a mention.
+      for (const [file, { agent: name, calls: n }] of takenInCalls) {
+        const text = readFileSync(join(SRC, file), 'utf8');
+        expect(text.match(new RegExp(`const takenIn = instructionTakenIn\\(${name}(?:, [A-Za-z_$][\\w$]*)?\\);`, 'g'))?.length, file).toBe(1);
+        expect(text.match(/\btakenIn\b/g)?.length, file).toBe(1 + n);
       }
     });
   });

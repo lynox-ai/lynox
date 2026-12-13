@@ -18,7 +18,7 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 
 const SENTENCE_DE = 'Dieser Lauf hat 90 Tage lang nichts mehr getan, darum hat lynox seine Inhalte geleert: die Werte vor und nach dem Lauf, die Ziele und die Regel. Was der Lauf geschrieben hat, bleibt, wo es ist. Zurücknehmen oder fortsetzen lässt er sich nicht mehr.';
-const SENTENCE_EN = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be undone or continued.';
+const SENTENCE_EN = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be taken back or continued.';
 
 function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
 	return {
@@ -150,7 +150,7 @@ describe('the note when emptying has no effect', () => {
 		setLocale('en');
 		run = makeRun({ ...undoable, undoUntil: null, retentionBlocked: 'no_vault_key' });
 		await render();
-		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be undone after that.');
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be taken back after that.');
 	});
 
 	it('gives way to the deadline line with a vault key', async () => {

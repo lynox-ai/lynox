@@ -399,7 +399,7 @@ describe('an undo that only found its targets on the old value says it took noth
 
 	it('says the remaining targets in English too, also up to the maximum', async () => {
 		setLocale('en');
-		expect(await render({ applied: 2, heads: { ...NONE, unchanged: 2, open: 1 } })).toContain('No target is confirmed as undone yet. lynox now undoes the remaining targets.');
+		expect(await render({ applied: 2, heads: { ...NONE, unchanged: 2, open: 1 } })).toContain('No target is confirmed as taken back yet. lynox now undoes the remaining targets.');
 		unmount(component!);
 		component = undefined;
 		expect(await render({ applied: 2, resumeTries: 1, heads: { ...NONE, unchanged: 2, open: 1 } })).toContain('lynox now undoes the remaining targets up to the approved maximum.');

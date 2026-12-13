@@ -9403,7 +9403,8 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(['X-Forwarded-Host', 'x-original-url', 'Forwarded', 'X-Original-Host', 'X-Forwarded-Server', 'X-Forwarded-Prefix'])('(F5) a write that sets %s is refused before anything is sent', async (name) => {
+  // The spellings after the first seven are what a proxy or a CGI bridge may map onto a routing header.
+  it.each(['X-Forwarded-Host', 'x-original-url', 'Forwarded', 'X-Original-Host', 'X-Forwarded-Server', 'X-Forwarded-Prefix', 'X-HTTP-Host-Override', 'X.Forwarded.Host', 'XForwardedHost', 'x_original.url', 'X~Rewrite~URL', 'H.o.s.t'])('(F5) a write that sets %s is refused before anything is sent', async (name) => {
     const fetchMock = vi.fn().mockImplementation(async () => ok());
     vi.stubGlobal('fetch', fetchMock);
     const { agent, prompt } = agent270();
@@ -9413,7 +9414,7 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(['X-RapidAPI-Host', 'X-Forwarded-For'])('(F5) a write that sets %s is asked and sent as usual', async (name) => {
+  it.each(['X-RapidAPI-Host', 'X-Forwarded-For', 'X.RapidAPI.Host', 'x_rapidapi_host', 'X.Forwarded.For', 'XForwardedFor'])('(F5) a write that sets %s is asked and sent as usual', async (name) => {
     const fetchMock = vi.fn().mockImplementation(async () => ok());
     vi.stubGlobal('fetch', fetchMock);
     const { agent, prompt } = agent270();

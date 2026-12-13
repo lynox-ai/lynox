@@ -195,6 +195,34 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
   },
 };
 
+/** The sentence `data_store_insert` carries while bulk runs are on. On a local engine one preset
+ *  model wrote a user's change of several existing rows itself, without preview or approval, in
+ *  5 of 7 runs; with this sentence it planned a bulk run in 6 of 6. */
+export const INSERT_BULK_ROUTING_NOTE = 'When the user asks you to change values in rows that already exist and more than one row changes, ' +
+  'plan it with bulk_plan instead, even if they did not ask for a preview: they see each row\'s before and after and approve it outside this chat.';
+
+/** `data_store_insert` for a run that also holds bulk_plan: same handler, the description names
+ *  bulk_plan. Its own object; the shared definition above is never changed. */
+export const dataStoreInsertBulkTool: ToolEntry<InsertInput> = {
+  ...dataStoreInsertTool,
+  definition: {
+    ...dataStoreInsertTool.definition,
+    description: `${dataStoreInsertTool.definition.description} ${INSERT_BULK_ROUTING_NOTE}`,
+  },
+};
+
+/**
+ * The definition of `data_store_insert` to send in a request: the one that names bulk_plan when the
+ * same request offers bulk_plan, the plain one when it does not. Decided where the request is built,
+ * after the tools the run keeps back (disabled tools, a mandate's lock) are removed, so the sentence
+ * reaches no request without bulk_plan. Matched by the definition object, which a wrapped entry
+ * (`wrapHandler`) keeps; any other definition under that name is returned as it is.
+ */
+export function insertDefinitionFor(d: ToolEntry['definition'], offersBulkPlan: boolean): ToolEntry['definition'] {
+  if (d !== dataStoreInsertTool.definition && d !== dataStoreInsertBulkTool.definition) return d;
+  return offersBulkPlan ? dataStoreInsertBulkTool.definition : dataStoreInsertTool.definition;
+}
+
 // === data_store_query ===
 
 interface QueryInput {
