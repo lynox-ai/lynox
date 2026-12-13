@@ -15,7 +15,7 @@
 	import WatchAddress from './WatchAddress.svelte';
 	import WholeValue from './WholeValue.svelte';
 	import { personName } from '../utils/plan-takeover.js';
-	import { backupDoesKey, confirmable, connectionsParts, foreignValue, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
+	import { askedValue, backupDoesKey, confirmable, connectionsParts, foreignValue, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
 	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 	import { planTextHeading } from '../utils/text-heading.js';
 
@@ -210,7 +210,7 @@
 		{/if}
 		{#if preview.asks !== null && preview.asks !== undefined}
 			<!-- Whom the plan's questions reach besides the owner once stamped, as the run reads it. -->
-			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: foreignValue(personName(preview.asks)) })} /></p>
+			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: askedValue(personName(preview.asks)) })} /></p>
 		{/if}
 		{#if sentence}
 			<!-- One connection per line: in a run of boxes, where one ends and the next begins is lost. -->

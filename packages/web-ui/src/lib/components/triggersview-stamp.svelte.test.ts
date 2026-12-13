@@ -340,6 +340,15 @@ describe('a workflow schedule', () => {
 		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly ⟨U+0020⟩mail');
 	});
 
+	it('names an empty workflow name as empty, outside its box', async () => {
+		rows = [WF_ROW];
+		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: '', confirmed: true } }];
+		await render();
+		const line = q('[data-stamp-workflow]')!;
+		expect(line.querySelector('[data-foreign-value]')!.textContent).toBe('');
+		expect(line.textContent).toMatch(/\((leer|empty)\)/);
+	});
+
 	it('on an unconfirmed workflow: says where to review its steps, and offers no confirm', async () => {
 		rows = [WF_ROW];
 		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: 'Monthly mail', confirmed: false } }];

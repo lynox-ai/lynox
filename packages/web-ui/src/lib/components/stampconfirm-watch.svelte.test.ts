@@ -212,6 +212,27 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect(boxOf()).toBe('lena⟨U+27E8⟩U+202E⟩@kanzlei.example');
 	});
 
+	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
+		watchUrl = 'https://shop.example/preise';
+		asks = `lena${String.fromCodePoint(parseInt(hex, 16))}@kanzlei.example`;
+		await open();
+		expect(target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent).toBe(`lena⟨U+${hex}⟩@kanzlei.example`);
+	});
+
+	it('shows two names that differ only by a joiner apart', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		asks = 'anna@firma.example';
+		await open();
+		const plain = boxOf();
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = 'anna\u200D@firma.example';
+		await open();
+		expect(boxOf()).not.toBe(plain);
+	});
+
 	it('shows whitespace in the name as written: a run of spaces or a no-break space does not read as one space', async () => {
 		watchUrl = 'https://shop.example/preise';
 		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;

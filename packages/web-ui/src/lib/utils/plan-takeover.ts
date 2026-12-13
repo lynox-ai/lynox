@@ -55,7 +55,7 @@ export function setApartMarked(text: string): string {
  * {@link setApartMarked} without folding whitespace, for the stamp, where what the owner reads is
  * what they consent to. A tab, a line break and every space but U+0020 print as their code point,
  * and so does each U+0020 the page would fold or drop: one at either end and each after the first
- * of a run. Two values that differ only in their whitespace read apart. For text marked by
+ * of a run. Two values that differ only in the whitespace it is given read apart. For text marked by
  * `markHidden`, which prints every opening bracket of the mark form, so a typed one never reads as
  * a mark printed here. An empty value draws an empty box; the caller names it.
  */

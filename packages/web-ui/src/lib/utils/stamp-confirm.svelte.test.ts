@@ -196,6 +196,8 @@ describe('what the preview shows', () => {
 		expect(empty.filter((x) => !x.foreign).map((x) => x.text).join('|')).toContain('(empty)');
 		setLocale('de');
 		expect(segments(s('')).filter((x) => !x.foreign).map((x) => x.text).join('|')).toContain('(leer)');
+		// Not empty: a soft hyphen alone is dropped from the box, but the value is no empty one.
+		expect(segments(s('\u00AD')).filter((x) => !x.foreign).map((x) => x.text).join('|')).not.toContain('(leer)');
 	});
 
 	it('sets every value someone else wrote apart, so a label cannot pass for lynox\'s sentence', () => {
