@@ -8,7 +8,7 @@ import {
   shopifyFilterListRefusal, shopifyFilterRefusal, shopifyListBody,
 } from './shopify-graphql.js';
 import { parseListSource, SHOPIFY_FILTERED_LIST_FORM, type BulkListSource } from './bulk-list.js';
-import { shopifyInFilter, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFound } from './bulk-shopify.js';
+import { shopifyInFilter, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFound, shopifyTitlesNotFoundSentence } from './bulk-shopify.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { containedCallRefusal } from './containment.js';
 import { contractGrants, withShopifyRead } from '../tools/permission-guard.js';
@@ -43,8 +43,15 @@ describe('a title filter, as the planner gives it', () => {
     expect(() => parse({ title: 'Olivenöl, 500 ml' })).toThrow(shopifyFilterRefusal('title'));
     expect(() => parse({ title: 'Tee" OR title:"x' })).toThrow(shopifyFilterRefusal('title'));
     expect(() => parse({ title: '' })).toThrow(shopifyFilterRefusal('title'));
-    expect(() => parse({ title: ['Bio Tee 1'] })).toThrow(shopifyFilterListRefusal('title'));
-    expect(() => parse({ title: ['Bio Tee 1', 'bio tee 1'] })).toThrow(shopifyFilterListRefusal('title'));
+    expect(() => parse({ title: ['Bio Tee 1', 'Tee, 500 ml'] })).toThrow(shopifyFilterRefusal('title'));
+  });
+
+  it('refuses a title list of one, a repeat and more than five with the title rule, never the groups\' 2 to 50', () => {
+    for (const list of [['Bio Tee 1'], ['Bio Tee 1', 'bio tee 1'], titles(6), titles(51)]) {
+      expect(() => parse({ title: list }), String(list.length)).toThrow(SHOPIFY_TITLE_REFUSAL);
+    }
+    expect(SHOPIFY_TITLE_REFUSAL).not.toContain('50');
+    expect(shopifyFilterListRefusal('product_type')).toContain('2 to 50');
   });
 
   it('refuses a title that looks like a credential', () => {
@@ -114,18 +121,29 @@ describe('the check after a title list is read', () => {
   });
 });
 
-describe('the titles no product of the run holds', () => {
-  it('are the named ones no stored title equals, in the filter\'s order and spelling', () => {
-    expect(shopifyTitlesNotFound({ title: ['Bio Tee 1', 'Gibt es nicht', 'Bio Tee 2'] }, ['bio tee 2', 'Bio Tee 1'], {})).toEqual(['Gibt es nicht']);
-    expect(shopifyTitlesNotFound({ title: 'Bio Tee 1' }, ['Bio Tee 1', 'Bio Tee 1'], {})).toEqual([]);
-    expect(shopifyTitlesNotFound({ title: 'Bio Tee 1' }, ['Bio Tee 1 extra'], { not_in_filter: 1 })).toEqual(['Bio Tee 1']);
+describe('the titles no listed product holds', () => {
+  it('are the named ones no stored title matches as the store\'s search does, in the filter\'s order and spelling', () => {
+    expect(shopifyTitlesNotFound({ title: ['Bio Tee 1', 'Gibt es nicht', 'Bio Tee 2'] }, ['bio tee 2', 'Bio Tee 1'], 2)).toEqual(['Gibt es nicht']);
+    expect(shopifyTitlesNotFound({ title: 'Bio Tee 1' }, ['Bio Tee 1', 'Bio Tee 1'], 2)).toEqual([]);
+    expect(shopifyTitlesNotFound({ title: 'Bio Tee 1' }, ['Bio Tee 1 extra'], 1)).toEqual(['Bio Tee 1']);
   });
 
-  it('are not named for a list not named by title, nor where a target was left out for another reason', () => {
-    expect(shopifyTitlesNotFound({ product_type: 'Tee' }, [], {})).toBeNull();
-    expect(shopifyTitlesNotFound({}, [], {})).toBeNull();
-    expect(shopifyTitlesNotFound({ title: ['Bio Tee 1', 'Bio Tee 2'] }, ['Bio Tee 1'], { read_failed: 1 })).toBeNull();
-    expect(shopifyTitlesNotFound({ title: ['Bio Tee 1', 'Bio Tee 2'] }, ['Bio Tee 1'], { read_failed: 0, not_in_filter: 2 })).toEqual(['Bio Tee 2']);
+  it('do not name a title a product holds under another spelling: the store has it, its own row says it is left out', () => {
+    expect(shopifyTitlesNotFound({ title: ['Gruntee', 'Gibt es nicht'] }, ['Grüntee'], 1)).toEqual(['Gibt es nicht']);
+    expect(shopifyTitlesNotFound({ title: 'GRÜNTEE' }, ['grüntee'], 1)).toEqual([]);
+  });
+
+  it('are not named for a list not named by title, nor where a read kept no title', () => {
+    expect(shopifyTitlesNotFound({ product_type: 'Tee' }, [], 0)).toBeNull();
+    expect(shopifyTitlesNotFound({}, [], 0)).toBeNull();
+    expect(shopifyTitlesNotFound({ title: ['Bio Tee 1', 'Bio Tee 2'] }, ['Bio Tee 1'], 2)).toBeNull();
+    expect(shopifyTitlesNotFound({ title: ['Bio Tee 1', 'Bio Tee 2'] }, [], 0)).toEqual(['Bio Tee 1', 'Bio Tee 2']);
+  });
+
+  it('are counted for the model in one sentence, empty where none is missing', () => {
+    expect(shopifyTitlesNotFoundSentence({ title: ['A', 'B'] }, ['A'], 1, BULK_NOTICES.en)).toBe(` ${BULK_NOTICES.en.titlesNotFound(1, 2)}`);
+    expect(shopifyTitlesNotFoundSentence({ title: ['A', 'B'] }, ['A', 'b'], 2, BULK_NOTICES.en)).toBe('');
+    expect(shopifyTitlesNotFoundSentence({ vendor: 'A' }, [], 0, BULK_NOTICES.en)).toBe('');
   });
 });
 

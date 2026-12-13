@@ -33,9 +33,9 @@ import {
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
 import { shownLinkDomain, verdictTextRefusalOf } from './bulk-judge.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
-import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFound, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
+import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyFilterValues, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
+import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
 import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
@@ -371,12 +371,12 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       } else if (!shopifyInFilter(read.value, list?.source.filters ?? {})) {
         // Shopify's search lists a neighbour spelling too (diacritics folded, PRD shopify-preset
         // §22.4): a product the filter does not name is left out before it is judged or written.
-        ledger.recordRead(runId, seq, { invalid: 'not_in_filter' });
+        ledger.recordRead(runId, seq, { invalid: 'not_in_filter' }, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value));
       } else {
         // The seo pair is completed before the target is classified and approved (PRD shopify-preset §16.3).
         const after = shopifyPairedAfter(target.after, image.value);
         const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
-        if (markup !== null) ledger.recordRead(runId, seq, markup);
+        if (markup !== null) ledger.recordRead(runId, seq, markup, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value));
         else ledger.recordRead(runId, seq, beforeOverFields(image.value, after as ExternalImage), carried(), after === target.after ? undefined : after,
           shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value), sourceTokensOf(read.value));
       }
@@ -425,17 +425,15 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // A filtered list whose every listed product fell out as `not_in_filter` matched nothing either
   // (PRD shopify-preset §22.2 item 7): it says so as a list that listed none does.
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
-  // Products named by title: a named title no product of the run holds is said, as a count.
-  const missing = list === null ? null : shopifyTitlesNotFound(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.invalidReasons ?? { read_failed: 1 });
-  const named = list?.source.filters['title'];
-  const notFound = missing === null || missing.length === 0 || named === undefined ? '' : ` ${say.titlesNotFound(missing.length, shopifyFilterValues(named).length)}`;
+  // Products named by title: a named title no listed product holds is said, as a count.
+  const notFound = list === null ? '' : shopifyTitlesNotFoundSentence(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.total ?? 0, say);
   // Closed under the trigger's run lease, as a halt is: the loop that reads the run on closes it.
   let finished = false;
   if (!leased(() => { finished = ledger.finishPreview(runId); })) return displaced();
   if (!finished) {
     return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.previewStopped, say) };
   }
-  return { status: 'done', summary: costed(summarize(ledger, runId, noneLeft ?? `${say.previewDone}${notFound}`, say)) };
+  return { status: 'done', summary: costed(summarize(ledger, runId, `${noneLeft ?? say.previewDone}${notFound}`, say)) };
 
   /**
    * Read the run's list, page by page from the one after the last recorded, until a short

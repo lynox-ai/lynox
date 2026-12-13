@@ -42,7 +42,8 @@ import {
   type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail,
 } from './bulk-ledger.js';
 import type { BulkPreviewOutcome } from './bulk-preview.js';
-import { shopifyNoneLeftSentence } from './bulk-shopify.js';
+import { shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence } from './bulk-shopify.js';
+import { SHOPIFY_LIST_TITLE_MAX } from './shopify-graphql.js';
 import type { MeteredGateResult } from './metered-request.js';
 import { getProviderDescriptor, isMistralHost, modelCapability, type LLMProvider, type LynoxUserConfig, type ModelTier } from '../types/index.js';
 import { resolveRunModel, resolveTierModel } from './tier-resolver.js';
@@ -1112,7 +1113,9 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   // A filtered list whose every product fell out before the judge says that no product matched.
   const list = ledger.getListRun(runId);
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
-  return { status: 'done', summary: summarize(ledger, runId, noneLeft ?? say.judgeDone, say) };
+  // Products named by title: a named title no listed product holds is said here too, as a count.
+  const notFound = list === null ? '' : shopifyTitlesNotFoundSentence(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.total ?? 0, say);
+  return { status: 'done', summary: summarize(ledger, runId, `${noneLeft ?? say.judgeDone}${notFound}`, say) };
 
   function halt(reason: BulkHaltReason): BulkJudgeOutcome {
     // Only a run still planned and not halted: a run superseded or stopped meanwhile keeps its

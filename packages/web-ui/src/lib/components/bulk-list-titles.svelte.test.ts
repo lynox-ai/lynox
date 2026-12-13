@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
-import { bulkHaltText, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, type BulkRunDetailData } from './bulk-runs.js';
+import { bulkHaltText, bulkInvalidText, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, type BulkRunDetailData } from './bulk-runs.js';
 
 // A run over a few products the owner named by title, rendered with the real texts (U-670):
 // "the products", as two may share a title; each title isolated in its own quotes.
@@ -43,13 +43,26 @@ describe('the lines of a run over products named by title, word for word', () =>
 		expect(bulkTitlesNotFoundText(['\u05e9\u05dc\u05d5\u05dd'], { t, tf })).toContain('\u2068\u05e9\u05dc\u05d5\u05dd\u2069');
 	});
 
-	it('gives a run that listed more than five products of its titles its own next step', () => {
+	it('says why a product the search listed under another spelling of the title is left out, and keeps the group sentence elsewhere (U-672)', () => {
+		setLocale('de');
+		expect(bulkInvalidText('not_in_filter', true, true, { t, tf }, { field: undefined, host: null, dataStore: false, titled: true })).toBe('Die Shopify-Suche hat dieses Produkt mitgeliefert, aber sein Titel ist anders geschrieben als genannt (etwa ü statt u). lynox ändert es nicht. Ist es das gemeinte Produkt, bitte lynox im Chat, den Lauf mit dem Titel neu zu planen, wie der Shop ihn zeigt.');
+		setLocale('en');
+		expect(bulkInvalidText('not_in_filter', true, true, { t, tf }, { field: undefined, host: null, dataStore: false, titled: true })).toBe("Shopify's search returned this product, but its title is spelled differently from the one named (for example ü instead of u). lynox does not change it. If it is the product you meant, ask lynox in the chat to plan the run again with the title as the store shows it.");
+		expect(bulkInvalidText('not_in_filter', true, true, { t, tf }, { field: undefined, host: null, dataStore: false, titled: false })).toBe(t('bulk.invalid.not_in_filter'));
+	});
+
+	it('gives a run that listed more than five products of its titles its own sentence, and a group run its old step', () => {
 		setLocale('en');
 		const run = {
 			phase: 'planned', haltKey: 'listTooLarge', targetSystem: 'http', costUsd: 0, costCapUsd: null, judge: null,
 			listFirstPage: null, judgeServedBy: null, judgeOwnKey: false, listForm: 'shopify_filtered',
 		} as unknown as Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'targetSystem' | 'costUsd' | 'costCapUsd' | 'judge' | 'listFirstPage' | 'judgeServedBy' | 'judgeOwnKey'>;
-		expect(bulkHaltText({ ...run, listForm: 'shopify_filtered', listFilters: { title: 'Same' } }, true, { t, tf }, false)?.before).toBe(t('bulk.halt.listTooLarge_before_title'));
+		expect(bulkHaltText({ ...run, listForm: 'shopify_filtered', listFilters: { title: 'Same' } }, true, { t, tf }, false)).toEqual({
+			cause: "List read: more than five products have the titles named, so this run writes nothing. Ask lynox in a chat to plan it again for fewer titles, or for a group such as a product type. In a group run's preview you can deselect single products.",
+			before: null,
+		});
+		setLocale('de');
+		expect(bulkHaltText({ ...run, listForm: 'shopify_filtered', listFilters: { title: 'Same' } }, true, { t, tf }, false)?.cause).toBe('Liste gelesen: Mehr als fünf Produkte haben die genannten Titel, darum schreibt dieser Lauf nichts. Bitte lynox im Chat, ihn für weniger Titel neu zu planen oder für eine Gruppe wie einen Produkttyp. In der Vorschau eines Gruppenlaufs kannst du einzelne Produkte abwählen.');
 		expect(bulkHaltText({ ...run, listForm: 'shopify_filtered', listFilters: { product_type: 'Tee' } }, true, { t, tf }, false)?.before).toBe(t('bulk.halt.listTooLarge_before_shopify'));
 	});
 });

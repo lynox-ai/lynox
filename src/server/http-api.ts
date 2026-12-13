@@ -12134,13 +12134,13 @@ export class LynoxHTTPApi {
         // A Shopify product list's filters ({} for every product): shown wherever the run is started or
         // approved, so the owner sees which group and which statuses it reads (PRD shopify-preset §22.2 item 5).
         listFilters: shopifyListFiltersOf(status.list === null ? null : ledger.getListRun(params['id']!)),
-        // A run over products named by title, once previewed: the titles no product of the run
-        // holds, so the page names them before the approval (U-670). Null for any other run,
-        // before the preview, and where a target was left out unread (`shopifyTitlesNotFound`).
+        // A run over products named by title, once previewed: the titles no listed product holds,
+        // so the page names them before the approval (U-670). Null for any other run, before the
+        // preview, and where a read kept no title (`shopifyTitlesNotFound`).
         listTitlesNotFound: (() => {
           const filters = shopifyListFiltersOf(status.list === null ? null : ledger.getListRun(params['id']!));
           if (filters === null || status.phase === 'planned') return null;
-          return shopifyTitlesNotFound(filters, ledger.targetTitles(params['id']!, SHOPIFY_LIST_TITLE_MAX), status.invalidReasons);
+          return shopifyTitlesNotFound(filters, ledger.targetTitles(params['id']!, SHOPIFY_LIST_TITLE_MAX), status.total);
         })(),
         // The form a list run reads, as stored, and whether its judge decides an HTML field: the
         // sentences under a target lynox leaves out and the halt's step are worded on them.

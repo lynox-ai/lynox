@@ -366,9 +366,9 @@ function parseShopifyFilters(raw: unknown, scan: (text: string) => string | null
         if (scan(v) !== null) throw new BulkSourceError(`source_list.filters.${key} holds something that looks like a credential.`);
       }
       // Its size and its duplicates: after each value, so a refused value is named as such.
-      if (!isShopifyFilterValues(value)) throw new BulkSourceError(shopifyFilterListRefusal(key));
-      // A few products by title, never a group's worth: its own cap, not the groups' list size.
+      // A few products by title, never a group's worth: its own rule and cap, not the groups' list size.
       if (key === 'title' && !isShopifyTitleValues(value)) throw new BulkSourceError(SHOPIFY_TITLE_REFUSAL);
+      if (!isShopifyFilterValues(value)) throw new BulkSourceError(shopifyFilterListRefusal(key));
       filters[key] = [...(value as string[])];
       continue;
     }

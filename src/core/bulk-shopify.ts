@@ -320,23 +320,39 @@ export function shopifyNoMatchSentence(filters: Readonly<Record<string, ShopifyL
   return kind === null ? null : say.listNoMatch(kind, Object.values(filters).some((v) => typeof v !== 'string'));
 }
 
+/** A title as the store's search matches it: letter case and diacritics folded (measured, M-F2). */
+function searchFolded(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
 /**
- * The titles of a list of products named by title that no product of the run holds, in the
+ * The titles of a list of products named by title that no product the store listed holds, in the
  * filter's order and spelling; null for a list not named by title. `titles` are the titles the
- * preview's reads stored ({@link BulkLedger.targetTitles}), compared as {@link shopifyInFilter}
- * compares: whole, up to ASCII letter case. A product the search listed with another spelling
- * (`not_in_filter`) holds none, as the run leaves it out. Null too where a target was left out for
- * any other reason (`invalidReasons`): its read kept no title, so a title it holds would be named
- * as one the store does not have.
+ * preview's reads stored ({@link BulkLedger.targetTitles}), `listed` how many targets the list
+ * holds. A title is found where a listed product's title matches it as the store's search does,
+ * diacritics folded: a product spelled otherwise (`Grüntee` for `Gruntee`) is not named as missing,
+ * though the check after the read ({@link shopifyInFilter}) leaves it out of the run, and its own
+ * row says so. Null where a read kept no title (`titles` fewer than `listed`): a title only that
+ * product holds would be named as one the store does not have.
  */
 export function shopifyTitlesNotFound(
-  filters: Readonly<Record<string, ShopifyListFilterValue>>, titles: readonly string[], invalidReasons: Readonly<Partial<Record<BulkInvalidReason, number>>>,
+  filters: Readonly<Record<string, ShopifyListFilterValue>>, titles: readonly string[], listed: number,
 ): readonly string[] | null {
   const named = filters['title'];
-  if (named === undefined) return null;
-  if (Object.entries(invalidReasons).some(([reason, n]) => reason !== 'not_in_filter' && (n ?? 0) > 0)) return null;
-  const held = new Set(titles.map(asciiLower));
-  return shopifyFilterValues(named).filter((t) => !held.has(asciiLower(t)));
+  if (named === undefined || titles.length < listed) return null;
+  const held = new Set(titles.map(searchFolded));
+  return shopifyFilterValues(named).filter((t) => !held.has(searchFolded(t)));
+}
+
+/** What a list of products named by title adds to the summary the model reads once its preview or
+ *  its judge is done: how many named titles no listed product holds, never which ({@link BulkNotices.titlesNotFound}).
+ *  Empty where every title was found, the list is not named by title, or a read kept no title. */
+export function shopifyTitlesNotFoundSentence(
+  filters: Readonly<Record<string, ShopifyListFilterValue>>, titles: readonly string[], listed: number, say: BulkNotices,
+): string {
+  const missing = shopifyTitlesNotFound(filters, titles, listed);
+  const named = filters['title'];
+  return missing === null || missing.length === 0 || named === undefined ? '' : ` ${say.titlesNotFound(missing.length, shopifyFilterValues(named).length)}`;
 }
 
 /**

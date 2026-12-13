@@ -16525,12 +16525,12 @@ describe('LynoxHTTPApi', () => {
       const shown = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['listTitlesNotFound'];
       const titled = plan({ title: ['Bio Tee', 'Gibt es nicht'] });
       expect(await shown(titled)).toBeNull();
-      // Previewed with no product read (the store held neither title): both are named, in the filter's order.
+      // Previewed with one product listed, titled as the first name (letter case aside): only the second is named.
       const titles = vi.spyOn(bulkLedger, 'targetTitles').mockReturnValue(['bio tee']);
       const real = bulkLedger.getStatus.bind(bulkLedger);
       const status = vi.spyOn(bulkLedger, 'getStatus').mockImplementation((...args: Parameters<typeof bulkLedger.getStatus>) => {
         const got = real(...args);
-        return got === null ? null : { ...got, phase: 'previewed' };
+        return got === null ? null : { ...got, phase: 'previewed', total: 1 };
       });
       try {
         expect(await shown(titled)).toEqual(['Gibt es nicht']);

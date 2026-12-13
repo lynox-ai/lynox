@@ -859,7 +859,7 @@ describe('reading a store\'s products named by title', () => {
     expect(ledger.getPreview(id).map((t) => t.key)).toEqual([gid(30)]);
     expect(out.summary).toContain(BULK_NOTICES.en.titlesNotFound(1, 2));
     expect(out.summary).not.toContain('Gibt es nicht');
-    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.invalidReasons)).toEqual(['Gibt es nicht']);
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.total)).toEqual(['Gibt es nicht']);
   });
 
   it('says nothing is missing where every title was found', async () => {
@@ -867,7 +867,7 @@ describe('reading a store\'s products named by title', () => {
     const id = startedList(named(['T1', 'T4']));
     const out = await previewed(id);
     expect(out.summary).not.toContain('match no product');
-    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.invalidReasons)).toEqual([]);
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.total)).toEqual([]);
   });
 
   it('takes both products of a title two products share, for the owner to see in the preview', async () => {
@@ -878,13 +878,29 @@ describe('reading a store\'s products named by title', () => {
     expect(ledger.getPreview(id).map((t) => t.key)).toEqual([gid(20), gid(40)]);
   });
 
-  it('halts before anything is read for a preview where more than five products hold the titles named', async () => {
+  it('halts before any product is read where more than five products hold the titles named', async () => {
     fill(7);
     for (const p of s.products.values()) p['title'] = 'Same';
     const id = startedList(named('Same'));
     const out = await runBulkPreview(id, deps());
     expect(out.status).toBe('halted');
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.listTooLarge);
+    // Only the list was searched: no product's read was sent.
+    expect(s.requests.every((r) => typeof r.variables['q'] === 'string')).toBe(true);
+  });
+
+  it('leaves out a product the search lists under another spelling of the title, and does not name that title as missing', async () => {
+    fill(4);
+    s.products.get(20)!['title'] = 'Grüntee';
+    const id = startedList(named(['Gruntee', 'Gibt es nicht']));
+    const out = await previewed(id);
+    expect(out.status).toBe('done');
+    // Listed by the store's fold, left out by the check after the read, which does not fold: never written.
+    expect(ledger.getPreview(id).map((t) => [t.key, t.change, t.error])).toEqual([[gid(20), 'invalid', 'not_in_filter']]);
+    const status = ledger.getStatus(id)!;
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), status.total)).toEqual(['Gibt es nicht']);
+    // Every listed product fell out: that sentence leads, the count of the missing title follows.
+    expect(out.summary).toContain(`${BULK_NOTICES.en.listNoneLeft('title', true)} ${BULK_NOTICES.en.titlesNotFound(1, 2)}`);
   });
 
   it('takes five products of one title', async () => {
@@ -2854,7 +2870,7 @@ describe('a judged Shopify run', () => {
   const RULE = { rule: 'Write a better SEO title.', schema: { seo_title: { type: 'string', maxLength: 70 } } };
 
   /** Planned, its list read, and started for judging: the state the worker's judge loop meets. */
-  async function judgedRun(filters?: Record<string, string>, judge = normalizeJudgeRule(RULE)): Promise<string> {
+  async function judgedRun(filters?: Record<string, string | string[]>, judge = normalizeJudgeRule(RULE)): Promise<string> {
     const src = parseListSource(HOST, { form: 'shopify', ...(filters !== undefined ? { filters } : {}), after: judgeTemplate(judge) }, 'PATCH', scan);
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge });
     if (!out.ok) throw new Error(out.reason);
@@ -2905,6 +2921,36 @@ describe('a judged Shopify run', () => {
     };
     return box;
   }
+
+  // A judged run over products named by title (the usual plan: a new text for one product)
+  // tells the model, once judged, how many named titles no listed product holds.
+  it('says in its judged summary how many named titles no product holds', async () => {
+    fill(3);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const missing = await judgedRun({ title: ['T2', 'Gibt es nicht'] });
+      const out = await runBulkJudge(missing, judgeDeps(missing).deps);
+      expect(out.status).toBe('done');
+      expect(out.summary).toContain(`${BULK_NOTICES.en.judgeDone} ${BULK_NOTICES.en.titlesNotFound(1, 2)}`);
+      expect(out.summary).not.toContain('Gibt es nicht');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('says nothing missing in its judged summary where every named title was found', async () => {
+    fill(3);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const found = await judgedRun({ title: 'T3' });
+      const all = await runBulkJudge(found, judgeDeps(found).deps);
+      expect(all.status).toBe('done');
+      expect(all.summary).toContain(BULK_NOTICES.en.judgeDone);
+      expect(all.summary).not.toContain('match no product');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('passes on that its read found the run no longer its own, so the worker can say why', async () => {
     fill(2);

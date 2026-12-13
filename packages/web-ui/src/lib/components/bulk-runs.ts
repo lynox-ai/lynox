@@ -413,6 +413,9 @@ export function bulkHaltText(
 	const key = run.haltKey;
 	if (run.phase !== 'planned' || key === null || !(BULK_RESTART_AS_IS.has(key) || BULK_RESTART_NONE.has(key))) return null;
 	if (key === 'judgeModel' || key === 'judgeProvider') return { cause: i18n.t('bulk.start.no_judge_model'), before: null };
+	// A run over a few products named by title that listed more than five: its own sentence says
+	// what happened and what to do (U-672).
+	if (key === 'listTooLarge' && run.listFilters?.['title'] !== undefined) return { cause: i18n.t('bulk.halt.listTooLarge_title'), before: null };
 	// An external run's name is its host, so `{provider}` and `{host}` read the same there.
 	const name = bulkSystemName(run.targetSystem, i18n);
 	const vars = {
@@ -428,8 +431,6 @@ export function bulkHaltText(
 	const beforeKey = key === 'blocked' || key === 'spendLimit' ? `bulk.halt.${key}_before_${tier}`
 		: judgedUnavailable ? 'bulk.halt.unavailable_judge_before'
 		// A Shopify list narrows by product type or vendor; any other list only where its source splits (U-186).
-		// A run over a few products named by title holds at most five: two may share a title.
-		: key === 'listTooLarge' && run.listFilters?.['title'] !== undefined ? 'bulk.halt.listTooLarge_before_title'
 		: key === 'listTooLarge' && (run.listForm === 'shopify' || run.listForm === 'shopify_filtered') ? 'bulk.halt.listTooLarge_before_shopify'
 		: `bulk.halt.${key}_before`;
 	// A step that promises going on stands only where the page offers to go on (ux U-105 L1): a
@@ -2647,6 +2648,8 @@ export function bulkInvalidText(
 		field: string | undefined; host: string | null; dataStore: boolean; markedDate?: string | null | undefined;
 		listForm?: string | null | undefined; judgesHtml?: boolean | undefined; startDomains?: boolean; linkDomain?: string | undefined;
 		refusal?: BulkRefusalDetail | undefined; target?: string | undefined;
+		/** The run reads products named by title: a product the search listed under another spelling says so by its title (U-672). */
+		titled?: boolean | undefined;
 	},
 ): string {
 	// An answer the rule refused names the field and the rule it broke, on every run.
@@ -2673,6 +2676,7 @@ export function bulkInvalidText(
 		return i18n.tf(bulkSecretInContextKey(shopify, context?.dataStore === true), { field });
 	}
 	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).
+	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t('bulk.invalid.not_in_filter_title');
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
 	if (reason === 'comment_added' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.comment_added_woocommerce');
