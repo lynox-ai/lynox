@@ -169,6 +169,17 @@ describe('a data-store run names its table', () => {
 		expect(target.querySelector('[data-testid="bulk-columns"]')).toBeNull();
 	});
 
+	it('names the table and the bulk run by the page\'s words in the reasons of a data-store run', () => {
+		setLocale('de');
+		expect(t('bulk.invalid.unknown_column')).toMatch(/^Diese Tabelle hat die Spalte nicht/);
+		expect(t('bulk.invalid_all.unknown_column')).toMatch(/^Diese Tabelle hat die Spalte nicht/);
+		expect(t('bulk.invalid.subject_column')).toContain('Das tut ein Massenlauf nicht.');
+		expect(t('bulk.invalid_all.subject_column')).toContain('Das tut ein Massenlauf nicht.');
+		setLocale('en');
+		expect(t('bulk.invalid.unknown_column')).toMatch(/^This table does not have the column/);
+		expect(t('bulk.invalid_all.unknown_column')).toMatch(/^This table does not have the column/);
+	});
+
 	it('reasons that differ stay in their rows, and the approval sends the owner to each target for them', async () => {
 		const mixed = [badValue('B01', 0), badValue('B02', 1), { ...badValue('B03', 2), error: 'unknown_column' }];
 		await detail(hopeless, mixed);
@@ -177,16 +188,19 @@ describe('a data-store run names its table', () => {
 		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben. Die Gründe stehen bei jedem Ziel.');
 	});
 
-	it('with the shared reason over the table, the approval does not send the owner to each target', async () => {
+	it('with the shared reason over the table, the approval neither sends the owner to each target nor repeats the call to plan again', async () => {
 		await detail(hopeless, KEYS.map(badValue));
-		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.');
+		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben.');
+		// The call to plan again stands once, in the shared reason over the table.
+		expect(target.textContent?.split('Bitte lynox im Chat').length).toBe(2);
 		expect(target.textContent).not.toContain('Die Gründe stehen bei jedem Ziel');
 		if (component) unmount(component);
 		component = undefined;
 		target.innerHTML = '';
 		setLocale('en');
 		await detail(hopeless, KEYS.map(badValue));
-		expect(target.textContent).toContain('lynox skips all 3 targets, so there is nothing to approve. Ask lynox in the chat to plan the run again once you have fixed the cause.');
+		expect(target.textContent).toContain('lynox skips all 3 targets, so there is nothing to approve.');
+		expect(target.textContent?.split('Ask lynox in the chat').length).toBe(2);
 		expect(target.textContent).not.toContain('The reason is shown on each target');
 	});
 });
