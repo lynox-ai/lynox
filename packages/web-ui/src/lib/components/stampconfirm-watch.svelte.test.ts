@@ -241,7 +241,34 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect(boxOf()).toBe(`Le${mark('0300')}na`);
 	});
 
-	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800'], ['FFFE'], ['000D'], ['001B'], ['0085']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
+	it.each([
+		['at the start', ['0301', 'Lena'], ['⟨U+0301⟩', 'Lena']],
+		['after a space', ['Lena ', '0301', 'Meier'], ['Lena ', '⟨U+0301⟩', 'Meier']],
+		['after a character shown by its code point', ['Lena', '200D', '0301'], ['Lena', '⟨U+200D⟩', '⟨U+0301⟩']],
+	])('shows a mark with nothing to draw on %s by its code point, in a name with a visible character', async (_where, parts, shown) => {
+		watchUrl = 'https://shop.example/preise';
+		const mark = (part: string): string => (/^[0-9A-F]{4}$/.test(part) ? String.fromCodePoint(parseInt(part, 16)) : part);
+		asks = parts.map(mark).join('');
+		await open();
+		expect(target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent).toBe(shown.join(''));
+	});
+
+	it('keeps up to four marks on one character as written and shows each one past them by its code point', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		const acute = String.fromCodePoint(0x301);
+		asks = `Nguye${String.fromCodePoint(0x302)}${String.fromCodePoint(0x303)}n a${acute.repeat(4)}`;
+		await open();
+		expect(boxOf()).toBe(asks);
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `Lena a${acute.repeat(6)}b`;
+		await open();
+		expect(boxOf()).toBe(`Lena a${acute.repeat(4)}⟨U+0301⟩⟨U+0301⟩b`);
+	});
+
+	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800'], ['FFFE'], ['000D'], ['001B'], ['0085'], ['D800'], ['DC00']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
 		watchUrl = 'https://shop.example/preise';
 		asks = `lena${String.fromCodePoint(parseInt(hex, 16))}@kanzlei.example`;
 		await open();
