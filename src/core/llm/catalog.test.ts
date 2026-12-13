@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { LLMProvider } from '../../types/models.js';
-import { MODEL_CAPABILITIES, MODEL_MAP, VERTEX_MODEL_MAP, MISTRAL_MODEL_MAP, resolveBalancedModel } from '../../types/models.js';
+import { MODEL_CAPABILITIES, MODEL_MAP, VERTEX_MODEL_MAP, MISTRAL_MODEL_MAP, resolveBalancedModel, setBalancedModelResolver, getModelId } from '../../types/models.js';
 import { LLM_CATALOG, getCatalogForProvider, getCatalogEntryByKey, catalogEntryKey, resolveCatalogKey, vaultSlotForEndpoint, endpointNeedsCredential, providerIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet, formatContextWindow } from './catalog.js';
 import type { TierSet } from '../../types/config.js';
 import type { CatalogProviderEntry } from './catalog.js';
@@ -391,6 +391,12 @@ describe('LLM_CATALOG.main_chat_models (standard-mode picker options)', () => {
 
   it('selecting Sonnet 5.5 as balanced_model routes balanced to it and leaves MODEL_MAP unchanged', () => {
     expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5-5' })).toBe('claude-sonnet-5-5');
+    try {
+      setBalancedModelResolver('claude-sonnet-5-5');
+      expect(getModelId('balanced', 'anthropic')).toBe('claude-sonnet-5-5');
+    } finally {
+      setBalancedModelResolver(null);
+    }
     expect(MODEL_MAP).toEqual({
       deep: 'claude-opus-4-6',
       balanced: 'claude-sonnet-4-6',

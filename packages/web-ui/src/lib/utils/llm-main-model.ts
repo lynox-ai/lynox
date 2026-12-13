@@ -124,8 +124,8 @@ export function mainModelOptionKey(opt: { tier: ModelTier; id: string }): string
 
 /**
  * The option currently selected — matched from `default_tier` (normalised,
- * legacy aliases accepted) plus `balanced_model` to disambiguate the two
- * Anthropic balanced variants (Sonnet 4.6 vs 5). An unset/legacy `default_tier`
+ * legacy aliases accepted) plus `balanced_model` to disambiguate the
+ * Anthropic balanced variants (Sonnet 4.6 / 5 / 5.5). An unset/legacy `default_tier`
  * resolves to the balanced band (the engine default). If a provider has no
  * option for the resolved tier (a future catalogued provider missing that band),
  * fall back to the first option rather than `undefined` — leaving the `<select>`

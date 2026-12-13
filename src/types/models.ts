@@ -748,9 +748,8 @@ export function mistralEuPricing(list: ModelPricing): ModelPricing {
 }
 
 export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
-  // Claude Opus 5.5 — candidate for the deep slot (not wired to any preset or tier
-  // here; this is the entry the switch needs so it is priced and shaped, not the
-  // switch). Anthropic pricing page (read 2026-10-10): $4 input, $8 1h cache write,
+  // Claude Opus 5.5 — opt-in and selectable in the catalog (e.g. as a hybrid deep
+  // slot); no preset points here and MODEL_MAP.deep does not point here. Anthropic pricing page (read 2026-10-10): $4 input, $8 1h cache write,
   // "$0.20 / MTok" cache hits at "0.05x the base input price", $20 output — hence
   // cacheWrite = 4×2 = 8 under the 1h TTL and the 0.05 read multiplier.
   // Same tokenizer as Opus 5 (no charsPerToken override, as there).

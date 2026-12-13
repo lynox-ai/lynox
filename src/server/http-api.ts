@@ -1162,12 +1162,12 @@ export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   // or shape the user's own session — never widen blast radius.
   'max_context_window_tokens',  // LLM Advanced radios (200k / 500k / 1M) — caps the agent trim budget, no cost / capability impact on CP.
   // Sonnet-variant picker (LLM Advanced): which served Sonnet the `balanced`
-  // tier resolves to (4.6 ↔ 5). A user-preference — same Anthropic provider,
+  // tier resolves to (4.6 / 5 / 5.5). A user-preference — same Anthropic provider,
   // lower per-token price, debit auto-metered — so it shapes the user's own
   // session and never widens blast radius. The PUT handler additionally
-  // validates the value against SERVED_BALANCED_SONNET_IDS (400 otherwise), so
-  // an invalid/non-Sonnet id can never reach config even though the field is
-  // user-writable.
+  // validates the value against SERVED_BALANCED_SONNET_IDS and, on a change,
+  // the operator model blocklist (400 otherwise), so an invalid/non-Sonnet or
+  // blocked id can never reach config even though the field is user-writable.
   'balanced_model',
   // Main-chat model picker (standard mode): the band the main conversation runs
   // in (fast/balanced/deep → the provider's concrete model). Shapes the user's
@@ -9737,10 +9737,20 @@ export class LynoxHTTPApi {
       // clear 400 and can never route the `balanced` tier off-Sonnet. Runs for
       // EVERY tier (self-host + managed) and before the managed lock-gate, so a
       // bad value is a 400 (invalid), not a 403 (the field itself IS writable).
+      // A served Sonnet the operator model blocklist covers is refused too: the
+      // resolver would otherwise fall back from it at run time, after a 200 here.
+      // Only a CHANGE is checked, as for background_model below: the UI re-sends
+      // every field on every save, and a stored value that a later blocklist made
+      // unrunnable must not block saving everything else.
       const incomingBalancedModel = (parsed.data as Record<string, unknown>)['balanced_model'];
       if (incomingBalancedModel !== undefined) {
         if (typeof incomingBalancedModel !== 'string' || !SERVED_BALANCED_SONNET_IDS.has(incomingBalancedModel)) {
           errorResponse(res, 400, `Invalid balanced_model: must be one of ${[...SERVED_BALANCED_SONNET_IDS].join(', ')}`);
+          return;
+        }
+        if (incomingBalancedModel !== readUserConfig().balanced_model
+          && isBlockedModelId(incomingBalancedModel, loadConfig().blocked_model_ids)) {
+          errorResponse(res, 400, `balanced_model ${JSON.stringify(incomingBalancedModel)} cannot run on this instance (operator model blocklist).`);
           return;
         }
       }
