@@ -1049,6 +1049,8 @@ const WOO_OR_NEW = '(?:/\\d+)?';
 const WP_USERS = /\/wp\/v2\/users(?:\/(?:\d+|me))?$/;
 /** A user's application passwords, every route under them. */
 const WP_APPLICATION_PASSWORDS = /\/wp\/v2\/users\/(?:\d+|me)\/application-passwords(?:\/.*)?$/;
+/** The site's plugins, every route under them (WordPress core, `wp/v2`). */
+const WP_PLUGINS = /\/wp\/v2\/plugins(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1125,6 +1127,14 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('(?:wc_stripe|payments|wc_paypal|wc_square)(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
+  // Code that runs on the shop. WordPress's plugins route installs a plugin from the plugin
+  // directory, activates it and deactivates or deletes one; WooCommerce's admin routes install and
+  // activate plugins, in one call during onboarding as well, install a theme from the theme
+  // directory or from an uploaded file and switch the site to it. An active plugin or theme runs
+  // with every right the site has and can register routes of its own this table does not know.
+  // Every write under them counts; reading the list of plugins keeps its flow, as every read does.
+  { path: WP_PLUGINS, fields: 'any', effect: 'credential', says: 'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has' },
+  { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy
