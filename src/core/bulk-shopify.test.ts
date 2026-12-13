@@ -889,6 +889,19 @@ describe('reading a store\'s products named by title', () => {
     expect(s.requests.every((r) => typeof r.variables['q'] === 'string')).toBe(true);
   });
 
+  it('keeps the title of a product refused for the markup its new text holds, so a missing title is still named', async () => {
+    fill(4);
+    s.products.get(20)!['title'] = 'Bio Tee';
+    const src = parseListSource(HOST, { form: 'shopify', filters: { title: ['Bio Tee', 'Gibt es nicht'] }, after: { seo_title: 'New > title' } }, 'PATCH', scan);
+    const id = startedList(src);
+    const out = await previewed(id);
+    expect(out.status).toBe('done');
+    expect(ledger.getPreview(id).map((t) => [t.key, t.change, t.error])).toEqual([[gid(20), 'invalid', 'markup_in_text']]);
+    expect(ledger.targetTitles(id, 5)).toEqual(['Bio Tee']);
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.total)).toEqual(['Gibt es nicht']);
+    expect(out.summary).toContain(BULK_NOTICES.en.titlesNotFound(1, 2));
+  });
+
   it('leaves out a product the search lists under another spelling of the title, and does not name that title as missing', async () => {
     fill(4);
     s.products.get(20)!['title'] = 'Grüntee';

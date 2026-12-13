@@ -2675,8 +2675,8 @@ export function bulkInvalidText(
 		const field = name === undefined ? '—' : shopify ? bulkFieldNamesText(context?.host ?? null, [name], (k) => i18n.t(k)) : bulkVisibleText(name);
 		return i18n.tf(bulkSecretInContextKey(shopify, context?.dataStore === true), { field });
 	}
-	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).
 	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t('bulk.invalid.not_in_filter_title');
+	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
 	if (reason === 'comment_added' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.comment_added_woocommerce');
