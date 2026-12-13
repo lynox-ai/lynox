@@ -2880,7 +2880,8 @@ export function bulkSkippedHead(
 	if (bulkWriting(run) === 0) {
 		// "All" holds only where every target is one lynox leaves out.
 		const all = n > 0 && m === 0 && run.changes.unchanged === 0;
-		const key = all && sharedReason && !shopify ? 'bulk.nothing.all_skipped_targets_shared' : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
+		// The reason every target shares stands over the table, not in the rows: the line names no rows for it.
+		const key = all && sharedReason ? `bulk.nothing.all_skipped_${noun}_shared` : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
 		const text = all ? i18n.tf(key, { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
 		const replan = all && !advised ? ` ${i18n.t('bulk.nothing.replan')}` : '';
 		return { text: text + replan + judged, nothing: true };

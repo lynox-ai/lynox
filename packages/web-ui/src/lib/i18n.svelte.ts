@@ -501,6 +501,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.nothing.all_skipped_products': { de: 'lynox lässt alle {n} Produkte aus. Die Gründe stehen bei jedem Produkt.', en: 'lynox skips all {n} products. The reason is shown on each product.' },
 	'bulk.nothing.all_skipped_products_one': { de: 'lynox lässt das einzige Produkt aus. Der Grund steht beim Produkt.', en: 'lynox skips the only product. The reason is shown on the product.' },
 	'bulk.nothing.all_skipped_targets': { de: 'lynox lässt alle {n} Ziele aus. Die Gründe stehen bei jedem Ziel.', en: 'lynox skips all {n} targets. The reason is shown on each target.' },
+	'bulk.nothing.all_skipped_products_shared': { de: 'lynox lässt alle {n} Produkte aus.', en: 'lynox skips all {n} products.' },
 	'bulk.nothing.all_skipped_targets_shared': { de: 'lynox lässt alle {n} Ziele aus.', en: 'lynox skips all {n} targets.' },
 	'bulk.nothing.all_skipped_targets_one': { de: 'lynox lässt das einzige Ziel aus. Der Grund steht beim Ziel.', en: 'lynox skips the only target. The reason is shown on the target.' },
 	// The advice under every target left out, said once where no note on the cause carries it (U-685).

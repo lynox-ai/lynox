@@ -306,7 +306,7 @@ describe('approving a preview', () => {
 			expect(head()).toBe(`lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt. ${replan}`);
 			// Whether all of them are loaded is bulkRowsAdvise's to say; its own test covers a run with more.
 		});
-		it('with a reason every product shares over the table, keeps the product sentence and lets that reason ask to plan again', async () => {
+		it('with a reason every product shares over the table, says only how many it leaves out and lets that reason ask to plan again', async () => {
 			german();
 			// The shared reason is one a Shopify run records too, never a spelling of its own: the rows carry
 			// no advice, the reason over the table does, so the line above them asks nothing.
@@ -315,7 +315,8 @@ describe('approving a preview', () => {
 			targets = [big(1), big(2)];
 			await render();
 			expect(target.querySelector('[data-testid="bulk-invalid-shared"]')?.textContent).toContain('bitte lynox im Chat, den Lauf neu zu planen');
-			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt.');
+			// The rows do not show the reason, so the line does not send the owner to them.
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 2 Produkte aus.');
 			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);
 		});
 		it('names no missing title where every title was found', async () => {
