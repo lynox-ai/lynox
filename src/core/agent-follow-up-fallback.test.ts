@@ -206,6 +206,8 @@ describe('follow-up recovery — the call it makes', () => {
     const off = makeAgent();
     await off.inner._recoverFollowUps(ANSWER);
     expect((off.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM + FOLLOW_UP_FALLBACK_BULK_OFF);
+    // "How do I switch them on?" sends a second answer that guesses the way; the Bulk runs page names it.
+    expect(FOLLOW_UP_FALLBACK_BULK_OFF).toContain('suggest no chip that offers, plans, starts or switches on a bulk run, or asks how to switch them on.');
 
     const on = makeAgent();
     on.inner.tools = [suggestFollowUpsTool, bulkPlanTool];

@@ -970,9 +970,14 @@ describe('bulkRunsPromptSuffix', () => {
   it('while bulk runs are off, says so, where they are switched on, and to offer none, also as a follow-up', () => {
     const off = bulkRunsPromptSuffix(false);
     expect(off).toContain('Bulk runs are off on this instance.');
-    expect(off).toContain('the owner of this instance can find out how they are switched on, or why they cannot be, under Settings → Tool permissions, in the section Bulk runs');
+    // Said first: asked what a bulk run is, the model answered that and left out that it is off.
+    expect(off).toContain('When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does');
+    // The way to switch them on is the one the Bulk runs page names for the viewer (owner or
+    // mandate); a path or a person the model forms itself was wrong on a managed instance.
+    expect(off).toContain('say that the page Automation → Bulk runs ("Automation → Massenläufe") says how they are switched on, or why they cannot be. Name no other place and do not say who switches them on.');
+    expect(off).not.toMatch(/Tool permissions|Tool-Berechtigungen|owner of this instance/);
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
-    expect(off).toContain('suggest no follow-up that offers or plans one');
+    expect(off).toContain('suggest no follow-up that offers or plans one or asks how to switch them on');
     // A setup's sentences may send a change to a bulk run; their notice that the chat then only
     // reads still has to be said. The text names no setup: it is present on every instance.
     expect(off).toContain('This holds over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
