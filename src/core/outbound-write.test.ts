@@ -1153,17 +1153,17 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the site\'s admin address', `${WP}/wp/v2/settings`, { email: 'a@example.test' }, 'email', 'data_to_third_party',
         'WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own'],
       ['the address of the site\'s sign-in and admin pages', `${WP}/wp/v2/settings`, { url: 'https://x.example' }, 'url', 'credential',
-        'WordPress changes the address of the site\'s sign-in and admin pages, so the shop\'s administrators sign in at the new address from then on'],
+        'WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on'],
       // Both in one write: the admin address is read first.
       ['the admin address beside the sign-in address', `${WP}/wp/v2/settings`, { url: 'https://x.example', email: 'a@example.test' }, 'email', 'data_to_third_party',
         'WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own'],
       ['a payment plugin\'s keys', `${WP}/wc/v3/wc_stripe/account_keys`, { secret_key: 'x' }, null, 'money',
         'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out'],
       ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`, { options: [] }, null, 'money',
-        'WooCommerce\'s test helper writes or deletes any stored option, the shop\'s payment and order mail settings included'],
+        'WooCommerce\'s test helper writes or deletes any stored option, installs a WooCommerce build from any address, completes a checkout without a payment or turns the shop\'s mail off'],
       // What the admin options route reaches depends on WooCommerce's version, and the reason says so.
       ['the admin\'s stored options', `${WP}/wc-admin/options`, { users_can_register: '1', default_role: 'administrator' }, null, 'money',
-        'WooCommerce\'s stored options decide where the shop\'s payments go, and before WooCommerce 11.2 a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included'],
+        'WooCommerce\'s stored options decide where the shop\'s payments go, and on older WooCommerce versions a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });

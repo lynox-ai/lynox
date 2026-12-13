@@ -1096,30 +1096,32 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // only the email groups: an extension registers groups of its own, and a list of named ones
   // would let each new one through, and a route counts at any depth below `settings`: the admin's
   // payments settings (`wc-admin/settings/payments/…`) reorder the gateways and connect or reset
-  // WooPayments' account. The settings batch routes set the same values for several at once. The admin's options route (`wc-admin/options`) writes stored options themselves: from
-  // WooCommerce 11.2 on only a fixed list of payment options, before that every stored option,
-  // the ones that open sign-up and set the role a new account gets among them.
+  // WooPayments' account. The settings batch routes set the same values for several at once.
+  // The admin's options route (`wc-admin/options`) writes stored options themselves: newer
+  // WooCommerce versions only a fixed list of them, the payment gateways' among them, older ones
+  // every stored option, the ones that open sign-up and set the role a new account gets included.
   { path: WOO('settings(?:/[^/]+)+', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data' },
   { path: WOO('payment_gateways(?:/[^/]+)?', ''), fields: 'any', effect: 'money', says: 'a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go' },
   // WooCommerce's test helper writes and deletes any stored option under a namespace of its own,
   // and its other routes install a WooCommerce build from any address, complete a checkout without
   // a payment and turn the shop's mail off: every write under it counts. It stands before the
   // admin's options route, whose pattern its namespace also matches.
-  { path: /\/wc-admin-test-helper(?:\/.*)?$/, fields: 'any', effect: 'money', says: 'WooCommerce\'s test helper writes or deletes any stored option, the shop\'s payment and order mail settings included' },
-  { path: WOO('options', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s stored options decide where the shop\'s payments go, and before WooCommerce 11.2 a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included' },
+  { path: /\/wc-admin-test-helper(?:\/.*)?$/, fields: 'any', effect: 'money', says: 'WooCommerce\'s test helper writes or deletes any stored option, installs a WooCommerce build from any address, completes a checkout without a payment or turns the shop\'s mail off' },
+  { path: WOO('options', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s stored options decide where the shop\'s payments go, and on older WooCommerce versions a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included' },
   // Settings outside WooCommerce's own routes that set the same. WordPress's settings route
   // writes the site's admin address (`email`), at once and without the confirmation the admin
   // screen asks for, and WooCommerce sends its new, cancelled and failed order mail to that
   // address where an email has no recipient of its own. It also writes the WordPress address
-  // (`url`, the `siteurl` option), where the site's sign-in and admin pages are served; the
-  // shop's checkout and its payment return links are built from the home address and stay. Payment
+  // (`url`, the `siteurl` option), where the site's sign-in and admin pages are served and from
+  // which its pages load their scripts, the payment pages' included; the shop's checkout and its
+  // payment return links are built from the home address and stay. Payment
   // plugins register routes of their own under WooCommerce's namespace, each of them a gateway's
   // settings, keys or account: Stripe's (`wc_stripe`, its account keys and webhooks included),
   // WooPayments (`payments`, its payout schedule and account onboarding included), PayPal's
   // (`wc_paypal`, the merchant's credentials included) and Square's (`wc_square`). Every write
   // under them counts.
   { path: /\/wp\/v2\/settings$/, fields: ['email'], effect: 'data_to_third_party', says: 'WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own' },
-  { path: /\/wp\/v2\/settings$/, fields: ['url'], effect: 'credential', says: 'WordPress changes the address of the site\'s sign-in and admin pages, so the shop\'s administrators sign in at the new address from then on' },
+  { path: /\/wp\/v2\/settings$/, fields: ['url'], effect: 'credential', says: 'WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on' },
   { path: WOO('(?:wc_stripe|payments|wc_paypal|wc_square)(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
