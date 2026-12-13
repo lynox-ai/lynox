@@ -101,6 +101,7 @@ describe('the text of an element that is not running text', () => {
 	it('marks a line break in it, except in script and style, whose layout is the code', () => {
 		expect(bulkMarkupItemText({ ...style, element: 'noscript', text: 'a\nb' })).toBe(`<noscript>a${mark(0x0a)}b</noscript>`);
 		expect(bulkMarkupItemText({ ...style, element: 'script', text: 'a\nb' })).toBe('<script>a\nb</script>');
+		expect(bulkMarkupItemText({ ...style, text: 'a\nb' })).toBe('<style>a\nb</style>');
 	});
 });
 
