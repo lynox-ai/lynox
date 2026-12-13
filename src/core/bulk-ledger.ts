@@ -5709,6 +5709,12 @@ export class BulkLedger {
       .get(runId) !== undefined;
   }
 
+  /** Why the run stopped short, or `null` (not halted, or no such run). */
+  haltReasonOf(runId: string): string | null {
+    const r = this.engineDb.getDb().prepare('SELECT halt_reason FROM bulk_runs WHERE id = ?').get(runId) as { halt_reason: string | null } | undefined;
+    return r?.halt_reason ?? null;
+  }
+
   loadTarget(runId: string, seq: number): ApplyTarget | null {
     const r = this.engineDb.getDb().prepare(
       `SELECT ${APPLY_TARGET_COLUMNS} FROM bulk_targets WHERE run_id = ? AND seq = ?`,

@@ -642,6 +642,23 @@ export class TriggerStore {
     })();
   }
 
+  /**
+   * {@link remove}, but only while nobody holds the trigger's run lease (`now` as in
+   * {@link claimLease}), in one immediate transaction with the read, so no run claims it in
+   * between. `held`: a run holds it and the trigger stays; `absent`: there is none.
+   */
+  removeIdle(id: string, now: string): 'removed' | 'held' | 'absent' {
+    if (id === '') return 'absent';
+    return this.db.transaction((): 'removed' | 'held' | 'absent' => {
+      const row = this.db.prepare('SELECT lease_until FROM triggers WHERE id = ?').get(id) as { lease_until: string | null } | undefined;
+      if (!row) return 'absent';
+      if (row.lease_until !== null && row.lease_until > now) return 'held';
+      dropContentChats(this.db, 'trigger', id);
+      this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id);
+      return 'removed';
+    }).immediate();
+  }
+
   /** The chats that wrote into the trigger with exactly this id (`content-chats.ts`). Throws what the read throws. */
   contentChats(id: string): string[] {
     return readContentChats(this.db, 'trigger', id);
