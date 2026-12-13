@@ -50,7 +50,7 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
 import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
 import { UNREAD_OVERRIDE_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
-const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so it counts as the strongest write.';
+const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so the request counts as the strongest write.';
 import { collectWriteNotes } from './pipeline.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { flattenPrompt, offBoxPrompt } from '../../core/prompt-value.js';

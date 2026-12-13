@@ -61,7 +61,7 @@ const NOTE_METHODS_LISTED = 3;
  * request names (`writeMethodsShown`), and the text says the method was not read, not that the
  * request deletes.
  */
-export const UNREAD_OVERRIDE_NOTE = ' (its body may name another method, which this check cannot read, so it counts as the strongest write)';
+export const UNREAD_OVERRIDE_NOTE = ' (its body may name another method, which this check cannot read, so the request counts as the strongest write)';
 
 /**
  * `writeForNote` for the one line a run report collects (`collectWriteNotes` keeps 300
