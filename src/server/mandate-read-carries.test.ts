@@ -9,7 +9,6 @@ import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
 import type { EmittedStreamEvent } from '../types/tools.js';
 import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
-import type { CostSnapshot } from '../types/modes.js';
 import { CARRIES, type Carry } from '../../packages/web-ui/src/lib/access-trail-words.js';
 
 /**
@@ -21,7 +20,10 @@ import { CARRIES, type Carry } from '../../packages/web-ui/src/lib/access-trail-
  * each name a kind, by its path where one name means two things. A name it does not know fails, so a
  * new field cannot arrive unplaced; a kind the route's declaration does not hold fails, so a
  * declaration cannot say less than the route gives; and a declared kind must be measured from a
- * field that held a value, so an empty answer does not pass for a measured one.
+ * field that held a value, so an empty answer does not pass for a measured one. Every structure
+ * with fixed keys is walked; only a container whose keys are data (a tool's input, a table's row,
+ * values before and after, a chat's messages, a map keyed by sub-agent or tool) is taken whole, by
+ * the kind it is placed as (`OPAQUE`, `ROUTE_OPAQUE`, `STREAM_STOP`), and a new key inside it is not seen.
  *
  * What it does not see: a field a route only sends in a state the seed does not reach. The seed
  * aims at the fullest answer each route gives a mandate; a route it cannot fill is listed with
@@ -118,6 +120,14 @@ const FIELDS: Readonly<Record<string, Place>> = Object.fromEntries(
 );
 
 const mailOf = (kind: Kind): Record<string, Kind> => ({ subject: kind, address: kind });
+/**
+ * A bulk run's list, at `at`: how far it was read, and a shop list's filters (product type, vendor,
+ * status: the shop's own values the run reads by). The values it writes stand in `after`.
+ */
+const listOf = (at: string): Record<string, Kind> => ({
+  [`${at}.state`]: 'state', [`${at}.idField`]: 'state', [`${at}.pagesRead`]: 'state', [`${at}.filters`]: 'values',
+  [`${at}.filters.product_type`]: 'values', [`${at}.filters.vendor`]: 'values', [`${at}.filters.status`]: 'values',
+});
 /** Field names placed per route, for names whose kind depends on the route. */
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   'GET /api/threads': { title: 'title', summary: 'summary' },
@@ -129,6 +139,10 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/workflows/:id/steps': { 'steps.error': 'result' },
   // A target's error is the shop's answer to writing its values.
   'GET /api/bulk/runs/:id/targets': { diff: 'values', 'targets.error': 'values' },
+  'GET /api/bulk/runs': listOf('runs.list'),
+  'GET /api/bulk/runs/:id': {
+    ...listOf('list'), 'listFilters.product_type': 'values', 'listFilters.vendor': 'values', 'listFilters.status': 'values',
+  },
   // A mailbox's address and display name, and the tone instruction its owner wrote for it.
   'GET /api/mail/accounts': { 'accounts.displayName': 'names', 'accounts.address': 'names', 'accounts.persona': 'task' },
   'GET /api/inbox/notification-prefs': { 'accounts.displayName': 'names', 'accounts.address': 'names' },
@@ -152,18 +166,49 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   // A failed mailbox import's reason is the engine's.
   'GET /api/inbox/cold-start': { 'recent.error': 'state' },
   // The bundle a bug report carries: the chat, its runs with their tool calls and prompts, and the
-  // memory of every chat. A prompt as sent holds the instructions and what memory put in.
+  // memory of every chat. A prompt as sent, and the request a turn sent, hold the instructions and
+  // what memory put in; the part the engine added to a request is what memory and context put in.
   'GET /api/threads/:id/debug-export': {
-    exported_by: 'export', exported_at: 'state', schema: 'state', engine: 'state', build_sha: 'state', sharing_notice: 'state',
+    exported_by: 'export', exported_at: 'state', schema: 'state', engine: 'state', 'engine.version': 'state', build_sha: 'state', sharing_notice: 'state',
     'thread.title': 'title', 'thread.summary': 'summary', debug_summary: 'state', total_cache_read: 'cost', total_cache_write: 'cost',
-    overall_cache_hit_rate: 'cost', compaction_count: 'state', peak_composition: 'state', wire_capture_summary: 'state',
+    overall_cache_hit_rate: 'cost', compaction_count: 'state',
+    peak_composition: 'state', 'peak_composition.run_id': 'state', 'peak_composition.total_bytes': 'state', 'peak_composition.message_count': 'state',
+    wire_capture_summary: 'state', 'wire_capture_summary.turn_count': 'state', 'wire_capture_summary.turns': 'state',
+    'wire_capture_summary.turns.run_id': 'state', 'wire_capture_summary.turns.turn_index': 'state', 'wire_capture_summary.turns.model': 'state',
+    'wire_capture_summary.turns.provider': 'state', 'wire_capture_summary.turns.typed_chars': 'state', 'wire_capture_summary.turns.assembled_chars': 'state',
+    'wire_capture_summary.turns.injected_chars': 'state', 'wire_capture_summary.turns.tool_count': 'state',
+    'wire_capture_summary.turns.ephemeral_tail_present': 'state', 'wire_capture_summary.turns.ephemeral_tail_chars': 'state',
     messages_projection: 'state', rendered: 'state', stored_rows: 'state', truncated_at_limit: 'state', 'messages_projection.note': 'state',
-    messages: 'messages', 'runs.error_text': 'answer', 'runs.composition': 'state', 'runs.cache_hit_rate': 'cost', 'runs.tool_calls': 'io',
-    'runs.prompt_snapshot': ['task', 'memory'], 'runs.wire_snapshots': ['task', 'memory'], compaction_events: 'state',
+    messages: 'messages', 'runs.error_text': 'answer', 'runs.cache_hit_rate': 'cost', 'runs.prompt_snapshot': ['task', 'memory'],
+    // A run's carried context, measured: sizes, token estimates and counts per category of message.
+    'runs.composition': 'state', 'runs.composition.messageCount': 'state', 'runs.composition.totalBytes': 'state',
+    'runs.composition.messageTokensEstimate': 'state', 'runs.composition.occupancyTokens': 'state', 'runs.composition.overheadTokens': 'state',
+    'runs.composition.categories': 'state', 'runs.composition.cacheReadTokens': 'cost', userText: 'state', assistantText: 'state',
+    toolUse: 'state', toolResult: 'state', image: 'state', structural: 'state', 'runs.composition.toolResultByTool': 'state',
+    'runs.composition.duplicateResidentBytes': 'state', 'runs.composition.duplicateResidentCount': 'state',
+    'runs.tool_calls': 'io', 'runs.tool_calls.tool_name': 'state', 'runs.tool_calls.input': 'io', 'runs.tool_calls.output': 'io',
+    'runs.tool_calls.duration_ms': 'state', 'runs.tool_calls.sequence_order': 'state',
+    'runs.wire_snapshots': 'state', 'runs.wire_snapshots.run_id': 'state', 'runs.wire_snapshots.turn_index': 'state',
+    'runs.wire_snapshots.model': 'state', 'runs.wire_snapshots.provider': 'state', 'runs.wire_snapshots.system_prompt_hash': 'state',
+    'runs.wire_snapshots.user_message': ['task', 'memory'], 'runs.wire_snapshots.user_message_chars': 'state',
+    'runs.wire_snapshots.tool_names': 'state', 'runs.wire_snapshots.tool_count': 'state', 'runs.wire_snapshots.tool_choice': 'state',
+    'runs.wire_snapshots.temperature': 'state', 'runs.wire_snapshots.max_tokens': 'state', 'runs.wire_snapshots.ephemeral_tail_present': 'state',
+    'runs.wire_snapshots.ephemeral_tail_chars': 'state', 'runs.wire_snapshots.captured_at': 'state',
+    'runs.wire_snapshots.wire_diff': 'state', 'runs.wire_snapshots.wire_diff.typed_found': 'state', 'runs.wire_snapshots.wire_diff.typed_chars': 'state',
+    'runs.wire_snapshots.wire_diff.assembled_chars': 'state', 'runs.wire_snapshots.wire_diff.injected_chars': 'state',
+    'runs.wire_snapshots.wire_diff.injected_prefix': 'memory', 'runs.wire_snapshots.wire_diff.injected_suffix': 'memory',
+    compaction_events: 'state', 'compaction_events.session_id': 'state', 'compaction_events.trigger': 'state',
+    'compaction_events.occupancy_before': 'state', 'compaction_events.occupancy_after': 'state', 'compaction_events.messages_before': 'state',
+    'compaction_events.messages_after': 'state', 'compaction_events.summary_chars': 'state',
     memory: 'state', 'memory.kg_stats': 'state', active_memories_substrate: 'state', active_memories_shown: 'state',
     active_memories_may_be_incomplete: 'state', legacy_available: 'state', legacy_error: 'state', 'memory.active_memories': 'memory',
     durable_knowledge: 'state', substrate: 'state', entries_shown: 'state', pending_shown: 'state', may_be_incomplete: 'state',
-    'memory.durable_knowledge.entries': 'memory', 'memory.durable_knowledge.pending_entries': 'memory', status_counts: 'state',
+    // The memory of every chat: each entry's text and the entry it is about; how it came, as state.
+    'memory.durable_knowledge.entries': 'memory', 'memory.durable_knowledge.pending_entries': 'memory', text: 'memory', subject_name: 'memory',
+    subject_hint: 'memory', namespace: 'state', scope: 'state', source_type: 'state', source_tool_name: 'state', source_channel: 'state',
+    source_untrusted: 'state', from_this_thread: 'state', confirmation_count: 'state',
+    status_counts: 'state', active_all_threads: 'state', captured_in_this_thread: 'state', pending_review: 'state', rejected: 'state',
+    first_created_at: 'state', last_created_at: 'state',
   },
   'GET /api/inbox/items/:id/thread': { messages: 'interaction', ...mailOf('mail'), bodyMd: 'mail', toJson: 'mail', ccJson: 'mail' },
   'GET /api/inbox/contacts/:email': { name: 'contact' },
@@ -219,11 +264,8 @@ const OPAQUE: ReadonlySet<string> = new Set(['rows', 'toolCounts', 'rulesPending
 /** The same per route, by path: a container `ROUTE_FIELDS` places, whose keys are data. */
 const ROUTE_OPAQUE: Readonly<Record<string, readonly string[]>> = {
   'GET /api/subjects/:id/footprint': ['timeline.row'],
-  'GET /api/threads/:id/debug-export': [
-    'engine', 'peak_composition', 'wire_capture_summary', 'messages', 'runs.composition', 'runs.tool_calls', 'runs.prompt_snapshot',
-    'runs.wire_snapshots', 'compaction_events', 'memory.kg_stats', 'memory.active_memories', 'memory.durable_knowledge.entries',
-    'memory.durable_knowledge.pending_entries', 'memory.durable_knowledge.status_counts',
-  ],
+  // A chat's messages, taken whole as the chat holds them, and a composition's sizes keyed by tool name.
+  'GET /api/threads/:id/debug-export': ['messages', 'runs.composition.toolResultByTool'],
 };
 
 /**
@@ -251,9 +293,14 @@ const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Reco
   tool_progress: { tool: 'state', phase: 'state' },
   // `endpoint` is the path the call asked the connection for: part of the tool's input.
   api_cost: { tool: 'state', profileId: 'state', profileName: 'state', endpoint: 'io', costUsd: 'cost', source: 'state' },
+  // The call's stamps: which grant, connection and contract it ran under, how its filing ended, what it cost.
   tool_result: {
-    name: 'state', result: 'io', toolUseId: 'state', isError: 'state', grant: 'state', connection: 'state', contract: 'state',
-    filed: 'state', apiCost: 'cost', softFailure: 'state', contained: 'state',
+    name: 'state', result: 'io', toolUseId: 'state', isError: 'state', softFailure: 'state', contained: 'state',
+    grant: 'state', 'grant.grantId': 'state', 'grant.entry': 'state',
+    connection: 'state', 'connection.id': 'state', 'connection.createdAt': 'state', 'connection.grantId': 'state',
+    contract: 'state', 'contract.state': 'state', 'contract.grantId': 'state',
+    filed: 'state', 'filed.outcome': 'state', 'filed.approvalId': 'state',
+    apiCost: 'cost', 'apiCost.usd': 'cost', 'apiCost.source': 'state',
   },
   // A sub-agent's name is the label the model chose for its job: it says what the child is asked to do.
   spawn: {
@@ -262,14 +309,22 @@ const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Reco
   },
   spawn_progress: { spawnId: 'state', elapsedS: 'state', running: 'state', lastToolBySub: 'state' },
   spawn_child_done: { spawnId: 'state', subAgent: 'task', subAgentId: 'state', ok: 'state', elapsedS: 'state', costUsd: 'cost' },
-  turn_end: { stop_reason: 'state', usage: 'cost', model: 'state', contextWindow: 'state' },
+  // The turn's token counts as the provider bills them.
+  turn_end: {
+    stop_reason: 'state', model: 'state', contextWindow: 'state', usage: 'cost', 'usage.input_tokens': 'cost', 'usage.output_tokens': 'cost',
+    'usage.cache_creation_input_tokens': 'cost', 'usage.cache_read_input_tokens': 'cost',
+  },
   // An error's message can quote what a tool gave back or the provider answered.
   error: { message: 'io', fatal: 'state' },
   // A warning's detail and reason are the engine's own: a blocked run's reason, a broken prompt cache.
   warning: { code: 'state', detail: 'state', reason: 'state' },
-  // A retry's reason is the provider's error class and status, not a reply.
-  retry: { attempt: 'state', maxAttempts: 'state', delayMs: 'state', reason: 'state', afterTurnEnd: 'state' },
-  cost_warning: { snapshot: 'cost' },
+  // A retry's reason is the provider's error as it came: `<status>: <the provider's error text>`, or the
+  // error itself for one without a status. Like an error's message, that text is the provider's, so it is placed alike.
+  retry: { attempt: 'state', maxAttempts: 'state', delayMs: 'state', reason: 'io', afterTurnEnd: 'state' },
+  cost_warning: {
+    snapshot: 'cost', 'snapshot.inputTokens': 'cost', 'snapshot.outputTokens': 'cost', 'snapshot.estimatedCostUSD': 'cost',
+    'snapshot.ownCostUSD': 'cost', 'snapshot.iterationsUsed': 'state', 'snapshot.budgetPercent': 'cost',
+  },
   continuation: { iteration: 'state', max: 'state' },
   pipeline_start: { pipelineId: 'state', name: 'workflow', steps: 'steps', 'steps.id': 'state', 'steps.task': 'task', 'steps.inputFrom': 'steps' },
   // A step's detail is what ended it: the error of a failed step, the reason a step was skipped.
@@ -289,8 +344,8 @@ const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Reco
 };
 /** Fields every event may carry: its type, and the agent and sub-agent it came from (the sub-agent by its name). */
 const STREAM_COMMON: Readonly<Record<string, Place>> = { type: 'state', agent: 'state', subAgent: 'task', subAgentId: 'state' };
-/** Event fields whose keys are data: a tool's input, a usage or cost record, a map keyed by sub-agent, and the call stamps. */
-const STREAM_STOP: ReadonlySet<string> = new Set(['input', 'usage', 'snapshot', 'lastToolBySub', 'grant', 'connection', 'contract', 'filed', 'apiCost']);
+/** Event fields whose keys are data, not walked: a tool's input (its keys are the tool's), and a map keyed by sub-agent. */
+const STREAM_STOP: ReadonlySet<string> = new Set(['input', 'lastToolBySub']);
 
 /** One event of every type, as a run's buffer holds them; the stream route replays them all. */
 const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<EmittedStreamEvent, { type: K }> } = {
@@ -302,17 +357,17 @@ const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<Emitt
   api_cost: { type: 'api_cost', tool: 'http_request', profileId: 'p1', profileName: 'Wetter', endpoint: '/v1', costUsd: 0.001, source: 'profile', agent: 'lynox', subAgent: 'Recherche' },
   tool_result: {
     type: 'tool_result', name: 'read_file', result: 'Preis 100', agent: 'lynox', toolUseId: 'tu1', isError: false, subAgent: 'Recherche', subAgentId: 's1:0',
-    grant: { grantId: 'g1', entry: 'v1' }, connection: { id: 'c1', createdAt: null, grantId: null }, contract: { state: 'none' },
-    filed: { outcome: 'not-queued' }, apiCost: { usd: 0.001, source: 'profile' }, softFailure: true, contained: 'contained_call',
+    grant: { grantId: 'g1', entry: 'v1' }, connection: { id: 'c1', createdAt: '2026-01-01 00:00:00', grantId: 'g1' }, contract: { state: 'governing', grantId: 'g1' },
+    filed: { outcome: 'queued', approvalId: 'a1' }, apiCost: { usd: 0.001, source: 'profile' }, softFailure: true, contained: 'contained_call',
   },
   spawn: { type: 'spawn', spawnId: 's1', subAgents: [{ id: 's1:0', name: 'Recherche', role: 'researcher', model: 'test-model', tier: 'balanced', downgraded: true }], estimatedCostUSD: 0.01, agent: 'lynox' },
   spawn_progress: { type: 'spawn_progress', spawnId: 's1', elapsedS: 1, running: ['s1:0'], lastToolBySub: { 's1:0': 'web_research' }, agent: 'lynox' },
   spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 's1:0', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox' },
-  turn_end: { type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } as unknown as BetaUsage, model: 'test-model', contextWindow: 1000, agent: 'lynox' },
+  turn_end: { type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 2, cache_read_input_tokens: 3 } as unknown as BetaUsage, model: 'test-model', contextWindow: 1000, agent: 'lynox' },
   error: { type: 'error', message: 'Zeitüberschreitung', fatal: false, agent: 'lynox', subAgent: 'Recherche', subAgentId: 's1:0' },
   warning: { type: 'warning', code: 'run_blocked', detail: 'Guthaben aufgebraucht', agent: 'lynox', reason: 'credit' },
   retry: { type: 'retry', attempt: 1, maxAttempts: 3, delayMs: 10, reason: 'overloaded', agent: 'lynox', afterTurnEnd: false },
-  cost_warning: { type: 'cost_warning', snapshot: { inputTokens: 10, outputTokens: 5, estimatedCostUSD: 0.01, iterationsUsed: 1, budgetPercent: 50 } as unknown as CostSnapshot, agent: 'lynox' },
+  cost_warning: { type: 'cost_warning', snapshot: { inputTokens: 10, outputTokens: 5, estimatedCostUSD: 0.01, ownCostUSD: 0.01, iterationsUsed: 1, budgetPercent: 50 }, agent: 'lynox' },
   continuation: { type: 'continuation', iteration: 1, max: 3, agent: 'lynox' },
   pipeline_start: { type: 'pipeline_start', pipelineId: 'p1', name: 'Wochenbericht', steps: [{ id: 's1', task: 'Zahlen holen', inputFrom: ['s0'] }], agent: 'lynox' },
   pipeline_progress: { type: 'pipeline_progress', stepId: 's1', status: 'failed', detail: 'Datei fehlt', durationMs: 5, elapsed: 5, summary: 'Zahlen geholt', agent: 'lynox' },
@@ -339,12 +394,7 @@ const NOT_MEASURED: Readonly<Record<string, string>> = {
  * Declared kinds the seed cannot give a value, per route, each with why. The route is measured
  * all the same; only these kinds are not asked to be reached. Kept small and named.
  */
-const DECLARED_UNREACHED: Readonly<Record<string, { readonly kinds: readonly Carry[]; readonly why: string }>> = {
-  'GET /api/bulk/runs/:id': {
-    kinds: ['values'],
-    why: 'its values are a judged run\'s outliers, a shop list\'s filters or a probe\'s write: each needs a judge model, a shop or a write the seed does not run',
-  },
-};
+const DECLARED_UNREACHED: Readonly<Record<string, { readonly kinds: readonly Carry[]; readonly why: string }>> = {};
 
 /** Worded routes a mandate is refused at (403): the trail writes a refused row, never an answer. */
 const REFUSED: readonly string[] = [
@@ -379,14 +429,15 @@ function walk(value: unknown, prefix: string, out: Found[], stop: ReadonlySet<st
 }
 
 /**
- * Whether a field held something: a text, a number, a list or an object with an entry. A flag,
- * an empty text or list, and null hold no content, so a kind measured only from them is not reached.
+ * Whether a field held something: a text, a number, or a list or an object with a leaf that holds
+ * one, at any depth. A flag, an empty text, null, and a list or an object of nothing but those hold
+ * no content, so a kind measured only from them is not reached.
  */
 function holds(v: unknown): boolean {
   if (typeof v === 'string') return v.length > 0;
   if (typeof v === 'number') return true;
-  if (Array.isArray(v)) return v.length > 0;
-  if (v !== null && typeof v === 'object') return Object.keys(v).length > 0;
+  if (Array.isArray(v)) return v.some(holds);
+  if (v !== null && typeof v === 'object') return Object.values(v).some(holds);
   return false;
 }
 
@@ -512,7 +563,17 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
 
     const history = need(e.getRunHistory(), 'run history');
     const run = history.insertRun({ sessionId: THREAD, taskText: 'Offerte vorbereiten', modelTier: 'sonnet', modelId: 'test-model' });
-    history.updateRun(run, { responseText: 'Entwurf mit Preisen', costUsd: 0.01, status: 'completed' });
+    // The run's carried context as the engine measures it at its end.
+    const { computeComposition } = await import('../core/context-composition-probe.js');
+    const composition = { ...computeComposition([{ role: 'user', content: 'Bitte eine Offerte für Brunner' }], { lastRealInputTokens: 100 }), cacheReadTokens: 50 };
+    history.updateRun(run, { responseText: 'Entwurf mit Preisen', costUsd: 0.01, status: 'completed', compositionJson: JSON.stringify(composition) });
+    // One captured request of the run (the owner's debug capture), and a compaction of the chat.
+    history.insertWireSnapshot({
+      runId: run, turnIndex: 0, model: 'test-model', provider: 'anthropic', systemPromptHash: 'h1',
+      userMessage: '[Kontext: Brunner zahlt spät] Offerte vorbereiten', userMessageChars: 48, toolNames: ['read_file'], toolCount: 1,
+      toolChoice: 'auto', temperature: 0.2, maxTokens: 1000, ephemeralTailPresent: true, ephemeralTailChars: 10, capturedAt: Date.now(),
+    });
+    history.insertCompactionEvent({ sessionId: THREAD, runId: run, trigger: 'manual', occupancyBefore: 90, occupancyAfter: 20, messagesBefore: 10, messagesAfter: 2, summaryChars: 30 });
     history.insertToolCall({ runId: run, toolName: 'read_file', inputJson: '{"path":"offerte.txt"}', outputJson: '"Preis 100"', durationMs: 1, sequenceOrder: 0, apiCost: { usd: 0.001, source: 'profile' } });
     history.upsertMetric({ metricName: 'antwortzeit', value: 3 });
     // A workflow run started from the chat, with one step that ran and its result, ended by an error.
@@ -626,7 +687,16 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       targets: [{ key: target, after: { name: 'Neuer Name' } }], contract: mintBulkContract('shop.example.invalid', [target], 'PUT'),
     });
     if (!planned.ok) throw new Error('fixture: bulk run');
-    paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${planned.status.id}`;
+    // A run planned on a shop's product list, filtered, not yet started: it is read only once the owner starts it.
+    // A Shopify list reads a store's own host, so the fixture's store has that form.
+    const store = 'example.myshopify.com';
+    const { listReadContract, parseListSource } = await import('../core/bulk-list.js');
+    const source = parseListSource(store, { form: 'shopify', filters: { vendor: 'Acme', status: 'active' }, after: { title: 'Neuer Titel' } }, 'PATCH', () => null);
+    const listed = need(e.getBulkLedger(), 'bulk ledger').recordExternalListPlan({
+      createdBy: 't', principal: OWNER_PRINCIPAL, host: store, source, readContract: listReadContract(store, source),
+    });
+    if (!listed.ok) throw new Error('fixture: bulk list run');
+    paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${listed.status.id}`;
     paths['GET /api/bulk/runs/:id/targets'] = `/api/bulk/runs/${planned.status.id}/targets`;
 
     // A connection with everything the owner can write into one, and one this mandate connected with its own login.
@@ -826,6 +896,12 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect([...blank.kinds.keys()].sort()).toEqual(['cost', 'state', 'summary', 'title']);
       expect([...blank.reached.keys()].sort()).toEqual(['cost', 'state']);
       expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary']);
+      // An object counts only with a leaf that holds something, at any depth.
+      expect(holds({ label: '', source: null, inner: { flag: false, list: [], deeper: [{ text: '' }] } })).toBe(false);
+      expect(holds({ inner: { deeper: [{ text: 'x' }] } })).toBe(true);
+      const account = (value: string): Measured => measure('GET /api/api-profiles', 'application/json', `{"profiles":[{"oauth_grant":{"account":${value}}}]}`);
+      expect(account('{"label":"","source":null}').reached.has('names')).toBe(false);
+      expect(account('{"label":"ida@example.invalid","source":null}').reached.get('names')).toBe('profiles.oauth_grant.account');
     });
 
     it('a settings page and any route: a field nothing placed is unplaced, also one a known name holds', () => {
