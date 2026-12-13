@@ -1275,8 +1275,9 @@ export interface BulkFieldMarkupChange {
  *  The element's text is running text, except in `script` and `style`: there a joiner between
  *  letters is part of a name the code uses, so it is marked as well, and in `style` so is any space
  *  other than the plain one, which CSS reads as part of a name (`.a` + U+00A0 + `b` is one class).
- *  A comment's text is running text too, but a tab or line break in it shows as its mark: as
- *  layout it could make the comment's end read as a second line of the list.
+ *  In running text (a comment's, a `title`'s or a `textarea`'s) a tab or line break shows as its
+ *  mark: as layout it could make the text's end read as a second line of the list. Script and
+ *  style text keep their layout, which is the code's.
  *  The result is the line as the page shows it: it must not be passed through
  *  `bulkVisibleText` again, which would mark the marks. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
@@ -1296,12 +1297,17 @@ export interface BulkMarkupPart {
 	/** A name, value or text from the item: the page sets it apart (`bdi`), so letters written right
 	 *  to left in it cannot carry the quotes, `=` and the next attribute out of their order. */
 	own: boolean;
+	/** The direction of its isolate: `ltr` for a name, a value that is not running text, and script
+	 *  or style text, which read left to right whatever letter comes first (`//` + a Hebrew letter +
+	 *  `.evil.example/bank.example` must not read backwards, ending in the bank); `auto` for running
+	 *  text, which reads in its own direction. `null` for the line's own syntax. */
+	dir: 'ltr' | 'auto' | null;
 }
 
 /** The line of {@link bulkMarkupItemText}, cut where the page isolates what the item carries. */
 export function bulkMarkupItemParts(item: BulkMarkupItem): BulkMarkupPart[] {
-	const syntax = (text: string): BulkMarkupPart => ({ text, own: false });
-	const own = (text: string): BulkMarkupPart => ({ text, own: true });
+	const syntax = (text: string): BulkMarkupPart => ({ text, own: false, dir: null });
+	const own = (text: string, dir: 'ltr' | 'auto' = 'ltr'): BulkMarkupPart => ({ text, own: true, dir });
 	// printCodePoint only on the characters marked here: it would mark the `⟨` of every mark too.
 	const markedWhere = (s: string, mark: (c: string) => boolean): string =>
 		Array.from(s, (c) => (mark(c) ? printCodePoint(c, true) : c)).join('');
@@ -1309,7 +1315,11 @@ export function bulkMarkupItemParts(item: BulkMarkupItem): BulkMarkupPart[] {
 	const space = (c: string): boolean => c !== ' ' && /\p{Zs}/u.test(c);
 	const layoutMarked = (s: string, spaces: boolean): string =>
 		markedWhere(s, (c) => layout(c) || (spaces && space(c)));
-	if (item.kind === 'comment') return [syntax('<!--'), own(layoutMarked(bulkVisibleText(item.text ?? ''), false)), syntax('-->')];
+	if (item.kind === 'comment') {
+		// Read in its frame, as the line shows it: a mark allowed before punctuation stays in place before `-->`.
+		const framed = bulkVisibleText(`<!--${item.text ?? ''}-->`).slice('<!--'.length, -'-->'.length);
+		return [syntax('<!--'), own(layoutMarked(framed, false), 'auto'), syntax('-->')];
+	}
 	const replaced = (s: string): string => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
 	const marked = (s: string, spaces: boolean): string => layoutMarked(visibleText(s, { inPlace: false }), spaces);
 	const shownName = (s: string): string => marked(replaced(s).replaceAll('<', '&lt;'), true);
@@ -1320,13 +1330,14 @@ export function bulkMarkupItemParts(item: BulkMarkupItem): BulkMarkupPart[] {
 	const parts: BulkMarkupPart[] = [syntax('<'), ...name];
 	for (const [attr, value] of item.attributes) {
 		const prose = BULK_MARKUP_PROSE_ATTRIBUTES.has(attr.toLowerCase());
-		parts.push(syntax(' '), own(shownName(attr)), syntax('="'), own(marked(replaced(value), !prose)), syntax('"'));
+		parts.push(syntax(' '), own(shownName(attr)), syntax('="'), own(marked(replaced(value), !prose), prose ? 'auto' : 'ltr'), syntax('"'));
 	}
 	parts.push(syntax('>'));
 	if (item.text === null) return parts.filter((p) => p.text !== '');
 	const tag = item.element.toLowerCase();
-	const text = visibleText(item.text, { inPlace: tag !== 'script' && tag !== 'style' });
-	parts.push(own(tag === 'style' ? markedWhere(text, space) : text), syntax('</'), ...name, syntax('>'));
+	const code = tag === 'script' || tag === 'style';
+	const text = visibleText(item.text, { inPlace: !code });
+	parts.push(code ? own(tag === 'style' ? markedWhere(text, space) : text) : own(layoutMarked(text, false), 'auto'), syntax('</'), ...name, syntax('>'));
 	return parts.filter((p) => p.text !== '');
 }
 

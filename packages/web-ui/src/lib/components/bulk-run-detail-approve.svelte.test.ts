@@ -916,7 +916,8 @@ describe('the markup a target changes (1010)', () => {
 		const code = target.querySelector('[data-testid="bulk-markup"] code')!;
 		// The line runs left to right, and each name and value stands in its own isolate, in order.
 		expect(code.getAttribute('dir')).toBe('ltr');
-		expect([...code.querySelectorAll('bdi')].map((b) => b.textContent)).toEqual(['a', 'title', he('abc 1'), he('de'), '2']);
+		expect([...code.querySelectorAll('bdi')].map((b) => [b.textContent, b.getAttribute('dir')]))
+			.toEqual([['a', 'ltr'], ['title', 'ltr'], [he('abc 1'), 'auto'], [he('de'), 'ltr'], ['2', 'ltr']]);
 		expect([...code.childNodes].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual(['<', ' ', '="', '"', ' ', '="', '"', '>']);
 		expect(code.textContent).toBe(`<a title="${he('abc 1')}" ${he('de')}="2">`);
 	});

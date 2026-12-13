@@ -59,6 +59,36 @@ describe('the parts of a markup line', () => {
 		expect(parts.filter((p) => p.own).map((p) => p.text)).toEqual(['a', 'href', 'https://a.example/', 'x', 'hi', 'a']);
 		expect(parts.filter((p) => !p.own).map((p) => p.text)).toEqual(['<', 'svg:', ' ', '="', '"', ' ', '="', '"', '>', '</', 'svg:', '>']);
 		expect(parts.map((p) => p.text).join('')).toBe(bulkMarkupItemText(item));
-		expect(bulkMarkupItemParts({ ...comment, text: 'c' })).toEqual([{ text: '<!--', own: false }, { text: 'c', own: true }, { text: '-->', own: false }]);
+		expect(bulkMarkupItemParts({ ...comment, text: 'c' }))
+			.toEqual([{ text: '<!--', own: false, dir: null }, { text: 'c', own: true, dir: 'auto' }, { text: '-->', own: false, dir: null }]);
+	});
+
+	it('isolates names, values that are not running text and code left to right, running text in its own direction', () => {
+		const dirs = (item: BulkMarkupItem): [string, string | null][] => bulkMarkupItemParts(item).filter((p) => p.own).map((p) => [p.text, p.dir]);
+		expect(dirs({ ...link, attributes: [['href', 'https://a.example/'], ['rel', 'x'], ['alt', 'Rot'], ['Title', 'T']], text: 'hi' }))
+			.toEqual([['a', 'ltr'], ['href', 'ltr'], ['https://a.example/', 'ltr'], ['rel', 'ltr'], ['x', 'ltr'], ['alt', 'ltr'], ['Rot', 'auto'],
+				['Title', 'ltr'], ['T', 'auto'], ['hi', 'auto'], ['a', 'ltr']]);
+		expect(dirs({ ...style, text: '.a{}' })).toEqual([['style', 'ltr'], ['.a{}', 'ltr'], ['style', 'ltr']]);
+		expect(dirs({ ...style, element: 'script', text: 'x()' })).toEqual([['script', 'ltr'], ['x()', 'ltr'], ['script', 'ltr']]);
+		expect(dirs({ ...comment, text: 'c' })).toEqual([['c', 'auto']]);
+	});
+
+	it('isolates a link target that starts with a right-to-left letter left to right, so it cannot read backwards', () => {
+		const href = `//${ch(0x5d0)}.evil.example/${ch(0x5d1)}/bank.example`;
+		const value = bulkMarkupItemParts({ ...link, attributes: [['href', href]] }).find((p) => p.text === href);
+		expect(value).toEqual({ text: href, own: true, dir: 'ltr' });
+	});
+});
+
+describe('the edge of a comment and layout in other running text', () => {
+	it('reads a comment in its frame, so a direction mark before its end shows as it did', () => {
+		const rlm = ch(0x200f);
+		expect(bulkMarkupItemText({ ...comment, text: `abc${rlm}` })).toBe(`<!--abc${rlm}-->`);
+	});
+
+	it('marks a line break in the text of a title or textarea, as in a comment', () => {
+		const text = 'x</title>\n<a href="https://evil.example/">';
+		expect(bulkMarkupItemText({ ...style, element: 'title', text })).toBe(`<title>x</title>${mark(0x0a)}<a href="https://evil.example/"></title>`);
+		expect(bulkMarkupItemText({ ...style, element: 'textarea', text: 'a\tb' })).toBe(`<textarea>a${mark(0x09)}b</textarea>`);
 	});
 });
