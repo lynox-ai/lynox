@@ -517,6 +517,9 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 				if (/bulkInvalidText\($/.test(before)) continue;
 				// The target's address names the program the sentence names (bulkEffectApp); nothing of it is shown.
 				if (hit[0] === 'target.key' && /^bulkInvalidText\(target\.error, [^{}()]*\{[^{}]*, target: $/.test(before)) continue;
+				// A markup line is set whole: bulkMarkupItemText marks every hidden character in it
+				// itself, and a second pass would mark the marks (tested in the approval view).
+				if (hit[0] === 'markupLine.code' && before.trim() === '' && after.trim() === '') continue;
 				// A key of an object literal names a placeholder; it shows nothing.
 				if (/^\s*:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue;
 				// A test of the value, not a display of it: a length or a comparison.
@@ -2395,6 +2398,57 @@ describe('the markup list of a target (1010)', () => {
 		expect(bulkMarkupItemText({ ...script, namespace: 'svg' })).toBe('<svg:script>steal()</svg:script>');
 		// A hidden character in a value shows as its mark, never as nothing.
 		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B']] })).toBe(`<a href="https://a.example/${bulkVisibleText('\u200B')}">`);
+	});
+
+	it('shows a name with a quote replaced, so it does not read as an attribute with a value', () => {
+		const named = bulkMarkupItemText({ ...link, attributes: [['x="https://evil.example/', 'y']] });
+		expect(named).toBe('<a x=&quot;https://evil.example/="y">');
+		expect(named).not.toBe(bulkMarkupItemText({ ...link, attributes: [['x', 'https://evil.example/'], ['', 'y']] }));
+		expect(bulkMarkupItemText({ ...link, attributes: [['<b', '1']] })).toBe('<a &lt;b="1">');
+		expect(bulkMarkupItemText({ ...link, element: 'x"y', attributes: [] })).toBe('<x&quot;y>');
+	});
+
+	it('shows a colon in an HTML element name replaced, so it does not read as a namespace', () => {
+		expect(bulkMarkupItemText({ ...link, element: 'svg:a' })).toBe('<svg&colon;a href="https://partner.example/p?q=1&amp;r=2">');
+		expect(bulkMarkupItemText({ ...link, element: 'svg:a' })).not.toBe(bulkMarkupItemText({ ...link, namespace: 'svg' }));
+	});
+
+	it('marks a soft hyphen between letters in a link target, where running text would keep it in place', () => {
+		const shy = String.fromCodePoint(0xad);
+		const target = bulkMarkupItemText({ ...link, attributes: [['href', `https://pay${shy}pal.example/`]] });
+		expect(target).toBe('<a href="https://pay\u27E8U+00AD\u27E9pal.example/">');
+		expect(target).not.toBe(bulkMarkupItemText({ ...link, attributes: [['href', 'https://paypal.example/']] }));
+		// The element's own text is running text: a soft hyphen between its letters stays in place.
+		expect(bulkMarkupItemText({ ...templated, text: `Was${shy}ser` })).toBe(`<p>Was${shy}ser</p>`);
+	});
+
+	it('marks a no-break space in an attribute name, so one name does not read as two attributes', () => {
+		const nbsp = String.fromCodePoint(0xa0);
+		const line = bulkMarkupItemText({ ...link, attributes: [[`a${nbsp}href`, 'https://good.example/'], ['href', 'https://evil.example/']] });
+		expect(line).toBe('<a a⟨U+00A0⟩href="https://good.example/" href="https://evil.example/">');
+		expect(line).not.toBe(bulkMarkupItemText({ ...link, attributes: [['a', ''], ['href', 'https://good.example/'], ['href', 'https://evil.example/']] }));
+		// Every space other than the plain one, in an element name too; a value keeps its spaces.
+		expect(bulkMarkupItemText({ ...link, element: `a${String.fromCodePoint(0x3000)}b`, attributes: [] })).toBe('<a⟨U+3000⟩b>');
+		expect(bulkMarkupItemText({ ...link, attributes: [['alt', `10${nbsp}cm`]] })).toBe(`<a alt="10${nbsp}cm">`);
+	});
+
+	it('marks a tab or line break in a name or value instead of showing it as layout', () => {
+		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://good.example\n\n.evil.example/']] }))
+			.toBe('<a href="https://good.example⟨U+000A⟩⟨U+000A⟩.evil.example/">');
+		expect(bulkMarkupItemText({ ...link, attributes: [['title', 'a\tb\rc']] })).toBe('<a title="a⟨U+0009⟩b⟨U+000D⟩c">');
+		expect(bulkMarkupItemText({ ...link, attributes: [['x\ny', '1']] })).toBe('<a x⟨U+000A⟩y="1">');
+	});
+
+	it('marks a joiner between letters in script and style text, where a name the code uses could hide it', () => {
+		const zwnj = String.fromCodePoint(0x200c);
+		const zwj = String.fromCodePoint(0x200d);
+		expect(bulkMarkupItemText({ ...script, text: `location=a${zwnj}b` })).toBe('<script>location=a⟨U+200C⟩b</script>');
+		expect(bulkMarkupItemText({ ...script, text: `location=a${zwnj}b` })).not.toBe(bulkMarkupItemText({ ...script, text: 'location=ab' }));
+		expect(bulkMarkupItemText({ ...script, element: 'style', text: `.a${zwnj}b{}` })).toBe('<style>.a⟨U+200C⟩b{}</style>');
+		// A ZWJ between letters is marked in any text; the case above is the one only code text marks.
+		expect(bulkMarkupItemText({ ...script, element: 'style', text: `.a${zwj}b{}` })).toBe('<style>.a⟨U+200D⟩b{}</style>');
+		// A mark the value already carries is not marked a second time.
+		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B\n']] })).toBe('<a href="https://a.example/⟨U+200B⟩⟨U+000A⟩">');
 	});
 
 	it('lists a write under a head naming the field, added and removed, and says plain formatting is left out', () => {

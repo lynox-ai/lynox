@@ -1259,13 +1259,35 @@ export interface BulkFieldMarkupChange {
  *  characters show as their marks (`bulkVisibleText`). A `"` in a value shows as `&quot;`, so a
  *  value cannot close its quote and seem to set a second attribute, and a `&` as `&amp;`, so a
  *  typed `&quot;` does not read as a quote; an element outside HTML
- *  carries its namespace (`svg:a`), so an SVG link does not read as an HTML one. */
+ *  carries its namespace (`svg:a`), so an SVG link does not read as an HTML one.
+ *  Names are replaced the same way, and a `<` in them as `&lt;`, so an attribute named `x="y`
+ *  does not read as an attribute with a value; a `:` in an HTML element's name shows as `&colon;`,
+ *  so it does not read as a namespace. Names and values are not running text: every hidden
+ *  character in them shows (`inPlace: false`), also one allowed between letters, so a soft hyphen
+ *  in a link target is marked. A tab or line break in a name or value shows as its mark too, not
+ *  as layout (a URL parser drops it, so a target broken over lines would read as its first line),
+ *  and so does any space in a name other than the plain one: the tokenizer ends a name only at
+ *  ASCII whitespace, so `a` + U+00A0 + `href` is one name that would read as two.
+ *  The element's text is running text, except in `script` and `style`: there a joiner between
+ *  letters is part of a name the code uses, so it is marked as well.
+ *  The result is the line as the page shows it: it must not be passed through
+ *  `bulkVisibleText` again, which would mark the marks. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
 	if (item.kind === 'comment') return bulkVisibleText(`<!--${item.text ?? ''}-->`);
-	const attrs = item.attributes.map(([name, value]) => ` ${name}="${value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"`).join('');
-	const name = item.namespace === 'html' ? item.element : `${item.namespace}:${item.element}`;
+	const replaced = (s: string): string => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+	const marked = (s: string, spaces: boolean): string =>
+		// printCodePoint only on the characters marked here: it would mark the `⟨` of every mark too.
+		Array.from(visibleText(s, { inPlace: false }), (c) =>
+			c === '\t' || c === '\n' || c === '\r' || (spaces && c !== ' ' && /\p{Zs}/u.test(c)) ? printCodePoint(c, true) : c).join('');
+	const shownName = (s: string): string => marked(replaced(s).replaceAll('<', '&lt;'), true);
+	const attrs = item.attributes
+		.map(([name, value]) => ` ${shownName(name)}="${marked(replaced(value), false)}"`).join('');
+	const element = shownName(item.element);
+	const name = item.namespace === 'html' ? element.replaceAll(':', '&colon;') : `${item.namespace}:${element}`;
 	const open = `<${name}${attrs}>`;
-	return bulkVisibleText(item.text === null ? open : `${open}${item.text}</${name}>`);
+	if (item.text === null) return open;
+	const code = item.element.toLowerCase() === 'script' || item.element.toLowerCase() === 'style';
+	return `${open}${visibleText(item.text, { inPlace: !code })}</${name}>`;
 }
 
 /** One line of a target's markup list. */
