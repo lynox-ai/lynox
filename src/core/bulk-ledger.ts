@@ -5730,6 +5730,23 @@ export class BulkLedger {
       .get(runId) !== undefined;
   }
 
+  /**
+   * Whether the run ended short of done and left a write in the target that nothing took back: a
+   * target written, or sent and never recorded, whose `undone_at` is empty. Judged by the targets,
+   * not by the halt reason, so an atomic run whose rollback did not complete and an external run
+   * stopped part-way count alike. A target found already holding its value with no send that may
+   * have landed ({@link FOUND_SQL}) was not written by the run: the rollback leaves it, and so does
+   * this. The written set is the `written` head of {@link BULK_HEAD_SQL} with the targets sent and
+   * never recorded; a found target a send may have landed on stays in it. `false` for no such run.
+   */
+  leftWrites(runId: string): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs r WHERE r.id = ? AND r.phase NOT IN ('done','undone') AND EXISTS (
+         SELECT 1 FROM bulk_targets t WHERE t.run_id = r.id AND t.undone_at IS NULL AND ${WRITING_SQL}
+           AND ((t.applied_at IS NOT NULL AND NOT ${FOUND_SQL}) OR (t.applied_at IS NULL AND t.write_sent = 1)))`,
+    ).get(runId) !== undefined;
+  }
+
   loadTarget(runId: string, seq: number): ApplyTarget | null {
     const r = this.engineDb.getDb().prepare(
       `SELECT ${APPLY_TARGET_COLUMNS} FROM bulk_targets WHERE run_id = ? AND seq = ?`,
