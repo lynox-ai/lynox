@@ -1262,6 +1262,42 @@ export function outboundEffectOfWrite(
   return effectOfReading(readWriteRequest(url, body, headers));
 }
 
+/** More distinct reasons than this, and the question says the general note instead of a list. */
+export const EFFECT_REASONS_MAX = 3;
+
+/**
+ * Why a write the field table holds is held, as the owner's question and the model are told: the
+ * fixed reasons, each once, in table order; empty where it is not held by the table, or where
+ * more than {@link EFFECT_REASONS_MAX} reasons would apply (the general note says it then). Never
+ * a reason that could point away from where the write lands:
+ * - a request that may reach more than one route (a `rest_route` beside its path) gets the reason
+ *   that WordPress may route it elsewhere, never the reason of one of its routes;
+ * - a body a part of which was not read gets the reason that what it sets is not known, never the
+ *   reason of one field it may set.
+ * Display only: whether a write is held stays {@link outboundEffectOfWrite}'s.
+ */
+export function outboundEffectReasons(
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+): readonly string[] {
+  if (isReadMethod(method.toUpperCase())) return [];
+  const reading = readWriteRequest(url, body, headers);
+  if (effectOfReading(reading) === null) return [];
+  if (reading.routes.length > 1) return [UNCLEAR_SAYS.route];
+  if (reading.everyField) return [UNCLEAR_SAYS.part_unread];
+  const reasons: string[] = [];
+  for (const entry of entriesOnPath(reading)) {
+    const { fields, meta } = entry;
+    const hit = fields === 'any' || fields.some((f) => reading.fields.has(f))
+      || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
+    if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
+  }
+  if (reading.unclear) {
+    const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
+    if (!reasons.includes(unclear)) reasons.push(unclear);
+  }
+  return reasons.length > EFFECT_REASONS_MAX ? [] : reasons;
+}
+
 /**
  * Whether the headers declare the body as JSON and nothing else: at least one Content-Type, and
  * each is `application/json`, with at most a UTF-8 charset. PHP fills its form fields only for a
@@ -1515,12 +1551,19 @@ export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   part_unread: 'a part of this body cannot be read here, so what it sets is not known',
 };
 
+/**
+ * The entries of {@link OUTBOUND_EFFECT_FIELDS} on a reading's routes, in table order. A path that
+ * does not normalize cleanly counts for the entries bound to its host, as in
+ * `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear`.
+ */
+function entriesOnPath(reading: WriteRequestReading): readonly OutboundEffectField[] {
+  return OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
+    && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+}
+
 /** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
 function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
-  // A path that does not normalize cleanly counts for the entries bound to its host, as in
-  // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
-  const onPath = OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
-    && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+  const onPath = entriesOnPath(reading);
   for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };

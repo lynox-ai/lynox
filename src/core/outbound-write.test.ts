@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -2400,5 +2400,49 @@ describe('a secret inside JSON text inside a value', () => {
     expect(pathHoldsSecret(deep('{"a":"b"}'), mask)).toBe(true);
     // Control: one level less is read, and holds nothing.
     expect(pathHoldsSecret(`https://h.example/a/${encodeURIComponent(wrap(wrap('{"a":"b"}')))}`, mask)).toBe(false);
+  });
+});
+
+// What the owner's question and the model are told about a write the field table holds. Display
+// only; whether it is held stays `outboundEffectOfWrite`'s, and the two agree on every row below.
+describe('outboundEffectReasons', () => {
+  const WC = 'https://shop.example.com/wp-json/wc/v3';
+  const JSON_CT = { 'content-type': 'application/json' };
+  const says = (url: string, body: string, headers: Record<string, string> = JSON_CT): readonly string[] =>
+    outboundEffectReasons(url, 'POST', body, headers);
+  const STATUS = 'WooCommerce emails the customer and the shop when an order changes status';
+  const PAID = 'WooCommerce completes the payment, reduces stock and emails the customer';
+
+  it('names a request that may reach a second route by the route reason, never by its path\'s entry', () => {
+    const url = `${WC}/orders/1?rest_route=/wp/v2/users/1`;
+    const body = '{"status":"pending","roles":["administrator"]}';
+    expect(outboundEffectOfWrite(url, 'POST', body, JSON_CT)?.says, 'positive control: the path\'s entry is met first').toBe(STATUS);
+    expect(says(url, body)).toEqual([UNCLEAR_SAYS.route]);
+    // CONTROL: the same write without the second route gives its own reason.
+    expect(says(`${WC}/orders/1`, body)).toEqual([STATUS]);
+  });
+
+  it('names a body a part of which was not read by the reason that what it sets is not known', () => {
+    // Larger than the gate reads: every field of the table counts, the first entry's among them.
+    const large = `status=completed&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    const headers = { 'content-type': 'application/x-www-form-urlencoded' };
+    expect(outboundEffectOfWrite(`${WC}/orders/1`, 'POST', large, headers)?.says, 'positive control: held by the first entry').toBe(STATUS);
+    expect(says(`${WC}/orders/1`, large, headers)).toEqual([UNCLEAR_SAYS.part_unread]);
+    expect(says(`${WC}/orders/1`, '{"status":"completed"}')).toEqual([STATUS]);
+  });
+
+  it('names every reason a write meets, each once, in table order', () => {
+    expect(says(`${WC}/orders/7`, '{"set_paid":true,"status":"completed"}')).toEqual([STATUS, PAID]);
+    const stock = says(`${WC}/products/5`, '{"stock_status":"instock","manage_stock":true}');
+    expect(stock).toHaveLength(1);
+  });
+
+  it('gives no list above its limit, and nothing for a write the table does not hold', () => {
+    const four = '{"status":"completed","set_paid":true,"customer_id":3,"meta_data":[{"key":"_order_key","value":"x"}]}';
+    expect(outboundEffectOfWrite(`${WC}/orders/7`, 'POST', four, JSON_CT), 'positive control: it is held').not.toBeNull();
+    expect(EFFECT_REASONS_MAX).toBe(3);
+    expect(says(`${WC}/orders/7`, four)).toEqual([]);
+    expect(says(`${WC}/orders/7`, '{"customer_note":"x"}')).toEqual([]);
+    expect(outboundEffectReasons(`${WC}/orders/7`, 'GET', '{"status":"completed"}', JSON_CT)).toEqual([]);
   });
 });

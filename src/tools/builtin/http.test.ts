@@ -10702,6 +10702,34 @@ describe('write approvals for the write the question showed (270)', () => {
     const REFUSED = 'requires user consent but no interactive prompt is available';
     const STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
     const STATUS_SAYS = 'WooCommerce emails the customer and the shop when an order changes status';
+    const PAID_SAYS = 'WooCommerce completes the payment, reduces stock and emails the customer';
+    const ROUTE_SAYS = 'WordPress may route this request to another resource than its address names';
+
+    // A reason never points away from where the write lands: a request that may reach another
+    // route than its path names is told that, never the reason of the path's own entry.
+    it('asks for a write that names a second route by the route reason, never by its path\'s', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270({ answer: 'deny' });
+      const refused = await visible({ url: `${SHOP}/orders/1?rest_route=/wp/v2/users/1`, method: 'POST', headers: JSON_CT, body: '{"status":"pending","roles":["administrator"]}' }, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${ROUTE_SAYS}. It is asked every time.`);
+      expect(question(prompt, 0)).not.toContain(STATUS_SAYS);
+      expect(refused).toContain(`Why it is held: ${ROUTE_SAYS}.`);
+      expect(refused).not.toContain(STATUS_SAYS);
+    });
+
+    it('names each reason a write meets once, and above three the general note', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270();
+      await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true}' }, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${STATUS_SAYS}. Why: ${PAID_SAYS}. It is asked every time.`);
+      // Two stock fields share one reason: said once.
+      await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock","manage_stock":true}' }, agent);
+      expect(question(prompt, 1).split(STOCK_SAYS).length).toBe(2);
+      // Four reasons: the general note, no list.
+      await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true,"customer_id":3,"meta_data":[{"key":"_order_key","value":"x"}]}' }, agent);
+      expect(question(prompt, 2)).toContain('This sends or issues something and is asked every time.');
+      expect(question(prompt, 2)).not.toContain(' Why: ');
+    });
     const german = (agent: never): never => Object.assign(agent as object, { dialogLanguage: 'de' }) as never;
 
     // The entry the write meets says why it is held: in the owner's question, in the instance's
@@ -10847,7 +10875,7 @@ describe('write approvals for the write the question showed (270)', () => {
     });
 
     // A multipart body on a host whose fields set something off is held for both reasons: the
-    // question says the method cannot be read and what the field sets off, and names no delete.
+    // question says the method cannot be read and what the field it sets sets off, and names no delete.
     it('a multipart write to an effect host says its method cannot be read, and what it sets off', async () => {
       const { agent, prompt } = agent270();
       const multipart = '--b\r\nContent-Disposition: form-data; name="stock_status"\r\n\r\ninstock\r\n--b--';

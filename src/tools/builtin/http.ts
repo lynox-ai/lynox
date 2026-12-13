@@ -41,14 +41,14 @@ import {
   MIN_USEFUL_EXTRACT_CHARS,
 } from '../../core/html-extract.js';
 import type { HtmlExtractResult } from '../../core/html-extract.js';
-import { onBoxBlock, pv } from '../../core/prompt-value.js';
+import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
 import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, type StorePass } from '../../core/store-pass.js';
@@ -3943,11 +3943,12 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // A field whose value sets off such an effect (a WooCommerce order's status, a product's stock)
     // counts the same, on a host with or without a connected account: the same table a bulk run
     // holds back from (`OUTBOUND_EFFECT_FIELDS`), read from the query and from the body as sent.
-    // The entry it meets says why, in the owner's question and to the model when it is refused.
-    const effectHit = outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
-    const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) || effectHit !== null;
-    // What the model is told when the write is refused: the entry's fixed reason, in English.
-    const effectHeld = effectHit === null ? '' : ` ${effectHeldNote(effectHit.says)}`;
+    const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
+      outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers) !== null;
+    // Why the field table holds it, for the owner's question and for the model when it is refused
+    // (`outboundEffectReasons`): display only, the decision above stays the table's.
+    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
+    const effectHeld = effectReasons.map((says) => ` ${effectHeldNote(says)}`).join('');
     // A write to an account connected through a built-in provider (a profile with `preset_id`)
     // is asked every time, and no contract grants one: one scope of such a provider can cover
     // creating, changing, cancelling, booking a payment, issuing and sending, and a provider
@@ -4164,7 +4165,8 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             // it is asked as the strongest write, which no other note names.
             // A field of the field table says what it sets off (`effectSaysIn`); a write that is held
             // by its path alone keeps the general note.
-            const effectNote = effectHit === null ? said.noteEffect : said.noteEffectWhy(effectSaysIn(agent.dialogLanguage ?? 'en', effectHit.says));
+            const effectNote = effectReasons.length === 0 ? said.noteEffect
+              : pv`${joinPrompts(effectReasons.map((says) => said.noteEffectWhy(effectSaysIn(agent.dialogLanguage ?? 'en', says))), '')}${said.noteEffectEnd}`;
             const note = unreadBody && !remembers
               ? (outboundEffect ? pv`${said.noteUnread}${effectNote}` : connectedAccount ? pv`${said.noteUnread}${said.noteConnected}` : pv`${said.noteUnread}${said.noteEveryTime}`)
               : remembers
