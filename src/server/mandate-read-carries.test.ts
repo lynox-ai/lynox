@@ -81,7 +81,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     api_key api_base_url bugsink google api_cost_source avg_duration_ms default_context_window_tokens
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt
     preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method
-    oauth_grant connected_by connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
+    oauth_grant connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
     subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes
   `],
   // What it cost: money, tokens, budgets.
@@ -130,6 +130,7 @@ const listOf = (at: string): Record<string, Kind> => ({
 });
 /** Field names placed per route, for names whose kind depends on the route. */
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
+  // Who made a chat or a task is a principal tag: null for the owner, `mandate:<address>` for a person with access.
   'GET /api/threads': { title: 'title', summary: 'summary' },
   // A failed run's error stands where its answer would; it is kept encrypted because it can echo the request.
   'GET /api/history/runs': { error_text: 'answer' },
@@ -144,16 +145,17 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     ...listOf('list'), 'listFilters.product_type': 'values', 'listFilters.vendor': 'values', 'listFilters.status': 'values',
   },
   // A mailbox's address and display name, and the tone instruction its owner wrote for it.
-  'GET /api/mail/accounts': { 'accounts.displayName': 'names', 'accounts.address': 'names', 'accounts.persona': 'task' },
-  'GET /api/inbox/notification-prefs': { 'accounts.displayName': 'names', 'accounts.address': 'names' },
-  // What the owner wrote for the agent about an API, and the account a connection signed in as.
+  'GET /api/mail/accounts': { 'accounts.displayName': 'names', 'accounts.address': 'address', 'accounts.persona': 'task' },
+  'GET /api/inbox/notification-prefs': { 'accounts.displayName': 'names', 'accounts.address': 'address' },
+  // What the owner wrote for the agent about an API, and three addresses: who wrote the profile and who
+  // connected it (`mandate:<address>`, shown to every reader), and the account a connection signed in as.
   'GET /api/api-profiles': {
-    name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', 'profiles.oauth_grant.account': 'names',
-    'profiles.oauth_grant.state': 'state',
+    name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', 'profiles.oauth_grant.account': 'address',
+    'profiles.oauth_grant.state': 'state', 'profiles.created_by': 'address', 'profiles.oauth_grant.connected_by': 'address',
   },
   'GET /api/api-profiles/:id': {
-    name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', profile: 'state', 'profile.oauth_grant.account': 'names',
-    'profile.oauth_grant.state': 'state',
+    name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', profile: 'state', 'profile.oauth_grant.account': 'address',
+    'profile.oauth_grant.state': 'state', 'profile.created_by': 'address', 'profile.oauth_grant.connected_by': 'address',
   },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
   'GET /api/thread-insights': { title: 'title' },
@@ -190,13 +192,14 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     'runs.tool_calls.duration_ms': 'state', 'runs.tool_calls.sequence_order': 'state',
     'runs.wire_snapshots': 'state', 'runs.wire_snapshots.run_id': 'state', 'runs.wire_snapshots.turn_index': 'state',
     'runs.wire_snapshots.model': 'state', 'runs.wire_snapshots.provider': 'state', 'runs.wire_snapshots.system_prompt_hash': 'state',
-    'runs.wire_snapshots.user_message': ['task', 'memory'], 'runs.wire_snapshots.user_message_chars': 'state',
+    'runs.wire_snapshots.user_message': ['task', 'memory', 'tasks'], 'runs.wire_snapshots.user_message_chars': 'state',
     'runs.wire_snapshots.tool_names': 'state', 'runs.wire_snapshots.tool_count': 'state', 'runs.wire_snapshots.tool_choice': 'state',
     'runs.wire_snapshots.temperature': 'state', 'runs.wire_snapshots.max_tokens': 'state', 'runs.wire_snapshots.ephemeral_tail_present': 'state',
     'runs.wire_snapshots.ephemeral_tail_chars': 'state', 'runs.wire_snapshots.captured_at': 'state',
     'runs.wire_snapshots.wire_diff': 'state', 'runs.wire_snapshots.wire_diff.typed_found': 'state', 'runs.wire_snapshots.wire_diff.typed_chars': 'state',
     'runs.wire_snapshots.wire_diff.assembled_chars': 'state', 'runs.wire_snapshots.wire_diff.injected_chars': 'state',
-    'runs.wire_snapshots.wire_diff.injected_prefix': 'memory', 'runs.wire_snapshots.wire_diff.injected_suffix': 'memory',
+    // The part the engine added to a request: retrieved memory and context, and the task overview (open tasks with their assignees).
+    'runs.wire_snapshots.wire_diff.injected_prefix': ['memory', 'tasks'], 'runs.wire_snapshots.wire_diff.injected_suffix': ['memory', 'tasks'],
     compaction_events: 'state', 'compaction_events.session_id': 'state', 'compaction_events.trigger': 'state',
     'compaction_events.occupancy_before': 'state', 'compaction_events.occupancy_after': 'state', 'compaction_events.messages_before': 'state',
     'compaction_events.messages_after': 'state', 'compaction_events.summary_chars': 'state',
@@ -567,10 +570,14 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     const { computeComposition } = await import('../core/context-composition-probe.js');
     const composition = { ...computeComposition([{ role: 'user', content: 'Bitte eine Offerte für Brunner' }], { lastRealInputTokens: 100 }), cacheReadTokens: 50 };
     history.updateRun(run, { responseText: 'Entwurf mit Preisen', costUsd: 0.01, status: 'completed', compositionJson: JSON.stringify(composition) });
-    // One captured request of the run (the owner's debug capture), and a compaction of the chat.
+    // One captured request of the run (the owner's debug capture), and a compaction of the chat. The
+    // request leads with what the engine adds: the task overview as the task manager fences it, then context.
+    const { compose, renderFence } = await import('../core/data-boundary.js');
+    const overview = compose([renderFence('task_overview', 'Overdue: "Acme anrufen", due 2026-12-01, HIGH [Acme]')]);
+    const userMessage = `${overview}\n[Kontext: Brunner zahlt spät]\n\nOfferte vorbereiten`;
     history.insertWireSnapshot({
       runId: run, turnIndex: 0, model: 'test-model', provider: 'anthropic', systemPromptHash: 'h1',
-      userMessage: '[Kontext: Brunner zahlt spät] Offerte vorbereiten', userMessageChars: 48, toolNames: ['read_file'], toolCount: 1,
+      userMessage, userMessageChars: userMessage.length, toolNames: ['read_file'], toolCount: 1,
       toolChoice: 'auto', temperature: 0.2, maxTokens: 1000, ephemeralTailPresent: true, ephemeralTailChars: 10, capturedAt: Date.now(),
     });
     history.insertCompactionEvent({ sessionId: THREAD, runId: run, trigger: 'manual', occupancyBefore: 90, occupancyAfter: 20, messagesBefore: 10, messagesAfter: 2, summaryChars: 30 });
@@ -708,6 +715,7 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     apis.register({ id: 'wetter', name: 'Wetter', base_url: 'https://api.example.invalid/v1', description: 'Wetterdaten', auth: { type: 'bearer' }, ...written }, 'load');
     apis.register({
       id: 'crm-api', name: 'CRM', base_url: 'https://crm.example.invalid/api', description: 'Kundendaten', auth: { type: 'bearer' }, ...written,
+      created_by: `mandate:${MANDATE_EMAIL}`,
       oauth_grant: { connected_by: `mandate:${MANDATE_EMAIL}`, connected_mandate_id: MANDATE_ID, state: 'connected', account: { label: 'ida@crm.example.invalid', source: 'id-token' } },
     }, 'load');
     paths['GET /api/api-profiles/:id'] = '/api/api-profiles/crm-api';
@@ -900,8 +908,12 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(holds({ label: '', source: null, inner: { flag: false, list: [], deeper: [{ text: '' }] } })).toBe(false);
       expect(holds({ inner: { deeper: [{ text: 'x' }] } })).toBe(true);
       const account = (value: string): Measured => measure('GET /api/api-profiles', 'application/json', `{"profiles":[{"oauth_grant":{"account":${value}}}]}`);
-      expect(account('{"label":"","source":null}').reached.has('names')).toBe(false);
-      expect(account('{"label":"ida@example.invalid","source":null}').reached.get('names')).toBe('profiles.oauth_grant.account');
+      expect(account('{"label":"","source":null}').reached.has('address')).toBe(false);
+      expect(account('{"label":"ida@example.invalid","source":null}').reached.get('address')).toBe('profiles.oauth_grant.account');
+      // An address is not a name: a declaration that says names for a route that sends only addresses is red.
+      const addressed = account('{"label":"ida@example.invalid","source":null}');
+      expect(undeclared(['task', 'names'], addressed)).toEqual(['address (profiles.oauth_grant.account)']);
+      expect(undeclared(['task', 'address'], addressed)).toEqual([]);
     });
 
     it('a settings page and any route: a field nothing placed is unplaced, also one a known name holds', () => {

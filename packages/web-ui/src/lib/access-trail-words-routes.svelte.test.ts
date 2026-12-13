@@ -105,6 +105,14 @@ describe('the word names what the read returns (U-306 N1)', () => {
 		]);
 	});
 
+	it('keeps addresses and names apart: a word that names only addresses does not name names, and the reverse (control)', () => {
+		const addresses = { de: 'API-Verbindungen mit Adressen', en: 'API connections with addresses' };
+		const names = { de: 'Liste der Einträge mit Namen', en: 'List of entries with their names' };
+		expect(unnamed('GET /api/api-profiles', ['names'], (l) => addresses[l])).toEqual(['GET /api/api-profiles: names (de)', 'GET /api/api-profiles: names (en)']);
+		expect(unnamed('GET /api/api-profiles', ['address'], (l) => addresses[l])).toEqual([]);
+		expect(unnamed('GET /api/subjects', ['address'], (l) => names[l])).toEqual(['GET /api/subjects: address (de)', 'GET /api/subjects: address (en)']);
+	});
+
 	it('gives a HEAD read the word of its GET route', () => {
 		expect(readWord('HEAD /api/threads')).toEqual(readWord('GET /api/threads'));
 		expect(readWord('HEAD /api/backups')).toEqual(readWord('GET /api/backups'));

@@ -163,7 +163,7 @@ describe('the words added at the design gate (U-306 N1)', () => {
 			['GET /api/workflows/:id/steps', '/api/workflows/w-1/steps', 'Ergebnisse und Kosten der Schritte eines Workflow-Laufs'],
 			['GET /api/history/runs/:id/tool-calls', '/api/history/runs/r-1/tool-calls', 'Werkzeugaufrufe eines Laufs mit Ein- und Ausgaben und Kosten'],
 			['GET /api/bulk/runs/:id/targets', '/api/bulk/runs/b-1/targets', 'Ziele eines Massenlaufs mit Werten vorher und nachher'],
-			['GET /api/subjects/:id/footprint', '/api/subjects/s-1/footprint', 'Ein Eintrag (Person, Firma) mit Namen und Fundstellen: Tabellenzeilen, Chats mit Titel, Zusammenfassung und Kosten, Gedächtniseinträge, Aufgaben'],
+			['GET /api/subjects/:id/footprint', '/api/subjects/s-1/footprint', 'Ein Eintrag (Person, Firma, Produkt …) mit Namen und Fundstellen: Tabellenzeilen, Chats mit Titel, Zusammenfassung und Kosten, Gedächtniseinträge, Aufgaben'],
 			['GET /api/inbox/items/:id/context', '/api/inbox/items/i-1/context', 'Weitere Mails vom und an den Absender einer Mail'],
 		];
 		await render(cases.map(([action, path], i) => read(action, path, i + 1)));
@@ -241,7 +241,7 @@ describe('the same read again, one line (U-306 C)', () => {
 		const list = items();
 		expect(list.map((li) => li.dataset['entryKind'])).toEqual(['repeat', 'event']);
 		const summary = text(list[0]?.querySelector('[data-repeat-summary]'));
-		expect(summary).toMatch(/^Lesezugriff Stand eines Massenlaufs mit Kosten und Hosts aus neuen Werten \(3×, .+–.+\) GET \/api\/bulk\/runs\/b-1$/);
+		expect(summary).toMatch(/^Lesezugriff Stand eines Massenlaufs mit Kosten, Werten der Shop-Filter, den neuen Werten und ihren Hosts \(3×, .+–.+\) GET \/api\/bulk\/runs\/b-1$/);
 		// Opening it shows each read.
 		expect(list[0]?.querySelectorAll('details [data-entry-kind="event"]')).toHaveLength(3);
 	});

@@ -143,7 +143,7 @@ export type Carry =
 	| 'state' | 'messages' | 'mail' | 'other_mails' | 'task' | 'answer' | 'result' | 'io' | 'values'
 	| 'content' | 'summary' | 'title' | 'interaction' | 'cost' | 'rows' | 'memory' | 'contact'
 	| 'changes' | 'deals' | 'graph' | 'artifact' | 'file' | 'export' | 'names' | 'tasks' | 'rules'
-	| 'steps' | 'workflow' | 'thinking';
+	| 'steps' | 'workflow' | 'thinking' | 'address';
 
 /** The term a word must hold for each kind of content, DE and EN. */
 export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de: RegExp; readonly en: RegExp }>> = {
@@ -169,12 +169,13 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	artifact: { de: /Artefakt/, en: /artifact/i },
 	file: { de: /Datei/, en: /file/i },
 	export: { de: /Export/, en: /export/i },
-	names: { de: /Namen|Personen, Firmen|Adresse/, en: /names|people, companies|a person or company|address/i },
+	names: { de: /Namen|Personen, Firmen/, en: /names|people, companies|its name/i },
 	tasks: { de: /Aufgaben/, en: /tasks/i },
 	rules: { de: /Regeln/, en: /rules/i },
 	steps: { de: /Schritte/, en: /step/i },
 	workflow: { de: /Workflow/, en: /workflow/i },
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
+	address: { de: /Adresse/, en: /address/i },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -207,7 +208,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/items': ['mail'],
 	'GET /api/inbox/cold-start': ['state'],
 	'GET /api/inbox/rules': ['rules'],
-	'GET /api/mail/accounts': ['names', 'task'],
+	'GET /api/mail/accounts': ['names', 'address', 'task'],
 	'GET /api/knowledge/entries': ['memory'],
 	'GET /api/knowledge/blocks': ['memory'],
 	'GET /api/memory/:ns': ['content', 'memory'],
@@ -225,7 +226,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/items/:id/full': ['mail'],
 	'GET /api/inbox/items/:id/thread': ['mail', 'interaction'],
 	'GET /api/inbox/items/:id/context': ['other_mails'],
-	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory'],
+	'GET /api/threads/:id/debug-export': ['export', 'title', 'summary', 'messages', 'task', 'answer', 'io', 'cost', 'memory', 'tasks'],
 	'GET /api/history/runs/:id/tool-calls': ['io', 'cost'],
 	'GET /api/files/read': ['content', 'file'],
 	'GET /api/files/download': ['file'],
@@ -264,7 +265,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/tasks/:id/stamp-preview': ['task'],
 	'GET /api/triggers/:id/takeover-preview': ['task', 'result'],
 	'GET /api/triggers/:id/confirm-recipients-preview': ['task'],
-	'GET /api/api-profiles/:id': ['task', 'names'],
+	'GET /api/api-profiles/:id': ['task', 'address'],
 	'GET /api/api-profiles/:id/client': ['state'],
 	'GET /api/connections/records': ['state'],
 	'GET /api/connections/erasures/:id': ['state'],
@@ -275,8 +276,8 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/mail/presets': ['state'],
 	'GET /api/google/status': ['state'],
 	'GET /api/search/reranker/capability': ['state'],
-	'GET /api/inbox/notification-prefs': ['names'],
-	'GET /api/api-profiles': ['task', 'names'],
+	'GET /api/inbox/notification-prefs': ['names', 'address'],
+	'GET /api/api-profiles': ['task', 'address'],
 	'GET /api/backups': ['state'],
 	'GET /api/migration/preview': ['state'],
 };
