@@ -66,9 +66,11 @@ describe('the targets route tells targets of one title apart', () => {
     ]);
   });
 
-  it('folds a title by its spaces around it and its letter case only', () => {
+  it('folds a title as the page shows it: spaces around and between words, letter case, composed letters', () => {
     expect(bulkSharedTitleForm('  Gift CARD ')).toBe('gift card');
-    expect(bulkSharedTitleForm('Gift  Card')).not.toBe(bulkSharedTitleForm('Gift Card'));
+    expect(bulkSharedTitleForm('Gift  \tCard')).toBe(bulkSharedTitleForm('Gift Card'));
+    expect(bulkSharedTitleForm('Gru\u0308ntee')).toBe(bulkSharedTitleForm('Gr\u00FCntee'));
+    expect(bulkSharedTitleForm('Gift Cards')).not.toBe(bulkSharedTitleForm('Gift Card'));
   });
 });
 

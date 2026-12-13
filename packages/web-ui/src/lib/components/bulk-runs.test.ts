@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne, bulkIsolatedName,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -13,6 +13,7 @@ import {
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
 import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import type { BulkTarget } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
@@ -2317,9 +2318,25 @@ describe('what the preview says about a target lynox leaves out', () => {
 		// A note on the cause that asks to plan again already: the line does not ask as well (U-685).
 		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo, true)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5', nothing: true });
 		expect(bulkSkippedHead(counts({ invalid: 5, unchanged: 1 }), true, echo)).toEqual({ text: 'bulk.nothing.products', nothing: true });
-		expect(bulkSkippedHead(counts({ invalid: 5, unchanged: 1 }), true, echo)).toEqual({ text: 'bulk.nothing.products', nothing: true });
 		expect(bulkSkippedHead(counts({ unchanged: 2 }, 3), false, echo)).toEqual({ text: 'bulk.nothing.targets', nothing: true });
 		expect(bulkSkippedHead(counts({ delete: 1 }), false, echo).nothing).toBe(false);
+	});
+});
+
+describe('bulkRowsAdvise: every target left out carries its own advice', () => {
+	type Row = Pick<BulkTarget, 'change' | 'error'>;
+	const left = (error: string): Row => ({ change: 'invalid', error });
+	const written: Row = { change: 'update', error: null };
+	const invalid = (n: number) => ({ changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: n } });
+	it('holds on a Shopify run over named titles where every target left out is one listed under another spelling, all of them loaded', () => {
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), written, left('not_in_filter')], true, true)).toBe(true);
+	});
+	it('does not hold where one is left out for another reason, where not all are loaded, or off such a run', () => {
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), left('not_found')], true, true)).toBe(false);
+		expect(bulkRowsAdvise(invalid(3), [left('not_in_filter'), left('not_in_filter')], true, true)).toBe(false);
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), left('not_in_filter')], true, false)).toBe(false);
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), left('not_in_filter')], false, true)).toBe(false);
+		expect(bulkRowsAdvise(invalid(0), [], true, true)).toBe(false);
 	});
 });
 

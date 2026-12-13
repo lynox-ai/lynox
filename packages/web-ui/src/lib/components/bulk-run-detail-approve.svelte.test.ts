@@ -189,6 +189,13 @@ async function render(): Promise<void> {
 	await settle();
 }
 
+/** Takes the page down within a test, so a second render starts from an empty target. */
+function unmountNow(): void {
+	if (component) unmount(component);
+	component = undefined;
+	target.textContent = '';
+}
+
 const buttonByText = (text: string): HTMLButtonElement | undefined =>
 	[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
 
@@ -266,15 +273,38 @@ describe('approving a preview', () => {
 			expect(target.querySelector('#bulk-approve-nothing')).not.toBeNull();
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).toContain('Gibt es nicht');
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).not.toContain('Gruntee');
-			// The note on the missing title asks to plan again; the row and the line above it say only what happened (U-685).
-			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toContain(t('bulk.invalid.not_in_filter_title_bare'));
+			// Two causes, two pieces of advice, each where its cause is: the note asks for a new run for
+			// the missing title, the row to plan this run again with the store's spelling; the line above
+			// them asks nothing (U-685).
+			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toEqual([t('bulk.invalid.not_in_filter_title')]);
 			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt das einzige Produkt aus. Der Grund steht beim Produkt.');
-			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(2);
 			// The titles the sentences speak of stand first, so the owner can compare the spelling (U-676).
 			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 			const lines = [...block.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? '');
 			expect(lines[0]).toBe('Gelesen werden nur die Produkte mit einem dieser Titel: „Gruntee“ oder „Gibt es nicht“.');
 			expect(block.querySelector('p')?.nextElementSibling?.id).toBe('bulk-approve-nothing');
+		});
+		it('without a note on missing titles, leaves the advice to the rows where each one carries its own, and keeps it above them where one does not', async () => {
+			german();
+			const row = (seq: number, error: string): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error, deselected: false });
+			const filters = { title: ['Gruntee', 'Bio Tee'] };
+			const nothing = (n: number) => ({ total: n, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: n } });
+			const head = (): string | null | undefined => target.querySelector('#bulk-approve-nothing')?.textContent;
+			const replan = 'Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.';
+			// Every product left out is one listed under another spelling, and each row asks: the line above does not.
+			run = makeRun({ listFilters: filters, listTitlesNotFound: [], ...nothing(2) });
+			targets = [row(1, 'not_in_filter'), row(2, 'not_in_filter')];
+			await render();
+			expect(head()).toBe('lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt.');
+			expect(target.textContent!.split('den Lauf mit dem Titel neu zu planen').length - 1).toBe(2);
+			expect(target.textContent).not.toContain(replan);
+			// One of them left out for another reason: that row has no advice, so the line above keeps it.
+			unmountNow();
+			targets = [row(1, 'not_in_filter'), row(2, 'not_found')];
+			await render();
+			expect(head()).toBe(`lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt. ${replan}`);
+			// Whether all of them are loaded is bulkRowsAdvise's to say; its own test covers a run with more.
 		});
 		it('names no missing title where every title was found', async () => {
 			german();

@@ -2718,8 +2718,6 @@ export function bulkInvalidText(
 		refusal?: BulkRefusalDetail | undefined; target?: string | undefined;
 		/** The run reads products named by title: a product the search listed under another spelling says so by its title (U-672). */
 		titled?: boolean | undefined;
-		/** A note on the cause asks to plan the run again already: the line says what happened, without that advice (U-685). */
-		advised?: boolean | undefined;
 	},
 ): string {
 	// An answer the rule refused names the field and the rule it broke, on every run.
@@ -2745,7 +2743,9 @@ export function bulkInvalidText(
 		const field = name === undefined ? '—' : shopify ? bulkFieldNamesText(context?.host ?? null, [name], (k) => i18n.t(k)) : bulkVisibleText(name);
 		return i18n.tf(bulkSecretInContextKey(shopify, context?.dataStore === true), { field });
 	}
-	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t(context.advised === true ? 'bulk.invalid.not_in_filter_title_bare' : 'bulk.invalid.not_in_filter_title');
+	// It keeps its advice beside a note on titles no product holds: that note asks for a new run for
+	// other titles, this line to plan this run again with the title as the store shows it (U-685).
+	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t('bulk.invalid.not_in_filter_title');
 	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
@@ -2796,7 +2796,23 @@ export function bulkInvalidText(
  *  whether anything is left to approve. `nothing` disables the approval: the engine would
  *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
  *  Where every target is left out, it asks to plan the run again, unless `advised`: a note on
- *  the cause carries that advice already, and the page says it once (U-685). */
+ *  the cause, or each target left out ({@link bulkRowsAdvise}), carries that advice already, and
+ *  the page says it once, where the cause is (U-685). */
+/** Whether every target lynox leaves out carries its own advice to plan the run again: on a run
+ *  over products named by title, each one a product listed under another spelling. Only from the
+ *  targets loaded, and only when all the run's left-out targets are among them; otherwise the line
+ *  above them keeps the advice, said twice rather than never (U-685). */
+export function bulkRowsAdvise(
+	run: Pick<BulkRun, 'changes'>,
+	targets: readonly Pick<BulkTarget, 'change' | 'error'>[],
+	shopify: boolean,
+	titled: boolean,
+): boolean {
+	if (!shopify || !titled || run.changes.invalid === 0) return false;
+	const left = targets.filter((t) => t.change === 'invalid');
+	return left.length === run.changes.invalid && left.every((t) => t.error === 'not_in_filter');
+}
+
 export function bulkSkippedHead(
 	run: Pick<BulkRun, 'changes' | 'deselected' | 'judge'>,
 	shopify: boolean,
