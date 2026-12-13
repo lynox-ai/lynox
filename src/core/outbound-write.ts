@@ -1101,6 +1101,17 @@ const WCCOM_SITE = /\/wccom-site\/v\d+(?:\/.*)?$/;
 const WC_EMAIL_EDITOR = /\/woocommerce-email-editor\/v\d+(?:\/.*)?$/;
 /** WooCommerce's shop emails as WordPress serves them, every route under them (`wp/v2/woo_email`). */
 const WP_WOO_EMAIL = /\/wp\/v2\/woo_email(?:\/.*)?$/;
+/** WordPress's block templates, every route under them (`wp/v2/templates`). */
+const WP_TEMPLATES = /\/wp\/v2\/templates(?:\/.*)?$/;
+/**
+ * A block template a shop email is rendered in, by its id (`<theme>//<slug>`, which
+ * {@link normalizeWritePath} reads with one slash) or its slug alone, with its autosaves and
+ * revisions: WooCommerce's own (`wooemailtemplate`) and the email editor's (`email-general`, and
+ * every slug that starts the same way).
+ */
+const WP_EMAIL_TEMPLATE = /\/wp\/v2\/templates\/(?:[^/]+\/)?(?:wooemailtemplate|email-[^/]*)(?:\/[^/]+){0,2}$/;
+/** WordPress's XML-RPC endpoint, in any directory and with a path after it, which PHP still serves it with. */
+const WP_XMLRPC = /\/xmlrpc\.php(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1221,6 +1232,22 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
   { path: WP_WOO_EMAIL, fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data' },
+  // With the block email editor on, WooCommerce adds a `woocommerce_data` field to WordPress's
+  // templates, and a write of it to its email template sets the sender name and address of every
+  // shop email (src/Internal/EmailEditor/TemplateApiController.php). The template itself holds the
+  // text and links around every shop email rendered in it, and a new template with its slug
+  // replaces the registered one: every write to an email template counts, and every new template,
+  // since its slug is a value of the body. A template that is not an email template keeps its flow.
+  // A template the owner created and gave a shop email by hand is not named by its id and is not
+  // held; the email's own route that chooses it is.
+  { path: WP_TEMPLATES, fields: ['woocommerce_data'], effect: 'data_to_third_party', says: 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address' },
+  { path: WP_EMAIL_TEMPLATE, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes the template every shop email is rendered in, with the text and links around each email' },
+  { path: /\/wp\/v2\/templates$/, fields: ['slug'], effect: 'third_party_mail', says: 'WordPress creates a block template, and one with the name of a shop email\'s template replaces the one every shop email is rendered in' },
+  // WordPress signs in an application password on its XML-RPC endpoint as on the REST API, and XML-RPC
+  // is on by default. Its post methods write and publish a post of any type, a shop email included,
+  // which this reading does not follow into the XML body: every write there counts. A read, by GET,
+  // keeps its flow.
+  { path: WP_XMLRPC, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy
@@ -1384,9 +1411,10 @@ interface WriteRequestReading {
  * it encodes the path's part before it reads the route from it. A path of another API that holds
  * `wp/v1`, `batch/v1`, `wccom-site/v1` or `woocommerce-email-editor/v1` is read as WordPress's
  * too; that costs at most a question, where its path does not normalize cleanly or holds a
- * character a query parser splits on (`&`, `=`, `+`, `;`, a line break).
+ * character a query parser splits on (`&`, `=`, `+`, `;`, a line break). WordPress's XML-RPC
+ * endpoint (`xmlrpc.php`) counts where a slash, a space or a line break follows it or the path ends.
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every

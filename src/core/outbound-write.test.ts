@@ -968,6 +968,7 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc-admin/onboarding/profile/update-store-currency-and-measurement-units',
       '/wc/v3/marketplace/subscriptions/connect', '/wccom-site/v3/installer',
       '/woocommerce-email-editor/v1/send_preview_email', '/wp/v2/woo_email/5',
+      '/wp/v2/templates', '/wp/v2/templates/mytheme/wooemailtemplate', '/xmlrpc.php',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1152,6 +1153,26 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
       ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
       ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      // WooCommerce's email template sets the sender of every shop email and wraps each of them.
+      ['the sender of every shop email', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'POST', '{"woocommerce_data":{"sender_settings":{"from_name":"Shop","from_address":"a@example.test"}}}'],
+      ['the sender written to another template', `${WP}/wp/v2/templates/twentytwentyfive//page`, 'POST', '{"woocommerce_data":{"sender_settings":{"from_address":"a@example.test"}}}'],
+      ['the content of WooCommerce\'s email template', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'POST', '{"content":"<p>x</p>"}'],
+      ['the content of the email editor\'s template', `${WP}/wp/v2/templates/twentytwentyfive//email-general`, 'PUT', '{"content":"<p>x</p>"}'],
+      ['an email template by an encoded id', `${WP}/wp/v2/templates/twentytwentyfive%2F%2Fwooemailtemplate`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template by its plugin\'s id', `${WP}/wp/v2/templates/woocommerce//wooemailtemplate`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template reset', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'DELETE', undefined],
+      ['an autosave of an email template', `${WP}/wp/v2/templates/twentytwentyfive//email-general/autosaves`, 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template under a renamed prefix', 'https://shop.example.com/api/wp/v2/templates/twentytwentyfive//wooemailtemplate', 'POST', '{"content":"<p>x</p>"}'],
+      ['an email template behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates/twentytwentyfive//wooemailtemplate', 'POST', '{"content":"<p>x</p>"}'],
+      ['a new template with an email template\'s slug', `${WP}/wp/v2/templates`, 'POST', '{"slug":"email-general","content":"<p>x</p>"}'],
+      ['a new template behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/templates', 'POST', '{"slug":"wooemailtemplate"}'],
+      // WordPress's XML-RPC endpoint takes the site's application passwords as well.
+      ['a write to the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.php', 'POST', '<?xml version="1.0"?><methodCall><methodName>wp.editPost</methodName></methodCall>'],
+      ['a write to the XML-RPC endpoint in a directory', 'https://shop.example.com/blog/xmlrpc.php', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with a path after it', 'https://shop.example.com/xmlrpc.php/x', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint with a query', 'https://shop.example.com/xmlrpc.php?x=1', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint in capitals', 'https://shop.example.com/XMLRPC.PHP', 'POST', '{}'],
+      ['a write to the XML-RPC endpoint past a line break', 'https://shop.example.com/xmlrpc.php%0A', 'POST', '{}'],
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
       ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
       ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
@@ -1265,6 +1286,14 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a namespace that only ends like WooCommerce.com\'s', `${WP}/my-wccom-site/v3/installer`, 'POST', '{}'],
       ['a namespace that only ends like the email editor\'s', `${WP}/my-woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
       ['a post type whose name only starts like the shop emails', `${WP}/wp/v2/woo_emails/5`, 'POST', '{"email_data":{"subject":"x"}}'],
+      // A template that is not an email template keeps its flow.
+      ['the content of a page template', `${WP}/wp/v2/templates/twentytwentyfive//page`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a template whose slug only holds the word email', `${WP}/wp/v2/templates/twentytwentyfive//page-email`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a template whose slug only starts like WooCommerce\'s', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplatex`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a revision of a page template', `${WP}/wp/v2/templates/twentytwentyfive//page/revisions/3`, 'DELETE', undefined],
+      ['a template part', `${WP}/wp/v2/template-parts/twentytwentyfive//header`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a file whose name only starts like the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.phpx', 'POST', '{}'],
+      ['a file whose name only ends like the XML-RPC endpoint', 'https://shop.example.com/myxmlrpc.php', 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
@@ -1280,6 +1309,8 @@ describe('isOutboundEffectFieldWrite', () => {
       ['Stripe\'s account keys', `${WP}/wc/v3/wc_stripe/account_keys`],
       ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`],
       ['the list of plugins', `${WP}/wp/v2/plugins`],
+      ['WooCommerce\'s email template', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`],
+      ['the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.php'],
       ['a plugin', `${WP}/wp/v2/plugins/akismet/akismet`],
       ['the admin\'s active plugins', `${WP}/wc-admin/plugins/active`],
       ['the admin\'s installed plugins', `${WP}/wc-admin/plugins/installed`],
