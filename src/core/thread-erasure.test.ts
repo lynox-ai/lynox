@@ -4,7 +4,7 @@
  * transaction, then what follows the commits), what a failure at each stage leaves, and the registry's own rules. The user's delete
  * of a chat and the erasure of a store connection both run through `eraseThreads`.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,8 +19,8 @@ import {
   type ContainedSinkIds, type ContainedTxSink,
 } from './contained-sinks.js';
 import {
-  ContainedSinkError, THREAD_CONTENT_SINKS, coverageOf, eraseThreads, registerThreadContentSinks, threadErasureIds,
-  type ThreadContentStores,
+  ContainedSinkError, THREAD_CONTENT_SINKS, coverageOf, eraseThreads, recordChatCleanup, registerThreadContentSinks, retryChatCleanups,
+  settleChatCleanup, threadErasureIds, type ThreadContentStores,
 } from './thread-erasure.js';
 import { recordExecutedState, getExecutedResult } from '../tools/builtin/pipeline.js';
 
@@ -372,6 +372,134 @@ describe('the order, and what a failure leaves', () => {
     expect(marked).toEqual([]);
     expect(threads.getThread('chat-a')).toBeDefined();
     expect(taskText(a.run)).toBe(MARK);
+  });
+});
+
+describe('what a chat delete still owes after the commit, and the sweep that finishes it', () => {
+  const AFTER_COMMIT = ['prompts', 'pipeline-memory', 'wire-sink-files'];
+
+  /** The built-in sinks, with the named ones failing on their first call after the commit. */
+  function failingOnce(names: readonly string[]): ContainedSinkRegistry {
+    const built = registry();
+    const r = new ContainedSinkRegistry();
+    const failed = new Set<string>();
+    for (const s of built.all()) {
+      if (s.target.kind !== 'afterCommit' || !names.includes(s.name)) { r.register(s); continue; }
+      const inner = s as ContainedAfterCommitSink;
+      r.register({ ...inner, afterCommit: (ctx: ContainedSinkCtx) => {
+        if (!failed.has(inner.name)) { failed.add(inner.name); throw new ContainedSinkError([`${inner.name} once`]); }
+        inner.afterCommit(ctx);
+      } });
+    }
+    return r;
+  }
+
+  function recordOf(t: string): { sinks: string[]; ids: ContainedSinkIds } | null {
+    const row = history.getDb().prepare('SELECT cleanup_json AS c FROM deleted_threads WHERE id = ?').get(t) as { c: string | null };
+    return row.c === null ? null : JSON.parse(row.c) as { sinks: string[]; ids: ContainedSinkIds };
+  }
+
+  async function deleteRecorded(t: string, r: ContainedSinkRegistry) {
+    return eraseThreads(r, { history: history.getDb(), engine: null }, {
+      kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), [t]),
+    }, { inHistoryTx: recordChatCleanup(t) });
+  }
+
+  function quiet<T>(fn: () => Promise<T>): Promise<T> {
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    return fn().finally(() => spy.mockRestore());
+  }
+
+  it('the transaction that deletes the chat records every step after the commit as owed', async () => {
+    seedChat('chat-a');
+    const result = await deleteRecorded('chat-a', registry());
+    if (!result.ok) throw new Error('fixture: the delete stopped');
+    // Read before the route settles it: what a process that ended right after the commit leaves.
+    const record = recordOf('chat-a');
+    expect(record?.sinks).toEqual(AFTER_COMMIT);
+    expect(record?.ids).toEqual(result.ids);
+    settleChatCleanup(history.getDb(), 'chat-a', result);
+    expect(recordOf('chat-a')).toBeNull();
+  });
+
+  it('a history transaction that rolls back records nothing', async () => {
+    seedChat('chat-a');
+    const r = registry([{ name: 'boom', reads: ['threads'], target: { kind: 'tx', db: 'history' }, erase: () => { throw new Error('disk I/O error'); } }]);
+    const result = await deleteRecorded('chat-a', r);
+    expect(result).toMatchObject({ ok: false, stage: 'history' });
+    expect(history.getDb().prepare('SELECT COUNT(*) AS n FROM deleted_threads').get()).toEqual({ n: 0 });
+  });
+
+  for (const name of ['prompts', 'pipeline-memory', 'wire-sink-files']) {
+    it(`${name} failing once stays owed, and the next pass finishes it and clears the record`, async () => {
+      const a = seedChat('chat-a');
+      const r = failingOnce([name]);
+      const result = await quiet(() => deleteRecorded('chat-a', r));
+      if (!result.ok) throw new Error('fixture: the delete stopped');
+      expect(result.sinks.find((s) => s.name === name)?.state).toBe('failed');
+      settleChatCleanup(history.getDb(), 'chat-a', result);
+      expect(recordOf('chat-a')?.sinks).toEqual([name]);
+      const left = {
+        prompts: () => prompts.getById(a.prompt)?.status === 'pending' && prompts.getById(a.stepPrompt)?.status === 'pending',
+        'pipeline-memory': () => getExecutedResult('wf-chat-a') !== undefined,
+        'wire-sink-files': () => captureFiles().length === 2,
+      }[name]!;
+      expect(left(), 'the failed step left its part').toBe(true);
+
+      expect(await quiet(() => retryChatCleanups(r, history.getDb()))).toEqual({ chats: 1, cleared: 1 });
+      expect(left(), 'the pass finished it').toBe(false);
+      expect(recordOf('chat-a')).toBeNull();
+    });
+  }
+
+  it('a step that fails again stays owed for the next pass', async () => {
+    seedChat('chat-a');
+    const always: ContainedSink = { name: 'late', reads: ['threads'], target: { kind: 'afterCommit' }, afterCommit: () => { throw new ContainedSinkError(['still wrong']); } };
+    const r = registry([always]);
+    const result = await quiet(() => deleteRecorded('chat-a', r));
+    if (!result.ok) throw new Error('fixture: the delete stopped');
+    settleChatCleanup(history.getDb(), 'chat-a', result);
+    expect(recordOf('chat-a')?.sinks).toEqual(['late']);
+    expect(await quiet(() => retryChatCleanups(r, history.getDb()))).toEqual({ chats: 1, cleared: 0 });
+    expect(recordOf('chat-a')?.sinks).toEqual(['late']);
+  });
+
+  it('a step this version no longer has is dropped from the record', async () => {
+    threads.createThread('chat-a');
+    threads.deleteThread('chat-a');
+    history.getDb().prepare('UPDATE deleted_threads SET cleanup_json = ? WHERE id = ?')
+      .run(JSON.stringify({ sinks: ['retired-step'], ids: { ...NO_CONTAINED_IDS, threads: ['chat-a'] } }), 'chat-a');
+    expect(await retryChatCleanups(registry(), history.getDb())).toEqual({ chats: 1, cleared: 1 });
+    expect(recordOf('chat-a')).toBeNull();
+  });
+
+  it('a record that cannot be read is left as it is and named in the log', async () => {
+    threads.createThread('chat-a');
+    threads.deleteThread('chat-a');
+    history.getDb().prepare('UPDATE deleted_threads SET cleanup_json = ? WHERE id = ?').run('{"sinks":"prompts"}', 'chat-a');
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(await retryChatCleanups(registry(), history.getDb())).toEqual({ chats: 1, cleared: 0 });
+      expect(spy.mock.calls.map((c) => String(c[0])).join('')).toContain('could not be read');
+    } finally { spy.mockRestore(); }
+    expect(history.getDb().prepare('SELECT cleanup_json AS c FROM deleted_threads WHERE id = ?').get('chat-a')).toEqual({ c: '{"sinks":"prompts"}' });
+  });
+
+  it('a pass already going is not started twice', async () => {
+    threads.createThread('chat-a');
+    threads.deleteThread('chat-a');
+    let release: () => void = () => undefined;
+    const slow: ContainedSink = {
+      name: 'slow', reads: ['threads'], target: { kind: 'afterCommit' },
+      prepare: () => new Promise<void>((done) => { release = done; }), afterCommit: () => undefined,
+    };
+    history.getDb().prepare('UPDATE deleted_threads SET cleanup_json = ? WHERE id = ?')
+      .run(JSON.stringify({ sinks: ['slow'], ids: { ...NO_CONTAINED_IDS, threads: ['chat-a'] } }), 'chat-a');
+    const r = registry([slow]);
+    const first = retryChatCleanups(r, history.getDb());
+    expect(await retryChatCleanups(r, history.getDb())).toBeNull();
+    release();
+    expect(await first).toEqual({ chats: 1, cleared: 1 });
   });
 });
 

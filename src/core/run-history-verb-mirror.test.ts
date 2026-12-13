@@ -871,7 +871,7 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // … v76 `unknown` in the grant set of every escalation thread that holds a message;
     // v77 the chat client's message key on runs and thread_messages, with its author on runs;
     // v78 the link targets an answer may show; v79 which run with no chat saved an artifact version;
-    // v80 the index on a pipeline run's workflow):
+    // v80 the index on a pipeline run's workflow; v81 what a deleted chat's cleanup still owes):
     //
     // ⚠ This assertion is the one thing in the repo that makes a new migration announce
     // itself, and it does so by failing in a file whose NAME is about the verb mirror —
@@ -879,7 +879,7 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // ran six other test files and found this only through a review. The roster above is
     // the reason to keep it that way: it is a list of what the schema IS, maintained
     // because the number beside it refuses to be wrong.
-    expect((db.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(80);
+    expect((db.prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(81);
     // v45 landed the relocated metrics table:
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='metrics'").get())
       .toEqual({ name: 'metrics' });

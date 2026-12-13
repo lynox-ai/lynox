@@ -645,6 +645,72 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     expect(ps.getById(other)).toMatchObject({ status: 'pending', closed_reason: null });
   });
 
+  function cleanupRecord(threadId: string): { sinks: string[] } | null | undefined {
+    const row = runHistory().getDb().prepare('SELECT cleanup_json AS c FROM deleted_threads WHERE id = ?').get(threadId) as { c: string | null } | undefined;
+    return row === undefined ? undefined : row.c === null ? null : JSON.parse(row.c) as { sinks: string[] };
+  }
+
+  it('a step after the commit that fails is kept as owed, and the erasure sweep finishes it', async () => {
+    const { ts } = stores();
+    const ps = promptStore();
+    const id = randomUUID();
+    ts.createThread(id, { title: 'its question is withdrawn late' });
+    const asked = ps.insertAskUser(id, 'Which list, A or B?');
+    const withdraw = vi.spyOn(ps, 'withdrawForDeletedThread').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let first: { status: number; body: Record<string, unknown> };
+    try {
+      first = await deleteChat(id);
+    } finally {
+      err.mockRestore();
+    }
+
+    // The chat is gone, so the answer is 200; its question is still open, and a second delete finds no chat.
+    expect(first.status).toBe(200);
+    expect(ts.getThread(id)).toBeUndefined();
+    expect(ps.getById(asked)).toMatchObject({ status: 'pending' });
+    expect(cleanupRecord(id)).toMatchObject({ sinks: ['prompts'] });
+    expect((await deleteChat(id)).status).toBe(404);
+
+    const engine = (api as unknown as { engine: { sweepConnectionErasures: () => void } }).engine;
+    engine.sweepConnectionErasures();
+    await vi.waitFor(() => expect(ps.getById(asked)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' }));
+    await vi.waitFor(() => expect(cleanupRecord(id)).toBeNull());
+    withdraw.mockRestore();
+  });
+
+  it('the record is written with the delete: when it cannot be shortened afterwards, every step stays owed and the sweep runs them', async () => {
+    const { ts } = stores();
+    const ps = promptStore();
+    const id = randomUUID();
+    ts.createThread(id, { title: 'ends before its record is shortened' });
+    const asked = ps.insertAskUser(id, 'Which list, A or B?');
+    const db = runHistory().getDb();
+    // The write in the delete's transaction goes through (no record yet); the one after the steps does not.
+    db.exec(`CREATE TEMP TRIGGER keep_record BEFORE UPDATE OF cleanup_json ON deleted_threads WHEN OLD.cleanup_json IS NOT NULL BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;`);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect((await deleteChat(id)).status).toBe(200);
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS keep_record');
+      err.mockRestore();
+    }
+    expect(cleanupRecord(id)).toMatchObject({ sinks: ['prompts', 'pipeline-memory', 'wire-sink-files'] });
+
+    const engine = (api as unknown as { engine: { sweepConnectionErasures: () => void } }).engine;
+    engine.sweepConnectionErasures();
+    await vi.waitFor(() => expect(cleanupRecord(id)).toBeNull());
+    expect(ps.getById(asked)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
+  });
+
+  it('a delete whose steps after the commit all ran leaves no record owed', async () => {
+    const { ts } = stores();
+    const id = randomUUID();
+    ts.createThread(id, { title: 'clean delete' });
+    expect((await deleteChat(id)).status).toBe(200);
+    expect(cleanupRecord(id)).toBeNull();
+  });
+
   it('a session built for a deleted id writes no thread row', () => {
     // The session path behind the route, for a caller that does not ask the route first: the
     // store refuses, so nothing comes back under the old id.

@@ -7969,17 +7969,21 @@ export class LynoxHTTPApi {
       // runs is blanked (the runs stay: they are the cost ledger), the chat is deleted and the
       // captured wire snapshots go. A failure up to there answers 500 with the chat still there,
       // and deleting again runs every step again. After the commit its questions are withdrawn,
-      // the workflows' step outputs forgotten and the debug capture's files unlinked. A run or
-      // workflow still going is not stopped here; what it writes later is blanked as it lands.
+      // the workflows' step outputs forgotten and the debug capture's files unlinked. Those steps
+      // are recorded as owed in the transaction that deletes the chat, and the record keeps the
+      // ones that failed: the engine's erasure sweep runs them again (`retryChatCleanups`), since
+      // a second delete finds no chat. A run or workflow still going is not stopped here; what it
+      // writes later is blanked as it lands.
       // A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();
       if (!requireService(res, runHistory, 'Run history')) return;
-      const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
+      const { eraseThreads, threadErasureIds, recordChatCleanup, settleChatCleanup } = await import('../core/thread-erasure.js');
       const erased = await eraseThreads(
         engine.getContainedSinks(),
         { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
         { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
+        { inHistoryTx: recordChatCleanup(id) },
       );
       if (!erased.ok && erased.stage === 'own') {
         process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
@@ -7995,7 +7999,11 @@ export class LynoxHTTPApi {
         return;
       }
       for (const sink of erased.sinks) {
-        if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed: ${(sink.failed ?? []).join('; ')}\n`);
+        if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed, the sweep tries again: ${(sink.failed ?? []).join('; ')}\n`);
+      }
+      // A failed write keeps the record as the transaction wrote it: every step is run again, and each erases by id.
+      try { settleChatCleanup(runHistory.getDb(), id, erased); } catch (err: unknown) {
+        process.stderr.write(`[lynox:thread-delete] the cleanup record of deleted thread ${id.slice(0, 8)} could not be written: ${processErrorText(err)}\n`);
       }
       jsonResponse(res, 200, { ok: true });
     }, OWN));

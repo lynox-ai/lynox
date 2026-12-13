@@ -279,6 +279,12 @@ export interface ThreadErasureOptions {
    * Called with the ids as they are now (read again before the transactions).
    */
   readonly onStage?: ((stage: 'own' | 'engine' | 'history', sinks: readonly ContainedSinkOutcome[], ids: ContainedSinkIds) => void) | undefined;
+  /**
+   * Inside the history transaction, after its sinks: `afterCommit` names the sinks that run after
+   * the commit. A throw rolls the transaction back like a sink's. Runs only when the history
+   * transaction runs.
+   */
+  readonly inHistoryTx?: ((tx: Database.Database, ids: ContainedSinkIds, afterCommit: readonly string[]) => void) | undefined;
 }
 
 /**
@@ -366,8 +372,13 @@ export async function eraseThreads(
     if (txSinks.length === 0) { options.onStage?.(db, outcomes, ctx.containerIds); continue; }
     const handle = dbs[db];
     if (handle === null) return { ok: false, stage: db, sinks: outcomes, failed: [], error: new Error(`${db}.db is not open`), ids: ctx.containerIds };
+    const afterCommitDue = all.filter((s) => s.target.kind === 'afterCommit' && due(s, ctx.containerIds)).map((s) => s.name);
     try {
-      const counts = handle.transaction(() => txSinks.map((s) => s.erase(ctx, handle)))();
+      const counts = handle.transaction(() => {
+        const n = txSinks.map((s) => s.erase(ctx, handle));
+        if (db === 'history') options.inHistoryTx?.(handle, ctx.containerIds, afterCommitDue);
+        return n;
+      })();
       txSinks.forEach((s, i) => outcomes.push({ name: s.name, state: 'done', count: counts[i]!, covered: coverageOf(s, ctx.containerIds) }));
     } catch (err: unknown) {
       return { ok: false, stage: db, sinks: outcomes, failed: [], error: err, ids: ctx.containerIds };
@@ -385,6 +396,100 @@ export async function eraseThreads(
     }
   }
   return { ok: true, sinks: outcomes, ids: ctx.containerIds };
+}
+
+/**
+ * A deleted chat's cleanup after the commit, recorded in history.db (`deleted_threads.cleanup_json`,
+ * v81): the user's own delete answers once the chat is gone, so a step after the commit that
+ * failed (or never ran, the process ended first) is run again from this record by
+ * {@link retryChatCleanups}. The record holds the steps' names and the ids they run over.
+ */
+interface ChatCleanupRecord {
+  readonly sinks: readonly string[];
+  readonly ids: ContainedSinkIds;
+}
+
+function writeChatCleanup(db: Database.Database, threadId: string, sinks: readonly string[], ids: ContainedSinkIds): void {
+  const json = sinks.length === 0 ? null : JSON.stringify({ sinks, ids } satisfies ChatCleanupRecord);
+  db.prepare('UPDATE deleted_threads SET cleanup_json = ? WHERE id = ?').run(json, threadId);
+}
+
+/** For {@link ThreadErasureOptions.inHistoryTx}: records every step after the commit as owed, in the transaction that deletes the chat. */
+export function recordChatCleanup(threadId: string): NonNullable<ThreadErasureOptions['inHistoryTx']> {
+  return (tx, ids, afterCommit) => writeChatCleanup(tx, threadId, afterCommit, ids);
+}
+
+/** After the steps ran: keeps only the ones that failed, or clears the record. */
+export function settleChatCleanup(historyDb: Database.Database, threadId: string, result: Extract<ThreadErasureResult, { ok: true }>): void {
+  writeChatCleanup(historyDb, threadId, result.sinks.filter((o) => o.state === 'failed').map((o) => o.name), result.ids);
+}
+
+/** How many deleted chats one pass of {@link retryChatCleanups} takes up. */
+export const CHAT_CLEANUP_BATCH = 100;
+
+let retrying = false;
+
+/**
+ * Run again what deleted chats' cleanups still owe, from their records. Each step runs over the
+ * ids the record holds and erases by id, so running one twice changes nothing. A step that fails
+ * again stays in the record for the next pass; a record that cannot be read is left as it is and
+ * logged. One pass at a time; a pass already going answers `null`.
+ */
+export async function retryChatCleanups(
+  registry: ContainedSinkRegistry,
+  historyDb: Database.Database,
+): Promise<{ readonly chats: number; readonly cleared: number } | null> {
+  if (retrying) return null;
+  retrying = true;
+  try {
+    const rows = historyDb.prepare('SELECT id, cleanup_json FROM deleted_threads WHERE cleanup_json IS NOT NULL LIMIT ?')
+      .all(CHAT_CLEANUP_BATCH) as { id: string; cleanup_json: string }[];
+    let cleared = 0;
+    for (const row of rows) {
+      let record: ChatCleanupRecord;
+      try {
+        record = parseChatCleanup(row.cleanup_json);
+      } catch {
+        process.stderr.write(`[lynox:thread-delete] the cleanup record of deleted thread ${row.id.slice(0, 8)} could not be read\n`);
+        continue;
+      }
+      const ctx: ContainedSinkCtx = { kind: 'chat', connectionId: null, containerIds: record.ids };
+      const failed: string[] = [];
+      for (const name of record.sinks) {
+        const sink = registry.all().find((s) => s.name === name);
+        // A step this version no longer has owes nothing.
+        if (sink === undefined || sink.target.kind !== 'afterCommit') continue;
+        try {
+          await sink.prepare?.();
+          (sink as ContainedAfterCommitSink).afterCommit(ctx);
+        } catch (err: unknown) {
+          failed.push(name);
+          process.stderr.write(`[lynox:thread-delete] ${name} of deleted thread ${row.id.slice(0, 8)} failed again: ${partsOf(err).join('; ')}\n`);
+        }
+      }
+      try {
+        writeChatCleanup(historyDb, row.id, failed, record.ids);
+        if (failed.length === 0) cleared += 1;
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox:thread-delete] the cleanup record of deleted thread ${row.id.slice(0, 8)} could not be written: ${processErrorText(err)}\n`);
+      }
+    }
+    return { chats: rows.length, cleared };
+  } finally {
+    retrying = false;
+  }
+}
+
+function parseChatCleanup(json: string): ChatCleanupRecord {
+  const v = JSON.parse(json) as { sinks?: unknown; ids?: unknown };
+  if (!Array.isArray(v.sinks) || !v.sinks.every((s) => typeof s === 'string')) throw new Error('sinks');
+  const ids = (v.ids ?? {}) as Record<string, unknown>;
+  const list = (k: keyof ContainedSinkIds): string[] => {
+    const x = ids[k];
+    if (!Array.isArray(x) || !x.every((s) => typeof s === 'string')) throw new Error(k);
+    return x as string[];
+  };
+  return { sinks: v.sinks as string[], ids: { threads: list('threads'), bulkRuns: list('bulkRuns'), runs: list('runs'), pipelines: list('pipelines'), workflows: list('workflows') } };
 }
 
 /** Two id sets joined, each list sorted. */
