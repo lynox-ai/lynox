@@ -287,6 +287,19 @@ describe('a run that keeps stopping short ends failed, and the owner retries it'
     expect(vault.has(xAccess)).toBe(false);
   });
 
+  it('a token written under the connection\'s slot after its exchange is not the snapshot\'s to take: the run stays at the vault', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    // A later connect wrote a new value under the slot; its fingerprint is not the recorded one.
+    vault.set(xAccess, 'at-acme-late');
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 1 });
+    for (let i = 1; i < E6_MAX_ATTEMPTS; i++) await e.resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'vault' });
+    expect(vault.get(xAccess)).toBe('at-acme-late');
+    expect(openMarks()).toBe(1);
+  });
+
   it('retry answers for a run it cannot retry', async () => {
     containedWork('t-x', X, 'bulk-x');
     const e = erasureWith();
