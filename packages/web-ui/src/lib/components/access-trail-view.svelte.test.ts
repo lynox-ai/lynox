@@ -270,6 +270,19 @@ describe('statuses and notes come from the engine and are named', () => {
 		expect(got).toEqual(Object.values(WORDS));
 	});
 
+	it('the remember step says what was saved next to "saved for review", with its raw identifier beside it', async () => {
+		await render([{ kind: 'step', action: 'instance:remember#create:create', target: 'knowledge', at: NOW, person: IDA, status: 'review' }]);
+		const li = items()[0];
+		expect(text(li?.querySelector('[data-word]'))).toBe('Wissen gemerkt · Wissen');
+		expect(text(li?.querySelector('[data-status]'))).toBe('Zur Prüfung gespeichert');
+		expect(text(li?.querySelector('[data-route]'))).toContain('instance:remember#create:create');
+	});
+
+	it('a step without a word of its own says its group, never the raw identifier alone', async () => {
+		await render([{ kind: 'step', action: 'POST /api/tasks/:id/confirm', target: '/api/tasks/t-1/confirm', at: NOW, person: IDA, status: 'done' }]);
+		expect(text(items()[0]?.querySelector('[data-word]'))).toBe('Aktion in der Oberfläche');
+	});
+
 	it('a step no source speaks for is "not recorded", not a guess', async () => {
 		await render([{ kind: 'step', action: 'x', target: null, at: NOW, person: IDA, status: null, note: 'no-result' }]);
 		expect(text(items()[0]?.querySelector('[data-status]'))).toBe('Ohne Angabe');

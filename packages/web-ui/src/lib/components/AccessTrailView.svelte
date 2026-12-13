@@ -11,6 +11,7 @@
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { foldInterfacePolls } from '../access-trail-fold.js';
 	import { readWord, routeText, bulkRead, BULK_READ_ACTION } from '../access-trail-words.js';
+	import { stepWord } from '../access-trail-step-words.js';
 
 	type Status = 'running' | 'done' | 'halted' | 'ended' | 'refused' | 'failed' | 'interrupted' | 'review';
 	type Note = 'awaits-answer' | 'awaits-approval' | 'question-open' | 'approval-expired' | 'approval-rejected' | 'send-unknown' | 'no-result';
@@ -165,11 +166,18 @@
 	function bulkOf(e: Step | Event): ReturnType<typeof bulkRead> {
 		return e.kind === 'event' && e.phase === 'read' ? bulkRead(e.action, e.target) : null;
 	}
-	/** The word after the kind: a read's; a refusal carries its word in its kind already. */
+	/** A step's word: what was done and where; the raw identifier stays beside it. */
+	function stepText(s: Step): string {
+		const w = stepWord(s.action, s.target, s.note);
+		const key = `access_trail.step.${w.key}`;
+		return w.n === undefined ? t(key) : tf(key, { n: w.n, by: t(`access_trail.step.by_${w.by ?? 'mandate'}`) });
+	}
+	/** The word after the kind: a read's or a step's; a refusal carries its word in its kind already. */
 	function eventWord(e: Step | Event): string | null {
+		if (e.kind === 'step') return stepText(e);
 		const bulk = bulkOf(e);
 		if (bulk !== null) return t(bulk.key);
-		return e.kind === 'event' && e.phase === 'read' ? wordText(e.action) : null;
+		return e.phase === 'read' ? wordText(e.action) : null;
 	}
 	/** The route, cut after each `/`, `?`, `&` and `=`, so a narrow screen breaks it there and not inside a name. */
 	function routePieces(e: Step | Event): string[] {

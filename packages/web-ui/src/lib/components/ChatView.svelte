@@ -3,6 +3,7 @@
 	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import { isAccessEnded } from '../stores/session.svelte.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
 	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
 	import {
@@ -1049,7 +1050,7 @@
 	}
 
 	function handleDragOver(e: DragEvent) {
-		if (!ready || !dragHasFiles(e)) return;
+		if (!ready || accessEnded || !dragHasFiles(e)) return;
 		// preventDefault is REQUIRED for the drop event to fire at all.
 		e.preventDefault();
 		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
@@ -1057,7 +1058,7 @@
 	}
 
 	function handleDrop(e: DragEvent) {
-		if (!dragHasFiles(e)) { isDragging = false; return; }
+		if (accessEnded || !dragHasFiles(e)) { isDragging = false; return; }
 		e.preventDefault();
 		isDragging = false;
 		for (const file of e.dataTransfer?.files ?? []) {
@@ -1921,9 +1922,13 @@
 	const permissionPromptActive = $derived(!!pendingPermission && !inBatchMode);
 	/** An engine confirmation is open that only its buttons answer: the send arrow has nothing to send. */
 	const consentTakesNoText = $derived(pendingPermission?.consent !== undefined && !consentTakesText(pendingPermission.consent));
-	const inputGateDisabled = $derived(!!pendingSecret || tabsPromptActive || (!ready && !pendingPermission));
+	// A delegated access that has ended: the banner says so, and nothing here may look
+	// usable — not the input, not the attachment, not the microphone. Every write would be refused.
+	const accessEnded = $derived(isAccessEnded());
+	const inputGateDisabled = $derived(accessEnded || !!pendingSecret || tabsPromptActive || (!ready && !pendingPermission));
 	const placeholderText = $derived(
-		pendingSecret ? t('chat.placeholder_secret')
+		accessEnded ? t('chat.placeholder_access_ended')
+		: pendingSecret ? t('chat.placeholder_secret')
 		: tabsPromptActive ? t('chat.placeholder_tabs')
 		: permissionPromptActive ? t('chat.placeholder_answer')
 		: isStreaming ? t('chat.placeholder_streaming')
@@ -2499,7 +2504,7 @@
 			primeIosTts();
 			if (recording) { stopRecording(); } else { void startRecording(); }
 		}}
-		disabled={!ready || isStartingRecording}
+		disabled={!ready || isStartingRecording || accessEnded}
 		class="relative shrink-0 h-11 w-11 flex items-center justify-center rounded-full transition-all select-none disabled:opacity-30 {recording ? 'bg-danger text-white shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-danger)_20%,transparent)] mic-recording-pulse' : 'text-text-subtle hover:text-text active:bg-accent/20 active:text-accent'}"
 		aria-label={recording ? t('chat.voice_stop') : t('chat.voice_input')}
 		title={recording ? t('chat.voice_stop') : t('chat.voice_input')}
@@ -4201,7 +4206,7 @@
 				<!-- Normal: 📎  [Nachricht eingeben...]  ➤ -->
 				<button
 					onclick={() => fileInputEl.click()}
-					disabled={!ready}
+					disabled={!ready || accessEnded}
 					class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full text-text-subtle hover:text-text disabled:opacity-30 transition-opacity outline-none focus:outline-none"
 					aria-label={t('chat.attach_file')}
 				>
