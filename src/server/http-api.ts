@@ -9740,16 +9740,23 @@ export class LynoxHTTPApi {
       // A served Sonnet the operator model blocklist covers is refused too: the
       // resolver would otherwise fall back from it at run time, after a 200 here.
       // Only a CHANGE is checked, as for background_model below: the UI re-sends
-      // every field on every save, and a stored value that a later blocklist made
-      // unrunnable must not block saving everything else.
+      // every field on every save, and a value that a later blocklist made
+      // unrunnable must not block saving everything else. What the UI re-sends is
+      // what GET showed, the RESOLVED value (Sonnet 4.6 when nothing is stored), so
+      // a value is unchanged when it equals the stored one, the one GET resolves
+      // from the stored file, or the one the loader resolves (env/project layers).
       const incomingBalancedModel = (parsed.data as Record<string, unknown>)['balanced_model'];
       if (incomingBalancedModel !== undefined) {
         if (typeof incomingBalancedModel !== 'string' || !SERVED_BALANCED_SONNET_IDS.has(incomingBalancedModel)) {
           errorResponse(res, 400, `Invalid balanced_model: must be one of ${[...SERVED_BALANCED_SONNET_IDS].join(', ')}`);
           return;
         }
-        if (incomingBalancedModel !== readUserConfig().balanced_model
-          && isBlockedModelId(incomingBalancedModel, loadConfig().blocked_model_ids)) {
+        const storedUserConfig = readUserConfig();
+        const loadedConfig = loadConfig();
+        const balancedUnchanged = incomingBalancedModel === storedUserConfig.balanced_model
+          || incomingBalancedModel === resolveBalancedModel(storedUserConfig)
+          || incomingBalancedModel === resolveBalancedModel(loadedConfig);
+        if (!balancedUnchanged && isBlockedModelId(incomingBalancedModel, loadedConfig.blocked_model_ids)) {
           errorResponse(res, 400, `balanced_model ${JSON.stringify(incomingBalancedModel)} cannot run on this instance (operator model blocklist).`);
           return;
         }
