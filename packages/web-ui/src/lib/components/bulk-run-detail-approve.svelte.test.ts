@@ -266,9 +266,12 @@ describe('approving a preview', () => {
 			expect(target.querySelector('#bulk-approve-nothing')).not.toBeNull();
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).toContain('Gibt es nicht');
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).not.toContain('Gruntee');
-			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toContain(t('bulk.invalid.not_in_filter_title'));
+			// The note on the missing title asks to plan again; the row and the line above it say only what happened (U-685).
+			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toContain(t('bulk.invalid.not_in_filter_title_bare'));
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt das einzige Produkt aus. Der Grund steht beim Produkt.');
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);
 			// The titles the sentences speak of stand first, so the owner can compare the spelling (U-676).
-			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 			const lines = [...block.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? '');
 			expect(lines[0]).toBe('Gelesen werden nur die Produkte mit einem dieser Titel: „Gruntee“ oder „Gibt es nicht“.');
 			expect(block.querySelector('p')?.nextElementSibling?.id).toBe('bulk-approve-nothing');
@@ -397,8 +400,9 @@ describe('approving a preview', () => {
 		expect(gets.slice(asked)).toEqual([expect.stringMatching(/\/bulk\/runs\/r1$/) as unknown as string]);
 		expect(target.textContent).toContain(t('bulk.deselect.taken_out'));
 		expect(buttonByText(t('bulk.deselect.on'))).toBeDefined();
-		// Nothing left to write: the sentence and a way back, no button that cannot act and no note on a write.
-		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		// Nothing left to write: the heading says so (U-685), then the sentence and a way back, no button that cannot act and no note on a write.
+		expect([...target.querySelectorAll('h2')].map((h) => h.textContent)).not.toContain(t('bulk.approve.title'));
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')?.textContent).toBe(t('bulk.nothing.products'));
 		expect([...block.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual([t('bulk.not_now')]);
 		for (const key of ['bulk.approve.only_one', 'bulk.approve.one_first', 'bulk.approve.shopify_visible']) expect(block.textContent).not.toContain(t(key));
@@ -408,7 +412,7 @@ describe('approving a preview', () => {
 		run = makeRun({ targetSystem: 'http:api.example.com', writeForm: 'unmeasured', listFilters: { product_type: 'Tee' }, total: 1, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
 		targets = [{ seq: 1, key: 'https://api.example.com/items/1', change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'not_found', deselected: false }];
 		await render();
-		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')).not.toBeNull();
 		expect(block.querySelectorAll('input')).toHaveLength(0);
 		for (const key of ['bulk.approve.unmeasured_note', 'bulk.approve.unmeasured_confirm']) expect(block.textContent).not.toContain(t(key));

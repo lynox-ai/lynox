@@ -328,10 +328,12 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
 
 /** The note beside a run no restart moves on: plan it again, as a rule. Not for a self-hosted
  *  instance, which no plan reaches a store from, and none for a missing setting of lynox's, whose
- *  own sentence already says that going on does not help (U-232). */
+ *  own sentence already says that going on does not help (U-232). None either where the halt's own
+ *  sentences already ask to plan it again in the chat (U-685): a list too large says it in each of
+ *  its forms, so the note would say it twice. */
 export function bulkRestartNoneNote(haltKey: string | null): 'bulk.restart.none' | 'bulk.restart.none_self_hosted' | null {
 	if (haltKey === 'shopifySelfHosted') return 'bulk.restart.none_self_hosted';
-	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing') return null;
+	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing' || haltKey === 'listTooLarge') return null;
 	return 'bulk.restart.none';
 }
 
@@ -2712,6 +2714,8 @@ export function bulkInvalidText(
 		refusal?: BulkRefusalDetail | undefined; target?: string | undefined;
 		/** The run reads products named by title: a product the search listed under another spelling says so by its title (U-672). */
 		titled?: boolean | undefined;
+		/** A note on the cause asks to plan the run again already: the line says what happened, without that advice (U-685). */
+		advised?: boolean | undefined;
 	},
 ): string {
 	// An answer the rule refused names the field and the rule it broke, on every run.
@@ -2737,7 +2741,7 @@ export function bulkInvalidText(
 		const field = name === undefined ? '—' : shopify ? bulkFieldNamesText(context?.host ?? null, [name], (k) => i18n.t(k)) : bulkVisibleText(name);
 		return i18n.tf(bulkSecretInContextKey(shopify, context?.dataStore === true), { field });
 	}
-	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t('bulk.invalid.not_in_filter_title');
+	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t(context.advised === true ? 'bulk.invalid.not_in_filter_title_bare' : 'bulk.invalid.not_in_filter_title');
 	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
@@ -2786,11 +2790,14 @@ export function bulkInvalidText(
 
 /** The line above a preview's targets: how many lynox leaves out and the owner took out, and
  *  whether anything is left to approve. `nothing` disables the approval: the engine would
- *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less. */
+ *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
+ *  Where every target is left out, it asks to plan the run again, unless `advised`: a note on
+ *  the cause carries that advice already, and the page says it once (U-685). */
 export function bulkSkippedHead(
 	run: Pick<BulkRun, 'changes' | 'deselected' | 'judge'>,
 	shopify: boolean,
 	i18n: BulkI18n,
+	advised = false,
 ): { text: string | null; nothing: boolean } {
 	const n = run.changes.invalid;
 	const m = run.deselected;
@@ -2798,8 +2805,10 @@ export function bulkSkippedHead(
 	const judged = n > 0 && run.judge !== null ? ` ${i18n.t(shopify ? 'bulk.skipped.judged' : 'bulk.skipped.judged_targets')}` : '';
 	if (bulkWriting(run) === 0) {
 		// "All" holds only where every target is one lynox leaves out.
-		const text = n > 0 && m === 0 && run.changes.unchanged === 0 ? i18n.tf(bulkOne(`bulk.nothing.all_skipped_${noun}`, n), { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
-		return { text: text + judged, nothing: true };
+		const all = n > 0 && m === 0 && run.changes.unchanged === 0;
+		const text = all ? i18n.tf(bulkOne(`bulk.nothing.all_skipped_${noun}`, n), { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
+		const replan = all && !advised ? ` ${i18n.t('bulk.nothing.replan')}` : '';
+		return { text: text + replan + judged, nothing: true };
 	}
 	if (n > 0 && m > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.both_${noun}`, n), { n: String(n), m: String(m) }) + judged, nothing: false };
 	if (n > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.${noun}`, n), { n: String(n) }) + judged, nothing: false };
