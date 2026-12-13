@@ -1035,10 +1035,11 @@ interface OutboundEffectField {
 // WooCommerce runs on the customer's host and WordPress may serve its REST API under another
 // prefix (`rest_url_prefix`) or behind `/index.php`, so its entries match the route's own
 // segments anywhere in the path: every `wc` namespace, versioned (`wc/v3`; `wc/v4` exists
-// behind a flag) or not (`wc-analytics` inherits the orders controller with its write route).
+// behind a flag) or not (`wc-analytics` inherits the orders controller with its write route),
+// with any number of hyphenated parts (`wc-admin-email` serves the email settings' routes).
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
-const WOO = (resource: string, id = '/\\d+'): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}${id}$`);
+const WOO = (resource: string, id = '/\\d+'): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)*(?:/v\\d+)?/${resource}${id}$`);
 /** The route that creates one as well (`POST orders`): a new order, customer or webhook sets off the same effect as a changed one. A new product's stock sends no back-in-stock notice. */
 const WOO_OR_NEW = '(?:/\\d+)?';
 /** A WordPress user, by id or as `me`, and the route that creates one (WordPress core, `wp/v2`). */
@@ -1054,7 +1055,9 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  * money or changes access — where the path is an ordinary resource, so
  * {@link OUTBOUND_EFFECT_PATHS} cannot see it. Read from the providers' sources and
  * specifications (WooCommerce 11.1.2, bexio OpenAPI 3.0.0), measured where the register row
- * says so. A bulk run never writes one; there is no one to ask.
+ * says so; the routes beside WooCommerce's own from WordPress 6.8.1, WooCommerce 11.3.2 and the
+ * Stripe, WooPayments, PayPal and Square plugins for WooCommerce. A bulk run never writes one;
+ * there is no one to ask.
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders', WOO_OR_NEW), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
@@ -1089,11 +1092,27 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // payment gateway's settings decide where its payments go. Every settings group counts, not
   // only the email groups: an extension registers groups of its own, and a list of named ones
   // would let each new one through. The settings batch routes set the same values for several at
-  // once. The admin's options route (`wc-admin/options`) writes stored options themselves, a
-  // payment gateway's account details and who may sign up among them.
+  // once. The admin's options route (`wc-admin/options`) writes stored options themselves: from
+  // WooCommerce 11.2 on only a fixed list of payment options, before that every stored option,
+  // the ones that open sign-up and set the role a new account gets among them.
   { path: WOO('settings(?:/[^/]+){1,2}', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data' },
   { path: WOO('payment_gateways(?:/[^/]+)?', ''), fields: 'any', effect: 'money', says: 'a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go' },
-  { path: WOO('options', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s stored options decide, among other things, where the shop\'s payments go and who may sign up' },
+  // WooCommerce's test helper writes and deletes any stored option, under a namespace of its own;
+  // it stands before the admin's options route, whose pattern its namespace also matches.
+  { path: /\/wc-admin-test-helper\/options(?:\/.*)?$/, fields: 'any', effect: 'money', says: 'WooCommerce\'s test helper writes or deletes any stored option, the shop\'s payment and order mail settings included' },
+  { path: WOO('options', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s stored options decide where the shop\'s payments go; before WooCommerce 11.2 a write here reaches every stored option, opening sign-up and the role a new account gets, administrator included' },
+  // Settings outside WooCommerce's own routes that set the same. WordPress's settings route
+  // writes the site's admin address (`email`), at once and without the confirmation the admin
+  // screen asks for, and WooCommerce sends its new, cancelled and failed order mail to that
+  // address where an email has no recipient of its own; it also writes the site's address
+  // (`url`), which the shop's checkout and a payment provider's return links point to. Payment
+  // plugins register routes of their own under WooCommerce's namespace, each of them a gateway's
+  // settings, keys or account: Stripe's (`wc_stripe`, its account keys and webhooks included),
+  // WooPayments (`payments`, its payout schedule and account onboarding included), PayPal's
+  // (`wc_paypal`, the merchant's credentials included) and Square's (`wc_square`). Every write
+  // under them counts.
+  { path: /\/wp\/v2\/settings$/, fields: ['email', 'url'], effect: 'data_to_third_party', says: 'WordPress changes the site\'s admin address, where WooCommerce sends the shop\'s order mail when an email has no recipient of its own, or the site\'s address, where its checkout leads' },
+  { path: WOO('(?:wc_stripe|payments|wc_paypal|wc_square)(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
@@ -1193,7 +1212,7 @@ interface WriteRequestReading {
 }
 
 /** WordPress's own path segments, or a WooCommerce namespace: a path a WordPress site serves. */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)?(?:\/|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every

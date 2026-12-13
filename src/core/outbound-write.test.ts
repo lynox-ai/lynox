@@ -1043,6 +1043,25 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a payment gateway enabled', `${WP}/wc/v3/payment_gateways/paypal`, 'POST', '{"enabled":true}'],
       ['the stored options under the admin namespace', `${WP}/wc-admin/options`, 'POST', '{"woocommerce_bacs_accounts":[{"account_number":"1"}]}'],
       ['the stored options behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/options', 'POST', '{"woocommerce_new_order_settings":{"recipient":"a@example.test"}}'],
+      // Settings outside WooCommerce's own routes that set the same.
+      ['the site\'s admin address', `${WP}/wp/v2/settings`, 'POST', '{"email":"a@example.test"}'],
+      ['the site\'s admin address, deleted', `${WP}/wp/v2/settings`, 'PUT', '{"email":null}'],
+      ['the site\'s address', `${WP}/wp/v2/settings`, 'PATCH', '{"url":"https://x.example"}'],
+      ['the site\'s admin address behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/settings', 'POST', '{"email":"a@example.test"}'],
+      ['Stripe\'s account keys', `${WP}/wc/v3/wc_stripe/account_keys`, 'POST', '{"secret_key":"x","publishable_key":"y"}'],
+      ['Stripe\'s webhooks', `${WP}/wc/v3/wc_stripe/account_keys/configure_webhooks`, 'POST', '{}'],
+      ['Stripe\'s settings', `${WP}/wc/v3/wc_stripe/settings`, 'POST', '{"is_test_mode_enabled":false}'],
+      ['WooPayments\' settings', `${WP}/wc/v3/payments/settings`, 'POST', '{"deposit_schedule_interval":"daily"}'],
+      ['WooPayments\' account onboarding', `${WP}/wc/v3/payments/onboarding/reset`, 'POST', '{}'],
+      ['PayPal\'s merchant credentials', `${WP}/wc/v3/wc_paypal/authenticate/direct`, 'POST', '{"clientId":"x","clientSecret":"y"}'],
+      ['PayPal\'s webhooks', `${WP}/wc/v3/wc_paypal/webhooks`, 'POST', '{}'],
+      ['Square\'s settings', `${WP}/wc/v3/wc_square/settings`, 'POST', '{"sandbox_token":"x"}'],
+      ['a payment plugin route in upper case', `${WP}/wc/v3/WC_Stripe/Account_Keys`, 'POST', '{"secret_key":"x"}'],
+      ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`, 'POST', '{"options":[{"option_name":"admin_email","option_value":"a@example.test"}]}'],
+      ['the test helper\'s options, deleted', `${WP}/wc-admin-test-helper/options/admin_email,woocommerce_bacs_accounts`, 'DELETE', undefined],
+      // A WooCommerce namespace with more than one hyphenated part.
+      ['an email settings route under a namespace of three parts', `${WP}/wc-admin-email/settings/email/send-preview`, 'POST', '{"email":"a@example.test"}'],
+      ['an order status under a namespace of three parts', `${WP}/wc-push-notifications/orders/5`, 'PUT', '{"status":"completed"}'],
       ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
       ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
       ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
@@ -1081,6 +1100,16 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a path below a setting', `${WP}/wc/v3/settings/email_new_order/recipient/x`, 'PUT', '{"value":"a@example.test"}'],
       ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],
       ['an options route under another namespace than WooCommerce', `${WP}/myplugin/v1/options`, 'POST', '{"x":"1"}'],
+      // A site setting that sets neither the admin address nor the site's address keeps its flow.
+      ['the site\'s title', `${WP}/wp/v2/settings`, 'POST', '{"title":"Shop","description":"email"}'],
+      ['a field that names a setting only as a value', `${WP}/wp/v2/settings`, 'POST', '{"timezone":"url"}'],
+      ['a route below the site settings', `${WP}/wp/v2/settings/x`, 'POST', '{"email":"a@example.test"}'],
+      ['a plugin\'s settings route outside WooCommerce\'s namespace', `${WP}/stripe/v1/account_keys`, 'POST', '{"secret_key":"x"}'],
+      ['a route under WooCommerce whose name only starts like a payment plugin', `${WP}/wc/v3/payments_report`, 'POST', '{}'],
+      ['a route beside the test helper\'s options', `${WP}/wc-admin-test-helper/features`, 'POST', '{}'],
+      // A namespace only starts like WooCommerce's when a hyphen follows `wc`.
+      ['an order status under a namespace that only starts with wc', `${WP}/wcx-push/orders/5`, 'PUT', '{"status":"completed"}'],
+      ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
       ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
@@ -1094,8 +1123,28 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a payment gateway', `${WP}/wc/v3/payment_gateways/bacs`],
       ['the payment gateways', `${WP}/wc/v3/payment_gateways`],
       ['the stored options', `${WP}/wc-admin/options?options=woocommerce_bacs_accounts`],
+      ['the site settings', `${WP}/wp/v2/settings`],
+      ['Stripe\'s account keys', `${WP}/wc/v3/wc_stripe/account_keys`],
+      ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`],
     ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
+    });
+    // A bulk run plans a write of its after-state and reads it as the http tool does: it holds
+    // these too, and the owner reads what each one sets off.
+    it.each([
+      ['the site\'s admin address', `${WP}/wp/v2/settings`, { email: 'a@example.test' }, 'email', 'data_to_third_party',
+        'WordPress changes the site\'s admin address, where WooCommerce sends the shop\'s order mail when an email has no recipient of its own, or the site\'s address, where its checkout leads'],
+      ['the site\'s address', `${WP}/wp/v2/settings`, { url: 'https://x.example' }, 'url', 'data_to_third_party',
+        'WordPress changes the site\'s admin address, where WooCommerce sends the shop\'s order mail when an email has no recipient of its own, or the site\'s address, where its checkout leads'],
+      ['a payment plugin\'s keys', `${WP}/wc/v3/wc_stripe/account_keys`, { secret_key: 'x' }, null, 'money',
+        'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out'],
+      ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`, { options: [] }, null, 'money',
+        'WooCommerce\'s test helper writes or deletes any stored option, the shop\'s payment and order mail settings included'],
+      // What the admin options route reaches depends on WooCommerce's version, and the reason says so.
+      ['the admin\'s stored options', `${WP}/wc-admin/options`, { users_can_register: '1', default_role: 'administrator' }, null, 'money',
+        'WooCommerce\'s stored options decide where the shop\'s payments go; before WooCommerce 11.2 a write here reaches every stored option, opening sign-up and the role a new account gets, administrator included'],
+    ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
+      expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
     // A URL is sent as it parses: a tab or line break inside it is dropped before it is sent.
     it.each([
@@ -1115,6 +1164,8 @@ describe('isOutboundEffectFieldWrite', () => {
     it.each([
       ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
       ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
+      // A WooCommerce namespace of several hyphenated parts marks a path WordPress serves, without its prefix as well.
+      ['a route WordPress may read another way under a namespace of three parts', 'https://shop.example.com/api/wc-admin-email/a+b', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
       ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
       // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
       ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
