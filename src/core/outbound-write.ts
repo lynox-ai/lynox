@@ -1055,8 +1055,8 @@ const WP_PLUGINS = /\/wp\/v2\/plugins(?:\/.*)?$/;
 const WCCOM_SITE = /\/wccom-site\/v\d+(?:\/.*)?$/;
 /** WooCommerce's email editor, every route under it (`woocommerce-email-editor/v1`). */
 const WC_EMAIL_EDITOR = /\/woocommerce-email-editor\/v\d+(?:\/.*)?$/;
-/** WooCommerce's shop emails as WordPress serves them, one or a new one (`wp/v2/woo_email`). */
-const WP_WOO_EMAIL = /\/wp\/v2\/woo_email(?:\/\d+)?$/;
+/** WooCommerce's shop emails as WordPress serves them, every route under them (`wp/v2/woo_email`). */
+const WP_WOO_EMAIL = /\/wp\/v2\/woo_email(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1154,9 +1154,10 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // address the request names and resets, rewrites or restores an email's content. Every write
   // under them counts. Where the shop has turned on the block email editor, WordPress serves each
   // shop email as a post. Its `woocommerce_data` field sets the email's recipient, its copies and
-  // whether it is sent, and on the editor's own page `email_data` does the same; which fields such
-  // a post takes is WooCommerce's to extend, so every write to it counts, its content included.
-  // WordPress's autosave of such a post saves none of its fields.
+  // whether it is sent; the editor's own page adds an `email_data` field that saves nothing today.
+  // Which fields such a post takes is WooCommerce's to extend, so every write under its route
+  // counts, its content and its autosave included: an autosave can write a draft's content and
+  // status onto the email itself, and publishing it makes it the email its type sends.
   { path: WOO('onboarding/profile/update-store-currency-and-measurement-units', ''), fields: 'any', effect: 'money', says: 'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows in that currency' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has, or switches its automatic updates' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop install a product, whose code then runs on the shop with every right the site has, reset its installer or disconnect the shop from WooCommerce.com' },

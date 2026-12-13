@@ -1165,7 +1165,8 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a shop email\'s recipient behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/woo_email/5', 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
       ['a shop email\'s recipient under a renamed prefix', 'https://shop.example.com/api/wp/v2/woo_email/5', 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
       ['a shop email\'s recipient under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/woo_email/5%0A', 'POST', '{"woocommerce_data":{"subject":"x","recipient":"a@example.test"}}'],
-      ['a shop email\'s recipient through the editor page\'s field', `${WP}/wp/v2/woo_email/5`, 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s editor-page field', `${WP}/wp/v2/woo_email/5`, 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s draft published through its autosave', `${WP}/wp/v2/woo_email/5/autosaves`, 'POST', '{"content":"x","status":"publish"}'],
       ['a shop email\'s content', `${WP}/wp/v2/woo_email/5`, 'POST', '{"title":"x","content":"x"}'],
       ['a shop email deleted', `${WP}/wp/v2/woo_email/5`, 'DELETE', undefined],
       ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
@@ -1220,8 +1221,8 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a route under WooCommerce whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
       ['a namespace that only starts like WooCommerce.com\'s', `${WP}/wccom-sitex/v3/installer`, 'POST', '{}'],
       ['a namespace that only starts like the email editor\'s', `${WP}/woocommerce-email-editorx/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
-      // A shop email's autosave, which WordPress saves without its fields.
-      ['a shop email\'s autosave', `${WP}/wp/v2/woo_email/5/autosaves`, 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a namespace that only ends like WooCommerce.com\'s', `${WP}/my-wccom-site/v3/installer`, 'POST', '{}'],
+      ['a namespace that only ends like the email editor\'s', `${WP}/my-woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
       ['a post type whose name only starts like the shop emails', `${WP}/wp/v2/woo_emails/5`, 'POST', '{"email_data":{"subject":"x"}}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
@@ -1250,6 +1251,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the shop\'s connection to WooCommerce.com', `${WP}/wccom-site/v3/connection/status`],
       ['the email editor\'s personalization tags', `${WP}/woocommerce-email-editor/v1/personalization_tags`],
       ['a shop email', `${WP}/wp/v2/woo_email/5?context=edit`],
+      ['a shop email\'s autosaves', `${WP}/wp/v2/woo_email/5/autosaves`],
     ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });

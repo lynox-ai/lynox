@@ -104,6 +104,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['a product installed by WooCommerce.com\'s installer', `${SHOP}/wp-json/wccom-site/v3/installer`, { 'product-id': 1 }, 'POST', 'effect_field'],
     ['a preview of a shop email', `${SHOP}/wp-json/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, 'POST', 'effect_field'],
     ['a shop email\'s recipient', `${SHOP}/wp-json/wp/v2/woo_email/5`, { woocommerce_data: { subject: 'x', recipient: 'a@example.test' } }, 'POST', 'field_not_scalar'],
+    ['a shop email\'s content', `${SHOP}/wp-json/wp/v2/woo_email/5`, { title: 'x', content: 'x' }, 'POST', 'effect_field'],
     ['an order status nested in the legacy API', `${SHOP}/wc-api/v3/orders/5`, { order: STATUS }, 'PUT', 'field_not_scalar'],
   ] as const)('both hold %s', async (_form, url, after, method, plan) => {
     expect(httpHolds(url, after, method)).toBe(true);
