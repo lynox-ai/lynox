@@ -161,6 +161,13 @@ const DRAWS_ON_BASE = /^[\p{Mn}\p{Me}]$/u;
 const MARKS_ON_BASE_MAX = 4;
 
 /**
+ * Characters printed by their code point although they hide nothing: the opening mark of that
+ * notation (`printCodePoint`) and the box's own marks (`setApartAsWritten`). A mark after one would
+ * draw on the closing bracket of lynox's notation, so they are no base either.
+ */
+const PRINTED_AS_CODE_POINT = /^[\u27E8\uE000-\uE003]$/u;
+
+/**
  * The person a plan's questions reach besides the owner, in the form of {@link foreignValue}'s marks
  * but with every character of {@link DRAWS_NOTHING_OR_TURNS} marked: whoever answers first steers
  * the run, so two addresses that differ by a joiner must read apart. Not in {@link hiddenIn} and
@@ -188,7 +195,7 @@ export function askedValue(text: string): string {
 			return printCodePoint(c, hidden);
 		}
 		const hidden = DRAWS_NOTHING_OR_TURNS.test(c);
-		onBase = hidden || /\s/u.test(c) ? -1 : 0;
+		onBase = hidden || /\s/u.test(c) || PRINTED_AS_CODE_POINT.test(c) ? -1 : 0;
 		return printCodePoint(c, hidden);
 	});
 	return boxed(text, setApartAsWritten(shown.join('')));

@@ -245,6 +245,8 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		['at the start', ['0301', 'Lena'], ['⟨U+0301⟩', 'Lena']],
 		['after a space', ['Lena ', '0301', 'Meier'], ['Lena ', '⟨U+0301⟩', 'Meier']],
 		['after a character shown by its code point', ['Lena', '200D', '0301'], ['Lena', '⟨U+200D⟩', '⟨U+0301⟩']],
+		['after a typed opening mark of the notation', ['Lena', '27E8', '0301'], ['Lena', '⟨U+27E8⟩', '⟨U+0301⟩']],
+		['after a typed mark of the box', ['Lena', 'E000', '0301'], ['Lena', '⟨U+E000⟩', '⟨U+0301⟩']],
 	])('shows a mark with nothing to draw on %s by its code point, in a name with a visible character', async (_where, parts, shown) => {
 		watchUrl = 'https://shop.example/preise';
 		const mark = (part: string): string => (/^[0-9A-F]{4}$/.test(part) ? String.fromCodePoint(parseInt(part, 16)) : part);
