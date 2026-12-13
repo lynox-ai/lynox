@@ -95,7 +95,7 @@ describe('the note when emptying has no effect', () => {
 		component = undefined;
 		setLocale('en');
 		await render();
-		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be undone after that.');
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be taken back after that.');
 	});
 
 	it('stands nowhere when the engine names no reason', async () => {

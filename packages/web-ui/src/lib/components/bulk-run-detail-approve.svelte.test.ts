@@ -201,24 +201,27 @@ describe('approving a preview', () => {
 		run = makeRun({ listFilters: { product_type: groups(50, 'Gruppe'), vendor: groups(7, 'Anbieter') } });
 		await render();
 		const folded = tf('bulk.list.filter_both', { type: `„Gruppe 01“, „Gruppe 02“, „Gruppe 03“ ${tf('bulk.list.more', { n: '47' })}`, vendor: `„Anbieter 01“, „Anbieter 02“, „Anbieter 03“ ${tf('bulk.list.more', { n: '4' })}` });
-		const line = (): HTMLParagraphElement | undefined => [...target.querySelectorAll('p')].find((p) => p.textContent?.startsWith(folded.slice(0, 30)));
-		expect(line()!.textContent).toBe(`${folded} ${tf('bulk.list.showAll', { n: '57' })}`);
+		// Each value stands isolated (FSI … PDI, U-610); word for word, the line reads without the two marks.
+		const plain = (text: string | null | undefined): string => (text ?? '').replace(/[\u2068\u2069]/g, '');
+		const line = (): HTMLParagraphElement | undefined => [...target.querySelectorAll('p')].find((p) => plain(p.textContent).startsWith(folded.slice(0, 30)));
+		expect(plain(line()!.textContent)).toBe(`${folded} ${tf('bulk.list.showAll', { n: '57' })}`);
 		buttonByText(tf('bulk.list.showAll', { n: '57' }))!.click();
 		await settle();
 		const full = tf('bulk.list.filter_both', {
 			type: `${groups(49, 'Gruppe').map((g) => `„${g}“`).join(', ')} ${t('bulk.list.or')} „Gruppe 50“`,
 			vendor: `${groups(6, 'Anbieter').map((g) => `„${g}“`).join(', ')} ${t('bulk.list.or')} „Anbieter 07“`,
 		});
-		expect(line()!.textContent).toBe(full);
+		expect(plain(line()!.textContent)).toBe(full);
 		expect(buttonByText(tf('bulk.list.showAll', { n: '57' }))).toBeUndefined();
 		expect(document.activeElement).toBe(line());
 		// The statuses the list reads stand on a line of their own, after the group's: never between it and its button.
-		const lines = [...target.querySelectorAll('p')].map((p) => p.textContent);
+		const lines = [...target.querySelectorAll('p')].map((p) => plain(p.textContent));
 		expect(lines[lines.indexOf(full) + 1]).toBe(t('bulk.list.any_status'));
 	});
 
 	describe('the statuses a store\'s product list reads, where it is approved', () => {
-		const texts = (): (string | null)[] => [...target.querySelectorAll('p')].map((p) => p.textContent);
+		// A status stands isolated (FSI … PDI, U-610); word for word, it reads without the two marks.
+		const texts = (): (string | null)[] => [...target.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? null);
 		const german = (): void => {
 			const before = getLocale();
 			setLocale('de');
@@ -504,9 +507,9 @@ describe('writing on a halted run', () => {
 	// and at a resume, and both say in the page's language what there is to do.
 	it.each([
 		['de', 'resume', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
-		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as taken back, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
 		['de', 'approve', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
-		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as taken back, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
 	] as const)('words a stale undo in %s by its code where its %s is refused, never by the engine\'s English', async (lang, act, sentence) => {
 		const before = getLocale();
 		setLocale(lang);

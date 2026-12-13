@@ -10,7 +10,8 @@ describe('the filter line of a Shopify list, word for word', () => {
 	afterEach(() => setLocale(before));
 	const line = (lang: 'de' | 'en', filters: Record<string, string | readonly string[]>, folded = false): string | null => {
 		setLocale(lang);
-		return bulkListFilterText(filters, { t, tf }, folded);
+		// Each value stands isolated (FSI … PDI, U-610); word for word, the line reads without the two marks.
+		return bulkListFilterText(filters, { t, tf }, folded)?.replace(/[\u2068\u2069]/g, '') ?? null;
 	};
 	const groups = (n: number, name = 'Gruppe'): string[] => Array.from({ length: n }, (_, i) => `${name} ${String(i + 1).padStart(2, '0')}`);
 
@@ -71,7 +72,7 @@ describe('the status line of a Shopify list, word for word', () => {
 	afterEach(() => setLocale(before));
 	const line = (lang: 'de' | 'en', filters: Record<string, string | readonly string[]> | null): string | null => {
 		setLocale(lang);
-		return bulkListStatusText(filters, { t, tf });
+		return bulkListStatusText(filters, { t, tf })?.replace(/[\u2068\u2069]/g, '') ?? null;
 	};
 
 	it('names every status where no filter names one, with a group or without', () => {
@@ -92,7 +93,7 @@ describe('the status line of a Shopify list, word for word', () => {
 		expect(line('de', null)).toBeNull();
 		setLocale('de');
 		expect(bulkListFilterText({}, { t, tf })).toBeNull();
-		expect(bulkListFilterText({ product_type: 'Tee', status: 'active' }, { t, tf })).toBe('Gelesen werden nur die Produkte vom Produkttyp „Tee“.');
+		expect(bulkListFilterText({ product_type: 'Tee', status: 'active' }, { t, tf })).toBe('Gelesen werden nur die Produkte vom Produkttyp „\u2068Tee\u2069“.');
 		expect(bulkListFilterFolded({ status: ['active', 'draft'] })).toBe(0);
 	});
 });

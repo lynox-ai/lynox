@@ -1950,6 +1950,32 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS contained_not_while_erasing BEFORE INSERT ON contained
    WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
+  // v94: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
+  // bulk-unsourced.ts), encrypted, as a JSON list of `value|unit` keys and never as text: the
+  // preview marks a number the new text states that neither the before-image nor this read carries.
+  // NULL on every existing target (read before it was kept) and on one whose read did not plan.
+  // And the owner's acknowledgement that a target's list of such claims came on screen: encrypted,
+  // the hash of exactly the claims it listed, bound to the run and the target (U-638). Apart from
+  // `seen_at`, which counts a judged run's verdicts.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (94);
+   ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN unsourced_ack TEXT;`,
+  // v95: what the chat that wrote or edited a saved workflow had read (`UntrustedCause`), as
+  // triggers keep it in `created_untrusted` (v19). A run of the workflow has no conversation of
+  // its own to take that from, so every start seeds its run from this mark. Once set it stays
+  // (a later clean save does not clear it). A save records 'none' when the chat had read nothing;
+  // NULL is left on every row saved before this version. A run reads NULL as 'none', as before;
+  // an edit that echoes the row's stored text back into a chat reads it as foreign
+  // (`WorkflowStore.readsForeign`), since nothing says where that text came from.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (95);
+   ALTER TABLE workflows ADD COLUMN created_untrusted TEXT;`,
+  // v96: the hosts the owner was shown with a stamp of an agent's schedule, as a JSON array of
+  // host names. Written only by the owner's confirm from its preview, in the same statement as the
+  // stamp; every other write of the stamp, and every edit that takes the stamp off, clears it. A
+  // run of that schedule may read from these hosts without asking. NULL on every existing row: no
+  // stamp showed any.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (96);
+   ALTER TABLE triggers ADD COLUMN confirmed_hosts TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

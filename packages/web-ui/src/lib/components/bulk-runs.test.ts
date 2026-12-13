@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -18,6 +18,11 @@ import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
 import { MERGE_REFUSAL_CODES } from '../../../../../src/core/subject-merge-runner.js';
+
+/** A sentence's isolated names (FSI … PDI) read without the two marks, for the word-for-word cases. */
+const unisolated = (text: string): string => text.replace(/[\u2068\u2069]/g, '');
+/** Shows a text as it is: for the cases that only test how a key or name is cut. */
+const same = (text: string): string => text;
 
 const TABLE: Record<string, string> = {
 	'bulk.label': '{n} Ziele · {target}',
@@ -329,7 +334,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('names a filtered list\'s group by its product type, vendor or both, with hidden characters shown', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		expect(bulkListFilterText({ product_type: 'Tee' }, t)).toBe('bulk.list.filter_type{"type":"[Tee]"}');
 		expect(bulkListFilterText({ vendor: 'Acme' }, t)).toBe('bulk.list.filter_vendor{"vendor":"[Acme]"}');
 		expect(bulkListFilterText({ product_type: 'Tee', vendor: 'Acme' }, t)).toBe('bulk.list.filter_both{"type":"[Tee]","vendor":"[Acme]"}');
@@ -342,7 +347,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('names the statuses a store\'s product list reads, on a line of its own: every one without a status filter, else the ones it names', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		expect(bulkListStatusText(null, t)).toBeNull();
 		expect(bulkListStatusText({}, t)).toBe('<bulk.list.all_status>');
 		expect(bulkListStatusText({ product_type: 'Tee' }, t)).toBe('<bulk.list.any_status>');
@@ -355,7 +360,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('reads a status filter naming every status as none: no "only" beside the whole set', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		const every = ['active', 'draft', 'archived', 'unlisted'];
 		expect(bulkListStatusText({ status: every }, t)).toBe('<bulk.list.all_status>');
 		expect(bulkListStatusText({ status: [...every].reverse() }, t)).toBe('<bulk.list.all_status>');
@@ -372,7 +377,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('names every value of a list, each in its own quotes and with its hidden characters shown, the last after "or"', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		expect(bulkListFilterText({ product_type: ['Tee', 'Kaffee'] }, t)).toBe('bulk.list.filter_type{"type":"[Tee] <bulk.list.or> [Kaffee]"}');
 		expect(bulkListFilterText({ product_type: ['A', 'B\u200B', 'C'] }, t)).toBe('bulk.list.filter_type{"type":"[A], [B⟨U+200B⟩] <bulk.list.or> [C]"}');
 		expect(bulkListFilterText({ product_type: ['A', 'B'], vendor: ['X', 'Y', 'Z'] }, t)).toBe('bulk.list.filter_both{"type":"[A] <bulk.list.or> [B]","vendor":"[X], [Y] <bulk.list.or> [Z]"}');
@@ -502,7 +507,10 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 			for (const hit of expr.matchAll(SUPPLIED)) {
 				const before = expr.slice(0, hit.index);
 				const after = expr.slice(hit.index! + hit[0].length);
-				if (/(bulkVisibleText|bulkValueText)\($/.test(before)) continue;
+				// A name goes through visibleText too, with every hidden character marked (U-610).
+				if (/(bulkVisibleText|bulkValueText|bulkVisibleName|bulkIsolatedName)\($/.test(before)) continue;
+				// Cut into parts by its stored length, shown through the function it is handed.
+				if (/(bulkKeyParts|bulkFieldNameParts)\($/.test(before) && /^\s*,\s*(bulkVisibleText|bulkVisibleName)\s*\)/.test(after)) continue;
 				// Its second argument goes through bulkVisibleText inside (tested below).
 				if (/bulkFieldNamesText\(host, \[?$/.test(before)) continue;
 				// A reason is a lookup key; one without a sentence is shown through bulkVisibleText (tested).
@@ -828,6 +836,9 @@ describe('going on from a run that halted', () => {
 		});
 		expect(bulkHaltText(at('consecutiveFailures', { targetSystem: 'data_store' }), true, DE, true)?.cause)
 			.toBe('Dreimal hintereinander liess sich ein Ziel oder eine Seite der Liste nicht lesen.');
+		// The step points to the preview the page shows above it (U-573).
+		expect(bulkHaltText(at('consecutiveFailures'), true, DE, true)?.before).toBe('Prüfe in der Vorschau die Ziele mit Fehler, bevor du weitermachst.');
+		expect(bulkHaltText(at('consecutiveFailures'), true, EN, true)?.before).toBe('Check the targets with an error in the preview before you continue.');
 	});
 
 	it('keeps the engine\'s reason on a run past its plan, which halts on the same keys for writes', () => {
@@ -1017,10 +1028,10 @@ describe('going on from a run that halted', () => {
 		expect(bulkFirstSendWay(w('maxTargets', refused))).toBe('write');
 		expect(bulkResumeKind(w('maxTargets', refused))).toBe('write');
 		const de = bulkResumeText(w('maxTargets', refused), true, DE, true)!;
-		expect(de.cause).toBe('shop.example.invalid hat die eine Änderung abgelehnt, die dieser Lauf schreiben durfte. Den Grund siehst du unten beim Ziel. Liegt er bei shop.example.invalid, behebe ihn dort; Weiterschreiben schickt dieselbe Änderung dann noch einmal, ein weiteres Ziel schreibt der Lauf nicht. Liegt er am Wert, bitte lynox im Chat, den Lauf neu zu planen.');
-		// "lynox now tries the remaining targets" would contradict "no other target".
+		expect(de.cause).toBe('shop.example.invalid hat die eine Änderung abgelehnt, die dieser Lauf schreiben durfte. Den Grund siehst du unten beim Ziel. Liegt er beim Anbieter, behebe ihn dort und schreib weiter: Der Lauf schickt dieselbe Änderung noch einmal und sonst nichts. Liegt er am Wert, bitte lynox im Chat, den Lauf neu zu planen.');
+		// "lynox now tries the remaining targets" would contradict "nothing else".
 		expect(de.kept).toBeNull();
-		expect(bulkResumeText(w('maxTargets', refused), true, EN, true)!.cause).toBe('shop.example.invalid refused the one change this run was allowed to write. You can see why below, at the target. If the cause is at shop.example.invalid, fix it there; Continue writing then sends the same change again, and the run writes no other target. If the cause is the value, ask lynox in the chat to plan the run again.');
+		expect(bulkResumeText(w('maxTargets', refused), true, EN, true)!.cause).toBe('shop.example.invalid refused the one change this run was allowed to write. You can see why below, at the target. If the cause is with the provider, fix it there and continue writing: the run sends the same change again and nothing else. If the cause is the value, ask lynox in the chat to plan the run again.');
 		// Writing on would send nothing: the page says so, not an empty end.
 		const none = { ...answered, ...block(null) };
 		expect(bulkResumeKind(w('maxTargets', none))).toBe('nothing');
@@ -1250,7 +1261,7 @@ describe('going on from a run that halted', () => {
 	it('words why a write run halted, and what to do first', () => {
 		expect(bulkResumeText(w('failureRate'), true, DE, true)).toMatchObject({
 			cause: 'In diesem Durchgang liessen sich mehr als 50 Ziele nicht schreiben.',
-			before: 'Prüfe unten die Ziele mit Fehler, bevor du weiterschreibst.',
+			before: 'Prüfe in der Vorschau die Ziele mit Fehler, bevor du weiterschreibst.',
 		});
 		// Under twenty targets the halt comes at the first failure.
 		expect(bulkResumeText(w('failureRate', { failureLimit: 0 }), true, EN, true)?.cause).toBe('In this pass, a target could not be written.');
@@ -1348,6 +1359,46 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('consecutiveFailures', { failedOnce: 1 }), true, EN, true)?.soFar).toBe('1 target has failed at least once so far.');
 		expect(bulkResumeText(w('failureRate', { failedOnce: null }), true, DE, true)?.soFar).toBe('Bisher sind mindestens 51 Ziele ohne Bestätigung.');
 		expect(bulkResumeText(w('failureRate', { failedOnce: null, failed: 1 }), true, EN, true)?.soFar).toBe('So far, at least 1 target has no confirmation.');
+	});
+
+	const HEADS0 = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+	it('leaves the counting sentence out where the cause already counts every target failed so far, and keeps it where it adds a number (U-573)', () => {
+		const soFar = (o: Partial<BulkRunDetailData>, i: BulkI18n = DE) => bulkResumeText(w('failureRate', o), true, i, true)?.soFar;
+		// "In this pass, a target could not be written": the one target failed so far is that one.
+		expect(soFar({ failureLimit: 0, failedOnce: 1 })).toBeNull();
+		expect(soFar({ failureLimit: 0, failedOnce: 1 }, EN)).toBeNull();
+		// An undo's cause counts it the same way.
+		expect(bulkResumeText(w('failureRate', { kind: 'undo', failureLimit: 0, failedOnce: 1 }), true, DE, true)?.soFar).toBeNull();
+		// It stays where it counts more: earlier passes failed too.
+		expect(soFar({ failureLimit: 0, failedOnce: 3 })).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
+		expect(soFar({ heads: { ...HEADS0, failed: 2 }, passUnclear: 1, failedOnce: 4 }, EN)).toBe('4 targets have failed at least once so far.');
+		// It stays where the cause names no number of failed targets: a limit, or only unclear sends.
+		expect(soFar({ failureLimit: 5, failedOnce: 6 })).toBe('6 Ziele sind bisher mindestens einmal gescheitert.');
+		expect(soFar({ failureLimit: 0, heads: { ...HEADS0, failed: 0, unclear: 1 }, passUnclear: 1, failedOnce: 1 })).toBe('1 Ziel ist bisher mindestens einmal gescheitert.');
+		expect(bulkResumeText(w('consecutiveFailures', { failedOnce: 3 }), true, DE, true)?.soFar).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
+		// A run from before the count keeps its "at least" sentence.
+		expect(soFar({ failureLimit: 0, failedOnce: null, failed: 1 })).toBe('Bisher ist mindestens 1 Ziel ohne Bestätigung.');
+		// Without the counting sentence the page still says what the next pass may fail.
+		expect(bulkResumeText(w('failureRate', { failureLimit: 0, failedOnce: 1 }), true, DE, true)?.allows).not.toBeNull();
+	});
+
+	it('keeps the counting sentence for a pass of 2 failed and 1 unclear target with 3 failed so far, the engine counting the unclear one too (U-573)', () => {
+		const run = w('failureRate', { failureLimit: 0, heads: { ...HEADS0, failed: 2, unclear: 1 }, passUnclear: 1, failedOnce: 3 });
+		expect(bulkResumeText(run, true, DE, true)?.cause).toBe('In diesem Durchgang liessen sich 2 Ziele nicht schreiben, und bei 1 Ziel blieb offen, ob die Änderung angekommen ist.');
+		expect(bulkResumeText(run, true, DE, true)?.soFar).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
+		expect(bulkResumeText(run, true, EN, true)?.soFar).toBe('3 targets have failed at least once so far.');
+	});
+
+	it('tells the owner to check the one target with an error in the singular, and more of them in the plural (U-573)', () => {
+		const before = (marked: boolean | number, i: BulkI18n = DE, o: Partial<BulkRunDetailData> = {}) => bulkResumeText(w('failureRate', o), true, i, marked)?.before;
+		expect(before(1)).toBe('Prüfe in der Vorschau das Ziel mit Fehler, bevor du weiterschreibst.');
+		expect(before(1, EN)).toBe('Check the target with an error in the preview before you continue writing.');
+		expect(before(2)).toBe('Prüfe in der Vorschau die Ziele mit Fehler, bevor du weiterschreibst.');
+		expect(before(true, EN)).toBe('Check the targets with an error in the preview before you continue writing.');
+		expect(before(1, DE, { kind: 'undo' })).toBe('Prüfe in der Vorschau das Ziel mit Fehler, bevor du die Rücknahme fortsetzt.');
+		expect(before(1, EN, { kind: 'undo' })).toBe('Check the target with an error in the preview before you continue the undo.');
+		expect(before(0)).toBeNull();
+		expect(before(false)).toBeNull();
 	});
 
 	it('names targets of which it is open whether the change arrived apart from the written ones, in the undo offer', () => {
@@ -1864,6 +1915,32 @@ describe('the switched-off sentence a mandate reads (U-383)', () => {
 
 // Taking a merge back: the page says what came of it by the route's status and code, in the
 // owner's language, never the route's English sentence.
+describe('a name inside a sentence (U-610)', () => {
+	const raw: BulkI18n = { t: (k) => k, tf: (k, vars) => `${k}${JSON.stringify(vars)}` };
+	it('stands isolated, every hidden character marked, the ones running text keeps in place too', () => {
+		expect(bulkIsolatedName('pri\u200Cce')).toBe('\u2068pri\u27E8U+200C\u27E9ce\u2069');
+		expect(bulkIsolatedName('Acme')).toBe('\u2068Acme\u2069');
+	});
+
+	it('isolates each status the status line names, its own word as well as one no store has', () => {
+		expect(bulkListStatusText({ status: ['active', 'pub\u200Clished'] }, raw)).toBe(
+			'bulk.list.filter_status{"status":"bulk.list.value{\\"value\\":\\"\u2068bulk.list.status.active\u2069\\"} bulk.list.or bulk.list.value{\\"value\\":\\"\u2068pub\u27E8U+200C\u27E9lished\u2069\\"}"}');
+	});
+
+	it('isolates each value of a list filter and marks a joiner between letters', () => {
+		expect(bulkListFilterText({ vendor: ['Ac\u200Cme', 'Acme'] }, raw)).toBe(
+			'bulk.list.filter_vendor{"vendor":"bulk.list.value{\\"value\\":\\"\u2068Ac\u27E8U+200C\u27E9me\u2069\\"} bulk.list.or bulk.list.value{\\"value\\":\\"\u2068Acme\u2069\\"}"}');
+	});
+
+	it('isolates both names of a merge in what the page says after a take-back, and the merge in the way', () => {
+		const merge = { id: 'm1', dupName: '\u05D0\u200C\u05D1', canonicalName: '\u05D2-2', applied: true, inEffect: true };
+		const blocking = { id: 'm2', dupName: '\u05D3', canonicalName: '\u05D4', applied: true, inEffect: true };
+		expect(bulkMergeAnswer(200, {}, merge, [merge], raw).text).toBe('bulk.merges.done{"dup":"\u2068\u05D0\u27E8U+200C\u27E9\u05D1\u2069","canonical":"\u2068\u05D2-2\u2069"}');
+		expect(bulkMergeAnswer(409, { code: 'merge_chained', blocking: 'm2' }, merge, [merge, blocking], raw).text)
+			.toBe('bulk.merges.refused.chained_named{"dup2":"\u2068\u05D3\u2069","canonical2":"\u2068\u05D4\u2069"}');
+	});
+});
+
 describe('taking a merge of two contacts back', () => {
 	const source = readFileSync(fileURLToPath(new URL('../i18n.svelte.ts', import.meta.url)), 'utf8');
 	const ENTRY = /^\s*'([^']+)': \{ de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)' \},$/;
@@ -1875,7 +1952,7 @@ describe('taking a merge of two contacts back', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2813,39 +2890,57 @@ describe('bulkVisibleName', () => {
 describe('bulkFieldNameParts', () => {
 	it('cuts a field name after each dot and underscore, not after a hyphen, and keeps its text', () => {
 		const name = 'meta.regular-price_net';
-		expect(bulkFieldNameParts(name)).toEqual(['meta.', 'regular-price_', 'net']);
-		expect(bulkFieldNameParts(name).join('')).toBe(name);
-		expect(bulkFieldNameParts('a__b')).toEqual(['a_', '_', 'b']);
-		expect(bulkFieldNameParts('a.')).toEqual(['a.']);
-		expect(bulkFieldNameParts('price')).toEqual(['price']);
+		expect(bulkFieldNameParts(name, same)).toEqual(['meta.', 'regular-price_', 'net']);
+		expect(bulkFieldNameParts(name, same).join('')).toBe(name);
+		expect(bulkFieldNameParts('a__b', same)).toEqual(['a_', '_', 'b']);
+		expect(bulkFieldNameParts('a.', same)).toEqual(['a.']);
+		expect(bulkFieldNameParts('price', same)).toEqual(['price']);
 		// An accent after a dot or an underscore stays with it as one character; it never opens a part alone.
-		expect(bulkFieldNameParts('a.\u0301b')).toEqual(['a.\u0301', 'b']);
-		expect(bulkFieldNameParts('a_\u0301_b')).toEqual(['a_\u0301', '_', 'b']);
-		expect(bulkFieldNameParts('')).toEqual(['']);
+		expect(bulkFieldNameParts('a.\u0301b', same)).toEqual(['a.\u0301', 'b']);
+		expect(bulkFieldNameParts('a_\u0301_b', same)).toEqual(['a_\u0301', '_', 'b']);
+		expect(bulkFieldNameParts('', same)).toEqual(['']);
 	});
 
 	it('leaves a field name longer than the limit whole, and cuts one at the limit', () => {
 		const at = '_'.repeat(BULK_KEY_PARTS_MAX);
-		expect(bulkFieldNameParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
-		expect(bulkFieldNameParts(`${at}_`)).toEqual([`${at}_`]);
+		expect(bulkFieldNameParts(at, same)).toHaveLength(BULK_KEY_PARTS_MAX);
+		expect(bulkFieldNameParts(`${at}_`, same)).toEqual([`${at}_`]);
+	});
+
+	it('measures the limit on the name as stored, and cuts its shown form (U-610)', () => {
+		// Stored within the limit; shown, each zero-width space is an eight-character mark, past it.
+		const name = `${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}_${'\u200B'.repeat(40)}`;
+		expect(name.length).toBe(BULK_KEY_PARTS_MAX);
+		const parts = bulkFieldNameParts(name, bulkVisibleName);
+		expect(parts).toEqual([`${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}_`, '\u27E8U+200B\u27E9'.repeat(40)]);
+		// Past the limit as stored: whole, and still shown.
+		expect(bulkFieldNameParts(`${name}x`, bulkVisibleName)).toEqual([bulkVisibleName(`${name}x`)]);
 	});
 });
 
 describe('bulkKeyParts', () => {
+	it('measures the limit on the key as stored, and cuts its shown form (U-610)', () => {
+		const show = (text: string): string => text.replace(/\u200B/g, '\u27E8U+200B\u27E9');
+		const key = `${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}-${'\u200B'.repeat(40)}`;
+		expect(key.length).toBe(BULK_KEY_PARTS_MAX);
+		expect(bulkKeyParts(key, show)).toEqual([`${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}-`, '\u27E8U+200B\u27E9'.repeat(40)]);
+		expect(bulkKeyParts(`${key}x`, show)).toEqual([show(`${key}x`)]);
+	});
+
 	it('cuts a key after each hyphen, dot and underscore and keeps its text', () => {
 		const key = 'a-b.c_d';
-		expect(bulkKeyParts(key)).toEqual(['a-', 'b.', 'c_', 'd']);
-		expect(bulkKeyParts(key).join('')).toBe(key);
+		expect(bulkKeyParts(key, same)).toEqual(['a-', 'b.', 'c_', 'd']);
+		expect(bulkKeyParts(key, same).join('')).toBe(key);
 	});
 
 	// A key from the source can be a megabyte of separators: one part each would put a node per
 	// character on the page.
 	it('leaves a key longer than the limit whole, and cuts one at the limit', () => {
 		const at = '-'.repeat(BULK_KEY_PARTS_MAX);
-		expect(bulkKeyParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
+		expect(bulkKeyParts(at, same)).toHaveLength(BULK_KEY_PARTS_MAX);
 		const over = '-'.repeat(1_048_576);
-		expect(bulkKeyParts(over)).toEqual([over]);
-		expect(bulkKeyParts(`${at}-`)).toEqual([`${at}-`]);
+		expect(bulkKeyParts(over, same)).toEqual([over]);
+		expect(bulkKeyParts(`${at}-`, same)).toEqual([`${at}-`]);
 	});
 });
 

@@ -41,7 +41,7 @@ import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
-import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
+import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
@@ -64,7 +64,7 @@ import { openRunGroup, type RunScopeHandle } from '../core/run-group.js';
 import { RUN_IDLE_GRACE_MS } from '../core/run-executor.js';
 import { backfillMetadata as inboxBackfillMetadata } from '../integrations/inbox/backfill-metadata.js';
 import type { Lang } from '../core/speak.js';
-import type { UntrustedCause } from '../core/untrusted-signals.js';
+import { storedUntrustedCause, type UntrustedCause } from '../core/untrusted-signals.js';
 import { getLynoxDir, loadConfig, describePinForDisplay, admitBackgroundModel, poolEndpointFor, POOL_ANTHROPIC_ENDPOINT, POOL_MISTRAL_ENDPOINTS } from '../core/config.js';
 import { expandTierPreset, FIREWORKS_API_BASE, managedFireworksEnabled } from '../core/tier-presets.js';
 import { buildTierPresetSignal } from '../core/tier-preset-signal.js';
@@ -122,6 +122,7 @@ import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from '.
 import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, shownTextBy, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { questionMandate } from '../core/workflow-questions.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -634,8 +635,9 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  * watch the network policy holds keeps no reason either: that reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
-export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
-  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason };
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
+  // `hosts_unconfirmed` says something about the plan's words, so it leaves with them.
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, hosts_unconfirmed: _hosts, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason; hosts_unconfirmed?: unknown };
   const done = row.paused_done_workflow;
   return {
     ...rest,
@@ -644,6 +646,23 @@ export function withoutChatWords<T extends { title: string; title_workflow?: str
     ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };
+}
+
+/**
+ * Whether a confirmed agent plan set up after outside content names hosts in its words that its
+ * stamp does not carry (a stamp from before the hosts were shown, or one written without a
+ * preview): its runs then ask before reading from them. A row that cannot be read is not flagged.
+ */
+export function hostsUnconfirmed(trigger: TriggerRecord, history: Pick<RunHistory, 'getTriggerConfirmedHosts'> | null | undefined): boolean {
+  if (!trigger.confirmed_at || storedUntrustedCause(trigger.created_untrusted) === 'none') return false;
+  if (stampHostsFor(trigger).length === 0) return false;
+  try {
+    const row = history?.getTriggerConfirmedHosts(trigger.id);
+    if (row === undefined) return false;
+    return row.confirmedAt !== trigger.confirmed_at || row.confirmedHosts === null;
+  } catch {
+    return false;
+  }
 }
 
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
@@ -1750,6 +1769,9 @@ export const BULK_FIRST_JUDGED_RUN =
 /** Why a judged run is not approved yet: its page has not shown the verdicts drawn for the owner to read. */
 export const BULK_SAMPLE_UNSEEN =
   `A judged run is approved once its page has shown ${String(JUDGED_SAMPLE_SIZE)} of its verdicts that lynox drew at random (all of them in a smaller run) and every verdict marked as different from the rest. Open the run and read them, then approve it.`;
+/** Why a run is not approved yet: a target its preview marks as stating a claim nothing it read carries has not been on screen. */
+export const BULK_UNSOURCED_UNSEEN =
+  'A run is approved once every target its preview marks as stating a claim lynox read nowhere has been on screen on its page, or was taken out. Open the run and look at them, or take them out, then approve it.';
 /** Why a judged run is not approved now: the marks of the verdicts that differ could not be read in time. */
 export const BULK_OUTLIERS_UNKNOWN =
   'lynox could not finish comparing this run\'s verdicts in time, so it cannot tell which ones you have to read. Try the approval again in a minute.';
@@ -11010,6 +11032,10 @@ export class LynoxHTTPApi {
             // A person with access switches on only a plan of their own; the view offers no resume
             // on any other, and says who resumes it. Sent only where it holds.
             ...(switchOnIsOwners(principal, trigger) ? { owner_switches_on: true } : {}),
+            // A confirmed plan from a chat that had read outside content, whose words name hosts its
+            // stamp does not: its runs ask before reading from them, and the owner's "Check" shows
+            // them for a new stamp. The owner's only, and only whether; never which hosts.
+            ...(isOwnerPrincipal(principal) && hostsUnconfirmed(trigger, history) ? { hosts_unconfirmed: true } : {}),
             ...(isBulk ? { bulk_host: bulkSystem === undefined ? null : externalHostOf(bulkSystem) } : {}),
             setup: setupNameOf === null ? [] : setupLines(NO_APPROVAL_ENTRY, triggerSetupMarks(trigger), undefined, setupNameOf),
             // The workflow's name where the title is that name as the engine wrote it (scheduled
@@ -11558,6 +11584,9 @@ export class LynoxHTTPApi {
         workflow,
         asks,
         connections: profiles.map((p) => ({ id: p.id, profile: p.name, provider: connectionShown(p).provider, account: p.oauth_grant?.account?.label ?? null })),
+        // The hosts the plan's words name, which its runs may then read from without asking, each
+        // with whether the plan came from a chat that had read outside content. In `expect` too.
+        hosts: stampHostsFor(trigger).map((h) => ({ host: h.host, afterTaint: h.afterTaint })),
       });
     }, ownerOnly('see what a schedule would be confirmed with')));
 
@@ -11592,9 +11621,12 @@ export class LynoxHTTPApi {
         return;
       }
       if (listed !== null && listed.entries.length > 0) connections = listed;
+      // The hosts the preview showed, read from the very row the digest was compared against: the
+      // stamp names these and no others.
+      const hosts = stampHostsFor(now).map((h) => h.host);
       let trigger;
       try {
-        trigger = taskManager.confirmTrigger(params['id']!, undefined, principalTag(this._principalOf(_req)), connections);
+        trigger = taskManager.confirmTrigger(params['id']!, undefined, principalTag(this._principalOf(_req)), connections, hosts);
       } catch (err: unknown) {
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
         throw err;
@@ -11846,6 +11878,7 @@ export class LynoxHTTPApi {
       probe_required: [409, BULK_PROBE_REQUIRED],
       first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
       sample_unseen: [409, BULK_SAMPLE_UNSEEN],
+      unsourced_unseen: [409, BULK_UNSOURCED_UNSEEN],
       outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
@@ -11976,7 +12009,12 @@ export class LynoxHTTPApi {
       return held;
     };
 
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock }): void => {
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock; unsourced?: { seen: number; targets: number } }): void => {
+      if (out.reason === 'unsourced_unseen' && out.unsourced !== undefined) {
+        const [code, msg] = BULK_REFUSALS['unsourced_unseen']!;
+        errorResponse(res, code, msg, 'unsourced_unseen', { unsourced: out.unsourced });
+        return;
+      }
       if (out.reason === 'sample_unseen' && out.sample !== undefined) {
         const [code, msg] = BULK_REFUSALS['sample_unseen']!;
         errorResponse(res, code, msg, 'sample_unseen', { sample: out.sample });
@@ -12058,6 +12096,10 @@ export class LynoxHTTPApi {
           const hidden = actionable ? ledger.hiddenCounts(params['id']!) : null;
           return { hiddenAddsTargets: hidden?.adds ?? null, hiddenUncheckedTargets: hidden?.unchecked ?? null };
         })(),
+        // The targets that state a number or measure nothing they read carries, of the targets the
+        // run writes, and whether it kept what it read: the approval's sentence and the legend.
+        // Only while the run waits for its approval: the count reads every target, and the page polls.
+        unsourced: status.phase === 'previewed' ? ledger.unsourcedCounts(params['id']!) : null,
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
@@ -12443,12 +12485,29 @@ export class LynoxHTTPApi {
         return;
       }
       const raw = (body as Record<string, unknown> | null)?.['seqs'];
-      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
+      // And, beside the rows, the lists of claims without a source that came on screen, each with the
+      // hash the page showed beside it (U-638).
+      const rawAcks = (body as Record<string, unknown> | null)?.['acks'];
+      const isAck = (a: unknown): a is { seq: number; hash: string } => a !== null && typeof a === 'object'
+        && Number.isSafeInteger((a as Record<string, unknown>)['seq']) && ((a as Record<string, unknown>)['seq'] as number) >= 0
+        && typeof (a as Record<string, unknown>)['hash'] === 'string' && /^[0-9a-f]{32}$/.test((a as Record<string, unknown>)['hash'] as string);
+      if (rawAcks !== undefined && (!Array.isArray(rawAcks) || rawAcks.length === 0 || rawAcks.length > 500 || !rawAcks.every(isAck))) {
+        errorResponse(res, 400, '"acks" must be a list of 1 to 500 target numbers, each with the hash its list showed.');
+        return;
+      }
+      if (raw === undefined && rawAcks !== undefined) {
+        // Lists alone: no row to count as a verdict seen.
+      } else if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
         errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');
         return;
       }
-      const out = ledger.markSeen(params['id']!, raw as number[]);
+      const out = Array.isArray(raw) ? ledger.markSeen(params['id']!, raw as number[]) : { ok: true as const, marked: 0 };
       if (!out.ok) { refuse(res, out.reason); return; }
+      const acked = Array.isArray(rawAcks) ? ledger.ackUnsourced(params['id']!, rawAcks as { seq: number; hash: string }[]) : { ok: true as const, acked: 0 };
+      // A list acknowledged once the run no longer waits for its approval counts for nothing: the rows
+      // of the same report still do.
+      if (!acked.ok && acked.reason !== 'wrong_phase') { refuse(res, acked.reason); return; }
+      const ackedCount = acked.ok ? acked.acked : 0;
       // With whether the run is still held: the page lifts its cap once the run is confirmed. And,
       // where the approval needs it, how much of its sample the page showed (null while the marks are
       // not in; the page keeps what it had).
@@ -12456,8 +12515,11 @@ export class LynoxHTTPApi {
       const seenPhase = ledger.getStatus(params['id']!)?.phase;
       const sampleMarks = (seenPhase === 'previewed' || seenPhase === 'approved' || seenPhase === 'writing') && ledger.sampleRequired(params['id']!)
         ? ledger.markedVerdictsHeld(params['id']!) : undefined;
+      // And, while the run waits for its approval, how many of its marked targets' lists came on screen:
+      // read only when this report acknowledged one, since the count reads every target the run writes.
+      const unsourced = seenPhase === 'previewed' && ackedCount > 0 ? { seen: ledger.unsourcedCounts(params['id']!).seen } : null;
       jsonResponse(res, 200, {
-        marked: out.marked, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
+        marked: out.marked, unsourced, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!),
         sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
       });
     }, ownerOnly('mark verdicts of a bulk run as seen')));
@@ -12505,6 +12567,31 @@ export class LynoxHTTPApi {
         jsonResponse(res, 200, { checksum: out.checksum });
       }, ownerOnly(selected ? 'put a target back into a bulk run' : 'take a target out of a bulk run')));
     }
+
+    // Taking out every target the preview marks as stating a claim nothing it read carries, in one
+    // act (U-638). The engine decides which, from its own marks; the page sends only the checksum it saw.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/deselect-unsourced', async (_req, res, params, body) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
+      const checksum = checksumOf(body);
+      if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
+      const out = ledger.deselectUnsourced(params['id']!, { checksum });
+      if (!out.ok) {
+        if (out.reason === 'atomic_undo') {
+          const [status, message] = BULK_REFUSALS[out.reason]!;
+          errorResponse(res, status, message, out.reason);
+          return;
+        }
+        if (out.reason === 'not_writing') {
+          errorResponse(res, 409, 'No target of this run is marked now. Reload the run to see its current state.', 'none_marked');
+          return;
+        }
+        refuse(res, out.reason);
+        return;
+      }
+      jsonResponse(res, 200, { checksum: out.checksum, taken: out.taken });
+    }, ownerOnly('take the marked targets out of a bulk run')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (_req, res, params, body) => {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
@@ -13796,18 +13883,17 @@ export class LynoxHTTPApi {
         errorResponse(res, 503, 'Push notifications not available');
         return;
       }
-      // A mandate tests only the subscriptions it added itself.
+      // Each tests only their own devices: the owner the owner's, a mandate the ones it added
+      // itself. The count is of those devices too, so a helper's phone never makes the owner's
+      // test read as delivered. A mandate with no grant to name reaches none.
       const by = this._principalOf(_req);
-      const count = this.pushChannel.subscriptionCount(by);
-      if (count === 0) {
+      const to = isOwnerPrincipal(by) ? { audience: 'owner' as const } : questionMandate(by);
+      const message = to === null ? null : { title: 'lynox', body: 'Push notifications are working.', priority: 'normal' as const, ...to };
+      if (message === null || this.pushChannel.subscriptionCount(by, message) === 0) {
         errorResponse(res, 404, 'No push subscriptions registered');
         return;
       }
-      const result = await this.pushChannel.sendDetailed({
-        title: 'lynox',
-        body: 'Push notifications are working.',
-        priority: 'normal',
-      }, by);
+      const result = await this.pushChannel.sendDetailed(message, by);
       if (result.sent === 0) {
         errorResponse(res, 502, `Delivery failed — ${result.cleaned} subscription(s) expired, ${result.failed} failed`);
         return;

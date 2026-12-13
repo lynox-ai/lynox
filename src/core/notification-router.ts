@@ -88,7 +88,8 @@ export interface NotificationMessage {
  * - `reached_others` — the message left, but only for readers other than the owner (a web
  *   push that only a mandate's device took). It was sent, so whoever limits how often a
  *   channel sends counts it (`sendTo`); the owner was not told, so it never counts as
- *   delivered (`summarizeDelivery`), and an escalation still falls back to mail.
+ *   delivered (`summarizeDelivery`). An escalation is the owner's alone, so it never reads
+ *   this: with only someone else's device it is `no_recipient`.
  */
 export type ChannelOutcome = 'delivered' | 'skipped' | 'failed' | 'no_recipient' | 'reached_others';
 

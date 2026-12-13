@@ -216,6 +216,12 @@ export interface WorkerNotices {
    */
   memberEndForMandates(end: MemberEnd): string;
   /**
+   * Every grant's push of a run's end without member-connection lines: the same fixed beginning
+   * (`MemberEnd`) in place of the run's result, which the model words after what the run read, and
+   * that only the owner's devices read.
+   */
+  runEndForMandates(end: MemberEnd): string;
+  /**
    * The push title of a run that finished and noted member-connection lines, after its ⚠: the run
    * is over and nothing waits, so the title must not say it is paused (U-420). The note leads: it
    * alone tells this end from an interrupted one, and a phone cuts a title at its end. The note
@@ -255,6 +261,9 @@ export interface WorkerNotices {
   /** The thread's seed (model context, English) and the push (the owner's, localized). */
   readonly helperWatchChanged: string;
   readonly helperWatchChangedPush: string;
+  /** The push to the person with access who set up a watch, when it reports a change: the page's address and the analysis stay the owner's. */
+  readonly watchChangedForSetterTitle: string;
+  readonly watchChangedForSetter: string;
   /**
    * The `user` turn that opens an escalation thread and a workflow's question thread. The model
    * reads it as the owner's own words, so it names no title: a title may have been written by
@@ -554,6 +563,30 @@ const DE_WORKFLOW_STATUS: Readonly<Record<string, string>> = Object.freeze({
 const EN_LOG_NAMES_REASON = 'The lynox server log names the reason.';
 const DE_LOG_NAMES_REASON = 'Den Grund nennt das lynox-Server-Log.';
 
+/** How a run ended, as its class only (`MemberEnd`): the start of every grant's fixed run-end sentence. */
+const EN_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
+  finished: 'The run finished.',
+  stopped: 'The run was stopped.',
+  cost: 'The run reached its cost ceiling and stopped.',
+  turns: 'The run reached its turn limit and stopped.',
+  unanswered: 'A question of the run went unanswered, so it ended.',
+  failed: 'The run failed.',
+  timeout: 'The run exceeded its time limit and was cut off.',
+  interrupted: 'The run was interrupted.',
+  ended: 'The run ended.',
+});
+const DE_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
+  finished: 'Der Lauf ist fertig.',
+  stopped: 'Der Lauf wurde gestoppt.',
+  cost: 'Der Lauf hat seine Kostengrenze erreicht und ist angehalten.',
+  turns: 'Der Lauf hat sein Rundenlimit erreicht und ist angehalten.',
+  unanswered: 'Eine Frage des Laufs blieb unbeantwortet, darum ist er beendet.',
+  failed: 'Der Lauf ist fehlgeschlagen.',
+  timeout: 'Der Lauf hat sein Zeitlimit überschritten und wurde abgebrochen.',
+  interrupted: 'Der Lauf wurde unterbrochen.',
+  ended: 'Der Lauf ist beendet.',
+});
+
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
   consentManyBody: 'They came due and have not run. Review each one under Automation › Triggers before you confirm it.',
@@ -568,17 +601,8 @@ const EN: WorkerNotices = Object.freeze({
   workflowConfirmedAgainEvent: 'This workflow was confirmed again while a run was starting, so that run did not start. The next event starts it with the new confirmation.',
   stoppedWith: (message: string) => `Stopped on your instruction: ${message}`,
   stopped: 'Stopped on your instruction.',
-  memberEndForMandates: (end: MemberEnd) => `${({
-    finished: 'The run finished.',
-    stopped: 'The run was stopped.',
-    cost: 'The run reached its cost ceiling and stopped.',
-    turns: 'The run reached its turn limit and stopped.',
-    unanswered: 'A question of the run went unanswered, so it ended.',
-    failed: 'The run failed.',
-    timeout: 'The run exceeded its time limit and was cut off.',
-    interrupted: 'The run was interrupted.',
-    ended: 'The run ended.',
-  } satisfies Record<MemberEnd, string>)[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
+  memberEndForMandates: (end: MemberEnd) => `${EN_RUN_ENDS[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
+  runEndForMandates: (end: MemberEnd) => `${EN_RUN_ENDS[end]} Only the owner of this instance gets the result.`,
   titleWithNote: (name: string) => `With a note: ${name}`,
   unsharedChatPlan: 'Plan from an unshared chat',
   chipRunAgain: 'Run again',
@@ -600,6 +624,8 @@ const EN: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 A watch changed by ${by.address} reports a changed page` : `🔍 A page ${by.address} set a watch on has changed`,
   helperWatchChanged: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
   helperWatchChangedPush: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
+  watchChangedForSetterTitle: '\uD83D\uDD0D Watched page changed',
+  watchChangedForSetter: 'A page you set a watch on has changed. Only the owner of this instance gets its address and the summary.',
   reportOpener: RUN_REPORT_OPENER.en,
   questionOpener: RUN_QUESTION_OPENER.en,
   questionFrom: (title: string) => `From your scheduled workflow "${inQuotes(title)}":`,
@@ -777,17 +803,8 @@ const DE: WorkerNotices = Object.freeze({
   workflowConfirmedAgainEvent: 'Dieser Workflow wurde neu bestätigt, während ein Lauf startete. Darum ist dieser Lauf nicht gestartet. Das nächste Ereignis startet ihn mit der neuen Bestätigung.',
   stoppedWith: (message: string) => `Auf deine Anweisung gestoppt: ${message}`,
   stopped: 'Auf deine Anweisung gestoppt.',
-  memberEndForMandates: (end: MemberEnd) => `${({
-    finished: 'Der Lauf ist fertig.',
-    stopped: 'Der Lauf wurde gestoppt.',
-    cost: 'Der Lauf hat seine Kostengrenze erreicht und ist angehalten.',
-    turns: 'Der Lauf hat sein Rundenlimit erreicht und ist angehalten.',
-    unanswered: 'Eine Frage des Laufs blieb unbeantwortet, darum ist er beendet.',
-    failed: 'Der Lauf ist fehlgeschlagen.',
-    timeout: 'Der Lauf hat sein Zeitlimit überschritten und wurde abgebrochen.',
-    interrupted: 'Der Lauf wurde unterbrochen.',
-    ended: 'Der Lauf ist beendet.',
-  } satisfies Record<MemberEnd, string>)[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
+  memberEndForMandates: (end: MemberEnd) => `${DE_RUN_ENDS[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
+  runEndForMandates: (end: MemberEnd) => `${DE_RUN_ENDS[end]} Das Ergebnis bekommt nur der Inhaber dieser Instanz.`,
   titleWithNote: (name: string) => `Mit Hinweis: ${name}`,
   unsharedChatPlan: 'Plan aus einem nicht geteilten Chat',
   chipRunAgain: 'Erneut ausführen',
@@ -813,6 +830,8 @@ const DE: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 Eine Beobachtung, die ${by.address} geändert hat, meldet eine Änderung` : `🔍 Eine Seite, die ${by.address} beobachten lässt, hat sich geändert`,
   helperWatchChanged: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
   helperWatchChangedPush: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
+  watchChangedForSetterTitle: '\uD83D\uDD0D Beobachtete Seite geändert',
+  watchChangedForSetter: 'Eine Seite, die du beobachten lässt, hat sich geändert. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz.',
   reportOpener: RUN_REPORT_OPENER.de,
   questionOpener: RUN_QUESTION_OPENER.de,
   questionFrom: (title: string) => `Aus deinem geplanten Workflow „${inQuotes(title)}“:`,

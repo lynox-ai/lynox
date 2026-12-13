@@ -1,3 +1,4 @@
+import type { UntrustedCause } from './untrusted-signals.js';
 import Database from 'better-sqlite3';
 import { basename, join, dirname } from 'node:path';
 import { renameSync } from 'node:fs';
@@ -3801,8 +3802,9 @@ export class RunHistory {
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
    *  workflow imported from text or saved from what a session did carries its saver's mark alone.
    *  `contentChat` is the chat the save comes from (`chatThreadOf`), recorded with the row
-   *  (`content-chats.ts`); a save from no chat leaves it out. */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined): void {
+   *  (`content-chats.ts`); a save from no chat leaves it out. `takenIn` is what that chat had read
+   *  (`instructionTakenIn`); every start of the workflow seeds its run from it (`workflowTakenIn`). */
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3853,8 +3855,20 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat);
-    else store.upsertCopy(row, author, copiedFrom, contentChat);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn);
+    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn);
+  }
+
+  /** What the chats that wrote the workflow with exactly this id had read (`WorkflowStore.takenIn`);
+   *  'none' without engine.db or without the row. */
+  workflowTakenIn(id: string): UntrustedCause {
+    return this._workflowStore?.takenIn(id) ?? 'none';
+  }
+
+  /** Whether the stored text of the workflow with exactly this id may have come from outside
+   *  (`WorkflowStore.readsForeign`); true without engine.db, where nothing records it. */
+  workflowReadsForeign(id: string): boolean {
+    return this._workflowStore?.readsForeign(id) ?? true;
   }
 
   /** Move 1 (PRD §4.1): forward-migrate every stored workflow-definition blob to
@@ -3959,8 +3973,13 @@ export class RunHistory {
   /** Triggers-consent: stamp/clear the human first-run-confirm on a trigger (the
    *  consent surface's write). Pass an ISO timestamp to confirm a `run_agent`
    *  trigger for unattended execution, null to un-confirm. */
-  setTriggerConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined): boolean {
-    return this._requireTriggerStore().setConfirmedAt(id, confirmedAt, confirmedBy, stampConnections);
+  setTriggerConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined, confirmedHosts?: readonly string[] | undefined): boolean {
+    return this._requireTriggerStore().setConfirmedAt(id, confirmedAt, confirmedBy, stampConnections, confirmedHosts);
+  }
+
+  /** The stamp and the hosts the owner was shown with it (`TriggerStore.getConfirmedHosts`). */
+  getTriggerConfirmedHosts(id: string): { confirmedAt: string | null; confirmedHosts: string[] | null } | undefined {
+    return this._requireTriggerStore().getConfirmedHosts(id);
   }
 
   /** The stamp and the connections it lists, for a run's dispatch (`TriggerStore.getStampConnections`). */

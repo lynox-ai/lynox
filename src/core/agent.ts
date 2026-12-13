@@ -108,6 +108,7 @@ import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { resolveToolPath } from './workspace.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
 import { openResolvedRead, oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
+import { insertDefinitionFor } from '../tools/builtin/data-store.js';
 import type {
   BetaMessageParam,
   BetaTool,
@@ -776,6 +777,8 @@ export class Agent implements IAgent {
   readonly allowedTargets: AllowedTargets | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
+  /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
+  confirmedReadHosts?: ReadonlySet<string> | undefined;
   /** See `IAgent.noticeLanguage`. */
   noticeLanguage?: NoticeLanguage | undefined;
   /** See `IAgent.conversationLatch`. */
@@ -1458,9 +1461,10 @@ export class Agent implements IAgent {
     // `task_update` returns the same stored row `task_list` does (title, last run's result,
     // parameters), so it is in the same class.
     'task_update',
-    // `update_workflow_steps` returns the stored workflow name and every step's stored task text,
-    // the same content `export_workflow` reads back.
-    'update_workflow_steps',
+    // `update_workflow_steps` is not here: whether the stored text it echoes is foreign depends on
+    // the workflow it edits, so its handler marks the chat from that workflow's own mark
+    // (`WorkflowStore.readsForeign`). Listed by name, every edit would mark the chat, and with it
+    // every workflow the chat saves afterwards.
     // `export_workflow` reads back a stored workflow definition that could itself have been
     // `import_workflow`'d from attacker content — the same stored-read-back class as
     // `data_store_query`/`artifact_restore`.
@@ -1891,6 +1895,7 @@ export class Agent implements IAgent {
     this.writeAuthor = config.writeAuthor ?? null;
     this.ownerKnown = config.ownerKnown;
     this.sendOrigin = config.sendOrigin;
+    this.confirmedReadHosts = config.confirmedReadHosts;
     this.noticeLanguage = config.noticeLanguage;
     this.conversationLatch = config.conversationLatch;
     this.onOriginRefused = config.onOriginRefused;
@@ -3999,6 +4004,8 @@ export class Agent implements IAgent {
     // reorder-proof. Flag OFF stays byte-identical to today's registration order —
     // Slice 1 is a true no-op for every tenant not using the feature (no
     // fleet-wide re-write on the release that carries this dormant slice).
+    // data_store_insert names bulk_plan only in a request that offers it.
+    const offersBulkPlan = this.tools.some(t => t.definition.name === 'bulk_plan' && !this._withheldEntry(t));
     const mappedTenantTools: BetaTool[] = this._suppressTools
       ? []
       : this.tools
@@ -4006,6 +4013,7 @@ export class Agent implements IAgent {
           // A locked turn sends a tool's locked definition where it has one: its owner text
           // sends the model to collect a key there, where none is entered (U-185).
           .map(t => (this._toolLock !== null && t.lockedDefinition !== undefined ? t.lockedDefinition : t.definition))
+          .map(d => insertDefinitionFor(d, offersBulkPlan))
           .map(d => (lazyToolsActive && LAZY_DEFERRED_TOOLS.has(d.name)
             ? { ...d, defer_loading: true }
             : d));
@@ -5496,13 +5504,18 @@ export class Agent implements IAgent {
 
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
-  private _ownerKnownVerdict(target: SendTarget, asRead = false): OwnerKnownVerdict {
+  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false): OwnerKnownVerdict {
     // A read only: the host of a connected API the owner chose (`ApiStore.readKnownHosts`). A send
     // never asks this, so a profile cannot make a send's target known.
     if (asRead && target.kind === 'host' && this._readKnownHosts().has(target.value)) return 'known';
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
+    // A plain read only (no headers, no body: `ToolEntry.readAddress`): a host the owner was shown
+    // when stamping this run's schedule. The text that named it may have come from outside content,
+    // so a read that could carry data in its headers or body keeps asking, as a send to it does. A
+    // shell command does not reach it (the shell reads the owner's typed hosts only).
+    if (asRead && plainRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
     // A document a create call in this conversation made: no outside text chose its ID
     // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
     if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
@@ -5604,6 +5617,8 @@ export class Agent implements IAgent {
     let writing = false;
     // Checked as a read: the latch made the address a target. Its question and refusals say "read".
     let asRead = false;
+    // A read without headers or body (`ToolEntry.readAddress` names its address).
+    let plainRead = false;
     let carried = false;
     // Checked as a save: the address is where a profile the call saves later posts a client's
     // credentials (`ToolEntry.credentialAddress`). Not a read: neither a search's result nor a
@@ -5635,6 +5650,7 @@ export class Agent implements IAgent {
           // not written by the model (what it can still carry: `SearchResultAddresses`).
           asRead = true;
           const address = tool.readAddress?.(tc.input) ?? null;
+          plainRead = address !== null;
           if (address !== null && this.searchResultAddresses.has(address)) return {};
           // An address that carries another one is asked about whatever its host: a service that
           // fetches it sends the read on to an address nobody here can name for sure.
@@ -5660,7 +5676,7 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     }
     if (targets.length === 0) return { origin: { known: [], allKnown: false } };
-    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead) }));
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
     // A document or a spreadsheet this conversation read, written to after foreign content

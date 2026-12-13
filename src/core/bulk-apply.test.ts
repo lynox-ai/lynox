@@ -11,6 +11,7 @@ import type { PlannedTarget } from './bulk-ledger.js';
 import { BulkSecretError, BulkWriteConflict, BulkWriterHalt, bulkWriterFor, runBulkEffect, workspaceWriter, type BulkRunTrail, type TargetWriter } from './bulk-apply.js';
 import { TriggerStore } from './trigger-store.js';
 import { BULK_NOTICES } from './bulk-notices.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import { deriveSourceEffect } from './task-manager.js';
 import { WorkerLoop } from './worker-loop.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
@@ -63,6 +64,10 @@ async function planFiles(rows: { target: string; after: string }[], atomic = fal
 }
 
 function approve(runId: string, extra: { maxTargets?: number; now?: number } = {}): void {
+  // The owner's page showed every target: a new text's numbers no read carries hold the approval until then.
+  const total = ledger.getStatus(runId)?.total ?? 0;
+  ledger.markSeen(runId, Array.from({ length: total }, (_, i) => i));
+  ledger.ackUnsourced(runId, ledger.getPreview(runId).flatMap((t) => (t.unsourcedHash !== undefined ? [{ seq: t.seq, hash: t.unsourcedHash }] : [])));
   const out = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, ...extra });
   if (!out.ok) throw new Error(`approve refused: ${out.reason}`);
 }
@@ -307,10 +312,11 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
 });
 
 /** Run one tick of a real WorkerLoop over a memory run; returns what it recorded and announced. */
-async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ status: string; notes: Array<{ title: string; priority: string }> }> {
+// `notes`: the owner's pushes; `grants`: what every grant reads of the same end.
+async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ status: string; notes: Array<{ title: string; priority: string }>; grants: Array<{ title: string; body: string }> }> {
   const triggers = new TriggerStore(engineDb);
   const recordTaskRun = vi.fn((_id: string, _r: string, _status: string) => false);
-  const notify = vi.fn(async (_n: { title: string; priority: string }) => {});
+  const notify = vi.fn(async (_n: { title: string; priority: string; body: string; audience?: string }) => {});
   const engine = {
     getTaskManager: () => ({ getDueTriggers: () => triggers.getDue(), getExpiredWaitingTriggers: () => [], endWait: () => false,
       claimLease: triggers.claimLease.bind(triggers), renewLease: triggers.renewLease.bind(triggers), releaseLease: triggers.releaseLease.bind(triggers), recordTaskRun }),
@@ -333,7 +339,8 @@ async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ sta
     spy.mockRestore();
   }
   expect(recordTaskRun).toHaveBeenCalledTimes(1);
-  return { status: recordTaskRun.mock.calls[0]![2], notes: notify.mock.calls.map((c) => c[0]) };
+  const sent = notify.mock.calls.map((c) => c[0]);
+  return { status: recordTaskRun.mock.calls[0]![2], notes: sent.filter((n) => n.audience === 'owner'), grants: sent.filter((n) => n.audience === 'all_mandates') };
 }
 
 // A run that stops at its approved maximum did what it was told and waits for the owner. As
@@ -348,6 +355,8 @@ describe('a planned halt is not a failure', () => {
     expect(out.status).toBe('halted');
     expect(out.notes).toHaveLength(1);
     expect(out.notes[0]!.priority).toBe('normal');
+    // Every grant reads only that the run ended, under the same title.
+    expect(out.grants.map((n) => [n.title, n.body])).toEqual([['\u23F8 Bulk run halted', WORKER_NOTICES.en.runEndForMandates('ended')]]);
     expect(out.notes[0]!.title.startsWith('\u23F8 ')).toBe(true);
     expect(out.notes[0]!.title).toBe('\u23F8 Bulk run halted');
   });
@@ -520,6 +529,83 @@ describe('approval checks (§7 g)', () => {
     expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('refused');
     expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
     expect(state.get('k000')).toBe('v0');
+  });
+
+  /** A pass that starts 5 s before the approval of a 3-target run expires, on a clock that moves
+   *  3 s with every write: its own budget (60 s) would let it write all three. */
+  function passNearExpiry(atomic: boolean, onWrite: (runId: string, at: number) => void = () => {}) {
+    const { runId, initial } = recordMemoryRun(3, { atomic });
+    const approvedAt = Date.now();
+    approve(runId, { now: approvedAt });
+    const expiresAt = Date.parse(ledger.getRunForApply(runId)!.expiresAt!);
+    const mem = memory(initial);
+    let wrote = 0;
+    const clock = (): number => expiresAt - 5_000 + wrote * 3_000;
+    const writtenAt: number[] = [];
+    const writer: TargetWriter = {
+      read: (key) => mem.writer.read(key),
+      async write(key, after) {
+        writtenAt.push(clock());
+        wrote++;
+        onWrite(runId, clock());
+        return mem.writer.write(key, after);
+      },
+    };
+    return { runId, initial, state: mem.state, expiresAt, writtenAt, deps: effectDeps(writer, clock) };
+  }
+
+  it('a pass begun shortly before the approval expires sends nothing after it and halts on the expiry', async () => {
+    const { runId, state, expiresAt, writtenAt, deps } = passNearExpiry(false);
+    const out = await runBulkEffect(runId, 'bulk_apply', deps);
+    expect(out.status).toBe('halted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    // The owner's line names the expiry too, not the time budget.
+    expect(out.summary.startsWith(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.expired))).toBe(true);
+    expect(writtenAt).toHaveLength(2);
+    expect(writtenAt.every((at) => at <= expiresAt)).toBe(true);
+    expect(state.get('k002')).toBe('v2');
+  });
+
+  it('an atomic pass reaching the approval expiry rolls back rather than writing on', async () => {
+    const { runId, initial, state, expiresAt, writtenAt, deps } = passNearExpiry(true);
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('aborted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.atomicTimeRolledBack);
+    // Two forward writes, both before the expiry; the two after it only took them back.
+    expect(writtenAt).toHaveLength(4);
+    expect(writtenAt.slice(0, 2).every((at) => at <= expiresAt)).toBe(true);
+    expect(writtenAt.slice(2).every((at) => at > expiresAt)).toBe(true);
+    expect([...state.values()]).toEqual(Object.values(initial));
+  });
+
+  it('a resume during the pass renews the approval, and the pass writes on under it', async () => {
+    let resumed = false;
+    const { runId, state, deps } = passNearExpiry(false, (id, at) => {
+      if (resumed) return;
+      resumed = true;
+      expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, now: at }).ok).toBe(true);
+    });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('done');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'w2']);
+  });
+
+  it('an expiry that stops reading as a date during the pass halts it on the expiry, no further target written', async () => {
+    const { runId, state, writtenAt, deps } = passNearExpiry(false, (id) => {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET expires_at = ? WHERE id = ?').run('not a date', id);
+    });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('halted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    expect(writtenAt).toHaveLength(1);
+    expect([...state.values()]).toEqual(['w0', 'v1', 'v2']);
+  });
+
+  it('an approval whose expiry does not read as a date is refused as expired, nothing written', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    engineDb.getDb().prepare('UPDATE bulk_runs SET expires_at = ? WHERE id = ?').run('not a date', runId);
+    const { writer, state } = memory(initial);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('refused');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
   });
 
   it('stops at the approved maximum', async () => {
@@ -1681,7 +1767,9 @@ describe('bulk runs turned off by the lynox team while a run waits between ticks
       // The written run's own push between them is its success, not the team's off.
       const offPushes = pushes.filter((p) => p.body === 'Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.');
       expect(offPushes.map((p) => p.audience)).toEqual(['owner', 'owner']);
-      expect(pushes).toHaveLength(3);
+      // The written run's success: the owner's push, and every grant's fixed sentence of it.
+      expect(pushes.filter((p) => p.audience === 'owner')).toHaveLength(3);
+      expect(pushes).toHaveLength(4);
     } finally {
       spy.mockRestore();
     }
@@ -2623,6 +2711,27 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect([...state.values()]).toEqual(['someone else', 'v1', 'v2']);
     expect(ledger.getStatus(undo.status.id)).toMatchObject({ phase: 'done', undone: 0 });
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'undone', undone: 3 });
+  });
+});
+
+describe('an undo and the marks for claims without a source', () => {
+  it('marks nothing on an undo, which writes back what the run read, and holds no approval for it', async () => {
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k000', before: { absent: false, value: 'Fasst 1 l.' }, after: 'Fasst 2 l.' }],
+    });
+    // The run itself marks the volume no read carries.
+    expect(ledger.unsourcedCounts(s.id)).toMatchObject({ targets: 1, of: 1 });
+    expect(ledger.getPreview(s.id)[0]!.unsourcedCount).toBe(1);
+    approve(s.id);
+    const { writer } = memory({ k000: 'Fasst 1 l.' });
+    expect((await runBulkEffect(s.id, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    const undo = ledger.planUndo(s.id);
+    if (!undo.ok) throw new Error(undo.reason);
+    // The undo writes "1 l" back over "2 l": read, not invented.
+    expect(ledger.getPreview(undo.status.id)[0]!.unsourced).toBeUndefined();
+    expect(ledger.unsourcedCounts(undo.status.id)).toMatchObject({ targets: 0 });
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
   });
 });
 
@@ -3681,8 +3790,8 @@ describe('§7(i) before-images reach no model context', () => {
     expect(undone.status).toBe('done');
     seen.push(undone.summary);
 
-    // Both worker runs notified; the notification is a channel only if it was sent.
-    expect(notify).toHaveBeenCalledTimes(2);
+    // Both worker runs notified, the owner and every grant; the notification is a channel only if it was sent.
+    expect(notify).toHaveBeenCalledTimes(4);
 
     const statuses = await bulkStatusTool.handler({}, agent());
     expect(statuses).toContain('after_not_text 1');

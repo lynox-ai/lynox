@@ -2258,6 +2258,30 @@ describe('proseOpenCountLines — a hyphen before the number', () => {
   });
 });
 
+// One pass, measured as a ratio, not a wall-clock budget: the shape read 40,000 times must take
+// less than 8 times as long as 10,000 times (linear is 4, quadratic 16). A fixed 1,500 ms failed
+// on a busy shared box although the read was linear (the slowest shape takes about 1 s alone).
+// The short and long reads alternate, three of each, and the best of each side counts, so a load
+// change on the box hits both sides alike and a single pause drops out. The short side counts at
+// least 10 ms: for a shape whose 10,000 read is faster than that, the check is a fixed 80 ms bound
+// on the 40,000 read.
+function expectLinear(shape: string): void {
+  const shortText = shape.repeat(10_000);
+  const longText = shape.repeat(40_000);
+  const timed = (text: string): number => {
+    const start = performance.now();
+    proseOpenCountLines(text);
+    return performance.now() - start;
+  };
+  let short = Infinity;
+  let long = Infinity;
+  for (let i = 0; i < 3; i++) {
+    short = Math.min(short, timed(shortText));
+    long = Math.min(long, timed(longText));
+  }
+  expect(long / Math.max(short, 10)).toBeLessThan(8);
+}
+
 describe('proseOpenCountLines — the markdown link strip and long mark runs', () => {
   // The count is assembled, so this file carries no literal count for a text check to read.
   const W = 'findings';
@@ -2291,10 +2315,8 @@ describe('proseOpenCountLines — the markdown link strip and long mark runs', (
     '\u0316\u0301', '&#x316;&#x301;', '\uFF9E\u0316', '\u0301\uFF9E\u0316', '\uFF9F\u0301',
     '&#xFF9E;&#x316;', '](a "', '](a "b" ', ']](((', '](]]('])(
     'reads 40,000 × %j in one pass', (shape) => {
-      const start = performance.now();
-      proseOpenCountLines(shape.repeat(40_000));
-      expect(performance.now() - start).toBeLessThan(1_500);
-    });
+      expectLinear(shape);
+    }, 30_000);
 });
 
 describe('proseOpenCountLines — the parentheses after a link', () => {
@@ -2368,10 +2390,8 @@ describe('proseOpenCountLines — the parentheses after a link', () => {
 
   it.each(['](a "', '](a "b") ', "](a '", '](a (', '](<', '](a "\\', '](a     ', '](a "b" "', '[x](u "t") '])(
     'reads 40,000 × %j in one pass', (shape) => {
-      const start = performance.now();
-      proseOpenCountLines(shape.repeat(40_000));
-      expect(performance.now() - start).toBeLessThan(1_500);
-    });
+      expectLinear(shape);
+    }, 30_000);
 });
 
 describe('proseOpenCountLines — escapes and parentheses inside a link', () => {
@@ -2434,10 +2454,8 @@ describe('proseOpenCountLines — escapes and parentheses inside a link', () => 
   it.each(['](a(b)', '](a(', '](a\\', '](a(b', '](a(\\', '](&#34;', '](a &#34;', '](a(b) "', '[a](b &#34;c&#34;) ',
     '](a((((', '](a<(', '](a&#41;'])(
     'reads 40,000 × %j in one pass', (shape) => {
-      const start = performance.now();
-      proseOpenCountLines(shape.repeat(40_000));
-      expect(performance.now() - start).toBeLessThan(1_500);
-    });
+      expectLinear(shape);
+    }, 30_000);
 });
 
 describe('gate-record — wording about open work in title, body and commit messages', () => {

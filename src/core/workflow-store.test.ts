@@ -469,3 +469,85 @@ describe('WorkflowStore authorship (engine.db v45)', () => {
     expect(store.authorship('missing')).toBeUndefined();
   });
 });
+
+describe('WorkflowStore: what the chat that wrote a workflow had read', () => {
+  const dirs: string[] = [];
+  const engines: EngineDb[] = [];
+  const open = (): WorkflowStore => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-taken-'));
+    dirs.push(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    engines.push(engine);
+    return new WorkflowStore(engine);
+  };
+  afterEach(() => {
+    for (const e of engines) { try { e.close(); } catch { /* already closed */ } }
+    engines.length = 0;
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+  const row = (id: string) => ({ id, name: 'Report', definitionJson: JSON.stringify({ id, name: 'Report' }), isTemplate: true });
+
+  it('keeps the mark of a save from a chat that had read outside content, and a later clean save does not clear it', () => {
+    const store = open();
+    store.upsert(row('wf'), null, undefined, undefined, 'marker');
+    expect(store.takenIn('wf')).toBe('marker');
+    store.upsert(row('wf'), null, undefined, undefined, 'none');
+    expect(store.takenIn('wf')).toBe('marker');
+    store.upsert(row('wf'), null);
+    expect(store.takenIn('wf')).toBe('marker');
+  });
+
+  it('reads none for a workflow saved from a clean chat, for one saved before the mark existed, and for a missing one', () => {
+    const store = open();
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsert(row('old'), null);
+    expect(store.takenIn('clean')).toBe('none');
+    expect(store.takenIn('old')).toBe('none');
+    expect(store.takenIn('missing')).toBe('none');
+  });
+
+  it('gives a copy the mark of the workflow it copies, even when the chat that copies it read nothing', () => {
+    const store = open();
+    store.upsert(row('src'), null, undefined, undefined, 'external-tool');
+    store.upsertCopy(row('copy'), null, 'src', undefined, 'none');
+    expect(store.takenIn('copy')).toBe('external-tool');
+    store.upsert(row('plain'), null);
+    store.upsertCopy(row('copy2'), null, 'plain', undefined, 'none');
+    expect(store.takenIn('copy2')).toBe('none');
+  });
+
+  const stored = (store: WorkflowStore, id: string): unknown =>
+    (store['db'].prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null }).created_untrusted;
+
+  it('stores a clean save as none, keeps a row saved before the mark existed as NULL until a save brings a mark, and reads only the clean row as the chat\'s own', () => {
+    const store = open();
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsert(row('old'), null);
+    expect(stored(store, 'clean')).toBe('none');
+    expect(stored(store, 'old')).toBeNull();
+    // A clean save over a row saved before the mark existed does not vouch for its old text.
+    store.upsert(row('old'), null, undefined, undefined, 'none');
+    expect(stored(store, 'old')).toBeNull();
+    // A write that knows no chat leaves a clean row as it was.
+    store.upsert(row('clean'), null);
+    expect(stored(store, 'clean')).toBe('none');
+    expect([store.readsForeign('clean'), store.readsForeign('old'), store.readsForeign('missing')]).toEqual([false, true, false]);
+    store.upsert(row('old'), null, undefined, undefined, 'conversation');
+    expect(stored(store, 'old')).toBe('conversation');
+    expect(store.readsForeign('old')).toBe(true);
+  });
+
+  it('gives a copy of a workflow saved before the mark existed the same unknown origin, and a copy of a clean one none', () => {
+    const store = open();
+    store.upsert(row('old'), null);
+    store.upsertCopy(row('copy'), null, 'old', undefined, 'none');
+    expect(stored(store, 'copy')).toBeNull();
+    expect(store.readsForeign('copy')).toBe(true);
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsertCopy(row('copy2'), null, 'clean', undefined, 'none');
+    expect(stored(store, 'copy2')).toBe('none');
+    store.upsertCopy(row('copy3'), null, 'gone', undefined, 'none');
+    expect(stored(store, 'copy3')).toBe('none');
+  });
+});

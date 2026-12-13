@@ -1030,6 +1030,9 @@ export class TaskManager {
     /** The connections this stamp lists, and the workflow confirmation they were listed with
      *  (`plan-stamp.ts`); without it the stamp lists none. */
     connections?: { readonly wf: string | null; readonly entries: readonly StampEntry[] } | undefined,
+    /** The hosts the owner's preview showed with this stamp (`stampHostsFor`); without them the
+     *  stamp names none. */
+    hosts?: readonly string[] | undefined,
   ): TriggerRecord | undefined {
     const scopeOpts = scopeFilter && scopeFilter.length > 0 ? { scopeFilter } : undefined;
     const trigger = this.history.getTrigger(id, scopeOpts);
@@ -1037,7 +1040,7 @@ export class TaskManager {
     refuseBulkTrigger(trigger);
     const at = new Date().toISOString();
     const listed = connections !== undefined && connections.entries.length > 0 ? encodeStamp(at, connections.wf, connections.entries) : undefined;
-    this.history.setTriggerConfirmedAt(trigger.id, at, confirmedBy, listed);
+    this.history.setTriggerConfirmedAt(trigger.id, at, confirmedBy, listed, hosts);
     return this.history.getTrigger(trigger.id, scopeOpts);
   }
 
