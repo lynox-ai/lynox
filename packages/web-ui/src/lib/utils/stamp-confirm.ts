@@ -8,7 +8,7 @@
 
 import { t } from '../i18n.svelte.js';
 import { fillTemplate } from '../i18n-fill.js';
-import { markHidden, marksHidden, watchOf } from './trigger-consent.js';
+import { drawsNothing, markHidden, marksHidden, watchOf } from './trigger-consent.js';
 import { setApartAsWritten } from './plan-takeover.js';
 import { printCodePoint } from '../visible-text.js';
 
@@ -154,10 +154,13 @@ const DRAWS_NOTHING_OR_TURNS = /^[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Nonch
  * but with every character of {@link DRAWS_NOTHING_OR_TURNS} marked: whoever answers first steers
  * the run, so two addresses that differ by a joiner must read apart. Not in {@link hiddenIn} and
  * without its note: it is the person's own account name, and it never runs as text. An emoji with
- * its joiner shows the joiner's mark.
+ * its joiner shows the joiner's mark. A name that draws nothing at all (`drawsNothing`, say only
+ * combining marks without a base) shows every character but a plain space, tab or line break by its
+ * code point, as `markHidden` does: two such names would otherwise read alike.
  */
 export function askedValue(text: string): string {
-	return boxed(text, setApartAsWritten(Array.from(text, (c) => printCodePoint(c, DRAWS_NOTHING_OR_TURNS.test(c))).join('')));
+	const blank = drawsNothing(text);
+	return boxed(text, setApartAsWritten(Array.from(text, (c) => printCodePoint(c, blank ? !/[ \t\n]/u.test(c) : DRAWS_NOTHING_OR_TURNS.test(c))).join('')));
 }
 
 function boxed(text: string, box: string): string {
