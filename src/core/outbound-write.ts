@@ -1107,11 +1107,16 @@ const WP_TEMPLATES = /\/wp\/v2\/templates(?:\/.*)?$/;
  * A block template a shop email is rendered in, by its id (`<theme>//<slug>`, which
  * {@link normalizeWritePath} reads with one slash) or its slug alone, with its autosaves and
  * revisions: WooCommerce's own (`wooemailtemplate`) and the email editor's (`email-general`, and
- * every slug that starts the same way).
+ * every slug that starts the same way). A theme may sit in a subfolder of the themes directory,
+ * and WordPress serves a registered template by its slug under any theme part of the id, so any
+ * number of segments may come before the slug.
  */
-const WP_EMAIL_TEMPLATE = /\/wp\/v2\/templates\/(?:[^/]+\/)?(?:wooemailtemplate|email-[^/]*)(?:\/[^/]+){0,2}$/;
-/** WordPress's XML-RPC endpoint, in any directory and with a path after it, which PHP still serves it with. */
-const WP_XMLRPC = /\/xmlrpc\.php(?:\/.*)?$/;
+const WP_EMAIL_TEMPLATE = /\/wp\/v2\/templates\/(?:[^/]+\/)*(?:wooemailtemplate|email-[^/]*)(?:\/[^/]+){0,2}$/;
+/**
+ * WordPress's XML-RPC endpoint, in any directory, with a path after it, which PHP still serves it
+ * with, and with trailing dots, which IIS drops.
+ */
+const WP_XMLRPC = /\/xmlrpc\.php\.*(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1241,8 +1246,8 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // A template the owner created and gave a shop email by hand is not named by its id and is not
   // held; the email's own route that chooses it is.
   { path: WP_TEMPLATES, fields: ['woocommerce_data'], effect: 'data_to_third_party', says: 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address' },
-  { path: WP_EMAIL_TEMPLATE, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes the template every shop email is rendered in, with the text and links around each email' },
-  { path: /\/wp\/v2\/templates$/, fields: ['slug'], effect: 'third_party_mail', says: 'WordPress creates a block template, and one with the name of a shop email\'s template replaces the one every shop email is rendered in' },
+  { path: WP_EMAIL_TEMPLATE, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes a template shop emails are rendered in, with the text and links around each email rendered in it' },
+  { path: /\/wp\/v2\/templates$/, fields: ['slug'], effect: 'third_party_mail', says: 'WordPress creates a block template, which replaces a template shop emails are rendered in if it carries that template\'s name' },
   // WordPress signs in an application password on its XML-RPC endpoint as on the REST API, and XML-RPC
   // is on by default. Its post methods write and publish a post of any type, a shop email included,
   // which this reading does not follow into the XML body: every write there counts. A read, by GET,
@@ -1412,9 +1417,10 @@ interface WriteRequestReading {
  * `wp/v1`, `batch/v1`, `wccom-site/v1` or `woocommerce-email-editor/v1` is read as WordPress's
  * too; that costs at most a question, where its path does not normalize cleanly or holds a
  * character a query parser splits on (`&`, `=`, `+`, `;`, a line break). WordPress's XML-RPC
- * endpoint (`xmlrpc.php`) counts where a slash, a space or a line break follows it or the path ends.
+ * endpoint (`xmlrpc.php`, with trailing dots) counts where a slash, a space or a line break follows it
+ * or the path ends.
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every

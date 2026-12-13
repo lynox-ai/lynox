@@ -96,6 +96,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['a WordPress user email', `${SHOP}/wp-json/wp/v2/users/7`, { email: 'a@example.test' }, 'POST', 'effect_field'],
     ['the sender of every shop email', `${SHOP}/wp-json/wp/v2/templates/twentytwentyfive//wooemailtemplate`, { woocommerce_data: { sender_settings: { from_name: 'Shop', from_address: 'a@example.test' } } }, 'POST', 'field_not_scalar'],
     ['the content of an email template', `${SHOP}/wp-json/wp/v2/templates/twentytwentyfive//email-general`, { content: '<p>x</p>' }, 'PUT', 'effect_field'],
+    ['the content of an email template of a theme in a subfolder', `${SHOP}/wp-json/wp/v2/templates/sub/twentytwentyfive//wooemailtemplate`, { content: '<p>x</p>' }, 'PUT', 'effect_field'],
     ['a new template with an email template\'s slug', `${SHOP}/wp-json/wp/v2/templates`, { slug: 'wooemailtemplate', content: '<p>x</p>' }, 'POST', 'effect_field'],
     ['a write to the XML-RPC endpoint', `${SHOP}/xmlrpc.php`, { x: 1 }, 'POST', 'effect_field'],
     ['an order mail recipient', `${SHOP}/wp-json/wc/v3/settings/email_new_order/recipient`, { value: 'a@example.test' }, 'PUT', 'effect_field'],
