@@ -189,7 +189,7 @@ const EN: BulkNotices = Object.freeze({
     : filters === 'both'
     ? 'Preview: products found, but none with both product type and vendor spelled as in the filter. Ask lynox in a chat to plan again with the spellings the store shows.'
     : `Preview: products found, but none with the ${filters === 'product_type' ? 'product type' : 'vendor'} spelled as in the filter. Ask lynox in a chat to plan again with the spelling the store shows.`,
-  titlesNotFound: (missing: number, named: number) => `${String(missing)} of the ${String(named)} titles in the filter match no product in the store; those products are not in this run, and the run's page names the titles.`,
+  titlesNotFound: (missing: number, named: number) => `${String(missing)} of the ${String(named)} titles in the filter match no product in the store. They are not in this run. The run's page names them.`,
   judgeDone: 'Bulk judge done. The run is ready for review.',
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unclear: sent without a clear answer, not sent again.`,
@@ -453,7 +453,7 @@ const DE: BulkNotices = Object.freeze({
     : filters === 'both'
     ? 'Vorschau: Produkte gefunden, aber bei keinem sind Produkttyp und Anbieter beide wie im Filter geschrieben. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.'
     : `Vorschau: Produkte gefunden, aber bei keinem ist der ${filters === 'product_type' ? 'Produkttyp' : 'Anbieter'} wie im Filter geschrieben. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.`,
-  titlesNotFound: (missing: number, named: number) => `${String(missing)} der ${String(named)} Titel aus dem Filter passen zu keinem Produkt im Shop; diese Produkte sind nicht in diesem Lauf, die Seite des Laufs nennt die Titel.`,
+  titlesNotFound: (missing: number, named: number) => `${String(missing)} der ${String(named)} Titel aus dem Filter passen zu keinem Produkt im Shop. Sie sind nicht in diesem Lauf. Die Seite des Laufs nennt sie.`,
   judgeDone: 'Beurteilung fertig. Der Massenlauf wartet auf deine Prüfung.',
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unklar: gesendet ohne klare Antwort, nicht wiederholt.`,

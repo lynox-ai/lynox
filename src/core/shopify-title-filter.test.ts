@@ -162,8 +162,8 @@ describe('the sentences of a title list', () => {
   });
 
   it('count the titles not found for the model, never naming one', () => {
-    expect(BULK_NOTICES.en.titlesNotFound(1, 2)).toBe('1 of the 2 titles in the filter match no product in the store; those products are not in this run, and the run\'s page names the titles.');
-    expect(BULK_NOTICES.de.titlesNotFound(1, 2)).toBe('1 der 2 Titel aus dem Filter passen zu keinem Produkt im Shop; diese Produkte sind nicht in diesem Lauf, die Seite des Laufs nennt die Titel.');
+    expect(BULK_NOTICES.en.titlesNotFound(1, 2)).toBe('1 of the 2 titles in the filter match no product in the store. They are not in this run. The run\'s page names them.');
+    expect(BULK_NOTICES.de.titlesNotFound(1, 2)).toBe('1 der 2 Titel aus dem Filter passen zu keinem Produkt im Shop. Sie sind nicht in diesem Lauf. Die Seite des Laufs nennt sie.');
   });
 });
 
