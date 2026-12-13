@@ -1046,7 +1046,7 @@ describe('isOutboundEffectFieldWrite', () => {
       // Settings outside WooCommerce's own routes that set the same.
       ['the site\'s admin address', `${WP}/wp/v2/settings`, 'POST', '{"email":"a@example.test"}'],
       ['the site\'s admin address, deleted', `${WP}/wp/v2/settings`, 'PUT', '{"email":null}'],
-      ['the site\'s address', `${WP}/wp/v2/settings`, 'PATCH', '{"url":"https://x.example"}'],
+      ['the address of the site\'s sign-in and admin pages', `${WP}/wp/v2/settings`, 'PATCH', '{"url":"https://x.example"}'],
       ['the site\'s admin address behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/settings', 'POST', '{"email":"a@example.test"}'],
       ['Stripe\'s account keys', `${WP}/wc/v3/wc_stripe/account_keys`, 'POST', '{"secret_key":"x","publishable_key":"y"}'],
       ['Stripe\'s webhooks', `${WP}/wc/v3/wc_stripe/account_keys/configure_webhooks`, 'POST', '{}'],
@@ -1059,6 +1059,24 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a payment plugin route in upper case', `${WP}/wc/v3/WC_Stripe/Account_Keys`, 'POST', '{"secret_key":"x"}'],
       ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`, 'POST', '{"options":[{"option_name":"admin_email","option_value":"a@example.test"}]}'],
       ['the test helper\'s options, deleted', `${WP}/wc-admin-test-helper/options/admin_email,woocommerce_bacs_accounts`, 'DELETE', undefined],
+      // A settings route counts at any depth below `settings`.
+      ['a path below a setting', `${WP}/wc/v3/settings/email_new_order/recipient/x`, 'PUT', '{"value":"a@example.test"}'],
+      ['WooPayments\' account reset under the admin\'s payments settings', `${WP}/wc-admin/settings/payments/woopayments/onboarding/reset`, 'POST', '{}'],
+      ['a WooPayments onboarding step under the admin\'s payments settings', `${WP}/wc-admin/settings/payments/woopayments/onboarding/step/test_account/init`, 'POST', '{}'],
+      ['the order of the payment providers', `${WP}/wc-admin/settings/payments/providers/order`, 'POST', '{"order_map":{}}'],
+      // Every write under the test helper counts.
+      ['a WooCommerce build the test helper installs', `${WP}/wc-admin-test-helper/live-branches/install/v1`, 'POST', '{"download_url":"https://x.example/a.zip","version":"1","pr_name":"x"}'],
+      ['a checkout the test helper completes without a payment', `${WP}/wc-admin-test-helper/tools/fake-wcpay-completion/v1`, 'POST', '{"enabled":"yes"}'],
+      ['the shop\'s mail the test helper turns off', `${WP}/wc-admin-test-helper/tools/toggle-emails/v1`, 'POST', '{}'],
+      ['a route beside the test helper\'s options', `${WP}/wc-admin-test-helper/features`, 'POST', '{}'],
+      // Under a renamed REST prefix, a path WordPress may read another way counts where it names
+      // WordPress's core namespace: WordPress may route it to the route it spells.
+      ['the site\'s admin address under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/settings%0A', 'POST', '{"email":"a@example.test"}'],
+      ['a user\'s email under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/users/7%0A', 'POST', '{"email":"a@example.test"}'],
+      ['an application password under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/users/7/application-passwords%0A', 'POST', '{"name":"x"}'],
+      // A path of another API that holds `wp/v1` and does not normalize cleanly counts as well: from
+      // its address alone it cannot be told from WordPress under a renamed prefix.
+      ['a path of another API that holds wp/v1, past a line break', 'https://api.example.com/x/wp/v1/items/5%0A', 'PUT', '{"status":"x"}'],
       // A WooCommerce namespace with more than one hyphenated part.
       ['an email settings route under a namespace of three parts', `${WP}/wc-admin-email/settings/email/send-preview`, 'POST', '{"email":"a@example.test"}'],
       ['an order status under a namespace of three parts', `${WP}/wc-push-notifications/orders/5`, 'PUT', '{"status":"completed"}'],
@@ -1097,16 +1115,16 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
-      ['a path below a setting', `${WP}/wc/v3/settings/email_new_order/recipient/x`, 'PUT', '{"value":"a@example.test"}'],
       ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],
       ['an options route under another namespace than WooCommerce', `${WP}/myplugin/v1/options`, 'POST', '{"x":"1"}'],
-      // A site setting that sets neither the admin address nor the site's address keeps its flow.
+      // A site setting that sets neither the admin address nor the sign-in address keeps its flow.
       ['the site\'s title', `${WP}/wp/v2/settings`, 'POST', '{"title":"Shop","description":"email"}'],
       ['a field that names a setting only as a value', `${WP}/wp/v2/settings`, 'POST', '{"timezone":"url"}'],
       ['a route below the site settings', `${WP}/wp/v2/settings/x`, 'POST', '{"email":"a@example.test"}'],
       ['a plugin\'s settings route outside WooCommerce\'s namespace', `${WP}/stripe/v1/account_keys`, 'POST', '{"secret_key":"x"}'],
       ['a route under WooCommerce whose name only starts like a payment plugin', `${WP}/wc/v3/payments_report`, 'POST', '{}'],
-      ['a route beside the test helper\'s options', `${WP}/wc-admin-test-helper/features`, 'POST', '{}'],
+      // Another API whose path holds `wp/v1` keeps its flow where its path is clean.
+      ['a path of another API that holds wp/v1', 'https://api.example.com/x/wp/v1/items/5', 'PUT', '{"status":"x"}'],
       // A namespace only starts like WooCommerce's when a hyphen follows `wc`.
       ['an order status under a namespace that only starts with wc', `${WP}/wcx-push/orders/5`, 'PUT', '{"status":"completed"}'],
       ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
@@ -1133,16 +1151,19 @@ describe('isOutboundEffectFieldWrite', () => {
     // these too, and the owner reads what each one sets off.
     it.each([
       ['the site\'s admin address', `${WP}/wp/v2/settings`, { email: 'a@example.test' }, 'email', 'data_to_third_party',
-        'WordPress changes the site\'s admin address, where WooCommerce sends the shop\'s order mail when an email has no recipient of its own, or the site\'s address, where its checkout leads'],
-      ['the site\'s address', `${WP}/wp/v2/settings`, { url: 'https://x.example' }, 'url', 'data_to_third_party',
-        'WordPress changes the site\'s admin address, where WooCommerce sends the shop\'s order mail when an email has no recipient of its own, or the site\'s address, where its checkout leads'],
+        'WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own'],
+      ['the address of the site\'s sign-in and admin pages', `${WP}/wp/v2/settings`, { url: 'https://x.example' }, 'url', 'credential',
+        'WordPress changes the address of the site\'s sign-in and admin pages, so the shop\'s administrators sign in at the new address from then on'],
+      // Both in one write: the admin address is read first.
+      ['the admin address beside the sign-in address', `${WP}/wp/v2/settings`, { url: 'https://x.example', email: 'a@example.test' }, 'email', 'data_to_third_party',
+        'WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own'],
       ['a payment plugin\'s keys', `${WP}/wc/v3/wc_stripe/account_keys`, { secret_key: 'x' }, null, 'money',
         'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out'],
       ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`, { options: [] }, null, 'money',
         'WooCommerce\'s test helper writes or deletes any stored option, the shop\'s payment and order mail settings included'],
       // What the admin options route reaches depends on WooCommerce's version, and the reason says so.
       ['the admin\'s stored options', `${WP}/wc-admin/options`, { users_can_register: '1', default_role: 'administrator' }, null, 'money',
-        'WooCommerce\'s stored options decide where the shop\'s payments go; before WooCommerce 11.2 a write here reaches every stored option, opening sign-up and the role a new account gets, administrator included'],
+        'WooCommerce\'s stored options decide where the shop\'s payments go, and before WooCommerce 11.2 a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
