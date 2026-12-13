@@ -2162,7 +2162,7 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(entries.length, 'an entry over several lines').toBe(body.split('effect:').length - 1);
 		// Every entry is one of three classes, each named as the page names it: bexio by its host,
 		// WooCommerce by its own path, and the app for the rest, which the list below names one by one.
-		const theApp = ['path: WP_USERS,', 'path: WP_APPLICATION_PASSWORDS,', 'path: /\\/batch\\/v\\d+$/,'];
+		const theApp = ['path: WP_USERS,', 'path: WP_APPLICATION_PASSWORDS,', 'path: /\\/batch\\/v\\d+$/,', "path: /\\/wp\\/v2\\/settings$/, fields: ['email'],", "path: /\\/wp\\/v2\\/settings$/, fields: ['url'],", 'path: /\\/wc-admin-test-helper(?:\\/.*)?$/,'];
 		for (const e of entries) {
 			if (e.includes('host:')) expect(e, e).toContain("host: 'api.bexio.com'");
 			else if (/path: WOO\(|path: \/\\\/wc-api\(/.test(e)) continue;
@@ -2172,6 +2172,8 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(bulkEffectApp('api.bexio.com', 'https://api.bexio.com/4.0/banking/payments/1')).toBe('bexio');
 		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wc-api/v3/orders/5')).toBe('woocommerce');
 		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wp-json/wp/v2/users/5')).toBeNull();
+		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wp-json/wp/v2/settings')).toBeNull();
+		expect(bulkEffectApp('shop.example.com', 'https://shop.example.com/wp-json/wc-admin-test-helper/options')).toBeNull();
 	});
 	it('names the reason by its code with the next step on a run that is not Shopify', () => {
 		expect(bulkInvalidText('not_found', false, true, i18n)).toBe('bulk.invalid.other');
