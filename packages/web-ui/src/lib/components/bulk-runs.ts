@@ -82,6 +82,8 @@ export interface BulkRun {
 	id: string;
 	createdAt: string;
 	targetSystem: string;
+	/** The table a data-store run changes; null or absent for every other system. */
+	targetCollection?: string | null;
 	phase: BulkPhase;
 	total: number;
 	changes: Record<BulkChange, number>;
@@ -1690,6 +1692,50 @@ export function bulkStartHintKey(capInput: string, startDomainsValid: boolean): 
 	return null;
 }
 
+/** The table a data-store run changes, by its name, or null: another system, or an engine that
+ *  does not say. Boxed as code where it stands, like a host, since the owner named it. */
+export function bulkTableOf(run: Pick<BulkRun, 'targetSystem' | 'targetCollection'>): string | null {
+	if (run.targetSystem !== 'data_store') return null;
+	const table = run.targetCollection;
+	return typeof table === 'string' && table !== '' ? table : null;
+}
+
+/** A previewed run of which no target would be written, and none the owner took out: every one is
+ *  one lynox leaves out or finds unchanged. The
+ *  list shows it by its own status, and its page marks no step after the preview: there is
+ *  nothing to approve. */
+export function bulkNothingToApprove(run: Pick<BulkRun, 'phase' | 'changes'> & { deselected?: number }): boolean {
+	// A target the owner took out can be taken back in: that run still has something to approve.
+	return run.phase === 'previewed' && bulkWriting(run) === 0 && (run.deselected ?? 0) === 0;
+}
+
+/** The reason every target of a run shares, where the sentence for it names no target: said once
+ *  over the table instead of in each row. Only where every target of the run is one lynox leaves
+ *  out for it, and at least two are. */
+export function bulkSharedInvalid(run: Pick<BulkRun, 'total' | 'changes'>, targets: readonly Pick<BulkTarget, 'change' | 'error'>[]): string | null {
+	if (run.total < 2 || run.changes.invalid !== run.total || targets.length !== run.total) return null;
+	const reason = targets[0]?.error;
+	if (typeof reason !== 'string' || BULK_INVALID_LOCAL[reason] === undefined) return null;
+	return targets.every((x) => x.change === 'invalid' && x.error === reason) ? reason : null;
+}
+
+/** The sentence for a reason every target of a run shares ({@link bulkSharedInvalid}), said once
+ *  for all of them. */
+export function bulkSharedInvalidText(reason: string, n: number, i18n: BulkI18n): string {
+	return i18n.tf(`bulk.invalid_all.${BULK_INVALID_LOCAL[reason] ?? reason}`, { n: String(n) });
+}
+
+/** The columns a data-store run's targets change, by name, in the order they first come: only of
+ *  the targets it writes (a target left out may name a column the table does not have). */
+export function bulkChangedColumns(targets: readonly Pick<BulkTarget, 'diff' | 'change' | 'deselected'>[]): string[] {
+	const seen = new Set<string>();
+	for (const x of targets) {
+		if (x.deselected === true || (x.change !== 'update' && x.change !== 'create') || x.diff.kind !== 'fields') continue;
+		for (const f of x.diff.fields) seen.add(f.field);
+	}
+	return [...seen];
+}
+
 /** The target system as the owner reads it: the host of an external run, a name otherwise. */
 export function bulkSystemName(targetSystem: string, i18n: BulkI18n): string {
 	const host = bulkHostOf(targetSystem);
@@ -1843,8 +1889,8 @@ export function bulkHostGlued(text: string, host: string | null): BulkHostGluedP
  *  names itself is text. While its counts are still pending (see bulkCountsPending) the size reads
  *  "–", as the head's counts do. A run whose list was not read (see bulkListUnread) is named by
  *  that, not by a size of 0. */
-export function bulkLabelParts(run: Pick<BulkRun, 'kind' | 'total' | 'targetSystem'>, i18n: BulkI18n, countsPending = false, listUnread: BulkListUnread | null = null): BulkSentencePart[] {
-	if (!bulkHostOf(run.targetSystem)) return [{ text: bulkLabel(run, i18n, countsPending, listUnread) }];
+export function bulkLabelParts(run: Pick<BulkRun, 'kind' | 'total' | 'targetSystem' | 'targetCollection'>, i18n: BulkI18n, countsPending = false, listUnread: BulkListUnread | null = null): BulkSentencePart[] {
+	if (!bulkHostOf(run.targetSystem) && bulkTableOf(run) === null) return [{ text: bulkLabel(run, i18n, countsPending, listUnread) }];
 	if (listUnread !== null) return bulkSentenceParts(i18n.t(BULK_LIST_UNREAD_KEY[listUnread]), 'target', {});
 	const one = !countsPending && run.total === 1 ? '_one' : '';
 	const n = countsPending ? i18n.t('bulk.head.counts_pending') : String(run.total);
@@ -2423,7 +2469,7 @@ export const BULK_STEPS = ['planned', 'preview', 'approval', 'probe', 'run', 'do
 export type BulkStepName = (typeof BULK_STEPS)[number];
 
 type BulkStepRun = Pick<BulkRunDetailData, 'probe' | 'haltReason' | 'phase' | 'targetSystem' | 'probeConfirmed' | 'probeOwn' | 'changes'>
-	& Partial<Pick<BulkRunDetailData, 'haltKey' | 'applied' | 'conflicts' | 'failed' | 'sentUnknown'>>;
+	& Partial<Pick<BulkRunDetailData, 'haltKey' | 'applied' | 'conflicts' | 'failed' | 'sentUnknown' | 'deselected'>>;
 
 /** Whether the run has a probe step: two or more targets to write (counted as the write counts
  *  them), and its probe does not hold yet or it confirmed one of its own. A run at its probe is
@@ -2447,7 +2493,8 @@ export function bulkSteps(run: BulkStepRun): readonly BulkStepName[] {
  *  step is marked, except a discarded one, whose last step reads „verworfen“. */
 export function bulkStep(run: BulkStepRun): BulkStepName | null {
 	if (run.phase === 'planned') return 'planned';
-	if (run.phase === 'previewed') return 'approval';
+	// Nothing to approve: the run stands at its preview, and no step after it is marked.
+	if (run.phase === 'previewed') return bulkNothingToApprove(run) ? 'preview' : 'approval';
 	if (bulkAtProbe(run) && bulkHasProbeStep(run)) return 'probe';
 	if (run.phase === 'approved' && run.haltReason !== null && bulkSentNothing(run)) return 'approval';
 	if (run.phase === 'approved' || run.phase === 'writing') return 'run';
@@ -2536,6 +2583,8 @@ export function bulkUndoneText(
  *  the undo's route names it (core `BulkDroppedRun`). */
 export interface BulkUndoDropped {
 	targetSystem: string;
+	/** The table a data-store plan changed; absent from an engine that does not say. */
+	targetCollection?: string | null;
 	/** UTC, as `datetime('now')` writes it. */
 	createdAt: string;
 	targets: number;
@@ -2574,9 +2623,11 @@ function bulkBindAfterHost(parts: BulkUndoDroppedPart[]): BulkUndoDroppedPart[] 
 /** One deleted plan: its label (the host boxed) and when it was planned, date and time unbroken. */
 function bulkUndoDroppedItem(d: BulkUndoDropped, locale: string, i18n: BulkI18n): BulkUndoDroppedPart[] {
 	const host = bulkHostOf(d.targetSystem);
+	const table = bulkTableOf(d);
 	// The plan is gone, so a list it had not read to the end will not be read: "not read".
-	const label = bulkLabelParts({ kind: 'apply', total: d.targets, targetSystem: d.targetSystem }, i18n, false, d.listUnread ? 'never' : null)
-		.map((p): BulkUndoDroppedPart => ('slot' in p ? { host: host ?? '', after: '' } : p));
+	// A data-store plan's table stands where a host would, after the word that says it is a table.
+	const label = bulkLabelParts({ kind: 'apply', total: d.targets, targetSystem: d.targetSystem, targetCollection: d.targetCollection ?? null }, i18n, false, d.listUnread ? 'never' : null)
+		.flatMap((p): BulkUndoDroppedPart[] => ('slot' in p ? (host === null && table !== null ? [{ text: `${i18n.t('bulk.system.table')} ` }, { host: table, after: '' }] : [{ host: host ?? '', after: '' }]) : [p]));
 	const when = bulkWhen(d.createdAt, locale, true).replace(/ /g, '\u00a0');
 	return bulkSentenceParts(i18n.t('bulk.undo.dropped_run'), 'run', { when }).flatMap((p) => ('slot' in p ? label : [p]));
 }
@@ -2818,6 +2869,9 @@ export function bulkSkippedHead(
 	shopify: boolean,
 	i18n: BulkI18n,
 	advised = false,
+	/** The reason every target shares stands once over the table ({@link bulkSharedInvalid}): the
+	 *  sentence then does not send the owner to each target for it. */
+	sharedReason = false,
 ): { text: string | null; nothing: boolean } {
 	const n = run.changes.invalid;
 	const m = run.deselected;
@@ -2826,7 +2880,8 @@ export function bulkSkippedHead(
 	if (bulkWriting(run) === 0) {
 		// "All" holds only where every target is one lynox leaves out.
 		const all = n > 0 && m === 0 && run.changes.unchanged === 0;
-		const text = all ? i18n.tf(bulkOne(`bulk.nothing.all_skipped_${noun}`, n), { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
+		const key = all && sharedReason && !shopify ? 'bulk.nothing.all_skipped_targets_shared' : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
+		const text = all ? i18n.tf(key, { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
 		const replan = all && !advised ? ` ${i18n.t('bulk.nothing.replan')}` : '';
 		return { text: text + replan + judged, nothing: true };
 	}

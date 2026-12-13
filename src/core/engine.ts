@@ -38,6 +38,7 @@ import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
+import { erasureBulkLedger } from './store-erasure-bulk.js';
 import { TriggerStore } from './trigger-store.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
@@ -1559,6 +1560,10 @@ export class Engine {
         containment: () => containment,
         secretStore: () => this.secretStore,
         runs: () => this._runExecutor,
+        bulk: () => (this.engineDb ? {
+          triggers: new TriggerStore(this.engineDb),
+          ledger: this._bulkLedgerIfOn ? erasureBulkLedger(this._bulkLedgerIfOn) : null,
+        } : null),
         historyDb: () => this.runHistory?.getDb() ?? null,
         sinks: () => this.getContainedSinks(),
       });

@@ -1437,6 +1437,21 @@ describe('isDangerous', () => {
         .not.toContain('DELETE');
     });
 
+    // A body whose method cannot be read is held as the strongest write: the text names the write
+    // the request names and says why, never a delete it does not name. CONTROL: a DELETE the
+    // request does name is named.
+    it('holds a multipart POST as the strongest write, saying its method cannot be read', () => {
+      const url = 'https://api.example.com/item/1';
+      const headers = { 'Content-Type': 'multipart/form-data; boundary=b' };
+      const body = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--';
+      const held = isDangerous('http_request', { method: 'POST', url, headers, body }, 'autonomous');
+      expect(held).toContain('HTTP POST [BLOCKED');
+      expect(held).toContain('its body may name another method, which cannot be read');
+      expect(held).not.toContain('DELETE');
+      expect(isDangerous('http_request', { method: 'POST', url, headers: { ...headers, 'X-HTTP-Method-Override': 'DELETE' }, body }, 'autonomous'))
+        .toContain('HTTP DELETE [BLOCKED');
+    });
+
     it('ALLOWS http_request GET in autonomous mode', () => {
       const result = isDangerous('http_request', { method: 'GET', url: 'https://api.example.com/data' }, 'autonomous');
       expect(result).toBeNull();

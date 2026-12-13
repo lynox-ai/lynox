@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkTemplateParts, bulkWhen, bulkUsd, bulkIsolatedName, bulkVisibleName, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkNothingToApprove, bulkSystemName, bulkTableOf, bulkTemplateParts, bulkWhen, bulkUsd, bulkIsolatedName, bulkVisibleName, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -57,7 +57,8 @@
 	/** The status chip in its two unbreakable parts: the phase with the suffix's „·“, and the suffix's word.
 	 *  „schreibt · gestoppt“ → „schreibt ·“ + „gestoppt“; without a suffix the phase alone. */
 	function chipParts(run: BulkRun): { head: string; tail: string | null } {
-		const phase = t(bulkPhaseKey(run));
+		// A preview with nothing to approve says so, not „Vorschau bereit“, so it reads apart from one that has.
+		const phase = t(bulkNothingToApprove(run) ? 'bulk.phase.nothing' : bulkPhaseKey(run));
 		if (!bulkPhaseHasSuffix(run) || bulkWaitsForStart(run)) return { head: phase, tail: null };
 		const suffix = t(bulkHaltSuffixKey(run));
 		const dot = /^·\s*/.exec(suffix);
@@ -147,8 +148,9 @@
 	const chipClass = 'inline-block rounded-full px-2 py-0.5 text-[11px]';
 </script>
 
-<!-- Where a run writes: the host of an external run boxed as code, a system lynox names as text. -->
-{#snippet system(run: BulkRun)}{#if bulkHostOf(run.targetSystem)}<BulkHost value={bulkHostOf(run.targetSystem) ?? ''} />{:else}{bulkSystemName(run.targetSystem, i18n)}{/if}{/snippet}
+<!-- Where a run writes: the host of an external run boxed as code, a data-store run's table by its
+     boxed name, a system lynox names as text. -->
+{#snippet system(run: BulkRun)}{#if bulkHostOf(run.targetSystem)}<BulkHost value={bulkHostOf(run.targetSystem) ?? ''} />{:else if bulkTableOf(run) !== null}{t('bulk.system.table')} <BulkHost value={bulkTableOf(run) ?? ''} testid="bulk-run-table" />{:else}{bulkSystemName(run.targetSystem, i18n)}{/if}{/snippet}
 
 {#if selectedRun !== null}
 	<BulkRunDetail runId={selectedRun} onBack={() => openRun(null)} onOpen={(id) => openRun(id)} />
