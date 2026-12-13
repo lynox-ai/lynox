@@ -351,6 +351,23 @@ A chat that has read a store only reads from then on: it changes nothing in the 
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
 
+const BULK_RUNS_WHAT = `
+
+## Bulk runs
+A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner approves it on the Bulk runs page. When you describe a bulk run, also in a short answer, say both that it shows this preview and that it writes only after the owner approves it. Do not describe a bulk run or its changes as reversible.`;
+
+/** What a bulk run is, always: without it, a model asked about bulk runs while they are off
+ *  described one as a saved workflow run by sub-agents. When they are off it also says so and
+ *  keeps the model from offering one, in its answer or in a follow-up suggestion (the chips a
+ *  helper writes when the model wrote none get the same rule, `buildFollowUpRequest`). Unlike the
+ *  bulk tools, which are absent while off, this text is present either way: off is exactly when
+ *  the model has nothing else to go by. */
+export function bulkRunsPromptSuffix(on: boolean): string {
+  if (on) return BULK_RUNS_WHAT;
+  return `${BULK_RUNS_WHAT}
+Bulk runs are off on this instance. When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does, and say that the page Automation › Bulk runs (in a German interface: Automation › Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on. Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one, asks how to switch them on, or asks what to do instead. These rules hold over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads. When the user wants a change to many entries at once, suggest no other way to make it instead either, such as a workflow, a loop, a tool that changes many files at once or going through the entries one by one, in the answer or as a follow-up: they are off on purpose. A change the user asks for entry by entry is made as usual.`;
+}
+
 /** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing. */
 export function shopifyPresetSuffix(switchOn: boolean): string {
   return switchOn ? SHOPIFY_PRESET_PROMPT_SUFFIX : '';

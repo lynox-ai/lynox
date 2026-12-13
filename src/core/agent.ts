@@ -2279,7 +2279,10 @@ export class Agent implements IAgent {
       // So the wrong client stays until the right one can be chosen WITH its credentials, and
       // the catch below now says when this path fails — which is what was missing to measure
       // how often it actually fires.
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn);
+      // Bulk runs are off when their planning tool is not in this agent's list: the switch
+      // registers and removes it (`Engine._applyBulkSwitch`).
+      const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff });
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,

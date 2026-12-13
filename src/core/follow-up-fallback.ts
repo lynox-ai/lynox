@@ -123,13 +123,19 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
   return wrapUntrustedData(`QUESTION:\n${q}\n\nANSWER:\n${a}`, 'conversation excerpt');
 }
 
+/** The fallback's rule while bulk runs are off: its six lines know nothing of the instance, and
+ *  the chip it would write after an answer about bulk runs offers to start one. */
+export const FOLLOW_UP_FALLBACK_BULK_OFF =
+  '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one).';
+
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last
  * user text and the answer, and the language the user wrote in where the engine could tell
  * (`followUpFallbackSystem`). One builder for the agent and for the model-fitness replay
- * (`scripts/model-fitness/caller-replay.ts`). The replay passes no language, so it measures the
- * request the agent sends for a turn that names none; for a German or English turn the agent's
- * prompt differs from it in the one line that names the language.
+ * (`scripts/model-fitness/caller-replay.ts`). The replay passes no language and no `bulkRunsOff`, so
+ * it measures the request the agent sends for a turn that names none on an instance with bulk runs
+ * on; for a German or English turn the agent's prompt differs from it in the one line that names the
+ * language, and with bulk runs off it adds {@link FOLLOW_UP_FALLBACK_BULK_OFF}'s one line.
  * The caller adds the model, `max_tokens` and the forced `tool_choice`.
  */
 export function buildFollowUpRequest(
@@ -137,13 +143,14 @@ export function buildFollowUpRequest(
   answer: string,
   tool: BetaTool,
   writtenIn?: MessageLanguage | null | undefined,
+  opts: { bulkRunsOff?: boolean } = {},
 ): {
   system: string;
   messages: Array<{ role: 'user'; content: string }>;
   tools: BetaTool[];
 } {
   return {
-    system: followUpFallbackSystem(writtenIn),
+    system: followUpFallbackSystem(writtenIn) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF : ''),
     messages: [{ role: 'user', content: buildFollowUpExcerpt(question, answer) }],
     tools: [tool],
   };

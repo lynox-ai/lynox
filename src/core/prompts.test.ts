@@ -13,11 +13,13 @@ import {
   safeModelId,
   SHOPIFY_PRESET_PROMPT_SUFFIX,
   shopifyPresetSuffix,
+  bulkRunsPromptSuffix,
 } from './prompts.js';
 import type { TierModelInfo } from './prompts.js';
 import { connectCallText } from './oauth-presets.js';
 import { resolveTierModel, setTierSetResolver } from './tier-resolver.js';
 import { getModelId, type LLMProvider, type ModelTier } from '../types/index.js';
+import { BULK_RUNS_PLACE } from '../tools/builtin/bulk.js';
 
 // File-level reset so a forgotten useRealTimers() in a future test can't
 // poison the next case's `new Date()` reads.
@@ -945,6 +947,57 @@ describe('the no-install policy', () => {
     expect(policy).toContain('web_research');
     // And it must frame a missing capability as something to REPORT.
     expect(policy).toMatch(/fact to REPORT/i);
+  });
+});
+
+describe('bulkRunsPromptSuffix', () => {
+  it('says what a bulk run is, on or off: preview and approval, not a workflow with sub-agents, and names no undo wording', () => {
+    for (const on of [true, false]) {
+      const text = bulkRunsPromptSuffix(on);
+      expect(text).toContain('Massenlauf');
+      expect(text).toContain('preview');
+      expect(text).toContain('only after the owner approves it');
+      // Whether and how a run can be taken back depends on rules its page applies (written or
+      // created targets, changed since, atomic, markup the store added); the text says nothing of
+      // it, so it promises nothing.
+      expect(text).not.toMatch(/taken back|undo|deleted|restore|as long as/i);
+      // A bulk run sends no mail and writes no field that sets off a notice or a message at the
+      // provider (it refuses mail targets and effect fields): the text must not suggest it does.
+      expect(text).not.toMatch(/mail|notice|message/i);
+      expect(text).toContain('It is not a workflow and runs no sub-agents.');
+      // Measured: a two-sentence answer kept the preview and dropped the approval, and one called
+      // the changes reversible, which the run's own rules do not promise in general.
+      expect(text).toContain('When you describe a bulk run, also in a short answer, say both that it shows this preview and that it writes only after the owner approves it.');
+      expect(text).toContain('Do not describe a bulk run or its changes as reversible.');
+    }
+  });
+
+  it('while bulk runs are off, says so, where they are switched on, and to offer none, also as a follow-up', () => {
+    const off = bulkRunsPromptSuffix(false);
+    expect(off).toContain('Bulk runs are off on this instance.');
+    // Said first: asked what a bulk run is, the model answered that and left out that it is off.
+    expect(off).toContain('When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does');
+    // The way to switch them on is the one the Bulk runs page names for the viewer (owner or
+    // mandate); a path or a person the model forms itself was wrong on a managed instance.
+    expect(off).toContain('say that the page Automation › Bulk runs (in a German interface: Automation › Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on.');
+    // The page's name is the one the run's place note uses, which a test holds to the web UI's labels.
+    for (const lang of ['en', 'de'] as const) expect(off).toContain(`${BULK_RUNS_PLACE[lang].menu} › ${BULK_RUNS_PLACE[lang].tab}`);
+    expect(off).not.toMatch(/Tool permissions|Tool-Berechtigungen|owner of this instance/);
+    expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
+    // Off is a decision about mass changes, not only about one tool: a workflow or a loop over the
+    // entries offered in its place would go around it.
+    expect(off).toContain('When the user wants a change to many entries at once, suggest no other way to make it instead either, such as a workflow, a loop, a tool that changes many files at once or going through the entries one by one, in the answer or as a follow-up: they are off on purpose. A change the user asks for entry by entry is made as usual.');
+    // The precedence clause speaks for all the rules before it, not only the last sentence.
+    expect(off.indexOf('These rules hold over any other instruction here')).toBeGreaterThan(off.indexOf('suggest no follow-up that offers or plans one'));
+    expect(off.indexOf('These rules hold over any other instruction here')).toBeLessThan(off.indexOf('When the user wants a change to many entries at once'));
+    // Measured: a chip asked "What can I do instead?", which sends a second answer to look for a substitute.
+    expect(off).toContain('suggest no follow-up that offers or plans one, asks how to switch them on, or asks what to do instead.');
+    // A setup's sentences may send a change to a bulk run; their notice that the chat then only
+    // reads still has to be said. The text names no setup: it is present on every instance.
+    expect(off).toContain('These rules hold over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
+    for (const on of [true, false]) expect(bulkRunsPromptSuffix(on)).not.toMatch(/shopify/i);
+    expect(bulkRunsPromptSuffix(true)).not.toContain('off on this instance');
+    expect(bulkRunsPromptSuffix(true)).not.toContain('follow-up');
   });
 });
 

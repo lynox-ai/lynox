@@ -53,8 +53,9 @@ import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import {
   FOLLOW_UP_EXCERPT_CHARS, FOLLOW_UP_MAX_TASK_CHARS, FOLLOW_UP_MAX_LABEL_CHARS, FOLLOW_UP_MAX_SUGGESTIONS,
-  FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_FALLBACK_SYSTEM,
+  FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_FALLBACK_SYSTEM, FOLLOW_UP_FALLBACK_BULK_OFF,
 } from './follow-up-fallback.js';
+import { bulkPlanTool } from '../tools/builtin/bulk.js';
 import type { StreamEvent } from '../types/index.js';
 import { ForcedToolNotCalledError, forcedToolMissCounts, forcedToolCutOffCounts } from './llm-wire-rules.js';
 import { REASONING_SUPPRESSION_MAX_TOKENS } from './openai-adapter.js';
@@ -201,8 +202,24 @@ describe('follow-up recovery — the call it makes', () => {
     expect((body['tools'] as unknown[]).length).toBe(1);
   });
 
+  it('tells the helper to offer no bulk run while bulk runs are off, and says nothing of them while they are on', async () => {
+    const off = makeAgent();
+    await off.inner._recoverFollowUps(ANSWER);
+    expect((off.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM + FOLLOW_UP_FALLBACK_BULK_OFF);
+    // "How do I switch them on?" sends a second answer that guesses the way; the Bulk runs page names it.
+    expect(FOLLOW_UP_FALLBACK_BULK_OFF).toContain('suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one).');
+
+    const on = makeAgent();
+    on.inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    await on.inner._recoverFollowUps(ANSWER);
+    expect((on.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
+  });
+
   it('names the language the user wrote in, in the prompt of the recovery request', async () => {
     const { agent, inner, reply } = makeAgent();
+    // Bulk runs on, so the prompt carries no bulk-off line and the exact expectations below hold;
+    // the language line does not depend on it.
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
     agent.writtenIn = 'en';
     await inner._recoverFollowUps('There are 3 overdue tasks. Should I draft the budget email first?');
     const en = reply.mock.calls[0]![0] as Record<string, unknown>;
@@ -221,11 +238,26 @@ describe('follow-up recovery — the call it makes', () => {
 
   it('keeps the general wording where the turn names no language', async () => {
     const { agent, inner, reply } = makeAgent();
+    // Bulk runs on, so the prompt carries no bulk-off line and the exact expectations below hold;
+    // the language line does not depend on it.
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
     agent.writtenIn = null;
     await inner._recoverFollowUps(ANSWER);
     const body = reply.mock.calls[0]![0] as Record<string, unknown>;
     expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
     expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
+  });
+
+  it('names the language and offers no bulk run when the user wrote in German and bulk runs are off', async () => {
+    const { agent, inner, reply } = makeAgent();
+    agent.writtenIn = 'de';
+    await inner._recoverFollowUps(ANSWER);
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    // The language line takes the general one's place, and the bulk-off line comes after the rest.
+    expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
+      '- Write labels in the SAME language as the answer.\n',
+      '- The user wrote in German. Write labels and tasks in German.\n',
+    ) + FOLLOW_UP_FALLBACK_BULK_OFF);
   });
 
   it('sends an EXCERPT, not the run context — this is what keeps recovery cheap', async () => {
