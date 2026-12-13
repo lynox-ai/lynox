@@ -48,7 +48,9 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
   return writeApprovalKey(method, approvalOrigin(u), u, body, headers);
 }
 import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
-import { WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+import { UNREAD_OVERRIDE_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
+/** What the question says when the body may name a method that cannot be read. */
+const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so it counts as the strongest write and is asked every time.';
 import { collectWriteNotes } from './pipeline.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { flattenPrompt, offBoxPrompt } from '../../core/prompt-value.js';
@@ -9151,11 +9153,47 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(out).toContain('HTTP 200');
   });
 
-  it('a POST whose JSON body cannot be parsed and mentions `_method` is asked as a DELETE', async () => {
+  it('a POST whose JSON body cannot be parsed and mentions `_method` is asked every time, saying its method was not read', async () => {
     const { agent, prompt } = agent270();
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{"_method":"DELETE",', headers: { 'Content-Type': 'application/json' } }, agent);
     expect(prompt).toHaveBeenCalledTimes(1);
-    expect(question(prompt, 0)).toContain('DELETE to h.example');
+    expect(question(prompt, 0)).toContain('POST to h.example');
+    expect(question(prompt, 0)).toContain(UNREAD_NOTE_SAID);
+    expect(question(prompt, 0)).not.toContain('DELETE to h.example');
+  });
+
+  // Every body under a multipart type counts as one a server may read a method override from: the
+  // question and the refusal say the method was not read and never name a delete the request does
+  // not name. CONTROL: the same text as a form is asked as the POST it is.
+  it('a multipart POST is asked every time as the strongest write, and the question says its method was not read', async () => {
+    const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--b--';
+    const { agent, prompt } = agent270();
+    await visible({ url: 'https://h.example/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, agent);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(question(prompt, 0)).toContain('POST to h.example');
+    expect(question(prompt, 0)).toContain(UNREAD_NOTE_SAID);
+    expect(question(prompt, 0)).not.toMatch(/DELETE/);
+    const control = agent270();
+    await visible({ url: 'https://h.example/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, control.agent);
+    expect(question(control.prompt, 0)).not.toContain(UNREAD_NOTE_SAID);
+  });
+
+  it('a multipart POST under a contract that grants POST is refused, naming the unread method and no delete', async () => {
+    const contract: CapabilityContract = {
+      version: 7, grantedTools: ['http_request'], httpMethods: ['POST'],
+      hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
+    };
+    const fetchMock = vi.fn().mockImplementation(async () => ok());
+    vi.stubGlobal('fetch', fetchMock);
+    const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--b--';
+    const refused = await visible({ url: 'https://h.example/v1/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, makeAgent({ capabilityContract: contract }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(refused).toContain('Not granted for an unattended run');
+    expect(refused).toContain(`POST${UNREAD_OVERRIDE_NOTE}`);
+    expect(refused).not.toMatch(/DELETE/);
+    // CONTROL: the same text as a form is the POST the contract grants, and goes out.
+    await visible({ url: 'https://h.example/v1/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, makeAgent({ capabilityContract: contract }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   // The tool repairs a JSON body with a stray close tag before sending it. Unrepaired, the body
@@ -9177,13 +9215,16 @@ describe('write approvals for the write the question showed (270)', () => {
     expect(String(lastPinnedInputs[0]?.body)).toBe('{"_method":"DELETE"}');
   });
 
-  it('(390) a body that names PUT once repaired is still asked as the DELETE its unreadable form reads as', async () => {
+  it('(390) a body that names PUT once repaired is still asked every time, as the strongest write its unreadable form counts as', async () => {
     const { agent, prompt } = agent270();
     await visible({ url: 'https://h.example/a', method: 'POST', body: '{"_method":"PUT"}</parameter>', headers: { 'Content-Type': 'application/json' } }, agent);
     expect(prompt).toHaveBeenCalledTimes(1);
-    expect(question(prompt, 0)).toContain('DELETE to h.example');
-    // The repaired body is what goes out, and the PUT it names is shown with the question.
-    expect(question(prompt, 0)).toContain('also names DELETE, PUT');
+    // The repaired body is what goes out, and the PUT it names is shown with the question; the
+    // unrepaired form is not read, and the question says so rather than naming a DELETE.
+    expect(question(prompt, 0)).toContain('PUT to h.example');
+    expect(question(prompt, 0)).toContain('also names PUT');
+    expect(question(prompt, 0)).toContain(UNREAD_NOTE_SAID);
+    expect(question(prompt, 0)).not.toMatch(/DELETE/);
   });
 
   it('(390) a body whose repaired form names an override that is not a method is refused, not asked', async () => {

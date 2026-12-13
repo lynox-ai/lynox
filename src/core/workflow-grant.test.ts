@@ -4,7 +4,7 @@ import { buildReviewedContract, reviewedContractShapeError, validateContractAgai
 import { contractGrants, isDangerous } from '../tools/permission-guard.js';
 import { decideRunGrant, startedVia, grantChecksum, prepareWorkflowGrant, acceptWorkflowGrant, grantName, hiddenInBoundValues, acceptedValueMatcher, type GrantHasher, type GrantTrigger } from './workflow-grant.js';
 import { collectWriteNotes } from '../tools/builtin/pipeline.js';
-import { headerListForNote, headlessRefusalNote, refusedReviewedHeaders, writeForNote, writeForShortNote } from './write-notes.js';
+import { UNREAD_OVERRIDE_NOTE, headerListForNote, headlessRefusalNote, refusedReviewedHeaders, writeForNote, writeForShortNote } from './write-notes.js';
 import { effectiveWriteMethod } from './outbound-write.js';
 import { liftsAfterUntrusted, grantIdOf } from '../types/capability-contract.js';
 import type { WorkflowGrantRow } from './workflow-store.js';
@@ -251,6 +251,10 @@ describe('the agent loop\'s note reads a write as the danger check does', () => 
     [{ url: at, method: 'POST', headers: { 'x-method-override': 'PATCH' }, body: '{}' }, 'POST (also naming PATCH)'],
     [{ url: at, method: 'post', body: '{}' }, 'POST'],
     [{ url: `${at}?_method=PATCH`, method: ' post ', body: '{}' }, 'POST (also naming PATCH)'],
+    // A body under a multipart type is gated as the strongest write: the note says its method was
+    // not read, and names no delete the request does not name.
+    [{ url: at, method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--' }, `POST${UNREAD_OVERRIDE_NOTE}`],
+    [{ url: at, method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=b', 'x-method-override': 'PATCH' }, body: '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--' }, `POST (also naming PATCH)${UNREAD_OVERRIDE_NOTE}`],
   ])('%j is refused and named as %s', (input, shown) => {
     expect(isDangerous('http_request', input, 'autonomous')).not.toBeNull();
     expect(headlessRefusalNote('http_request', input, false)).toBe(`\nNot granted for an unattended run: ${shown} https://api.example.com/v1/x.`);

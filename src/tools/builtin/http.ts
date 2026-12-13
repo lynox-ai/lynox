@@ -48,7 +48,7 @@ import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallS
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, type StorePass } from '../../core/store-pass.js';
@@ -3501,7 +3501,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       blockedVerbatim('Blocked: the method, or a method override (an X-HTTP-Method-Override-style header, or a `_method` query parameter or body field), is not an HTTP method. Send the request with a method name, or without the override.');
     }
     const gatedMethod = effective;
-    const writeShown = writeForNote(method.trim().toUpperCase(), gatedMethod, writeMethodsNamed(method, headers, input.url, gateBodyReadings(input.body, headers)));
+    // Gated as the strongest method only because the body may carry an override this check
+    // cannot read: the question and the refusals say so, and never name a delete the request
+    // does not name (`bodyOverrideUnread`). Every check still reads `gatedMethod`.
+    const unreadBody = bodyOverrideUnread(method, headers, input.url, gateBodyReadings(input.body, headers));
+    const shownNamed = unreadBody ? writeMethodsShown(method, headers, input.url, gateBodyReadings(input.body, headers)) : writeMethodsNamed(method, headers, input.url, gateBodyReadings(input.body, headers));
+    const shownMethod = unreadBody ? (writeMethodShown(method, headers, input.url, gateBodyReadings(input.body, headers)) ?? gatedMethod) : gatedMethod;
+    const writeShown = writeForNote(method.trim().toUpperCase(), gatedMethod, shownNamed, unreadBody);
     // The approval and the outbound-effect table are keyed by the URL's host. A header a
     // server or proxy routes on instead (`Host`, `X-Forwarded-Host`, `X-Original-URL`, …)
     // would send the write somewhere the question did not name.
@@ -3925,7 +3931,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const named = writeMethodsNamed(method, headers, input.url, gateBodyReadings(input.body, headers));
     const keyedMethod = named.join('+');
     // The write as the refusals of this gate name it, from the same reading as the key.
-    const refusedAs = writeForNote(sentMethod, gatedMethod, named);
+    const refusedAs = writeForNote(sentMethod, gatedMethod, shownNamed, unreadBody);
     const governing = isWriteMethod(gatedMethod) ? agent.governingContract() : null;
     const contract = governing?.contract;
     // A field whose value sets off such an effect (a WooCommerce order's status, a product's stock)
@@ -3998,7 +4004,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         if (!agent.promptUser) {
           blockedVerbatim(
             `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).` +
-            `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, named), input.url, governing?.withheld === 'untrusted', refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
+            `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted', refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
           );
         }
         const promptUser = agent.promptUser;
@@ -4095,7 +4101,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         // question: the document, the recipient by name, the amount (`preset-write-context.ts`).
         // Fail-closed: a reading that fails refuses the write, nothing is sent.
         const context = connectedAccount
-          ? await describeConnectedWrite(presetOnHost, gatedMethod, refusedAs, input.url, typeof sentBody === 'string' ? sentBody : undefined, { toolContext, agent, ackHosts: guardedAckHosts })
+          ? await describeConnectedWrite(presetOnHost, shownMethod, refusedAs, input.url, typeof sentBody === 'string' ? sentBody : undefined, { toolContext, agent, ackHosts: guardedAckHosts })
           : null;
         const contextBlock = context === null ? pv`` : onBoxBlock(mask(context));
         // The readings count against the session's request budget, as the write itself will:
@@ -4148,16 +4154,17 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             const note = remembers
               ? (twins === 1 ? said.noteOnce : said.noteTwins(String(twins)))
               : outboundEffect ? said.noteEffect
+                : unreadBody ? said.noteUnread
                 : gatedMethod === 'DELETE' ? said.noteDelete
                   : connectedAccount ? said.noteConnected
                   : said.noteSession;
             // What goes on the wire when an override names other methods: a server may run any of
             // them, so the question names them all.
-            const alsoNamed = named.filter((m) => m !== sentMethod);
+            const alsoNamed = shownNamed.filter((m) => m !== sentMethod);
             const sentNote = alsoNamed.length === 0 ? pv``
               : said.sentNote(sentMethod, alsoNamed.join(', '));
             const answer = await promptUser(
-              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), gatedMethod, hostname, path, fields, pv`${note}${sentNote}${contextBlock}${queryBlock}${headersBlock}${bodyBlock}`),
+              HTTP_DIALOG[agent.dialogLanguage ?? 'en'].outbound(toolWordFrame('http_request', agent.dialogLanguage ?? 'en'), shownMethod, hostname, path, fields, pv`${note}${sentNote}${contextBlock}${queryBlock}${headersBlock}${bodyBlock}`),
               consentOptions('guard'),
               consentMeta('guard'),
             );

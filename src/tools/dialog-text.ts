@@ -361,6 +361,8 @@ export interface HttpDialog {
   readonly noteTwins: (twins: string) => PromptText;
   readonly noteEffect: PromptText;
   readonly noteDelete: PromptText;
+  /** The write is asked as the strongest method because its body may name another one that cannot be read. */
+  readonly noteUnread: PromptText;
   readonly noteConnected: PromptText;
   readonly noteSession: PromptText;
   readonly sentNote: (method: string, names: string) => PromptText;
@@ -381,6 +383,7 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteTwins: (twins) => pv` This step makes the same request ${twins} times; allowing sends all ${twins} now, and it will ask again next time.`,
     noteEffect: pv` This sends or issues something and is asked every time.`,
     noteDelete: pv` A DELETE is asked every time.`,
+    noteUnread: pv` Its body may name another method, which lynox cannot read, so it counts as the strongest write and is asked every time.`,
     noteConnected: pv` A write to a connected account is asked every time.`,
     noteSession: pv` In this session every write is asked.`,
     sentNote: (method, names) => pv` It is sent as a ${method} that also names ${names}; a server may run any of these.`,
@@ -399,6 +402,7 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteTwins: (twins) => pv` Dieser Schritt macht dieselbe Anfrage ${twins}-mal; Erlauben sendet jetzt alle ${twins}, beim nächsten Mal fragt lynox wieder.`,
     noteEffect: pv` Das sendet oder veranlasst etwas, darum fragt lynox jedes Mal.`,
     noteDelete: pv` Bei DELETE fragt lynox jedes Mal.`,
+    noteUnread: pv` Ihr Body kann eine andere Methode nennen, die lynox nicht lesen kann. Darum zählt die Anfrage als stärkster Schreibzugriff, und lynox fragt jedes Mal.`,
     noteConnected: pv` Beim Schreiben in ein verbundenes Konto fragt lynox jedes Mal.`,
     noteSession: pv` In dieser Sitzung fragt lynox bei jedem Schreiben.`,
     sentNote: (method, names) => pv` Sie geht als ${method} hinaus und nennt dabei auch ${names}; ein Server kann jede davon ausführen.`,

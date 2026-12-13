@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -91,12 +91,31 @@ describe('a query or form name a server may read as the override', () => {
     expect(effectiveWriteMethod('GET', {}, `${U}%3Fq=1`)).toBe('GET');
   });
 
-  it('reads a multipart part name the same way', () => {
+  // Servers name a multipart part each by rules of their own, so no part name is read for an
+  // override: every body under a multipart type counts as one a server may read one from.
+  it('reads no multipart part name: every multipart body is gated as the strongest method', () => {
     const MULTI = { 'Content-Type': 'multipart/form-data; boundary=b' };
     const part = (name: string) => `--b\r\nContent-Disposition: form-data; name="${name}"\r\n\r\nDELETE\r\n--b--`;
     expect(effectiveWriteMethod('POST', MULTI, U, part('[_method]'))).toBe('DELETE');
     expect(effectiveWriteMethod('POST', MULTI, U, part('X-HTTP-Method-Override'))).toBe('DELETE');
-    expect(effectiveWriteMethod('POST', MULTI, U, part('data[_method]'))).toBe('POST');
+    expect(effectiveWriteMethod('POST', MULTI, U, part('data[_method]'))).toBe('DELETE');
+    expect(effectiveWriteMethod('POST', MULTI, U, part('note'))).toBe('DELETE');
+    // An empty body carries nothing; the same parts under a form type are read as a form.
+    expect(effectiveWriteMethod('POST', MULTI, U, '')).toBe('POST');
+    expect(effectiveWriteMethod('POST', { 'Content-Type': 'application/x-www-form-urlencoded' }, U, part('note'))).toBe('POST');
+  });
+
+  // A form of naming a part that no parser known today uses, in the strict shape the gate read
+  // before: a server that comes to read it so is held all the same.
+  it('holds a multipart body in a naming form no parser is known to use', () => {
+    const MULTI = { 'Content-Type': 'multipart/form-data; boundary=b' };
+    const invented = '--b\r\nContent-Disposition: form-data; name="note"\r\nContent-Type: text/x-method-override\r\n\r\nDELETE\r\n--b--';
+    expect(effectiveWriteMethod('POST', MULTI, U, invented)).toBe('DELETE');
+    expect(bodyOverrideUnread('POST', MULTI, U, invented)).toBe(true);
+    expect(writeMethodsShown('POST', MULTI, U, invented)).toEqual(['POST']);
+    expect(writeMethodShown('POST', MULTI, U, invented)).toBe('POST');
+    // CONTROL: the same body as a form names nothing, and nothing is unread.
+    expect(bodyOverrideUnread('POST', { 'Content-Type': 'application/x-www-form-urlencoded' }, U, invented)).toBe(false);
   });
 });
 
@@ -144,7 +163,7 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['JSON that does not parse and mentions it', JSON_T, '{"_method":"DELETE",', 'DELETE'],
     ['JSON that does not parse and does not mention it', JSON_T, '{"a":1,', 'POST'],
     ['multipart that mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
-    ['multipart that does not', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart that does not', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['no type, JSON body', {}, '{"_method":"DELETE"}', 'DELETE'],
     ['no type, form body', {}, '_method=DELETE', 'DELETE'],
     ['no type, text that mentions it', {}, 'set _method to DELETE', 'POST'],
@@ -163,15 +182,15 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['two types, a JSON string the form read splits', { 'Content-Type': 'application/x-www-form-urlencoded,application/vnd.x+json' }, '"&_method=DELETE&"', 'DELETE'],
     ['two Content-Type headers', { 'content-type': 'text/plain', 'Content-Type': 'application/json' }, '{"_method":"DELETE"', 'DELETE'],
     ['multipart name in RFC 2231 form', MULTI, "--b\r\nContent-Disposition: form-data; name*=utf-8''_%6Dethod\r\n\r\nDELETE\r\n--b--", 'DELETE'],
-    ['multipart that mentions it only in a file', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nuse _method=DELETE\r\n--b--', 'POST'],
+    ['multipart that mentions it only in a file', MULTI, '--b\r\nContent-Disposition: form-data; name="file"\r\n\r\nuse _method=DELETE\r\n--b--', 'DELETE'],
     ['no type, a non-method only the other parser finds', {}, '_method=Looks+safe', 'POST'],
     ['multipart name in numbered RFC 2231 pieces', MULTI, '--b\r\nContent-Disposition: form-data; name*0="_me"; name*1="thod"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['multipart header folded onto a second line', MULTI, '--b\r\nContent-Disposition: form-data;\r\n name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
-    ['multipart part with a longer name', MULTI, '--b\r\nContent-Disposition: form-data; name="payment_method"\r\n\r\npm_1\r\n--b--', 'POST'],
+    ['multipart part with a longer name', MULTI, '--b\r\nContent-Disposition: form-data; name="payment_method"\r\n\r\npm_1\r\n--b--', 'DELETE'],
     ['multipart name with a backslash escape', MULTI, '--b\r\nContent-Disposition: form-data; name="\\_m\\ethod"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['multipart name pieces out of order', MULTI, '--b\r\nContent-Disposition: form-data; name*1="thod"; name*0="_me"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['form type listed before a multipart type', { 'Content-Type': 'application/x-www-form-urlencoded, multipart/form-data; boundary=b' }, '_method=DELETE', 'DELETE'],
-    ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'DELETE'],
     // A part header outside the one strict form is not read, whatever it names: the body counts
     // as unreadable, and the write is gated as the strongest method.
     ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
@@ -186,7 +205,7 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['multipart type without a boundary', { 'Content-Type': 'multipart/form-data' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['multipart boundary named twice, differently', { 'Content-Type': 'multipart/form-data; boundary=b; boundary=c' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['multipart type sent under a Content_Type header', { Content_Type: 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
-    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'POST'],
+    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
     ['multipart/mixed part named only by its Content-ID', { 'Content-Type': 'multipart/mixed; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart type with a space before its slash', { 'Content-Type': 'Multipart /form-data; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
@@ -290,13 +309,12 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
 // ten times per call. Past the bound it is not read at all, and counts as unreadable.
 describe('a body larger than the gate reads', () => {
   const MULTIPART = { 'content-type': 'multipart/form-data; boundary=b' };
-  /** A part in the strict form whose content costs the form readings most (many `; `), `bytes` long. */
-  const slowMultipart = (bytes: number): string => {
-    const head = '--b\r\ncontent-disposition: form-data; name="note"\r\n\r\n';
-    const tail = '\r\n--b--';
-    const filler = '; '.repeat(Math.floor((bytes - head.length - tail.length) / 2));
-    const body = head + filler;
-    return body + 'x'.repeat(bytes - body.length - tail.length) + tail;
+  const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+  /** A form body whose content costs the form reading most (many escapes), `bytes` long. */
+  const slowForm = (bytes: number): string => {
+    const head = 'note=';
+    const body = head + '%3B'.repeat(Math.floor((bytes - head.length) / 3));
+    return body + 'x'.repeat(bytes - body.length);
   };
 
   it('gates a part header outside the strict form as a DELETE, however short', () => {
@@ -312,16 +330,19 @@ describe('a body larger than the gate reads', () => {
   };
 
   it('reads a body of exactly the bound as before', () => {
-    const body = slowMultipart(GATE_READ_MAX_BYTES);
+    const body = slowForm(GATE_READ_MAX_BYTES);
     expect(new TextEncoder().encode(body).byteLength).toBe(GATE_READ_MAX_BYTES);
-    expect(effectiveWriteMethod('POST', MULTIPART, U, body)).toBe('POST');
-    expect(writeMethodsNamed('POST', MULTIPART, U, body)).toEqual(['POST']);
+    expect(effectiveWriteMethod('POST', FORM, U, body)).toBe('POST');
+    expect(writeMethodsNamed('POST', FORM, U, body)).toEqual(['POST']);
   });
 
   it('gates a body one byte over the bound as a DELETE', () => {
-    const body = slowMultipart(GATE_READ_MAX_BYTES + 1);
-    expect(effectiveWriteMethod('POST', MULTIPART, U, body)).toBe('DELETE');
-    expect(writeMethodsNamed('POST', MULTIPART, U, body)).toEqual(['DELETE', 'POST']);
+    const body = slowForm(GATE_READ_MAX_BYTES + 1);
+    expect(effectiveWriteMethod('POST', FORM, U, body)).toBe('DELETE');
+    expect(writeMethodsNamed('POST', FORM, U, body)).toEqual(['DELETE', 'POST']);
+    // Shown as what it names: the DELETE is the unread body's, not the request's.
+    expect(bodyOverrideUnread('POST', FORM, U, body)).toBe(true);
+    expect(writeMethodsShown('POST', FORM, U, body)).toEqual(['POST']);
   });
 
   it('does not read a body over the bound at all', () => {

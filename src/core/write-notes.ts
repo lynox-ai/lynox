@@ -8,7 +8,7 @@
 
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
-import { effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
+import { bodyOverrideUnread, effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed, writeMethodsShown } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
 import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
@@ -43,7 +43,8 @@ export function urlForNote(raw: string): string {
  *  - a read sent with an override naming writes: the writes first, since a grant never needs the
  *    read (`DELETE (sent as GET)`).
  */
-export function writeForNote(sentMethod: string, gatedMethod: string, named: readonly string[]): string {
+export function writeForNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
+  if (unread) return `${writeForNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const alsoNamed = named.filter((m) => m !== sentMethod);
   if (alsoNamed.length === 0) return gatedMethod;
   return named.includes(sentMethod)
@@ -61,7 +62,16 @@ const NOTE_METHODS_LISTED = 3;
  * one first; only the others are counted, so the write the grant is missing is never in the
  * counted rest.
  */
-export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[]): string {
+/**
+ * What `writeForNote` adds when the request is gated as the strongest method because its body may
+ * carry a method override that cannot be read (`bodyOverrideUnread`): `named` is then the list the
+ * request names (`writeMethodsShown`), and the text says the method was not read, not that the
+ * request deletes.
+ */
+export const UNREAD_OVERRIDE_NOTE = ' (its body may name another method, which this check cannot read, so it counts as the strongest write)';
+
+export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
+  if (unread) return `${writeForShortNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const sends = named.includes(sentMethod);
   const kept = [gatedMethod, ...named.filter((m) => m !== gatedMethod)].filter((m) => !(sends && m === sentMethod));
   // Counted only when something is left over: what fits is listed as the refusals list it.
@@ -375,6 +385,8 @@ export function headlessRefusalNote(toolName: string, input: unknown, afterUntru
   if (isReadMethod(gated)) return '';
   const shown = gated === null
     ? 'a write whose method or method override is not an HTTP method, to'
-    : writeForShortNote(sent, gated, writeMethodsNamed(sent, headers, req.url, body));
+    : bodyOverrideUnread(sent, headers, req.url, body)
+      ? writeForShortNote(sent, gated, writeMethodsShown(sent, headers, req.url, body), true)
+      : writeForShortNote(sent, gated, writeMethodsNamed(sent, headers, req.url, body));
   return `\n${ungrantedWriteNote(shown, req.url, afterUntrusted, refusedReviewedHeaders(input, contract))}`;
 }
