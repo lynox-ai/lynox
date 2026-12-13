@@ -42,9 +42,9 @@ vi.mock('./metered-request.js', async () => {
 import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
-import { dropBulkOffFollowUpInput, dropBulkOffFollowUps, turnAssistantText } from './follow-up-fallback.js';
+import { dropBulkOffFollowUpInput, dropBulkOffFollowUps, turnAssistantText, turnHasReplyText } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
-import { MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, THINKING_ONLY_PLACEHOLDER } from './render-projection.js';
 
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
 
@@ -159,6 +159,54 @@ describe('turnAssistantText', () => {
     // A message the user typed ends the walk even while a continuation set is given.
     const typed = [...messages, { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Weiter.' }] }, { role: 'user' as const, content: 'Und jetzt?' }];
     expect(turnAssistantText(typed, [{ type: 'text', text: 'Fertig.' }], new Set(['Continue.']))).toBe('Fertig.');
+  });
+});
+
+describe('turnHasReplyText', () => {
+  const chipsOnly = { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'f1', name: 'suggest_follow_ups', input: {} }] };
+
+  it('is false for a turn of tool calls only, and true once any response of the turn held text', () => {
+    const toolsOnly = [
+      { role: 'user' as const, content: 'was ist offen?' },
+      { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 't1', name: 'task_list', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't1', content: '[]' }] },
+      chipsOnly,
+    ];
+    expect(turnHasReplyText(toolsOnly)).toBe(false);
+    const withText = [...toolsOnly.slice(0, 1), { role: 'assistant' as const, content: 'Zwei Aufgaben sind offen.' }, ...toolsOnly.slice(1)];
+    expect(turnHasReplyText(withText)).toBe(true);
+  });
+
+  it('does not count whitespace or the placeholder of a thinking-only response as a reply', () => {
+    expect(turnHasReplyText([
+      { role: 'user' as const, content: 'hi' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: '  \n ' }, { type: 'tool_use' as const, id: 't1', name: 'task_list', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't1', content: '[]' }] },
+      chipsOnly,
+    ])).toBe(false);
+    expect(turnHasReplyText([
+      { role: 'user' as const, content: 'hi' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: THINKING_ONLY_PLACEHOLDER }] },
+      { role: 'user' as const, content: THINKING_ONLY_CONTINUATION_PROMPT },
+      chipsOnly,
+    ], new Set([THINKING_ONLY_CONTINUATION_PROMPT]))).toBe(false);
+  });
+
+  it('reads across a continuation the engine sent, and not past a message the user typed', () => {
+    const acrossContinuation = [
+      { role: 'user' as const, content: 'hi' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Der Anfang der Antwort' }] },
+      { role: 'user' as const, content: MAX_TOKENS_CONTINUATION_PROMPT },
+      chipsOnly,
+    ];
+    expect(turnHasReplyText(acrossContinuation, new Set([MAX_TOKENS_CONTINUATION_PROMPT]))).toBe(true);
+    const earlierTurn = [
+      { role: 'user' as const, content: 'eins' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Antwort eins' }] },
+      { role: 'user' as const, content: 'zwei' },
+      chipsOnly,
+    ];
+    expect(turnHasReplyText(earlierTurn)).toBe(false);
   });
 });
 

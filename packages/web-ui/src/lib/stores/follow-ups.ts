@@ -137,6 +137,18 @@ export function followUpsFromToolInput(input: unknown): FollowUpSuggestion[] {
 }
 
 /**
+ * The chips of a stored turn: the input of its LAST `suggest_follow_ups` call. A turn can hold
+ * two (the model is asked once more for a reply it left out and may suggest again), and the live
+ * view shows the later set, since each call replaces the chips; a reload must show the same.
+ */
+export function followUpsFromToolCalls(
+	toolCalls: ReadonlyArray<{ name: string; input?: unknown }> | undefined,
+): FollowUpSuggestion[] {
+	const call = toolCalls?.findLast((t) => t.name === 'suggest_follow_ups');
+	return call ? followUpsFromToolInput(call.input) : [];
+}
+
+/**
  * What the chip must SHOW beneath its label, or null when the label already says
  * it.
  *

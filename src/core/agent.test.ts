@@ -992,7 +992,7 @@ describe('Agent', () => {
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
           .mockResolvedValueOnce(endTurnResponse('You have two open tasks.'));
 
-        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [working, followUpTool()] });
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [working, followUpTool()] });
         const result = await agent.send('what is open?');
 
         expect(result).toBe('You have two open tasks.');
@@ -1000,6 +1000,11 @@ describe('Agent', () => {
         expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
         // The task_list step keeps its usual hint; the request rides the chips' carrier alone.
         expect(textsOf(agent).filter(t => t === TOOL_RESULT_CONTINUATION_HINT)).toHaveLength(1);
+        // The request rides the chips' own tool_result carrier: a message of its own would not be a
+        // carrier, and the projection would render it as a user bubble.
+        const carrier = agent.getMessages().find(m => Array.isArray(m.content)
+          && m.content.some(b => b.type === 'text' && b.text === MISSING_REPLY_PROMPT));
+        expect(Array.isArray(carrier?.content) && carrier.content.map(b => b.type)).toEqual(['tool_result', 'text']);
       });
 
       it('asks only once: a second answer of only chips ends the turn', async () => {
@@ -1007,7 +1012,7 @@ describe('Agent', () => {
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]))
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
 
-        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [followUpTool()] });
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
         const result = await agent.send('hi');
 
         expect(result).toBe('');
@@ -1022,7 +1027,7 @@ describe('Agent', () => {
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
           .mockResolvedValueOnce(endTurnResponse('Second answer.'));
 
-        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [followUpTool()] });
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
         expect(await agent.send('one')).toBe('First answer.');
         expect(await agent.send('two')).toBe('Second answer.');
         expect(mockProcess).toHaveBeenCalledTimes(4);
@@ -1033,7 +1038,7 @@ describe('Agent', () => {
           toolUseWithTextResponse('Here is your answer.', [{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]),
         );
 
-        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [followUpTool()] });
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
         expect(await agent.send('Question')).toBe('Here is your answer.');
         expect(mockProcess).toHaveBeenCalledTimes(1);
         expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
@@ -1045,7 +1050,7 @@ describe('Agent', () => {
           .mockResolvedValueOnce(toolUseWithTextResponse('Let me look.', [{ id: 'tu_1', name: 'task_list', input: {} }]))
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
 
-        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [working, followUpTool()] });
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [working, followUpTool()] });
         expect(await agent.send('what is open?')).toBe('');
         expect(mockProcess).toHaveBeenCalledTimes(2);
         expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
@@ -1057,16 +1062,35 @@ describe('Agent', () => {
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]))
           .mockResolvedValueOnce(endTurnResponse('Now the answer.'));
 
-        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [followUpTool()] });
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
         await agent.send('one');
         expect(await agent.send('two')).toBe('Now the answer.');
         expect(mockProcess).toHaveBeenCalledTimes(3);
       });
 
-      it('an internal run (compaction, titles) is not asked', async () => {
+      it('a step or sub-agent (not the agent of the conversation itself) is not asked', async () => {
         mockProcess.mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]));
 
         const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [followUpTool()] });
+        expect(await agent.send('child task')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(1);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('is not asked on the last allowed iteration, and the turn ends cleanly', async () => {
+        mockProcess.mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, maxIterations: 1, tools: [followUpTool()] });
+        expect(await agent.send('hi')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(1);
+        expect(agent.getLastStop()).toEqual({ cause: 'end_turn', pendingTools: [], pendingToolCount: 0, text: '' });
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('an internal run (compaction, titles) is not asked', async () => {
+        mockProcess.mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [followUpTool()] });
         agent.isInternalRun = true;
         expect(await agent.send('summarise')).toBe('');
         expect(mockProcess).toHaveBeenCalledTimes(1);

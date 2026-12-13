@@ -20,7 +20,7 @@ import {
 	type SubAgentActivity,
 	type ContentBlock,
 } from './chat-attribution.js';
-import { parseFollowUps, followUpsFromToolInput, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
+import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
 import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
 import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
@@ -5371,11 +5371,8 @@ function hydrateServerTranscript(serverMessages: ChatMessage[]): void {
 	for (let i = serverMessages.length - 1; i >= 0; i -= 1) {
 		const m = serverMessages[i];
 		if (!m || m.role !== 'assistant') continue;
-		const tc = m.toolCalls?.find((t) => t.name === 'suggest_follow_ups');
-		if (tc) {
-			const fu = followUpsFromToolInput(tc.input);
-			if (fu.length > 0) m.followUps = fu;
-		}
+		const fu = followUpsFromToolCalls(m.toolCalls);
+		if (fu.length > 0) m.followUps = fu;
 		break; // only the last assistant turn carries the current pills
 	}
 }

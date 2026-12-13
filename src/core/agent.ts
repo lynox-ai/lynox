@@ -3585,9 +3585,14 @@ export class Agent implements IAgent {
         // user tool steps and chips but no answer (seen with models that put the reply in a
         // response of its own and then skip it). Ask once for the reply instead of ending: the
         // tool_result goes back with that request, and the next response ends the turn as usual.
-        // Once per run, so a model that answers with the chips alone again ends there.
-        const askForReply = endsTurn && results.length > 0 && !this._askedForMissingReply
-          && !this.isInternalRun && !turnHasReplyText(this.messages, this._continuationPrompts());
+        // Once per run, so a model that answers with the chips alone again ends there. Only the
+        // conversation's own agent: a step or sub-agent has no user to answer and its chips are
+        // never shown. Not on the last allowed iteration, where the loop could not make the call
+        // and the turn would read as cut off at the cap instead of ending.
+        const askForReply = endsTurn && results.length > 0 && this.conversationRoot
+          && !this._askedForMissingReply && !this.isInternalRun
+          && (this.maxIterations === 0 || i + 1 < this.maxIterations)
+          && !turnHasReplyText(this.messages, this._continuationPrompts());
         if (askForReply) this._askedForMissingReply = true;
         // The model did the job itself → the recovery stays silent (and free).
         if (toolUses.some(b => b.name === FOLLOW_UP_TOOL_NAME)) this._sawFollowUpCall = true;
