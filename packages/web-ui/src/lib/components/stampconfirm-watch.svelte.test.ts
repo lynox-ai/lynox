@@ -225,6 +225,13 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		asks = `${mark('0300')} ${mark('0301')}`;
 		await open();
 		expect(boxOf()).toBe('⟨U+0300⟩ ⟨U+0301⟩');
+		// A control among the marks draws nothing either: the marks still show by their code points.
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `${mark('0300')}${mark('0300')}${mark('001B')}`;
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩⟨U+0300⟩⟨U+001B⟩');
 		// With a base the mark draws on it, and the name stays as written.
 		if (component) unmount(component);
 		component = undefined;

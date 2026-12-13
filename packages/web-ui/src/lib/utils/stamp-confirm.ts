@@ -154,13 +154,16 @@ const DRAWS_NOTHING_OR_TURNS = /^[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Nonch
  * but with every character of {@link DRAWS_NOTHING_OR_TURNS} marked: whoever answers first steers
  * the run, so two addresses that differ by a joiner must read apart. Not in {@link hiddenIn} and
  * without its note: it is the person's own account name, and it never runs as text. An emoji with
- * its joiner shows the joiner's mark. A name that draws nothing at all (`drawsNothing`, say only
- * combining marks without a base) shows every character but a plain space, tab or line break by its
- * code point, as `markHidden` does: two such names would otherwise read alike.
+ * its joiner shows the joiner's mark. A name of which no character draws anything (`drawsNothing`
+ * or {@link DRAWS_NOTHING_OR_TURNS}: combining marks without a base, even with a control among them)
+ * shows every character but a plain space, tab or line break by its code point, so two such names
+ * read apart; a soft hyphen and a CR are marked too, where `markHidden` drops them. Tabs, line
+ * breaks and spaces at the ends or in a run are then printed by `setApartAsWritten`.
  */
 export function askedValue(text: string): string {
-	const blank = drawsNothing(text);
-	return boxed(text, setApartAsWritten(Array.from(text, (c) => printCodePoint(c, blank ? !/[ \t\n]/u.test(c) : DRAWS_NOTHING_OR_TURNS.test(c))).join('')));
+	const chars = Array.from(text);
+	const blank = /\S/u.test(text) && chars.every((c) => /\s/u.test(c) || drawsNothing(c) || DRAWS_NOTHING_OR_TURNS.test(c));
+	return boxed(text, setApartAsWritten(chars.map((c) => printCodePoint(c, blank ? !/[ \t\n]/u.test(c) : DRAWS_NOTHING_OR_TURNS.test(c))).join('')));
 }
 
 function boxed(text: string, box: string): string {
