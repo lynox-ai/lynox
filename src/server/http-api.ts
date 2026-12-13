@@ -84,7 +84,7 @@ import { getRerankerCapability } from '../integrations/search/search-reranker.js
 import { BraveSearchProvider, FallbackSearchProvider, searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, poolSuppliesLLMKeys, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
-import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
+import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet, heldBackModelNamed } from '../core/llm/catalog.js';
 import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
 import { SessionStore } from '../core/session-store.js';
@@ -1162,7 +1162,7 @@ export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   // or shape the user's own session — never widen blast radius.
   'max_context_window_tokens',  // LLM Advanced radios (200k / 500k / 1M) — caps the agent trim budget, no cost / capability impact on CP.
   // Sonnet-variant picker (LLM Advanced): which served Sonnet the `balanced`
-  // tier resolves to (4.6 / 5 / 5.5). A user-preference — same Anthropic provider,
+  // tier resolves to (4.6 / 5). A user-preference — same Anthropic provider,
   // lower per-token price, debit auto-metered — so it shapes the user's own
   // session and never widens blast radius. The PUT handler additionally
   // validates the value against SERVED_BALANCED_SONNET_IDS and, on a change,
@@ -9760,6 +9760,15 @@ export class LynoxHTTPApi {
           errorResponse(res, 400, `balanced_model ${JSON.stringify(incomingBalancedModel)} cannot run on this instance (operator model blocklist).`);
           return;
         }
+      }
+      // A model the catalog holds back (HELD_BACK_ANTHROPIC_MODELS) is known and priced but not
+      // offered: no picker lists it, and it cannot be stored as a tier slot or the background
+      // model either. Only a CHANGE is refused, as above, so a value stored before it was held
+      // back does not block saving everything else.
+      const heldBack = heldBackModelNamed(parsed.data, readUserConfig());
+      if (heldBack !== undefined) {
+        errorResponse(res, 400, `The model ${JSON.stringify(heldBack)} is not offered on this version. Choose a listed model.`);
+        return;
       }
       // The background-task model: held to the user bounds at WRITE time, on every
       // tier, so a choice the loader would drop (and quietly replace with the worker
