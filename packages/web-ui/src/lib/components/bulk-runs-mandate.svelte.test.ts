@@ -271,6 +271,16 @@ describe('the run list as a mandate sees it', () => {
 		expect(target.textContent).not.toContain(t('bulk.owner_only_notice'));
 	});
 
+	it('names what the merge moved over, one data row in the singular', async () => {
+		const before = getLocale();
+		setLocale('de');
+		try {
+			await renderList();
+			expect(target.textContent).toContain('1 Datenzeile, 0 Gespräche');
+			expect(target.textContent).not.toContain('1 Datenzeilen');
+		} finally { setLocale(before); }
+	});
+
 	it('offers the owner to take the merge back', async () => {
 		viewer = 'owner';
 		await renderList();
