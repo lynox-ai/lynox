@@ -145,7 +145,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       pre_approval_events: { about: 'when an approval given in advance was used' },
       conversation_grants: { about: 'permissions you gave within a conversation' },
       tenants: { about: 'separate budgets an older version of the software could set up; current versions no longer write here' },
-      deleted_threads: { about: 'which conversations were deleted, and when' },
+      deleted_threads: { about: 'which conversations were deleted, and when; while a cleanup after a delete is still owed, its steps and the ids of the runs and workflows it covers' },
       deleted_chat_runs: { about: 'which runs and workflows belonged to a deleted conversation' },
       security_events: { about: 'security checks that stopped or flagged something' },
       threads: { about: 'older copy of your conversations, from before a software update' },

@@ -168,13 +168,15 @@ function threadContentSinks(stores: ThreadContentStores): ContainedSink[] {
     {
       // A run still waiting on a question in these chats could only be answered there. Its
       // question is withdrawn, so the run ends with that reason instead of waiting out the TTL.
-      // A step of a workflow the chats started asks under the workflow run's id.
+      // A step of a workflow the chats started asks under the workflow run's id. A question
+      // store that did not open fails the step: its questions are still there, and the step
+      // stays owed until it opens.
       name: 'prompts',
       reads: ['threads', 'pipelines'],
       target: { kind: 'afterCommit' },
       afterCommit(ctx: ContainedSinkCtx): void {
         const promptStore = stores.promptStore();
-        if (promptStore === null) return;
+        if (promptStore === null) throw new ContainedSinkError(['the question store is not open']);
         const failed: string[] = [];
         for (const session of new Set([...ctx.containerIds.threads, ...ctx.containerIds.pipelines])) {
           try { promptStore.withdrawForDeletedThread(session, true); } catch (err: unknown) {
@@ -427,23 +429,32 @@ export function settleChatCleanup(historyDb: Database.Database, threadId: string
 /** How many deleted chats one pass of {@link retryChatCleanups} takes up. */
 export const CHAT_CLEANUP_BATCH = 100;
 
-let retrying = false;
+/** The history databases a pass is going on now. */
+const retrying = new WeakSet<Database.Database>();
+/** Per history database, the last chat id a pass took up: the next pass goes on after it. */
+const retryCursor = new WeakMap<Database.Database, string>();
 
 /**
  * Run again what deleted chats' cleanups still owe, from their records. Each step runs over the
  * ids the record holds and erases by id, so running one twice changes nothing. A step that fails
  * again stays in the record for the next pass; a record that cannot be read is left as it is and
- * logged. One pass at a time; a pass already going answers `null`.
+ * logged. Each pass takes up to {@link CHAT_CLEANUP_BATCH} records after the last one the pass
+ * before took, and starts over from the first when it reaches the end, so records that keep
+ * failing do not hold back the ones after them. One pass at a time per history database; a pass
+ * already going answers `null`.
  */
 export async function retryChatCleanups(
   registry: ContainedSinkRegistry,
   historyDb: Database.Database,
 ): Promise<{ readonly chats: number; readonly cleared: number } | null> {
-  if (retrying) return null;
-  retrying = true;
+  if (retrying.has(historyDb)) return null;
+  retrying.add(historyDb);
   try {
-    const rows = historyDb.prepare('SELECT id, cleanup_json FROM deleted_threads WHERE cleanup_json IS NOT NULL LIMIT ?')
-      .all(CHAT_CLEANUP_BATCH) as { id: string; cleanup_json: string }[];
+    const after = retryCursor.get(historyDb) ?? '';
+    const rows = historyDb.prepare('SELECT id, cleanup_json FROM deleted_threads WHERE cleanup_json IS NOT NULL AND id > ? ORDER BY id LIMIT ?')
+      .all(after, CHAT_CLEANUP_BATCH) as { id: string; cleanup_json: string }[];
+    if (rows.length < CHAT_CLEANUP_BATCH) retryCursor.delete(historyDb);
+    else retryCursor.set(historyDb, rows[rows.length - 1]!.id);
     let cleared = 0;
     for (const row of rows) {
       let record: ChatCleanupRecord;
@@ -476,7 +487,7 @@ export async function retryChatCleanups(
     }
     return { chats: rows.length, cleared };
   } finally {
-    retrying = false;
+    retrying.delete(historyDb);
   }
 }
 

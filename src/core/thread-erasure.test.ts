@@ -19,7 +19,7 @@ import {
   type ContainedSinkIds, type ContainedTxSink,
 } from './contained-sinks.js';
 import {
-  ContainedSinkError, THREAD_CONTENT_SINKS, coverageOf, eraseThreads, recordChatCleanup, registerThreadContentSinks, retryChatCleanups,
+  CHAT_CLEANUP_BATCH, ContainedSinkError, THREAD_CONTENT_SINKS, coverageOf, eraseThreads, recordChatCleanup, registerThreadContentSinks, retryChatCleanups,
   settleChatCleanup, threadErasureIds, type ThreadContentStores,
 } from './thread-erasure.js';
 import { recordExecutedState, getExecutedResult } from '../tools/builtin/pipeline.js';
@@ -483,6 +483,73 @@ describe('what a chat delete still owes after the commit, and the sweep that fin
       expect(spy.mock.calls.map((c) => String(c[0])).join('')).toContain('could not be read');
     } finally { spy.mockRestore(); }
     expect(history.getDb().prepare('SELECT cleanup_json AS c FROM deleted_threads WHERE id = ?').get('chat-a')).toEqual({ c: '{"sinks":"prompts"}' });
+  });
+
+  it('a question store that did not open fails the step, and it stays owed until the store is there', async () => {
+    const a = seedChat('chat-a');
+    let open = false;
+    const r = new ContainedSinkRegistry();
+    registerThreadContentSinks(r, { ...stores(), promptStore: () => (open ? prompts : null) });
+    const result = await quiet(() => deleteRecorded('chat-a', r));
+    if (!result.ok) throw new Error('fixture: the delete stopped');
+    expect(result.sinks.find((s) => s.name === 'prompts')).toMatchObject({ state: 'failed', failed: ['the question store is not open'] });
+    settleChatCleanup(history.getDb(), 'chat-a', result);
+    expect(recordOf('chat-a')?.sinks).toEqual(['prompts']);
+
+    expect(await quiet(() => retryChatCleanups(r, history.getDb()))).toEqual({ chats: 1, cleared: 0 });
+    expect(prompts.getById(a.prompt)).toMatchObject({ status: 'pending' });
+    expect(recordOf('chat-a')?.sinks).toEqual(['prompts']);
+
+    open = true;
+    expect(await retryChatCleanups(r, history.getDb())).toEqual({ chats: 1, cleared: 1 });
+    expect(prompts.getById(a.prompt)).toMatchObject({ status: 'expired' });
+    expect(recordOf('chat-a')).toBeNull();
+  });
+
+  it('records that keep failing do not hold back the ones after them', async () => {
+    const owe = (t: string, sink: string): void => {
+      threads.createThread(t);
+      threads.deleteThread(t);
+      history.getDb().prepare('UPDATE deleted_threads SET cleanup_json = ? WHERE id = ?')
+        .run(JSON.stringify({ sinks: [sink], ids: { ...NO_CONTAINED_IDS, threads: [t] } }), t);
+    };
+    for (let i = 0; i < CHAT_CLEANUP_BATCH; i++) owe(`a-${String(i).padStart(4, '0')}`, 'stuck');
+    owe('z-last', 'passes');
+    const r = registry([
+      { name: 'stuck', reads: ['threads'], target: { kind: 'afterCommit' }, afterCommit: () => { throw new ContainedSinkError(['still wrong']); } },
+      { name: 'passes', reads: ['threads'], target: { kind: 'afterCommit' }, afterCommit: () => undefined },
+    ]);
+    expect(await quiet(() => retryChatCleanups(r, history.getDb()))).toEqual({ chats: CHAT_CLEANUP_BATCH, cleared: 0 });
+    expect(await retryChatCleanups(r, history.getDb())).toEqual({ chats: 1, cleared: 1 });
+    expect(recordOf('z-last')).toBeNull();
+    // At the end the next pass starts over from the first.
+    expect(await quiet(() => retryChatCleanups(r, history.getDb()))).toEqual({ chats: CHAT_CLEANUP_BATCH, cleared: 0 });
+  });
+
+  it('a pass on one history database does not hold back a pass on another', async () => {
+    const other = new RunHistory(join(dir, 'other-history.db'));
+    try {
+      const otherThreads = new ThreadStore(other.getDb());
+      for (const [db, ts] of [[history.getDb(), threads], [other.getDb(), otherThreads]] as const) {
+        ts.createThread('chat-a');
+        ts.deleteThread('chat-a');
+        db.prepare('UPDATE deleted_threads SET cleanup_json = ? WHERE id = ?')
+          .run(JSON.stringify({ sinks: ['slow'], ids: { ...NO_CONTAINED_IDS, threads: ['chat-a'] } }), 'chat-a');
+      }
+      let release: () => void = () => undefined;
+      let held = true;
+      const slow: ContainedSink = {
+        name: 'slow', reads: ['threads'], target: { kind: 'afterCommit' },
+        prepare: () => (held ? new Promise<void>((done) => { release = done; held = false; }) : Promise.resolve()), afterCommit: () => undefined,
+      };
+      const r = registry([slow]);
+      const first = retryChatCleanups(r, history.getDb());
+      expect(await retryChatCleanups(r, other.getDb())).toEqual({ chats: 1, cleared: 1 });
+      release();
+      expect(await first).toEqual({ chats: 1, cleared: 1 });
+    } finally {
+      other.close();
+    }
   });
 
   it('a pass already going is not started twice', async () => {

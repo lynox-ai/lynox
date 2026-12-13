@@ -686,8 +686,10 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
     ts.createThread(id, { title: 'ends before its record is shortened' });
     const asked = ps.insertAskUser(id, 'Which list, A or B?');
     const db = runHistory().getDb();
-    // The write in the delete's transaction goes through (no record yet); the one after the steps does not.
+    // The write in the delete's transaction goes through (no record yet); the one after the steps
+    // does not. The question is withdrawn only by the sweep: its first withdraw fails.
     db.exec(`CREATE TEMP TRIGGER keep_record BEFORE UPDATE OF cleanup_json ON deleted_threads WHEN OLD.cleanup_json IS NOT NULL BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;`);
+    const withdraw = vi.spyOn(ps, 'withdrawForDeletedThread').mockImplementationOnce(() => { throw new Error('database is locked'); });
     const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       expect((await deleteChat(id)).status).toBe(200);
@@ -696,11 +698,13 @@ describe('DELETE /api/threads/:id keeps what was learned and marks its source as
       err.mockRestore();
     }
     expect(cleanupRecord(id)).toMatchObject({ sinks: ['prompts', 'pipeline-memory', 'wire-sink-files'] });
+    expect(ps.getById(asked)).toMatchObject({ status: 'pending' });
 
     const engine = (api as unknown as { engine: { sweepConnectionErasures: () => void } }).engine;
     engine.sweepConnectionErasures();
     await vi.waitFor(() => expect(cleanupRecord(id)).toBeNull());
     expect(ps.getById(asked)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
+    withdraw.mockRestore();
   });
 
   it('a delete whose steps after the commit all ran leaves no record owed', async () => {
