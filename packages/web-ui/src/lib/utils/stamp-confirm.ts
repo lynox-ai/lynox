@@ -161,9 +161,9 @@ const DRAWS_ON_BASE = /^[\p{Mn}\p{Me}]$/u;
 const MARKS_ON_BASE_MAX = 4;
 
 /**
- * Characters printed by their code point although they hide nothing: the opening mark of that
- * notation (`printCodePoint`) and the box's own marks (`setApartAsWritten`). A mark after one would
- * draw on the closing bracket of lynox's notation, so they are no base either.
+ * Characters printed by their code point although they hide nothing: the opening bracket `⟨` of
+ * the `⟨U+XXXX⟩` form `printCodePoint` writes, and the box's own marks (`setApartAsWritten`). A mark
+ * after one would draw on the closing bracket of that form, so they are no base either.
  */
 const PRINTED_AS_CODE_POINT = /^[\u27E8\uE000-\uE003]$/u;
 
