@@ -1146,10 +1146,15 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders/\\d+/actions/[a-z_]+', WOO_OR_NEW), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order, or a message about it, to the customer' },
   { path: WOO('orders/\\d+/notes', WOO_OR_NEW), fields: ['customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
   // The same two on the v4 routes, which name the order in the body: `refunds` creates a refund
-  // and pays it back (its `refunds/preview` only computes one), and `order-notes` emails a note
-  // marked `is_customer_note` to the customer.
-  { path: WOO('refunds', ''), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
+  // and emails the customer, and pays it back through the gateway only with `api_refund` (which
+  // v4 defaults to false; its `refunds/preview` only computes one), and `order-notes` emails a
+  // note marked `is_customer_note` to the customer. A refund's DELETE is held as on the v3 route.
+  { path: WOO('refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce records this refund and emails the customer, and if asked to pays it back through the payment gateway' },
   { path: WOO('order-notes', ''), fields: ['is_customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
+  // An order's fulfillments (WooCommerce's fulfillments feature): creating, updating or deleting
+  // one with `notify_customer` emails the customer, on the v3 route below the order and on the v4
+  // route that names the order in the body; a DELETE takes the field in the query.
+  { path: WOO('(?:orders/\\d+/)?fulfillments', WOO_OR_NEW), fields: ['notify_customer'], effect: 'third_party_mail', says: 'WooCommerce emails the customer about this shipment of their order' },
   // The shop's settings decide where its order mail goes (an email group's recipient), and a
   // payment gateway's settings decide where its payments go. Every settings group counts, not
   // only the email groups: an extension registers groups of its own, and a list of named ones
