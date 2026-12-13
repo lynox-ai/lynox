@@ -1307,6 +1307,12 @@ describe('isOutboundEffectFieldWrite', () => {
         'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has'],
       ['a preview of a shop email', `${WP}/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, null, 'third_party_mail',
         'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content'],
+      ['the order of the payment providers', `${WP}/wc-admin/settings/payments/providers/order`, { order_map: {} }, null, 'money',
+        'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account'],
+      ['WooPayments\' account reset under the admin\'s payments settings', `${WP}/wc-admin/settings/payments/woopayments/onboarding/reset`, {}, null, 'money',
+        'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account'],
+      ['a settings group beside the payments settings', `${WP}/wc/v3/settings/general/woocommerce_currency`, { value: 'EUR' }, null, 'data_to_third_party',
+        'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data'],
       ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, { woocommerce_data: { subject: 'x', recipient: 'a@example.test' } }, null, 'data_to_third_party',
         'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
