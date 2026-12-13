@@ -1,3 +1,5 @@
+import { printCodePoint } from '../visible-text.js';
+
 /**
  * Whether a trigger is held back until a person confirms it: an agent run
  * (`effect: 'run_agent'`) with no `confirmed_at`. The engine's scheduler skips
@@ -141,11 +143,15 @@ export function markHidden(text: string): string {
 	// space for `\s`, and are marked all the same). Inside text with something visible they stay as
 	// written: Korean spells decomposed syllables with the fillers, an emoji needs its joiner. A soft
 	// hyphen and a CR go without a mark here too (`DROPPED_SILENTLY`).
-	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return text.replace(/[^ \t\n]/gu, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
-	return text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
+	// `printCodePoint` prints every `⟨` as well, so typed text that spells a mark with it never
+	// reads as one. Brackets of other scripts that look alike are not covered.
+	const kept = text.replace(DROPPED_SILENTLY, '');
+	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return Array.from(kept, (c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('');
+	return Array.from(kept, (c) => printCodePoint(c, MARKED_CHAR.test(c))).join('');
 }
 
-const codePoint = (c: string): string => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
+const MARKED_CHAR = new RegExp(`^(?:${MARKED.source})$`, 'u');
+
 /**
  * Only characters that draw nothing: space, the Hangul fillers, U+2800, default-ignorables,
  * non-spacing marks and format characters. Spacing and enclosing marks (Mc, Me) draw something and
@@ -163,9 +169,12 @@ export function markedInstruction(trigger: { title: string; description?: string
 	return instructionOf({ title: markHidden(trigger.title), description: trigger.description === undefined ? undefined : markHidden(trigger.description) });
 }
 
-/** Whether `markHidden` marks anything in this text. */
+/**
+ * Whether `markHidden` marks a hidden character in this text. A `⟨` it prints is no hidden
+ * character: someone may have pasted text the block showed, and it does not refuse a plan.
+ */
 export function marksHidden(text: string): boolean {
-	return markHidden(text) !== text.replace(DROPPED_SILENTLY, '');
+	return markHidden(text) !== Array.from(text.replace(DROPPED_SILENTLY, ''), (c) => printCodePoint(c, false)).join('');
 }
 
 /**

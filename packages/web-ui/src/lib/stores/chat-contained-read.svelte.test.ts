@@ -24,7 +24,13 @@ function serve(route: (url: string, body: unknown) => Response | undefined): voi
 		calls.push({ url, body });
 		const r = route(url, body);
 		if (r) return r;
-		if (url.endsWith('/sessions')) return json({ sessionId: 'shop' });
+		// The engine answers with the chat it opened, as `POST /sessions` does: a UUID in lower case,
+		// an escalation id as asked, and a fresh id when none was asked for. These tests use short names
+		// where a real chat would carry a UUID; the mock hands them back as asked.
+		if (url.endsWith('/sessions')) {
+			const asked = (body as { threadId?: string } | undefined)?.threadId;
+			return json({ sessionId: asked === undefined ? 'fresh' : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(asked) ? asked.toLowerCase() : asked });
+		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		return json({ messages: [], activeRun: null });
 	}));
@@ -80,6 +86,7 @@ describe('a chat the engine does not let this reader read', () => {
 
 		const opened = calls.filter((c) => c.url.endsWith('/sessions')).map((c) => (c.body as { threadId?: string } | undefined)?.threadId);
 		expect(opened).toEqual(['shop', undefined]);
+		expect(store.getSessionId(), 'the new chat, not the refused one').toBe('fresh');
 		expect(store.getThreadReadRefusal()).toBeNull();
 	});
 

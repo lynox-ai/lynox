@@ -1,7 +1,7 @@
 <!--
 	BulkRunsView — the owner's surface for bulk runs (PRD bulk-changes-reversible §3.9):
-	the run list and the merged contacts, as the fourth tab of Activity (`?tab=bulk`). A run
-	opens on its own page in the same tab (`?tab=bulk&run=<id>`, <BulkRunDetail />), so a link
+	the run list and the merged contacts, as the Bulk runs section of Automation (`/app/hub?section=bulk`). A run
+	opens on its own page in the same section (`?section=bulk&run=<id>`, <BulkRunDetail />), so a link
 	to a run survives a reload.
 
 	Every action here is an owner's act on the engine's routes (`/api/bulk/runs…`,
@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkTemplateParts, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkTemplateParts, bulkWhen, bulkUsd, bulkIsolatedName, bulkVisibleName, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -26,6 +26,8 @@
 	// Whether the last load read the run list. Only then does an empty list mean "no runs": a list
 	// that could not be read shows its error alone.
 	let runsRead = $state(false);
+	// Emptying idle runs is on and has no effect here (no vault key): said under the intro.
+	let retentionBlocked = $state<'no_vault_key' | null>(null);
 	// Whether the engine answered that bulk runs are off on this instance (the list route's 404):
 	// the page says so and where they are switched on, instead of "no runs yet".
 	let runsOff = $state(false);
@@ -83,7 +85,9 @@
 			// Bulk runs ship off; a 404 here means the feature is off, not a failure. Any other
 			// failure keeps the list as it was, as for the merges below.
 			if (runRes.ok) {
-				runs = ((await runRes.json()) as { runs: BulkRun[] }).runs;
+				const body = (await runRes.json()) as { runs: BulkRun[]; retentionBlocked?: 'no_vault_key' | null };
+				runs = body.runs;
+				retentionBlocked = body.retentionBlocked ?? null;
 				read = true;
 			} else if (runRes.status === 404) {
 				runs = [];
@@ -154,6 +158,9 @@
 		<section>
 			<h1 class="text-xl font-light tracking-tight mb-2">{t('bulk.title')}</h1>
 			<p class="text-sm text-text-muted mb-4">{t(mandate ? 'bulk.intro_mandate' : 'bulk.intro')}</p>
+			{#if retentionBlocked === 'no_vault_key'}
+				<p class="text-sm text-text-muted mb-4" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
+			{/if}
 
 			{#if error}
 				<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>
@@ -209,6 +216,10 @@
 										{#if run.writeForm === 'unmeasured'}
 											<span class="{chipClass} whitespace-nowrap bg-warning/15 text-warning">{t('bulk.unmeasured_chip')}</span>
 										{/if}
+										<!-- An emptied run keeps its status; the mark says its contents are gone. -->
+										{#if run.purged}
+											<span class="{chipClass} whitespace-nowrap bg-bg-muted text-text-muted" data-testid="bulk-run-purged">{t('bulk.purged.marker')}</span>
+										{/if}
 									</td>
 									<td class="py-2 pr-3 hidden sm:table-cell font-mono text-xs" data-testid="bulk-run-count">{countText(run)}</td>
 									<!-- Amounts read as on the run's own page, „0.25 USD“; nothing spent reads as a dash (U-339). -->
@@ -238,7 +249,7 @@
 						<tbody>
 							{#each merges as merge (merge.id)}
 								<tr id="merge-{merge.id}" class="border-b border-border align-top {markedMerge === merge.id ? 'bg-warning/10' : ''}">
-									<td class="py-2 pr-2 sm:pr-3">{bulkVisibleText(merge.dupName)} → {bulkVisibleText(merge.canonicalName)}<div class="text-xs text-text-subtle">{when(merge.createdAt)}</div></td>
+									<td class="py-2 pr-2 sm:pr-3"><bdi data-testid="bulk-merge-dup">{bulkVisibleName(merge.dupName)}</bdi> → <bdi data-testid="bulk-merge-canonical">{bulkVisibleName(merge.canonicalName)}</bdi><div class="text-xs text-text-subtle">{when(merge.createdAt)}</div></td>
 									<td class="py-2 pr-2 sm:pr-3">
 										{#if bulkMergeState(merge) === 'in_effect'}
 											<span class="{chipClass} bg-success/15 text-success">{t('bulk.merges.in_effect')}</span>
@@ -246,12 +257,12 @@
 											<span class="{chipClass} bg-bg-muted text-text-muted">{t(`bulk.merges.${bulkMergeState(merge)}`)}</span>
 										{/if}
 									</td>
-									<td class="py-2 pr-2 sm:pr-3 hidden sm:table-cell text-xs text-text-muted">{tf('bulk.merges.linked', { n: String(merge.dataStoreRows), m: String(merge.threadRows) })}</td>
+									<td class="py-2 pr-2 sm:pr-3 hidden sm:table-cell text-xs text-text-muted">{bulkMergeLinkedText(merge, { tf })}</td>
 									<td class="py-2 text-right">
 										{#if bulkMergeTakeable(merge) && ownerActs}
 											{#if confirmingMerge === merge.id}
 												<div class="space-y-2 text-left">
-													<p class="text-xs">{tf('bulk.merges.confirm', { dup: bulkVisibleText(merge.dupName), canonical: bulkVisibleText(merge.canonicalName) })}</p>
+													<p class="text-xs">{tf('bulk.merges.confirm', { dup: bulkIsolatedName(merge.dupName), canonical: bulkIsolatedName(merge.canonicalName) })}</p>
 													<div class="flex gap-2 flex-wrap">
 														<button type="button" class="rounded-[var(--radius-sm)] bg-accent text-accent-fg px-3 py-1 text-xs disabled:opacity-50" disabled={mergeBusy} onclick={() => takeBackMerge(merge)}>{t('bulk.merges.confirm_yes')}</button>
 														<button type="button" class="rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs" onclick={() => { confirmingMerge = null; }}>{t('bulk.not_now')}</button>

@@ -443,16 +443,25 @@ function mountKey(fd: number): string {
 /** lstat of one entry; a symlink is reported as `symlink`, never followed. Null if absent. */
 export function statEntry(anchor: WorkspaceAnchor, rel: string): EntryInfo | null {
   const parts = splitRel(rel);
+  const leaf = parts.at(-1);
+  const st = lstatAt(anchor, rel);
+  return st === null ? null : info(Buffer.from(leaf ?? '', 'utf8'), st);
+}
+
+/**
+ * As {@link statEntry}, the kernel's own record: times and link count too. A symlink is not
+ * followed, and a link on the way to it is refused. Null if absent.
+ */
+export function lstatAt(anchor: WorkspaceAnchor, rel: string): Stats | null {
+  const parts = splitRel(rel);
   const leaf = parts.pop();
   if (leaf === undefined) {
     assertLive(anchor);
-    return info(Buffer.alloc(0), fstatSync(anchor.fd));
+    return fstatSync(anchor.fd);
   }
   const dir = walkDir(anchor, parts);
   try {
-    const name = Buffer.from(leaf, 'utf8');
-    const st = lstatOrNull(dir, name);
-    return st === null ? null : info(name, st);
+    return lstatOrNull(dir, Buffer.from(leaf, 'utf8'));
   } finally {
     closeDir(dir, anchor);
   }

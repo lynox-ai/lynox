@@ -9,7 +9,7 @@ import type { BulkMerge, BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 // The host an external run writes to is the planner's: it stands boxed as code wherever it meets
 // the page's own words, in the list and on the run's page, and the words around it stay the page's.
 
-vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/activity?tab=bulk') }) }));
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
@@ -159,6 +159,34 @@ describe('the host in the sentences of a run\'s page', () => {
 		expect(line?.textContent).toBe(tf('bulk.start.read_explain', { provider: HOST }));
 		expect(hostBoxes(line)).toEqual([HOST]);
 		expect(unboxedText(target)).not.toContain(HOST);
+	});
+
+	it('boxes the host in the line that says lynox reads the targets, the words around it staying text', async () => {
+		run = ext({ phase: 'planned', checksum: null, total: 4, changes: { update: 4, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		await renderDetail();
+		const line = target.querySelector('[data-testid="bulk-working"]');
+		// The wording is the line's own; only the space before its closing mark holds the mark to the box.
+		expect(line?.textContent).toBe(tf('bulk.working.read', { provider: HOST }).replace(' …', '\u00a0…'));
+		expect(hostBoxes(line)).toEqual([HOST]);
+		expect(unboxedText(target)).not.toContain(HOST);
+		// The mark stays on the box's last line: box and mark in one span that does not wrap, the box
+		// leaving room for the mark.
+		const glued = line?.querySelector('[data-testid="bulk-host-glued"]');
+		expect(glued?.classList.contains('whitespace-nowrap')).toBe(true);
+		expect(hostBoxes(glued ?? null)).toEqual([HOST]);
+		expect(glued?.textContent).toBe(`${HOST}\u00a0…`);
+		// The frame is a block in the line that holds the box within the room, and lets the host wrap
+		// inside it again, as the span around it does not.
+		const frame = glued?.querySelector('code[data-testid="bulk-host"]')?.parentElement;
+		expect(['inline-block', 'max-w-[calc(100%-2ch)]', 'whitespace-normal'].every((c) => frame?.classList.contains(c))).toBe(true);
+	});
+
+	it('names a system lynox names itself as text in that line, with no box', async () => {
+		run = makeRun({ targetSystem: 'workspace', phase: 'planned', checksum: null, total: 4, changes: { update: 4, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		await renderDetail();
+		const line = target.querySelector('[data-testid="bulk-working"]');
+		expect(line?.textContent).toBe(tf('bulk.working.read', { provider: t('bulk.system.workspace') }));
+		expect(hostBoxes(line)).toEqual([]);
 	});
 
 	it('boxes the host and the list\'s address each in its own box in the sentence before reading a list', async () => {

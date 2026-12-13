@@ -25,6 +25,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let viewer = 'owner';
+let viewerTag: string | undefined;
 let rows: Record<string, unknown>[] = [];
 let previewAnswers: Record<string, unknown>[] = [];
 let confirmAnswers: Array<{ status: number; body: Record<string, unknown> }> = [];
@@ -50,6 +51,7 @@ const json = (status: number, body: unknown): Response => new Response(JSON.stri
 beforeEach(() => {
 	setLocale('de');
 	viewer = 'owner';
+	viewerTag = undefined;
 	rows = [HELD];
 	previewAnswers = [];
 	confirmAnswers = [];
@@ -57,7 +59,7 @@ beforeEach(() => {
 	posts.length = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
-		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer });
+		if (u.endsWith('/triggers')) return json(200, { triggers: rows, viewer, ...(viewerTag !== undefined ? { viewer_tag: viewerTag } : {}) });
 		if (u.endsWith('/triggers/paused-count')) return json(200, { viewer, count: 0 });
 		if (u.endsWith('/stamp-preview')) { previews++; return json(200, previewAnswers.shift() ?? PREVIEW); }
 		if (u.endsWith('/confirm')) {
@@ -203,6 +205,13 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-hidden-text]')!.textContent).toContain('auch seinen Workflow');
 		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+202E⟩ mail');
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	// In the form of the stamp's other marks, which typed text cannot spell (`setApartMarked`).
+	it('prints a box mark in the workflow name as the stamp prints its marks', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, effect: 'run_workflow', pipeline_id: 'wf-1' }, workflow: { name: 'Monthly\uE001 mail', confirmed: true } }];
+		await render();
+		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+E001⟩ mail');
 	});
 
 	// A value of Hangul fillers alone draws an empty-looking box; it is shown by its code points, and
@@ -524,5 +533,90 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...HELD, stamp_listed: LISTED }];
 		await render();
 		expect(q('[data-stamp-listed]')).toBeNull();
+	});
+});
+
+describe('the heading over the instruction a person with access reads', () => {
+	const EVA = 'mandate:eva@kanzlei.example';
+	const heading = (): string | undefined => q('[data-consent-label="instruction"]')?.textContent ?? undefined;
+
+	it('reads "entered by you" over a text the reader entered, with no line naming them', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: EVA }];
+		await render();
+		expect(heading()).toBe('Auftrag (von dir eingegeben):');
+		expect(q('[data-consent-text-by]')).toBeNull();
+	});
+
+	it('reads "entered by the owner" over the owner\'s text', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'owner' }];
+		await render();
+		expect(heading()).toBe('Auftrag (vom Inhaber eingegeben):');
+	});
+
+	it('names another person with access on a line of its own, in a box', async () => {
+		viewer = 'mandate';
+		viewerTag = EVA;
+		rows = [{ ...HELD, text_by: 'mandate:ole@kanzlei.example' }];
+		await render();
+		expect(heading()).toBe('Auftrag (von einer Person mit Zugang eingegeben):');
+		expect(q('[data-consent-text-by]')?.textContent).toBe('Eingegeben von ole@kanzlei.example');
+		expect(boxes('[data-consent-text-by]')).toEqual(['ole@kanzlei.example']);
+	});
+});
+
+describe('a confirmed plan whose words name hosts its stamp does not carry', () => {
+	const CONFIRMED = { ...HELD, confirmed_at: '2026-10-01T00:00:00.000Z', edited_by: 'owner' };
+	const hidden = '[@media(hover:hover)]:opacity-0';
+
+	it('says so, keeps "Check" in sight, and the check shows the hosts with their mark and confirms them', async () => {
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		previewAnswers = [{ ...PREVIEW, connections: [], hosts: [{ host: 'shop.example', afterTaint: true }] }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')!.textContent).toBe('Dieser Plan nennt Seiten, von denen er lesen soll. Ohne Rückfrage liest er dort erst, wenn du sie bestätigst.');
+		expect(q('[data-trigger-check]')!.className).not.toContain(hidden);
+		expect(q('[data-trigger-check]')!.textContent).toBe('Seiten prüfen');
+		(q('[data-trigger-check]') as HTMLButtonElement).click();
+		await settle();
+		expect(q('[data-stamp-hosts]')!.textContent).toContain('Dieser Plan liest ohne Rückfrage von diesen Seiten:');
+		expect([...target.querySelectorAll('[data-stamp-host]')].map((li) => li.textContent?.trim())).toEqual(['shop.example']);
+		expect(q('[data-stamp-hosts-after-taint]')).not.toBeNull();
+		confirmButton()!.click();
+		await settle();
+		expect(posts).toEqual([{ expect: 'digest-1' }]);
+	});
+
+	it('control: without the flag, no line, and "Check" waits for hover under its own name', async () => {
+		rows = [CONFIRMED];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')).toBeNull();
+		expect(q('[data-trigger-check]')!.className).toContain(hidden);
+		expect(q('[data-trigger-check]')!.textContent).toBe('Verbindungen prüfen');
+	});
+
+	it('a plan whose stamp lists a connection keeps "Check connections", hosts or not', async () => {
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true, stamp_listed: { lapsed: false, ended: false, entries: [{ provider: 'api.crm.example', account: null, state: 'listed' }] } }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]'), 'positive control: the hosts line is shown').not.toBeNull();
+		expect(q('[data-trigger-check]')!.textContent).toBe('Verbindungen prüfen');
+	});
+
+	it('in English, a plan with sites only says "Check sites"', async () => {
+		setLocale('en');
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')!.textContent).toBe('This plan names sites it is to read from. It reads there without asking only once you confirm them.');
+		expect(q('[data-trigger-check]')!.textContent).toBe('Check sites');
+	});
+
+	it('not for a helper, flag or not', async () => {
+		viewer = 'mandate';
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')).toBeNull();
+		expect(q('[data-trigger-check]')).toBeNull();
 	});
 });

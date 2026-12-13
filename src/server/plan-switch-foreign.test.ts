@@ -140,19 +140,72 @@ describe('a person with access at the enabled switch of a plan someone else set 
     expect(row('sw-amb-b')).toMatchObject(owners(1));
   });
 
-  it('refuses such a short id as ambiguous before it judges a paused plan among them', async () => {
+  it('refuses the owner\'s switch by a short id that names more than one plan, and switches by the full id', async () => {
+    seed('sw-own-amb-a');
+    seed('sw-own-amb-b');
+    const off = await ask('PATCH', '/api/tasks/sw-own-amb', ownerCookie, { enabled: false });
+    expect([off.status, off.json['code']]).toEqual([409, 'ambiguous_id']);
+    expect(row('sw-own-amb-a')).toMatchObject(owners(1));
+    expect(row('sw-own-amb-b')).toMatchObject(owners(1));
+    expect((await ask('PATCH', '/api/tasks/sw-own-amb-a', ownerCookie, { enabled: false })).status).toBe(200);
+    expect(row('sw-own-amb-a')).toMatchObject(owners(0));
+    expect(row('sw-own-amb-b')).toMatchObject(owners(1));
+  });
+
+  it.each([
+    ['a person\'s', 'mandate'],
+    ['the owner\'s', 'owner'],
+  ] as const)('refuses %s field edit by a short id that names more than one plan, and edits by the full id', async (_l, who) => {
+    const createdBy = who === 'mandate' ? 'mandate:ida@example.invalid' : undefined;
+    const cookie = who === 'mandate' ? mandateCookie : ownerCookie;
+    seed(`ed-${who}-amb-a`, createdBy);
+    seed(`ed-${who}-amb-b`, createdBy);
+    const title = (id: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(id) as { title: unknown }).title;
+    const edit = await ask('PATCH', `/api/tasks/ed-${who}-amb`, cookie, { title: 'Monthly' });
+    expect([edit.status, edit.json['code']]).toEqual([409, 'ambiguous_id']);
+    expect([title(`ed-${who}-amb-a`), title(`ed-${who}-amb-b`)]).toEqual(['Weekly', 'Weekly']);
+    expect((await ask('PATCH', `/api/tasks/ed-${who}-amb-a`, cookie, { title: 'Monthly' })).status).toBe(200);
+    expect([title(`ed-${who}-amb-a`), title(`ed-${who}-amb-b`)]).toEqual(['Monthly', 'Weekly']);
+  });
+
+  it('refuses a person\'s field edit by such a short id on the owner\'s plans, and marks neither of them', async () => {
+    seed('ed-own-plans-a');
+    seed('ed-own-plans-b');
+    const title = (id: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(id) as { title: unknown }).title;
+    const edit = await ask('PATCH', '/api/tasks/ed-own-plans', mandateCookie, { title: 'Monthly' });
+    expect([edit.status, edit.json['code']]).toEqual([409, 'ambiguous_id']);
+    // Stamp kept and no mark on either: the refused edit wrote nothing.
+    expect(row('ed-own-plans-a')).toMatchObject(owners(1));
+    expect(row('ed-own-plans-b')).toMatchObject(owners(1));
+    expect([title('ed-own-plans-a'), title('ed-own-plans-b')]).toEqual(['Weekly', 'Weekly']);
+    // Positive control: by the full id the same edit goes through and marks only that plan.
+    expect((await ask('PATCH', '/api/tasks/ed-own-plans-a', mandateCookie, { title: 'Monthly' })).status).toBe(200);
+    expect(row('ed-own-plans-a').edited_by).toBe('mandate:ida@example.invalid');
+    expect(row('ed-own-plans-b')).toMatchObject(owners(1));
+  });
+
+  // Every change the pause check answers: a person's switch and field edit, the owner's field edit
+  // (the owner may switch a paused plan, so the owner's switch never meets it).
+  it.each([
+    ['a person\'s switch', 'pz-ms', 'mandate', { enabled: false }],
+    ['a person\'s field edit', 'pz-me', 'mandate', { title: 'Monthly' }],
+    ['the owner\'s field edit', 'pz-oe', 'owner', { title: 'Monthly' }],
+  ] as const)('refuses %s by such a short id as ambiguous before it judges a paused plan among them', async (_l, id, who, body) => {
     const restore = setPlanPauseForTests(true);
     try {
-      seed('sw-pz-a');
-      seed('sw-pz-b');
+      seed(`${id}-a`);
+      seed(`${id}-b`);
       // Both paused, so whichever row a read takes first, the pause check would answer if it came first.
-      for (const id of ['sw-pz-a', 'sw-pz-b']) {
-        writePause(engine.getEngineDb()!.getDb(), id, [{ mandateId: 'grant-gone', email: 'gone@example.invalid', reason: 'expired', endsAt: 1, roles: ['created'], closedPrompt: false }]);
+      for (const one of [`${id}-a`, `${id}-b`]) {
+        expect(writePause(engine.getEngineDb()!.getDb(), one, [{ mandateId: 'grant-gone', email: 'gone@example.invalid', reason: 'expired', endsAt: 1, roles: ['created'], closedPrompt: false }])).toBe(true);
+        expect((engine.getEngineDb()!.getDb().prepare('SELECT paused_at FROM triggers WHERE id = ?').get(one) as { paused_at: unknown }).paused_at).not.toBeNull();
       }
-      const off = await ask('PATCH', '/api/tasks/sw-pz', mandateCookie, { enabled: false });
-      expect([off.status, off.json['code']]).toEqual([409, 'ambiguous_id']);
-      expect(row('sw-pz-a')).toMatchObject(owners(1));
-      expect(row('sw-pz-b')).toMatchObject(owners(1));
+      const title = (t: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(t) as { title: unknown }).title;
+      const change = await ask('PATCH', `/api/tasks/${id}`, who === 'mandate' ? mandateCookie : ownerCookie, body);
+      expect([change.status, change.json['code']]).toEqual([409, 'ambiguous_id']);
+      expect(row(`${id}-a`)).toMatchObject(owners(1));
+      expect(row(`${id}-b`)).toMatchObject(owners(1));
+      expect([title(`${id}-a`), title(`${id}-b`)]).toEqual(['Weekly', 'Weekly']);
     } finally {
       restore();
     }

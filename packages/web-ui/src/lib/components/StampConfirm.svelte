@@ -14,9 +14,10 @@
 	import { isCustomSchedule } from '../utils/cron-human.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import WholeValue from './WholeValue.svelte';
-	import { personName, setApart, shownWhole } from '../utils/plan-takeover.js';
+	import { personName, setApartMarked, shownWhole } from '../utils/plan-takeover.js';
 	import { backupDoesKey, confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
 	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
+	import { planTextHeading } from '../utils/text-heading.js';
 
 	interface Props {
 		id: string;
@@ -123,6 +124,7 @@
 		} catch { return null; }
 	});
 	const sentence = $derived(preview ? connectionsParts(preview) : null);
+	const hosts = $derived(preview?.hosts ?? []);
 </script>
 
 <div class="mt-2 space-y-1.5 text-xs text-text-muted" data-stamp-confirm={mode}>
@@ -140,7 +142,7 @@
 		{#if as === 'workflow'}
 			<div data-stamp-workflow>
 				<!-- The workflow's name is someone else's value: set apart, marked as `hiddenIn` checks it. -->
-				<span class="font-medium">{t('stamp.workflow')}:</span> <MarkedLine text={setApart(markHidden(preview.workflow?.name ?? s.pipeline_id ?? ''))} />
+				<span class="font-medium">{t('stamp.workflow')}:</span> <MarkedLine text={setApartMarked(markHidden(preview.workflow?.name ?? s.pipeline_id ?? ''))} />
 				{#if paramsOf(s.pipeline_params).length > 0}
 					<p class="mt-0.5"><span class="font-medium">{t('stamp.params')}:</span> {paramsOf(s.pipeline_params).join(' · ')}</p>
 				{/if}
@@ -161,23 +163,39 @@
 				{#if selector}<p class="mt-0.5"><span class="font-medium">{t('stamp.watch_selector')}:</span> {selector}</p>{/if}
 			</div>
 		{:else if as === 'instruction'}
+			{@const head = planTextHeading('instruction', preview.text_by, 'owner')}
+			<!-- Only the owner reads the stamp preview (the route is the owner's), so the reader is the owner. -->
 			<div data-stamp-instruction>
-				<span class="font-medium">{t('triggers.instruction')}:</span>
+				<span class="font-medium" data-stamp-text-heading>{head.heading}:</span>
+				{#if head.byLine !== null}<p class="text-text-muted break-words" data-stamp-text-by><MarkedLine text={head.byLine} /></p>{/if}
 				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markedInstruction({ title: s.title, description: s.description ?? undefined })}</p>
+				{#if hosts.length > 0}
+					<!-- The hosts the stamp lets its runs read from without asking, one per line; under them,
+					     once for the whole plan, a line when it came from a chat that had read outside content. -->
+					<div class="mt-1" data-stamp-hosts>
+						<span class="font-medium">{t('stamp.hosts')}</span>
+						<ul class="mt-0.5 list-disc pl-4 space-y-0.5">{#each hosts as h (h.host)}<li class="break-words" data-stamp-host><bdi class="font-mono">{markHidden(h.host)}</bdi></li>{/each}</ul>
+						{#if hosts.some((h) => h.afterTaint)}<p class="mt-0.5 text-warning" data-stamp-hosts-after-taint>{t('stamp.hosts_after_taint')}</p>{/if}
+					</div>
+				{/if}
 			</div>
 		{:else if as === 'reminder'}
 			<!-- A reminder sends its title to the owner's devices and runs nothing: the title is what
 			     arrives, the description is never sent, so only the title is shown. -->
+			{@const head = planTextHeading('reminder', preview.text_by, 'owner')}
 			<div data-stamp-reminder>
-				<span class="font-medium">{t('stamp.reminder')}:</span>
+				<span class="font-medium" data-stamp-text-heading>{head.heading}:</span>
+				{#if head.byLine !== null}<p class="text-text-muted break-words" data-stamp-text-by><MarkedLine text={head.byLine} /></p>{/if}
 				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markHidden(s.title)}</p>
 				<p class="mt-0.5">{t('stamp.reminder_does')}</p>
 			</div>
 		{:else if as === 'backup'}
 			<!-- A backup runs no text: what it does is lynox's own sentence. Its title is the plan's
 			     name, which a failure or an ended plan pushes to the owner, so it is shown too. -->
+			{@const head = planTextHeading('backup', preview.text_by, 'owner')}
 			<div data-stamp-backup>
-				<span class="font-medium">{t('stamp.backup_name')}:</span>
+				<span class="font-medium" data-stamp-text-heading>{head.heading}:</span>
+				{#if head.byLine !== null}<p class="text-text-muted break-words" data-stamp-text-by><MarkedLine text={head.byLine} /></p>{/if}
 				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-stamp-backup-name>{markHidden(s.title)}</p>
 				<p class="mt-0.5" data-stamp-backup-does>{t(backupDoesKey(managedWayOut()))}</p>
 			</div>
@@ -207,7 +225,7 @@
 			<p class="text-warning" data-stamp-workflow-unconfirmed>{preview.workflow?.ended === true ? tf('stamp.workflow_unconfirmed_ended', { button: t('workflow_library.takeover.button') }) : t('stamp.workflow_unconfirmed')}</p>
 		{:else if !confirmable(preview)}
 			<!-- A watch whose page cannot be read: nothing to agree to, so no button. -->
-		{:else if mode === 'held' || sentence !== null}
+		{:else if mode === 'held' || sentence !== null || (as === 'instruction' && hosts.length > 0)}
 			<button onclick={() => void confirm()} disabled={busy} aria-label={t('triggers.confirm_label')} title={t('triggers.confirm_label')} class="rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1 text-xs text-accent-text hover:bg-accent/15 disabled:opacity-40" data-stamp-confirm-button>{t('triggers.confirm')}</button>
 		{/if}
 	{/if}

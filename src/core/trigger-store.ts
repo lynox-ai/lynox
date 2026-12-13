@@ -5,6 +5,7 @@ import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTr
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
+import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
 
 /**
@@ -95,6 +96,11 @@ export interface TriggerRow {
   confirmedBy?: string | null | undefined;
   /** Grant id of the mandate in `createdBy`; written only together with it. */
   createdMandateId?: string | null | undefined;
+  /** Who wrote the title and description: `lynox` (the model, through a tool) or the principal
+   *  tag of the person who entered them. null when nothing names a writer (`TriggerRecord.text_by`). */
+  textBy?: string | null | undefined;
+  /** Grant id of the mandate in `textBy`; written only together with it. */
+  textMandateId?: string | null | undefined;
 }
 
 export interface StoredTrigger {
@@ -156,6 +162,8 @@ export function triggerRecordToRow(rec: TriggerRecord): TriggerRow {
     createdBy: rec.created_by ?? null,
     confirmedBy: rec.confirmed_by ?? null,
     createdMandateId: rec.created_mandate_id ?? null,
+    textBy: rec.text_by ?? null,
+    textMandateId: rec.text_by_mandate_id ?? null,
   };
 }
 
@@ -234,6 +242,8 @@ interface TriggerFullDbRow {
   covered_edited_by: string | null;
   covered_edited_id: string | null;
   covered_edited_at: string | null;
+  text_by: string | null;
+  text_by_mandate_id: string | null;
 }
 
 /**
@@ -266,7 +276,7 @@ const TRIGGER_READ_COLS =
    last_escalation_outcome, last_escalation_case, last_escalation_thread_id, last_escalation_chat_kind,
    paused_at, paused_due_at, paused_for,
    covered_created_by, covered_created_id, covered_created_at, covered_edited_by, covered_edited_id, covered_edited_at,
-   last_run_member_notes`;
+   last_run_member_notes, text_by, text_by_mandate_id`;
 
 /**
  * Pure INVERSE of {@link triggerRecordToRow}: map an engine.db `triggers` row onto
@@ -283,6 +293,17 @@ const TRIGGER_READ_COLS =
  * Optional columns map `null → undefined` (the legacy cast types them
  * `string | undefined`; both mean "absent" and every consumer treats them so).
  */
+/** The stored hosts of an owner's stamp (`confirmed_hosts`): host names only, none when unreadable. */
+function parseConfirmedHosts(raw: string | null): string[] | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const hosts = parsed.filter((h): h is string => typeof h === 'string' && h !== '');
+    return hosts.length > 0 ? hosts : null;
+  } catch { return null; }
+}
+
 /**
  * The stored lines of a last run; a malformed or empty value is none, never a throw. A run end
  * stores its lines as an array, each read as it was recorded, so a line that holds `\n• ` itself
@@ -369,6 +390,8 @@ export function triggerDbRowToRecord(row: TriggerFullDbRow): TriggerRecord {
     ...(row.covered_edited_by !== null ? { covered_edited_by: row.covered_edited_by } : {}),
     ...(row.covered_edited_id !== null ? { covered_edited_id: row.covered_edited_id } : {}),
     ...(row.covered_edited_at !== null ? { covered_edited_at: row.covered_edited_at } : {}),
+    ...(row.text_by !== null ? { text_by: row.text_by } : {}),
+    ...(row.text_by_mandate_id !== null ? { text_by_mandate_id: row.text_by_mandate_id } : {}),
   };
 }
 
@@ -499,9 +522,9 @@ export class TriggerStore {
         params_json, scope_type, scope_id, status, enabled, next_run_at,
         last_run_at, last_run_result, last_run_status, notification_channel,
         max_retries, retry_count, confirmed_at, created_untrusted, created_by, confirmed_by,
-        created_mandate_id, created_at, updated_at
+        created_mandate_id, text_by, text_by_mandate_id, created_at, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), COALESCE(?, datetime('now')))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), COALESCE(?, datetime('now')))
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         description = excluded.description,
@@ -526,6 +549,8 @@ export class TriggerStore {
         max_retries = excluded.max_retries,
         retry_count = excluded.retry_count,
         confirmed_at = excluded.confirmed_at,
+        -- A re-write never carries the hosts an owner was shown: whatever stamp it writes, none.
+        confirmed_hosts = NULL,
         -- One way: a re-write may record a creator's taint, never clear one already recorded,
         -- also not by writing the clean cause 'none' over it.
         created_untrusted = COALESCE(NULLIF(excluded.created_untrusted, 'none'), triggers.created_untrusted),
@@ -538,6 +563,12 @@ export class TriggerStore {
         -- here either.
         created_mandate_id = CASE WHEN triggers.created_by IS NULL THEN excluded.created_mandate_id
                                   ELSE triggers.created_mandate_id END,
+        -- Who wrote the text changes only with a write that names a writer: a re-write without
+        -- one (a re-armed bulk run, a backfill) keeps the writer already recorded.
+        text_by = COALESCE(excluded.text_by, triggers.text_by),
+        -- Its grant goes with it: kept with a kept writer, replaced with a new one.
+        text_by_mandate_id = CASE WHEN excluded.text_by IS NULL THEN triggers.text_by_mandate_id
+                                  ELSE excluded.text_by_mandate_id END,
         -- Who stamped goes with the stamp: no stamp, no stamper.
         confirmed_by = CASE WHEN COALESCE(excluded.confirmed_at, '') = '' THEN NULL
                             ELSE COALESCE(excluded.confirmed_by, triggers.confirmed_by) END,
@@ -571,6 +602,8 @@ export class TriggerStore {
       row.confirmedAt ? (row.confirmedBy ?? null) : null,
       // An id without a mandate tag beside it names nobody.
       isMandateTag(row.createdBy) ? (row.createdMandateId ?? null) : null,
+      row.textBy ?? null,
+      isMandateTag(row.textBy) ? (row.textMandateId ?? null) : null,
       ts?.createdAt ?? null,
       ts?.updatedAt ?? null,
     );
@@ -599,10 +632,19 @@ export class TriggerStore {
     return hits.length === 1 ? hits[0]!.id : null;
   }
 
-  /** Exact-id delete (mirrors legacy `deleteTrigger`, which is exact-id). */
+  /** Exact-id delete (mirrors legacy `deleteTrigger`, which is exact-id). The chats recorded for
+   *  the trigger go in the same transaction: a later trigger under the same id starts without them. */
   remove(id: string): boolean {
     if (id === '') return false;
-    return this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id).changes > 0;
+    return this.db.transaction(() => {
+      dropContentChats(this.db, 'trigger', id);
+      return this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id).changes > 0;
+    })();
+  }
+
+  /** The chats that wrote into the trigger with exactly this id (`content-chats.ts`). Throws what the read throws. */
+  contentChats(id: string): string[] {
+    return readContentChats(this.db, 'trigger', id);
   }
 
   /**
@@ -645,7 +687,22 @@ export class TriggerStore {
     createdMandateId?: string | undefined;
     /** Principal tag of whoever supplied `confirmedAt` — only the owner does. */
     confirmedBy?: string | undefined;
+    /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
+     *  transaction; absent for a create no chat makes. */
+    contentChat?: string | undefined;
+    /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
+     *  Absent when nothing wrote them (a workflow plan named by its workflow). */
+    textBy?: string | undefined;
+    /** The grant id of the mandate in `textBy`, from the same principal. */
+    textMandateId?: string | undefined;
   }): void {
+    this.db.transaction(() => {
+      this._insertRow(params);
+      recordContentChat(this.db, 'trigger', params.id, params.contentChat);
+    })();
+  }
+
+  private _insertRow(params: Omit<Parameters<TriggerStore['insert']>[0], 'contentChat'>): void {
     this.upsert({
       id: params.id,
       title: params.title,
@@ -678,6 +735,8 @@ export class TriggerStore {
       createdBy: params.createdBy ?? null,
       createdMandateId: params.createdMandateId ?? null,
       confirmedBy: params.confirmedBy ?? null,
+      textBy: params.textBy ?? null,
+      textMandateId: params.textMandateId ?? null,
     });
   }
 
@@ -798,7 +857,7 @@ export class TriggerStore {
    *  surface's write. `confirmedAt` = an ISO timestamp to confirm a `run_agent`
    *  trigger for unattended execution, or null to un-confirm. Exact-id (same idiom
    *  as {@link setEnabled}); returns false if no row matched. */
-  setConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined): boolean {
+  setConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined, confirmedHosts?: readonly string[] | undefined): boolean {
     // A named stamper takes the trigger over: it becomes the last party in `edited_by`,
     // which is what the mandate gate in {@link getDue} reads. Without it, a schedule a
     // mandate set up would be held again by the owner's own later rename, forever.
@@ -817,8 +876,24 @@ export class TriggerStore {
       // a list clears any earlier one. Every other write that moves the stamp leaves the column
       // as it is, and the list stops counting because it names the stamp it was written with
       // (`stampFromRow` in plan-stamp.ts).
-      `UPDATE triggers SET confirmed_at = ?, confirmed_by = ?, edited_by = CASE WHEN ? IS NULL OR ${EDITED_BY_RUN_SQL} THEN edited_by ELSE ? END, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', '?')}, stamp_connections = ?, updated_at = datetime('now') WHERE id = ?`,
-    ).run(confirmedAt, by, by, by, confirmedAt, confirmedAt === null ? null : (stampConnections ?? null), id).changes > 0;
+      // The hosts the owner was shown go with this stamp alone, like the list: every write here
+      // that passes none clears them, so only the confirm from the preview names any.
+      `UPDATE triggers SET confirmed_at = ?, confirmed_by = ?, edited_by = CASE WHEN ? IS NULL OR ${EDITED_BY_RUN_SQL} THEN edited_by ELSE ? END, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', '?')}, stamp_connections = ?, confirmed_hosts = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(confirmedAt, by, by, by, confirmedAt, confirmedAt === null ? null : (stampConnections ?? null),
+      confirmedAt === null || confirmedHosts === undefined || confirmedHosts.length === 0 ? null : JSON.stringify([...confirmedHosts]), id).changes > 0;
+  }
+
+  /**
+   * The stamp and the hosts the owner was shown with it, read in one row so the two cannot come
+   * from different stamps. Kept out of {@link TRIGGER_READ_COLS}, like the connection list: the
+   * hosts come from the plan's words, which a reader who may not see those words must not get
+   * through any route that hands out a trigger. Hosts that cannot be read are none.
+   */
+  getConfirmedHosts(id: string): { confirmedAt: string | null; confirmedHosts: string[] | null } | undefined {
+    const row = this.db.prepare('SELECT confirmed_at, confirmed_hosts FROM triggers WHERE id = ?').get(id) as
+      { confirmed_at: string | null; confirmed_hosts: string | null } | undefined;
+    if (row === undefined) return undefined;
+    return { confirmedAt: row.confirmed_at, confirmedHosts: parseConfirmedHosts(row.confirmed_hosts) };
   }
 
   /**
@@ -857,7 +932,7 @@ export class TriggerStore {
     const params: Array<string | null> = editor.kind === 'mandate' ? [editedBy, editedBy, editor.mandateId ?? null] : [editedBy];
     return this.db.prepare(
       clearStamp
-        ? `UPDATE triggers SET edited_by = ?${mandate}, confirmed_at = NULL, confirmed_by = NULL, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}, updated_at = datetime('now') WHERE id = ?`
+        ? `UPDATE triggers SET edited_by = ?${mandate}, confirmed_at = NULL, confirmed_by = NULL, confirmed_hosts = NULL, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}, updated_at = datetime('now') WHERE id = ?`
         : `UPDATE triggers SET edited_by = ?${mandate}, updated_at = datetime('now') WHERE id = ?`,
     ).run(...params, id).changes > 0;
   }
@@ -925,6 +1000,14 @@ export class TriggerStore {
     /** What the turn that edits the instruction had taken in (`describeTurnUntrusted`), or
      *  null/absent for a clean one. Read only with a title/description edit; it only ever adds. */
     editedUntrusted?: string | null | undefined;
+    /** The chat the edit comes from (`content-chats.ts`). Recorded only with a title/description
+     *  edit that changed the row, in the same transaction; absent for an edit no chat makes. */
+    contentChat?: string | undefined;
+    /** Who wrote the new title or description: `lynox` or the entering person's principal tag.
+     *  Read only with a title/description edit, which always writes it. */
+    textBy?: string | undefined;
+    /** The grant id of the mandate in `textBy`; written with it, cleared when it names none. */
+    textMandateId?: string | undefined;
   }, opts?: {
     scopeFilter?: Array<{ type: string; id: string }> | undefined;
     /** Only while this holder holds the trigger's run lease, checked in the same statement. */
@@ -946,12 +1029,18 @@ export class TriggerStore {
     // that repoints a watch has to clear consent right here; `trigger-consent.test.ts`
     // pins the set of files that may name the setter, so a new one shows up red.
     if (params.title !== undefined || params.description !== undefined) {
-      sets.push('confirmed_at = NULL', 'confirmed_by = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
+      sets.push('confirmed_at = NULL', 'confirmed_by = NULL', 'confirmed_hosts = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
       // An instruction rewritten in a turn that had read outside content carries that mark, as
       // one created there does (task_create). Add-only: a clean edit leaves a mark standing, or
       // creating clean and editing later would shed it.
       sets.push('created_untrusted = COALESCE(?, created_untrusted)');
       values.push(params.editedUntrusted ?? null);
+      // The new text has a new writer. One a caller does not name is unknown, and the writer of
+      // the text it replaced would be a wrong answer, so it is cleared rather than kept. A write of
+      // the same words counts as a new text too, on purpose: it moves the writer as it already
+      // takes the stamp off (above), since nothing here tells a rewrite from a repeat.
+      sets.push('text_by = ?', 'text_by_mandate_id = ?');
+      values.push(params.textBy ?? null, isMandateTag(params.textBy) ? (params.textMandateId ?? null) : null);
     }
     if (params.status !== undefined) {
       sets.push('status = ?');
@@ -1007,7 +1096,12 @@ export class TriggerStore {
       where.push('lease_holder = ?');
       values.push(opts.leaseHolder);
     }
-    return this.db.prepare(`UPDATE triggers SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`).run(...values).changes > 0;
+    const writesWords = params.title !== undefined || params.description !== undefined;
+    return this.db.transaction(() => {
+      const changed = this.db.prepare(`UPDATE triggers SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`).run(...values).changes > 0;
+      if (changed && writesWords) recordContentChat(this.db, 'trigger', id, params.contentChat);
+      return changed;
+    })();
   }
 
   /** S3f write-cutover: record a run result DIRECTLY on engine.db, mirroring the
@@ -1017,7 +1111,7 @@ export class TriggerStore {
     lastRunAt: string;
     lastRunResult: string;
     lastRunStatus: string;
-    /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
+    /** The cause of a failed run or one that never started (`RunCause`, as JSON), or null: written on every run end. */
     lastRunCause: string | null;
     /** The run's member-connection lines; none clears the last run's. */
     lastRunMemberNotes?: readonly string[] | undefined;

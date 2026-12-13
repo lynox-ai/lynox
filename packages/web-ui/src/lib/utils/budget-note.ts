@@ -19,7 +19,8 @@ export interface BudgetNoteRef {
  * - `self`: the owner of a self-hosted or hosted (own key) instance. Only a self-hosted owner
  *   gets the limits page: on hosted the control plane sets the daily cap in the environment,
  *   and that wins over the page, so the page cannot change the cap that applies;
- * - `plan`: a managed plan — the cap comes with the plan, so the note names no step;
+ * - `plan`: a managed plan — a cap that comes with the plan names no step; a cap the owner set
+ *   below it names the limits page, as on any tier;
  * - `owner`: someone else's workspace (a mandate) — only the owner can.
  */
 export type BudgetAudience = 'self' | 'plan' | 'owner';
@@ -111,8 +112,8 @@ export const SUPPORT_MAILTO = 'mailto:support@lynox.ai';
 /**
  * The note's lines for a blocked run. `audience` and `selfHosted` are null while the page does not
  * know them yet; then the note names no step rather than a wrong one. The limits page is the step
- * only for the owner of a self-hosted instance; a hosted owner and a managed plan get the reason
- * alone, a mandate the owner. A cap reached without its amounts, or with spend that cannot be
+ * for the owner of a self-hosted instance, and on every tier for a cap the owner set; otherwise a
+ * hosted owner and a managed plan get the reason alone, a mandate the owner. A cap reached without its amounts, or with spend that cannot be
  * checked, says so without numbers.
  */
 export function budgetNoteLines(
@@ -144,10 +145,10 @@ export function budgetNoteLines(
 			when: formatResetWhen(budgetResetAt(ref.cap, now), now, lang),
 		},
 	};
-	// An own cap: the owner changes it on the limits page on every tier that offers it; a mandate
-	// is told the owner can. A managed plan's page does not offer the caps, so no step there.
+	// An own cap: the owner changes it on the limits page on every tier, a managed plan included;
+	// a mandate is told the owner can.
 	if (own) {
-		if (audience === 'self') { lines.nextKey = 'chat.note.budget.own_next_self'; lines.href = LIMITS_PAGE; lines.linkKey = 'chat.note.budget.link_limits'; }
+		if (audience === 'self' || audience === 'plan') { lines.nextKey = 'chat.note.budget.own_next_self'; lines.href = LIMITS_PAGE; lines.linkKey = 'chat.note.budget.link_limits'; }
 		else if (audience === 'owner') lines.nextKey = 'chat.note.budget.own_next_owner';
 		return lines;
 	}

@@ -213,6 +213,39 @@ describe('follow-up recovery — the call it makes', () => {
     expect((on.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
   });
 
+  it('names the language the user wrote in, in the prompt of the recovery request', async () => {
+    const { agent, inner, reply } = makeAgent();
+    // Bulk runs on, so the prompt carries no bulk-off line and the exact expectations below hold;
+    // the language line does not depend on it.
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = 'en';
+    await inner._recoverFollowUps('There are 3 overdue tasks. Should I draft the budget email first?');
+    const en = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(en['system']).toContain('- The user wrote in English. Write labels and tasks in English.\n');
+    expect(en['system']).not.toContain('SAME language as the answer');
+    agent.writtenIn = 'de';
+    await inner._recoverFollowUps(ANSWER);
+    const de = reply.mock.calls[1]![0] as Record<string, unknown>;
+    expect(de['system']).toContain('- The user wrote in German. Write labels and tasks in German.\n');
+    // Everything else in the prompt stays as it was.
+    expect(de['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
+      '- Write labels in the SAME language as the answer.\n',
+      '- The user wrote in German. Write labels and tasks in German.\n',
+    ));
+  });
+
+  it('keeps the general wording where the turn names no language', async () => {
+    const { agent, inner, reply } = makeAgent();
+    // Bulk runs on, so the prompt carries no bulk-off line and the exact expectations below hold;
+    // the language line does not depend on it.
+    inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    agent.writtenIn = null;
+    await inner._recoverFollowUps(ANSWER);
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
+    expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
+  });
+
   it('sends an EXCERPT, not the run context — this is what keeps recovery cheap', async () => {
     const { inner, reply } = makeAgent();
     inner.messages = [

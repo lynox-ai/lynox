@@ -13,6 +13,7 @@ import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, canonicalJson, delegatedPlannerOf, type PlannedTarget } from './bulk-ledger.js';
 import { SHOPIFY_PAGES, type StoreAttachRefusal } from './shopify-host.js';
 import { BULK_NOTICES } from './bulk-notices.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import {
   BULK_RETRY_AFTER_CAP_MS, BulkHostBudget, beforeOverFields, canonicalHost, externalClient, externalTargetKey,
   mintBulkContract, parseBulkContract, planExternal, retryAfterMs, type ExternalClient, type ExternalRead,
@@ -463,6 +464,20 @@ describe('the preview effect', () => {
     }
   });
 
+  it('halts on a 403 to a read as a refused read, not as a refused credential', async () => {
+    const s = shop();
+    s.special.set('/products/1', { status: 403 });
+    const restore = serve(s);
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1' } })));
+      expect((await runBulkPreview(runId, previewDeps(client()))).status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.forbiddenRead);
+      expect(s.requests).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it('halts on a refused credential and on a host that keeps failing, not on one bad target', async () => {
     const s = shop();
     s.special.set('/products/1', { status: 401 });
@@ -857,7 +872,7 @@ describe('the preview effect', () => {
         async get(u, signal) {
           const r = await c.get(u, signal);
           for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) {
-            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
+            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, ownerWatching: true, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
           }
           return r;
         },
@@ -991,6 +1006,8 @@ function workerFor(opts: { ack?: boolean; token?: string | null; costUsd?: numbe
     getRunHistory: () => ({
       updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p, o); },
       underTriggerLease: triggers.underLease.bind(triggers),
+      // No chat wrote a bulk run's trigger (`planChatUnreadable`).
+      getContentChats: (): string[] => [],
     }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
@@ -1074,6 +1091,7 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         getRunHistory: () => ({
           updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => triggers.updateFields(id, p, o),
           underTriggerLease: triggers.underLease.bind(triggers),
+          getContentChats: (): string[] => [],
         }),
         getUserConfig: () => ({}),
         getEngineDb: () => null,
@@ -1287,9 +1305,12 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         if (title === null) {
           expect([name, w.notify.mock.calls.length]).toEqual([name, 0]);
         } else {
-          expect(w.notify).toHaveBeenCalledTimes(1);
+          // The owner reads the stop; every grant only that the run failed.
+          expect(w.notify).toHaveBeenCalledTimes(2);
           expect([name, (w.notify.mock.calls[0] as unknown as [{ title: string; body: string }])[0]])
-            .toEqual([name, { title, body: expect.stringMatching(STOPPED), taskId: expect.any(String), priority: 'high' }]);
+            .toEqual([name, { title, body: expect.stringMatching(STOPPED), taskId: expect.any(String), priority: 'high', audience: 'owner' }]);
+          expect([name, (w.notify.mock.calls[1] as unknown as [{ title: string; body: string }])[0]])
+            .toEqual([name, { title, body: WORKER_NOTICES.en.runEndForMandates('failed'), taskId: expect.any(String), priority: 'high', audience: 'all_mandates' }]);
         }
       } finally {
         undo();
@@ -1322,9 +1343,10 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         await w.tick();
         expect(w.recordTaskRun.mock.calls[0]![1]).toBe(sentence);
         expect(w.recordTaskRun.mock.calls[0]![2]).toBe(status);
-        expect(w.notify).toHaveBeenCalledTimes(1);
+        expect(w.notify).toHaveBeenCalledTimes(2);
         const note = (w.notify.mock.calls[0] as unknown as [{ title: string; body: string }])[0];
-        expect(note).toMatchObject({ title, body: sentence });
+        expect(note).toMatchObject({ title, body: sentence, audience: 'owner' });
+        expect((w.notify.mock.calls[1] as unknown as [{ title: string; body: string }])[0]).toMatchObject({ title, audience: 'all_mandates' });
       } finally {
         restore();
       }

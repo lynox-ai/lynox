@@ -151,7 +151,7 @@ describe('the head of a run', () => {
 	it('counts the targets taken out next to the ones written', async () => {
 		await render();
 		const head = tf('bulk.head.counts_taken_out', { n: '3', a: '2', d: '1', c: '0', f: '0' });
-		expect(head).toBe('3 · geschrieben 2 · herausgenommen 1 · Konflikte 0 · fehlgeschlagen 0');
+		expect(head).toBe('3 · geschrieben\u00a02 · herausgenommen\u00a01 · Konflikte\u00a00 · fehlgeschlagen\u00a00');
 		expect(target.textContent).toContain(head);
 	});
 
@@ -175,7 +175,7 @@ describe('the head of a run', () => {
 		targets = [tgt(1), tgt(2)];
 		await render();
 		expect(target.textContent).toContain(tf('bulk.head.counts', { n: '2', a: '2', c: '0', f: '0' }));
-		expect(target.textContent).not.toContain('herausgenommen 0');
+		expect(target.textContent).not.toContain('herausgenommen\u00a00');
 	});
 });
 

@@ -307,7 +307,7 @@ const planFor = (over: Partial<PlannedPipeline> = {}): PlannedPipeline => ({
 
 const workflowHistory = (over: Record<string, unknown> = {}): object => ({
   insertPlannedPipeline: vi.fn(), insertProcess: vi.fn(),
-  getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
+  workflowTakenIn: () => 'none', workflowReadsForeign: () => false, getPlannedPipeline: vi.fn(() => undefined), getTriggersByPipelineId: vi.fn(() => []),
   getAvgStepCostByModelTier: vi.fn(() => ({})), getRun: vi.fn(() => ({ id: 'run-1', session_id: 'thread-1' })),
   getSessionToolCalls: vi.fn(() => [
     { id: 'tc0', run_id: 'run-0', tool_name: 'http_request', input_json: '{}', output_json: '', duration_ms: 1, sequence_order: 0 },
@@ -594,10 +594,16 @@ const FIXTURES: Fixture[] = [
   ...((): Fixture[] => {
     let id = '';
     const seeded = (seed: (tm: InstanceType<typeof TaskManager>) => string, spy: string) => (): Built => {
-      const { tm } = taskManager();
+      const { tm, history } = taskManager();
       id = seed(tm);
-      // A trigger is named by its stored id; a to-do by nothing.
-      return { ctx: { taskManager: { obj: tm, reads: ['getTrigger'] } }, spy, ...(tm.getTrigger(id) ? { target: `tasks task=${id}` } : {}) };
+      // A trigger is named by its stored id; a to-do by nothing. For a trigger the history answers
+      // which chats wrote it: a plan from no chat is one the mandate may read, so its words may be
+      // edited. A to-do is no plan and reads no history.
+      const trigger = Boolean(tm.getTrigger(id));
+      return {
+        ctx: { taskManager: { obj: tm, reads: ['getTrigger'] }, ...(trigger ? { runHistory: { obj: history, reads: ['getContentChats'] } } : {}) },
+        spy, ...(trigger ? { target: `tasks task=${id}` } : {}),
+      };
     };
     return [
       { site: 'task_update#change', branch: 'trigger', row: { verb: 'change', target: 'set in build' }, tool: taskUpdateTool as ToolEntry, get input() { return { task_id: id, title: 'Wochenbericht' }; },
@@ -618,7 +624,8 @@ const FIXTURES: Fixture[] = [
     build: () => {
       _resetPipelineStore();
       storePipeline('plan-789', planFor({ id: 'plan-789', template: false, executed: true }));
-      return { ctx: { runHistory: { obj: workflowHistory(), reads: ['getPlannedPipeline'] } }, spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore() };
+      // A workflow that ran from no chat: nothing it carries is hidden from the mandate, so its save is no refusal.
+      return { ctx: { runHistory: { obj: workflowHistory({ getWorkflowOriginChats: vi.fn(() => []), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'getWorkflowOriginChats', 'getContentChats'] } }, spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore() };
     } },
   { site: 'save_workflow#session', branch: 'session', created: true, row: { verb: 'create', target: /^workflows workflow=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ }, tool: saveWorkflowTool as ToolEntry, input: { name: 'Test' },
     build: () => {
@@ -639,7 +646,7 @@ const FIXTURES: Fixture[] = [
       _resetPipelineStore();
       const row = { id: 'wf-1', manifest_json: JSON.stringify(planFor()) };
       return {
-        ctx: { runHistory: { obj: workflowHistory({ getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'getTriggersByPipelineId'] } },
+        ctx: { runHistory: { obj: workflowHistory({ workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId'] } },
         spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore(),
       };
     } },

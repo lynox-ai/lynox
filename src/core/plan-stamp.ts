@@ -10,6 +10,8 @@ import { isOwnerPrincipal, planAuthorshipOf, planAuthorshipOfWorkflow, planManda
 import type { RunHistory } from './run-history.js';
 import type { InlinePipelineStep, PipelineMode, PlannedPipeline, TriggerRecord } from '../types/index.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
+import { targetsInText } from './owner-known-targets.js';
+import { storedUntrustedCause } from './untrusted-signals.js';
 
 /**
  * The connections the owner's stamp of a plan lets that plan's runs use: the ones the mandate the
@@ -95,6 +97,30 @@ export function stampSubject(trigger: TriggerRecord, wf: string | null): StampSu
 }
 
 /**
+ * One host an agent's schedule names in its title or description, as the owner's preview shows it.
+ * `afterTaint`: the plan was set up or changed in a chat that had read outside content, so the host
+ * may come from that content rather than from a person. Marked for the whole plan, not per host.
+ */
+export interface StampHost {
+  readonly host: string;
+  readonly afterTaint: boolean;
+}
+
+/**
+ * The hosts the owner's stamp of this schedule would let its runs read from without asking: every
+ * host its title and description name, sorted. Only an agent's run of its text (not a watch, which
+ * reads one page, and not a workflow or any other effect): none for anything else.
+ */
+export function stampHostsFor(trigger: Pick<TriggerRecord, 'effect' | 'source' | 'title' | 'description' | 'created_untrusted'>): StampHost[] {
+  const effect = trigger.effect ?? 'run_agent';
+  if (effect !== 'run_agent' || trigger.source === 'watch') return [];
+  const afterTaint = storedUntrustedCause(trigger.created_untrusted) !== 'none';
+  return [...targetsInText(`${trigger.title}\n${trigger.description ?? ''}`).host]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map((host) => ({ host, afterTaint }));
+}
+
+/**
  * What the owner's confirm sends back to say "this, as I was shown it": a digest of the list
  * together with the schedule it is stamped onto ({@link stampSubject}). A change to any of them
  * between the preview and the confirm makes the confirm refuse, so a list is never stamped onto
@@ -105,7 +131,10 @@ export function stampExpect(trigger: TriggerRecord, wf: string | null, entries: 
   const subject = stampSubject(trigger, wf);
   // Whom the stamp says the questions reach (`planAsks`) is chosen by change times the subject does
   // not hold: held here, a change of that person between preview and confirm refuses the confirm.
-  const read = asks === undefined ? [SUBJECT_ORDER.map((k) => subject[k]), entries] : [SUBJECT_ORDER.map((k) => subject[k]), entries, asks];
+  // The hosts the stamp lets the runs read from, with their mark: a mark that moves between the
+  // preview and the confirm (a later edit after outside content) refuses the confirm, as a host does.
+  const hosts = ['hosts-v1', stampHostsFor(trigger).map((h) => [h.host, h.afterTaint])];
+  const read = asks === undefined ? [SUBJECT_ORDER.map((k) => subject[k]), entries, hosts] : [SUBJECT_ORDER.map((k) => subject[k]), entries, asks, hosts];
   return createHash('sha256').update(JSON.stringify(read)).digest('hex');
 }
 
@@ -161,6 +190,47 @@ export function stampUsesConnections(effect: string): boolean {
 /** The column value for a stamp written at `at`. */
 export function encodeStamp(at: string, wf: string | null, entries: readonly StampEntry[]): string {
   return JSON.stringify({ at, wf, entries } satisfies StoredStamp);
+}
+
+/** Why a run that carries a stamp's connection list does not run the workflow it read last. */
+export const STAMPED_WORKFLOW_MOVED =
+  'Not run: the workflow was confirmed again after this run checked its connections against the owner\'s stamp. A later start reads the confirmation the workflow has then.';
+
+/**
+ * The run reads its workflow twice: once for the plan (`planOfTrigger`, whose confirmation
+ * `stampFromRow` holds the connection list to) and once more where it executes the steps. A
+ * confirmation between the two would run the newer steps under the list of the older one, so
+ * the copy the runner executes must carry the confirmation the list was checked against. The
+ * same holds for whom the run acts for, read with that plan: a mandate's run without a list
+ * passes it too. `stampedWf` is that confirmation; undefined for a run that acts for no mandate.
+ */
+export function stampedWorkflowRefusal(planned: { readonly confirmedAt?: string | null | undefined }, stampedWf: string | null | undefined): string | null {
+  if (stampedWf === undefined) return null;
+  return (planned.confirmedAt ?? null) === stampedWf ? null : STAMPED_WORKFLOW_MOVED;
+}
+
+/**
+ * Whom the run acts for comes from the same read as its confirmation (`planOfTrigger`). A mandate's
+ * change between that read and the runner's, confirmed by the owner in between, would run the
+ * mandate's steps for whom the earlier read named: the owner, with the owner's tools. So the runner
+ * asks, on the copy it executes, whom that copy acts for now, and refuses a copy that acts for
+ * another than the dispatch read (`readOf`, undefined for the owner). A workflow whose authorship
+ * cannot be read is refused too.
+ */
+export function authorshipMovedRefusal(
+  task: TriggerRecord, planned: { readonly id: string }, runHistory: RunHistory | null, readOf: RequestPrincipal | undefined,
+): string | null {
+  let a: ReturnType<RunHistory['getWorkflowAuthorship']> | undefined;
+  try {
+    a = runHistory?.getWorkflowAuthorship(planned.id);
+  } catch {
+    // Read as unreadable, as `planOfTriggerWith` reads a throw: refused, and nothing runs.
+    return STAMPED_WORKFLOW_MOVED;
+  }
+  if (a === undefined) return STAMPED_WORKFLOW_MOVED;
+  const now = planMembers(planMandate(planAuthorshipOf(task)), planMandate(planAuthorshipOfWorkflow(a))).of;
+  const tag = (p: RequestPrincipal | undefined): string => (p === undefined ? 'owner' : principalTag(p));
+  return tag(now) === tag(readOf) ? null : STAMPED_WORKFLOW_MOVED;
 }
 
 /**

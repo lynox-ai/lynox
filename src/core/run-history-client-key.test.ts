@@ -134,12 +134,12 @@ describe('runs.client_key (v77)', () => {
     before.close();
     // Back to v76: the columns and the index gone, as on a store written before them.
     const raw = new Database(path);
-    raw.exec('DROP INDEX idx_runs_client_key; ALTER TABLE runs DROP COLUMN client_author; ALTER TABLE runs DROP COLUMN client_key; ALTER TABLE thread_messages DROP COLUMN client_key; DELETE FROM schema_version WHERE version >= 77;');
+    raw.exec('DROP INDEX idx_runs_client_key; ALTER TABLE runs DROP COLUMN client_author; ALTER TABLE runs DROP COLUMN client_key; ALTER TABLE thread_messages DROP COLUMN client_key; ALTER TABLE deleted_threads DROP COLUMN cleanup_json; DELETE FROM schema_version WHERE version >= 77;');
     raw.close();
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(78);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(81);
     expect(upgraded.getDb().prepare('SELECT client_key, client_author FROM runs WHERE id = ?').get(old)).toEqual({ client_key: null, client_author: null });
     expect(upgraded.getDb().prepare('SELECT client_key FROM thread_messages WHERE thread_id = ?').get('thread-a')).toEqual({ client_key: null });
     expect(upgraded.getLatestRunByClientKey('thread-a', KEY, null)).toBeNull();

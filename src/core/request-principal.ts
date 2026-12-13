@@ -100,6 +100,14 @@ export function workflowAuthorTag(runId: string | undefined): string {
 export const UNKNOWN_RUN_TAG = 'unknown';
 
 /**
+ * The writer a trigger records in `text_by` when the model wrote its title or description through
+ * a tool. It names no principal: whoever's turn it was, the words are the model's, and a surface
+ * that shows the text says so. A person who enters the text over the API is recorded by
+ * {@link principalTag} instead.
+ */
+export const MODEL_TEXT_AUTHOR = 'lynox';
+
+/**
  * Whether a recorded tag names a run rather than a person: a trigger's run, a workflow step, or a
  * run whose author is not known. A trigger such a run created or rewrote acts for the owner (it is
  * not someone else's plan), but its instruction is not words the owner wrote
@@ -153,6 +161,15 @@ export function erasedMandateEmail(grantId: string | null | undefined): string {
 /** A mandate's address as an output may name it: none for a pseudonym. */
 export function shownMandateEmail(email: string): string {
   return isErasedMandateEmail(email) ? '' : email;
+}
+
+/**
+ * Who wrote a plan's text (`text_by`) as an output to the owner may name it: a pseudonym's tag
+ * becomes the prefix and the bare mark, so the heading can say a deleted person wrote it without
+ * the grant id. Any other value is passed as it is.
+ */
+export function shownTextBy(tag: string): string {
+  return isMandateTag(tag) && isErasedMandateEmail(tag.slice(MANDATE_TAG_PREFIX.length)) ? MANDATE_TAG_PREFIX + ERASED_MANDATE_MARK : tag;
 }
 
 /** A tag as an output may name it: a pseudonym's tag keeps the prefix and loses the rest. */
@@ -353,6 +370,27 @@ export function planMandate(a: PlanAuthorship): PlanMandate | undefined {
   if (isMandateTag(a.mandate_editor) && !editorCovered(a)) return { principal: mandateOfTag(a.mandate_editor!, a.mandate_editor_id), at: planTime(a.mandate_edited_at) };
   if (isMandateTag(a.created_by) && !creatorCovered(a)) return { principal: mandateOfTag(a.created_by!, a.created_mandate_id), at: planTime(a.created_at) };
   return undefined;
+}
+
+/**
+ * The one person with access an event's report goes to beside the owner: the mandate that created
+ * the trigger, by its grant id, while the owner has not taken that mark over. Only the owner hears
+ * it when another mandate changed the trigger since (a different grant id, not taken over), and
+ * whenever a mark cannot be read whole: a creator or editor tag without its grant id, a grant id
+ * without its tag, or an owner's copy of the creator mark that does not match it. Ids are compared,
+ * never tags: a tag names an address, which a new grant can carry again.
+ */
+export function eventMandate(a: PlanAuthorship): Extract<RequestPrincipal, { kind: 'mandate' }> | undefined {
+  const creatorId = a.created_mandate_id;
+  if (!isMandateTag(a.created_by) || typeof creatorId !== 'string' || creatorId === '') return undefined;
+  if (creatorCovered(a)) return undefined;
+  if ((a.covered_created_by ?? null) !== null || (a.covered_created_id ?? null) !== null || (a.covered_created_at ?? null) !== null) return undefined;
+  if ((a.mandate_editor ?? null) !== null || (a.mandate_editor_id ?? null) !== null) {
+    const editorId = a.mandate_editor_id;
+    if (!isMandateTag(a.mandate_editor) || typeof editorId !== 'string' || editorId === '') return undefined;
+    if (!editorCovered(a) && editorId !== creatorId) return undefined;
+  }
+  return mandateOfTag(a.created_by!, creatorId);
 }
 
 /**

@@ -7,7 +7,7 @@ import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 
 // A halted run's sentences on a target whose send has no clear answer (U-364):
 // the halt names unclear targets apart from the ones that could not be written, the step "check
-// the targets with an error below" stands only where the preview marks one, an aborted run is
+// the targets with an error in the preview" stands only where the preview marks one, an aborted run is
 // called aborted, and the rest of a run with no way on has no result rather than being open.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
@@ -220,12 +220,20 @@ describe('the halt on three failures in a row', () => {
 });
 
 describe('the step to check the targets with an error', () => {
-	it('stands only where the preview marks a target with a failure', async () => {
-		const step = t('bulk.halt.failures_before_write');
+	it('stands only where the preview marks a target with a failure, in the singular for one and the plural for more', async () => {
+		const step = t('bulk.halt.failures_before_write_one');
+		const many = t('bulk.halt.failures_before_write');
 		run = halted(1, 0);
 		// A target recorded as applied shows no error, whatever a loop that lost its claim left on it.
 		allTargets = [{ ...field(0, 'write_failed'), written: true, applied: true }, field(1), field(2)];
 		await render();
+		expect(shown()).not.toContain(step);
+		expect(shown()).not.toContain(many);
+		unmount(component!);
+		// Two marked targets: the plural.
+		allTargets = [unread(0, 'write_failed'), unread(1, 'write_failed'), field(2)];
+		await render();
+		expect(shown()).toContain(many);
 		expect(shown()).not.toContain(step);
 		unmount(component!);
 		// A target with a diff shows its error under the diff, and is marked.
@@ -241,6 +249,7 @@ describe('the step to check the targets with an error', () => {
 		allTargets = [unread(0, 'conflict'), unread(1, 'sent_unknown'), field(2)];
 		await render();
 		expect(shown()).not.toContain(step);
+		expect(shown()).not.toContain(many);
 	});
 
 	it('counts a target left out after its second failed read, on a planned run halted on three failures in a row', async () => {
@@ -271,7 +280,7 @@ describe('the step to check the targets with an error', () => {
 		run = halted(1, 0, { total: 12, changes: UPDATES(12), heads: { ...NONE, failed: 1, open: 11 } });
 		allTargets = [...Array.from({ length: 10 }, (_, i) => field(i)), unread(10, 'write_failed'), field(11)];
 		await render();
-		expect(shown()).toContain(t('bulk.halt.failures_before_write'));
+		expect(shown()).toContain(t('bulk.halt.failures_before_write_one'));
 		expect(target.textContent).toContain('/products/11');
 	});
 
@@ -279,7 +288,7 @@ describe('the step to check the targets with an error', () => {
 		run = halted(1, 0, { phase: 'approved', total: 12, changes: UPDATES(12), heads: { ...NONE, failed: 1, open: 11 } });
 		allTargets = [...Array.from({ length: 10 }, (_, i) => field(i)), unread(10, 'write_failed'), field(11)];
 		await render();
-		expect(shown()).toContain(t('bulk.halt.failures_before_write'));
+		expect(shown()).toContain(t('bulk.halt.failures_before_write_one'));
 		expect(target.textContent).toContain('/products/11');
 	});
 
@@ -300,6 +309,7 @@ describe('the step to check the targets with an error', () => {
 			expect(target.textContent).not.toContain('/products/9');
 			// An ended run offers no step to check its failed targets.
 			expect(shown()).not.toContain(t('bulk.halt.failures_before_write'));
+			expect(shown()).not.toContain(t('bulk.halt.failures_before_write_one'));
 		});
 	}
 });
@@ -330,10 +340,31 @@ describe('a run halted with no way on', () => {
 		run = makeRun({ phase: 'writing', total: 3, changes: UPDATES(3), applied: 1, haltKey: 'checksum', haltReason: 'the run changed since it was approved', probeConfirmed: true, heads: { ...NONE, written: 1, open: 2 } });
 		await render();
 		expect(shown()).toContain(t('bulk.resume.none'));
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
+		expect(counts()).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
 		unmount(component!);
 		run = { ...run, haltKey: 'unavailable', haltReason: 'unavailable', resumeOpen: 2, resumeTries: 2, resumeSends: 2 };
 		await render();
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+		expect(counts()).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+	});
+});
+
+describe('the halt on a refused write', () => {
+	it('loads the run whole after more than a first page was written, so the refused target the halt names stands in the list', async () => {
+		// Eight targets written in an earlier pass; the next pass's first write, to target 8, was refused.
+		const total = 12;
+		allTargets = [...Array.from({ length: 8 }, (_, i) => ({ ...field(i), written: true })), { ...field(8, 'forbidden'), sendUnclear: false }, field(9), field(10), field(11)];
+		run = makeRun({
+			phase: 'writing', total, changes: UPDATES(total), haltKey: 'forbiddenWrite', haltReason: 'the host refused to let lynox write (HTTP 403) and did not say why',
+			probeConfirmed: true, maxTargets: total, applied: 8, failed: 1, failedOnce: 1, failureLimit: 0,
+			resumeOpen: 4, resumeTries: 4, resumeSends: 4, heads: { ...NONE, written: 8, failed: 1, open: 3 },
+		});
+		await render();
+		const asked = vi.mocked(fetch).mock.calls.map(([u]) => String(u)).filter((u) => /\/targets\?/.test(u));
+		// Every target in one ask from the start, not a first page of six of the changed ones.
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toMatch(/\/bulk\/runs\/r1\/targets\?offset=0&limit=\d+$/);
+		expect(Number(/limit=(\d+)/.exec(asked[0]!)?.[1])).toBeGreaterThanOrEqual(total);
+		expect(target.textContent).toContain('/products/8');
+		expect([...target.querySelectorAll('[data-testid="bulk-target-error"]')].map((e) => e.textContent)).toEqual([t('bulk.target_error.forbidden')]);
 	});
 });

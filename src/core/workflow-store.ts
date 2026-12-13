@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
+import { dropContentChats, readContentChatRows, readContentChats, recordContentChat } from './content-chats.js';
+import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
@@ -129,6 +131,17 @@ export interface ContentMigrationCounts {
   migrated: number;
 }
 
+/** The chats the runs of the workflow `workflowId` started from, as the run history reads them. Throws what the read throws. */
+export type WorkflowOriginChats = (workflowId: string) => readonly string[];
+
+/** What a workflow's delete reads from the run history ({@link WorkflowStore._delete}). */
+export interface WorkflowRunReads {
+  /** The chats the workflow's runs started from. */
+  readonly originChats: WorkflowOriginChats;
+  /** Whether the run history holds a run of the workflow. Throws what the read throws. */
+  readonly hasRuns: (workflowId: string) => boolean;
+}
+
 export class WorkflowStore {
   private readonly db: Database.Database;
   /** The keyed hash the workflow stamp's digest is taken with. */
@@ -159,14 +172,32 @@ export class WorkflowStore {
    * author would read as the owner. The creator is written by the INSERT alone. A re-save
    * leaves it, so a mandate that changes someone else's workflow becomes its editor and never
    * its creator; a mandate's re-save sets the editor, anyone else's leaves it.
+   *
+   * `contentChat` is the chat the save comes from, recorded with the row in the same transaction
+   * (`content-chats.ts`); a save from no chat records none.
+   *
+   * `takenIn` is what the chat that saves had read (`instructionTakenIn`). Once a save brings
+   * anything other than 'none' the row keeps it: a later clean save does not clear it, as a
+   * trigger keeps its `created_untrusted`. A clean save stores 'none', so a row whose column is
+   * NULL was saved before the mark existed (or by a write that knows no chat) and stays NULL
+   * until a save brings a mark ({@link readsForeign}).
    */
-  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }): void {
+  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
+    this.db.transaction(() => {
+      this._upsertRow(row, author, ts, takenIn);
+      recordContentChat(this.db, 'workflow', row.id, contentChat);
+    })();
+  }
+
+  private _upsertRow(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, takenIn?: UntrustedCause | undefined): void {
     const by = authorColumns(author);
     this.db.prepare(`
       INSERT INTO workflows (id, name, description, definition_json, is_template, source_run_id, status, created_at, updated_at,
-                             created_by, created_mandate_id)
-      VALUES (?, ?, ?, ?, ?, ?, 'active', COALESCE(?, datetime('now')), COALESCE(?, datetime('now')), ?, ?)
+                             created_by, created_mandate_id, created_untrusted)
+      VALUES (?, ?, ?, ?, ?, ?, 'active', COALESCE(?, datetime('now')), COALESCE(?, datetime('now')), ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        created_untrusted = CASE WHEN COALESCE(excluded.created_untrusted, 'none') <> 'none'
+          THEN excluded.created_untrusted ELSE workflows.created_untrusted END,
         name = excluded.name,
         description = excluded.description,
         definition_json = excluded.definition_json,
@@ -190,6 +221,7 @@ export class WorkflowStore {
       ts?.updatedAt ?? null,
       by.tag,
       by.mandateId,
+      takenIn ?? null,
       by.mandate,
       by.mandate, by.mandateId,
       by.mandate,
@@ -217,9 +249,16 @@ export class WorkflowStore {
    * pasted text can be edited or dropped by whoever pastes it, so a mark taken from there would
    * protect nothing. A copy that must carry another's mark needs a path on the server.
    */
-  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string): void {
+  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
-      this.upsert(row, author);
+      this.upsert(row, author, undefined, contentChat, takenIn);
+      // The copy holds the source's steps, so it keeps what the chat that wrote them had read: a
+      // source's mark, and a source saved before the mark existed (NULL) as such.
+      const source = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(sourceId) as { created_untrusted: string | null } | undefined;
+      if (source !== undefined && source.created_untrusted !== 'none') {
+        this.db.prepare("UPDATE workflows SET created_untrusted = ? WHERE id = ? AND COALESCE(created_untrusted, 'none') = 'none'")
+          .run(source.created_untrusted, row.id);
+      }
       const src = this.authorship(sourceId);
       if (src === undefined) return;
       const mark = src.mandateEditor !== null
@@ -289,6 +328,26 @@ export class WorkflowStore {
   /** The digest the owner's stamp of `planned` would carry, with this engine's hash. */
   stampDigest(planned: PlannedPipeline): string {
     return workflowStampDigest(this.engine, planned).digest;
+  }
+
+  /**
+   * What the chats that wrote the workflow with exactly this id had read (`upsert`'s `takenIn`),
+   * read as `storedUntrustedCause` reads a trigger's: 'none' without a mark or without the row.
+   */
+  takenIn(id: string): UntrustedCause {
+    const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
+    return storedUntrustedCause(r?.created_untrusted);
+  }
+
+  /**
+   * Whether the stored text of the workflow with exactly this id may have come from outside, for
+   * a tool that echoes it back into a chat: a row with a mark, and a row saved before the mark
+   * existed (NULL), whose origin nothing records. Only a row a save marked 'none' is the chat's
+   * own; without the row there is nothing stored to echo.
+   */
+  readsForeign(id: string): boolean {
+    const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
+    return r !== undefined && r.created_untrusted !== 'none';
   }
 
   authorship(id: string): WorkflowAuthorship | undefined {
@@ -440,11 +499,70 @@ export class WorkflowStore {
     };
   }
 
-  /** Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}). */
-  remove(id: string): boolean {
+  /**
+   * Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}).
+   * `runs` reads the chats the workflow's runs started from and whether it has runs (both live in
+   * the run history, not here; {@link _delete}).
+   */
+  remove(id: string, runs: WorkflowRunReads): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
-    return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(target).changes > 0;
+    return this._delete(target, runs);
+  }
+
+  /**
+   * Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
+   * under the same id starts without them. Unless the workflow has runs: its runs keep its words
+   * (the name, the steps' results) after the row is gone, and they are judged by the chats that
+   * wrote it as before (`planChatUnreadable` reads them by the id, the row or not). So a workflow
+   * that has a run when it is deleted keeps its chats until a delete under that id finds no run: nothing drops them when its runs
+   * are deleted later, and a later workflow under the same id is judged by them too: stricter,
+   * never looser. A read of the runs that fails fails the delete.
+   *
+   * A plan on the workflow keeps its words after it: the title it was given from the workflow's
+   * name, its instruction. Once the row is gone its plans name no workflow any more (the foreign
+   * key sets their target to null), so the chats that wrote the workflow and the chats it ran
+   * from would no longer count for them (`planChatUnreadable`). Before the row goes, each of its
+   * plans takes those chats as its own, in the same transaction, so a reader who could not read
+   * the plan's words before the delete cannot read them after it. A plan keeps the chats it had;
+   * a chat it already has is not added twice. A saved workflow's chats do not count for its plans
+   * (it is the tenant's), so its plans take none; nor do they for a plan that only names the
+   * workflow and does not run it (an effect other than `run_workflow`), which takes none either.
+   *
+   * Once copied, the chats the workflow ran from count as chats that wrote the plan: a reader who
+   * may not read one, or one that is gone, keeps the plan's words from that reader. Before the
+   * delete, a run's chat that is gone did not hide them. This widening is on purpose: after the
+   * delete nothing tells the two kinds apart any more, and the stricter rule holds for both.
+   */
+  private _delete(id: string, runs: WorkflowRunReads): boolean {
+    return this.db.transaction(() => {
+      this._keepChatsOnPlans(id, runs.originChats);
+      if (!runs.hasRuns(id)) dropContentChats(this.db, 'workflow', id);
+      return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
+    })();
+  }
+
+  /** Record on every plan that runs the workflow `id` the chats that wrote it and the chats it ran from ({@link _delete}). */
+  private _keepChatsOnPlans(id: string, originChats: WorkflowOriginChats): void {
+    const row = this.db.prepare('SELECT is_template FROM workflows WHERE id = ?').get(id) as { is_template: number } | undefined;
+    if (row === undefined || row.is_template === 1) return;
+    // Only the plans that run it: `planChatUnreadable` counts a workflow's chats for those alone.
+    const plans = (this.db.prepare("SELECT id FROM triggers WHERE target_workflow_id = ? AND effect = 'run_workflow'").all(id) as Array<{ id: string }>).map((r) => r.id);
+    if (plans.length === 0) return;
+    const chats = new Set([...readContentChats(this.db, 'workflow', id), ...originChats(id)]);
+    for (const plan of plans) {
+      for (const chat of chats) recordContentChat(this.db, 'trigger', plan, chat);
+    }
+  }
+
+  /** The chats that wrote into the workflow with exactly this id (`content-chats.ts`). Throws what the read throws. */
+  contentChats(id: string): string[] {
+    return readContentChats(this.db, 'workflow', id);
+  }
+
+  /** The workflows some chat wrote into (`content-chats.ts`). Throws what the read throws. */
+  writtenFromChats(): string[] {
+    return readContentChatRows(this.db, 'workflow');
   }
 
   /**
@@ -469,9 +587,8 @@ export class WorkflowStore {
    * history.db). Templates never reach this path (`markPipelineExecuted` fires
    * only for `!isTemplate`), so this never removes a library template.
    */
-  dropExecuted(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id);
-    return res.changes > 0;
+  dropExecuted(id: string, runs: WorkflowRunReads): boolean {
+    return this._delete(id, runs);
   }
 
   /**
