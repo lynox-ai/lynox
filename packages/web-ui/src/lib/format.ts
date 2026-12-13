@@ -4,11 +4,14 @@
 
 /** Model pricing per 1M tokens (USD). Mirrors core/src/core/pricing.ts. */
 const MODEL_PRICING: Record<string, { input: number; output: number; cacheWrite: number; cacheRead: number }> = {
-	// cacheWrite = input×2 (1h TTL, AGENT_CACHE_TTL); cacheRead = input×0.1.
+	// cacheWrite = input×2 (1h TTL, AGENT_CACHE_TTL); cacheRead = input×0.1, except the
+	// 5.5 models, whose cache reads are 0.05× input.
 	// Values kept in lockstep with MODEL_CAPABILITIES in core/src/types/models.ts.
 	'claude-opus-4-6':           { input: 5,    output: 25,  cacheWrite: 10,    cacheRead: 0.50 },
+	'claude-opus-5-5':           { input: 4,    output: 20,  cacheWrite: 8,     cacheRead: 0.20 },
 	'claude-sonnet-4-6':         { input: 3,    output: 15,  cacheWrite: 6,     cacheRead: 0.30 },
 	'claude-sonnet-5':           { input: 2,    output: 10,  cacheWrite: 4,     cacheRead: 0.20 },
+	'claude-sonnet-5-5':         { input: 2,    output: 10,  cacheWrite: 4,     cacheRead: 0.10 },
 	'claude-haiku-4-5-20251001': { input: 1,    output: 5,   cacheWrite: 2,     cacheRead: 0.10 },
 };
 

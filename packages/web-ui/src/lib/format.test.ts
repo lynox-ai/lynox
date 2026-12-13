@@ -126,6 +126,24 @@ describe('getModelPricing + estimateCost', () => {
 		expect(p.cacheWrite).toBe(4);
 		expect(p.cacheRead).toBe(0.2);
 	});
+
+	// The 5.5 models read their cache at 0.05x input, not the 0.1x of the rest of the table.
+	it.each([
+		['claude-sonnet-5-5', { input: 2, output: 10, cacheWrite: 4, cacheRead: 0.1 }],
+		['claude-opus-5-5', { input: 4, output: 20, cacheWrite: 8, cacheRead: 0.2 }],
+	] as const)('prices %s at its own card, not the Sonnet 4.6 fallback', (id, card) => {
+		expect(getModelPricing(id)).toEqual(card);
+		expect(getModelPricing(id)).not.toEqual(getModelPricing('an-unknown-model-id'));
+	});
+
+	it('charges Opus 5.5 cache reads at $0.20 per 1M', () => {
+		const cost = estimateCost('claude-opus-5-5', {
+			input_tokens: 0,
+			output_tokens: 0,
+			cache_read_input_tokens: 1_000_000,
+		});
+		expect(cost).toBeCloseTo(0.2, 6);
+	});
 });
 
 describe('getModelPricing with a model id that names a prototype member', () => {

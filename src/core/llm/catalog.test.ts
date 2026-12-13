@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { LLMProvider } from '../../types/models.js';
-import { MODEL_CAPABILITIES, MODEL_MAP, VERTEX_MODEL_MAP, MISTRAL_MODEL_MAP, resolveBalancedModel } from '../../types/models.js';
+import { MODEL_CAPABILITIES, MODEL_MAP, VERTEX_MODEL_MAP, MISTRAL_MODEL_MAP, resolveBalancedModel, setBalancedModelResolver, getModelId } from '../../types/models.js';
 import { LLM_CATALOG, getCatalogForProvider, getCatalogEntryByKey, catalogEntryKey, resolveCatalogKey, vaultSlotForEndpoint, endpointNeedsCredential, providerIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet, formatContextWindow } from './catalog.js';
 import type { TierSet } from '../../types/config.js';
 import type { CatalogProviderEntry } from './catalog.js';
@@ -123,10 +123,16 @@ describe('LLM_CATALOG', () => {
 
   it('anthropic models pin Sonnet/Opus/Haiku with provider-specific IDs', () => {
     const entry = getCatalogForProvider('anthropic')!;
-    // Two balanced Sonnets (4.6 default + opt-in Sonnet 5), three deep (Opus 4.6
-    // default + Opus 5 flagship + Fable 5 max-quality), one fast.
+    // Three balanced Sonnets (4.6 default + opt-in Sonnet 5 and 5.5), four deep
+    // (Opus 4.6 default + Opus 5 + opt-in Opus 5.5 + Fable 5), one fast.
     const tiers = entry.models.map((m) => m.tier).sort();
-    expect(tiers).toEqual(['balanced', 'balanced', 'deep', 'deep', 'deep', 'fast']);
+    expect(tiers).toEqual(['balanced', 'balanced', 'balanced', 'deep', 'deep', 'deep', 'deep', 'fast']);
+    // Listed in this order: each 5.5 right after its 5 predecessor.
+    expect(entry.models.map((m) => m.id)).toEqual([
+      'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-sonnet-5-5',
+      'claude-opus-4-6', 'claude-opus-5', 'claude-opus-5-5', 'claude-fable-5',
+      'claude-haiku-4-5-20251001',
+    ]);
     const byId = Object.fromEntries(entry.models.map((m) => [m.id, m]));
     expect(byId['claude-sonnet-4-6']?.tier).toBe('balanced');
     expect(byId['claude-sonnet-5']?.tier).toBe('balanced');
@@ -144,6 +150,14 @@ describe('LLM_CATALOG', () => {
     expect(byId['claude-sonnet-4-6']?.pricing).toEqual({ input: 3, output: 15 });
     expect(byId['claude-sonnet-5']?.pricing).toEqual({ input: 2, output: 10 });
     expect(byId['claude-sonnet-5']?.context_window).toBe(1_000_000);
+    expect(byId['claude-sonnet-5-5']?.tier).toBe('balanced');
+    expect(byId['claude-sonnet-5-5']?.label).toBe('Sonnet 5.5');
+    expect(byId['claude-sonnet-5-5']?.pricing).toEqual({ input: 2, output: 10 });
+    expect(byId['claude-sonnet-5-5']?.context_window).toBe(1_000_000);
+    expect(byId['claude-opus-5-5']?.tier).toBe('deep');
+    expect(byId['claude-opus-5-5']?.label).toBe('Opus 5.5');
+    expect(byId['claude-opus-5-5']?.pricing).toEqual({ input: 4, output: 20 });
+    expect(byId['claude-opus-5-5']?.context_window).toBe(1_000_000);
     expect(byId['claude-opus-4-6']?.pricing).toEqual({ input: 5, output: 25 });
     expect(byId['claude-haiku-4-5-20251001']?.pricing).toEqual({ input: 1, output: 5 });
     expect(byId['claude-sonnet-4-6']?.notes).toContain('Recommended');
@@ -361,8 +375,33 @@ describe('LLM_CATALOG.main_chat_models (standard-mode picker options)', () => {
       { id: 'claude-haiku-4-5-20251001', tier: 'fast' },
       { id: 'claude-sonnet-4-6', tier: 'balanced', balanced_model: 'claude-sonnet-4-6' },
       { id: 'claude-sonnet-5', tier: 'balanced', balanced_model: 'claude-sonnet-5' },
+      { id: 'claude-sonnet-5-5', tier: 'balanced', balanced_model: 'claude-sonnet-5-5' },
       { id: 'claude-opus-4-6', tier: 'deep' },
     ]);
+  });
+
+  it('anthropic offers Sonnet 5.5 as a balanced option but no Opus 5.5 option, since deep routes through MODEL_MAP', () => {
+    const opts = getCatalogForProvider('anthropic')!.main_chat_models ?? [];
+    expect(opts.filter((o) => o.id === 'claude-sonnet-5-5')).toEqual([
+      { id: 'claude-sonnet-5-5', tier: 'balanced', balanced_model: 'claude-sonnet-5-5' },
+    ]);
+    expect(opts.map((o) => o.id)).not.toContain('claude-opus-5-5');
+    expect(opts.filter((o) => o.tier === 'deep').map((o) => o.id)).toEqual([MODEL_MAP.deep]);
+  });
+
+  it('selecting Sonnet 5.5 as balanced_model routes balanced to it and leaves MODEL_MAP unchanged', () => {
+    expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5-5' })).toBe('claude-sonnet-5-5');
+    try {
+      setBalancedModelResolver('claude-sonnet-5-5');
+      expect(getModelId('balanced', 'anthropic')).toBe('claude-sonnet-5-5');
+    } finally {
+      setBalancedModelResolver(null);
+    }
+    expect(MODEL_MAP).toEqual({
+      deep: 'claude-opus-4-6',
+      balanced: 'claude-sonnet-4-6',
+      fast: 'claude-haiku-4-5-20251001',
+    });
   });
 
   it('mistral offers exactly the 3 tier representatives — Ministral 3B (fast extra) is EXCLUDED', () => {

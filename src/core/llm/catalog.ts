@@ -210,7 +210,17 @@ const ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [
     pricing: { input: 2, output: 10 },
     capabilities: ['vision', 'tool_use', 'extended_thinking'],
     residency: 'US (Anthropic; DPA + GDPR)',
-    notes: 'Newest balanced model — 1M native context, near-Opus capability, $2/$10 per 1M (below Sonnet 4.6\'s $3/$15; its new tokenizer counts about 30% more tokens for the same text). Opt-in via balanced_model.',
+    notes: 'Balanced model — 1M native context, near-Opus capability, $2/$10 per 1M (below Sonnet 4.6\'s $3/$15; its new tokenizer counts about 30% more tokens for the same text). Opt-in via balanced_model.',
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    tier: 'balanced',
+    label: 'Sonnet 5.5',
+    context_window: 1_000_000,
+    pricing: { input: 2, output: 10 },
+    capabilities: ['vision', 'tool_use', 'extended_thinking'],
+    residency: 'US (Anthropic; DPA + GDPR)',
+    notes: 'Newest balanced model, successor to Sonnet 5 — 1M native context, $2/$10 per 1M. Same tokenizer as Sonnet 5, so about 30% more tokens for the same text than Sonnet 4.6. Opt-in via balanced_model, not the default.',
   },
   {
     id: 'claude-opus-4-6',
@@ -230,7 +240,17 @@ const ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [
     pricing: { input: 5, output: 25 },
     capabilities: ['vision', 'tool_use', 'extended_thinking'],
     residency: 'US (Anthropic; DPA + GDPR)',
-    notes: 'Newest flagship deep model (GA 2026-07) — for complex agentic and enterprise work, same $5/$25 as Opus 4.6, adaptive thinking on by default. Offered alongside Fable 5 as a deep option.',
+    notes: 'Flagship deep model (GA 2026-07) — for complex agentic and enterprise work, same $5/$25 as Opus 4.6, adaptive thinking on by default. Offered alongside Fable 5 as a deep option.',
+  },
+  {
+    id: 'claude-opus-5-5',
+    tier: 'deep',
+    label: 'Opus 5.5',
+    context_window: 1_000_000,
+    pricing: { input: 4, output: 20 },
+    capabilities: ['vision', 'tool_use', 'extended_thinking'],
+    residency: 'US (Anthropic; DPA + GDPR)',
+    notes: 'Newest deep model, successor to Opus 5 — 1M native context, $4/$20 per 1M (below Opus 5\'s $5/$25). Same tokenizer as Opus 5. Opt-in as a model for the deep tier, not the default.',
   },
   {
     id: 'claude-fable-5',
@@ -992,7 +1012,7 @@ function tierMapForEntry(entry: CatalogProviderEntry): Record<ModelTier, string>
 /**
  * Build the standard-mode "main chat model" options for a provider entry: one
  * per reachable band (fast / balanced / deep), the Anthropic balanced band split
- * into its served-Sonnet variants (4.6 / 5) since that provider resolves balanced
+ * into its served-Sonnet variants (4.6 / 5 / 5.5) since that provider resolves balanced
  * via `resolveBalancedModel(config.balanced_model)`. A band is only offered if the
  * catalog actually lists the model its tier resolves to — so Ministral 3B (a fast
  * extra that `fast`→8B never reaches) is correctly excluded, and no option can
@@ -1031,7 +1051,7 @@ function buildMainChatModels(entry: CatalogProviderEntry): MainChatModel[] | und
  * single-model custom / OpenAI-compat provider whose tiers all resolve to one
  * model); the picker reads that absence as "hide, don't offer fake choices".
  * `resolvedBalanced` disambiguates the Anthropic balanced band's served-Sonnet
- * variants (4.6 vs 5) to the tenant's configured one so the label matches what
+ * variants (4.6 / 5 / 5.5) to the tenant's configured one so the label matches what
  * actually routes. Pure view over `main_chat_models`, so it can't drift from the
  * tier→model maps.
  */
@@ -1054,7 +1074,7 @@ export function mainChatTierLabels(
   for (const tier of ['fast', 'balanced', 'deep'] as const) {
     const forTier = models.filter((mc) => mc.tier === tier);
     if (forTier.length === 0) continue;
-    // The balanced band may carry two served-Sonnet variants; prefer the
+    // The balanced band may carry several served-Sonnet variants; prefer the
     // tenant's configured one so the label matches what runs.
     const pick =
       tier === 'balanced'

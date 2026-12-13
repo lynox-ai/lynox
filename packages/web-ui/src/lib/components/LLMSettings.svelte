@@ -129,7 +129,7 @@
 		gcp_project_id?: string;
 		gcp_region?: string;
 		default_tier?: string;
-		// Served-Sonnet variant the Anthropic `balanced` band resolves to (4.6 ↔ 5).
+		// Served-Sonnet variant the Anthropic `balanced` band resolves to (4.6 / 5 / 5.5).
 		// GET /api/config always sends a resolved value (defaults to Sonnet 4.6).
 		balanced_model?: string;
 		// CP-emitted tier ceiling (env → seed as a lock). Options above it render
