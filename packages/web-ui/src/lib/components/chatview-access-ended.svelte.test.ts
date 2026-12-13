@@ -104,11 +104,34 @@ describe('after an ended access the chat input cannot be used', () => {
 		expect(getUserMedia).not.toHaveBeenCalled();
 	});
 
-	it('takes no dragged file: no drop target, and a drop already under way adds nothing', async () => {
+	it('shows no drop target for a dragged file', async () => {
 		await mount('en', true);
 		target.querySelector('[data-owns-scroll]')!.dispatchEvent(drag('dragover'));
 		svelte.flushSync();
 		expect(overlay()).toBeNull();
+	});
+
+	it('keeps the microphone button to stop a recording that runs when the access ends', async () => {
+		// A device that answers: the shortcut starts a real recording.
+		getUserMedia.mockImplementation(async () => ({ getTracks: () => [{ stop: () => {}, kind: 'audio', readyState: 'live', addEventListener: () => {} }], getAudioTracks: () => [] }));
+		vi.stubGlobal('MediaRecorder', class {
+			static isTypeSupported(): boolean { return true; }
+			mimeType = 'audio/webm';
+			state = 'inactive';
+			ondataavailable: unknown = null;
+			onstop: unknown = null;
+			start(): void { this.state = 'recording'; }
+			stop(): void { this.state = 'inactive'; }
+			addEventListener(): void {}
+		});
+		await mount('en', false);
+		await tapTwice();
+		svelte.flushSync();
+		const stop = button(i18n.t('chat.voice_stop'));
+		expect(stop).not.toBeNull();
+		session.markAccessEnded();
+		svelte.flushSync();
+		expect(button(i18n.t('chat.voice_stop')).disabled).toBe(false);
 	});
 
 	it('drops nothing when the access ends while a file is being dragged', async () => {

@@ -278,6 +278,16 @@ describe('statuses and notes come from the engine and are named', () => {
 		expect(text(li?.querySelector('[data-route]'))).toContain('instance:remember#create:create');
 	});
 
+	it('an approved send says its recipients and who approved it, each once', async () => {
+		const send = (n: number, by: string): unknown => ({ kind: 'step', action: 'mail_send:send', target: `approval ap-${String(n)}: mail_send, ${String(n)} recipient${n === 1 ? '' : 's'}, approved by ${by}`, at: NOW, person: IDA, status: 'done' });
+		await render([send(1, 'owner'), send(3, 'mandate'), send(2, 'unknown')]);
+		expect(items().map((li) => text(li.querySelector('[data-word]')))).toEqual([
+			'Freigegebene Mail gesendet · 1 Empfänger · freigegeben von dir',
+			'Freigegebene Mail gesendet · 3 Empfänger · freigegeben von einer Person mit Zugang',
+			'Freigegebene Mail gesendet · 2 Empfänger · freigebende Person nicht erfasst',
+		]);
+	});
+
 	it('a step without a word of its own says its group, never the raw identifier alone', async () => {
 		await render([{ kind: 'step', action: 'POST /api/tasks/:id/confirm', target: '/api/tasks/t-1/confirm', at: NOW, person: IDA, status: 'done' }]);
 		expect(text(items()[0]?.querySelector('[data-word]'))).toBe('Aktion in der Oberfläche');
