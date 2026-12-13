@@ -1149,7 +1149,7 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // and emails the customer, and pays it back through the gateway only with `api_refund` (which
   // v4 defaults to false; its `refunds/preview` only computes one), and `order-notes` emails a
   // note marked `is_customer_note` to the customer. A refund's DELETE is held as on the v3 route.
-  { path: WOO('refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce records this refund and emails the customer, and if asked to pays it back through the payment gateway' },
+  { path: WOO('refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce records this refund, emails the customer and, if the request asks for it, pays the amount back through the payment gateway' },
   { path: WOO('order-notes', ''), fields: ['is_customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
   // An order's fulfillments (WooCommerce's fulfillments feature): creating, updating or deleting
   // one with `notify_customer` emails the customer, on the v3 route below the order and on the v4

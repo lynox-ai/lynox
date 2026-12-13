@@ -456,8 +456,8 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'WooCommerce schickt dem Kunden die Bestellung oder eine Nachricht dazu per E-Mail',
   ['WooCommerce emails a note marked for the customer to the customer']:
     'WooCommerce schickt dem Kunden eine für ihn bestimmte Notiz per E-Mail',
-  ['WooCommerce records this refund and emails the customer, and if asked to pays it back through the payment gateway']:
-    'WooCommerce verbucht diese Rückerstattung und schickt dem Kunden eine E-Mail, und auf Wunsch zahlt es sie über das Zahlungsgateway zurück',
+  ['WooCommerce records this refund, emails the customer and, if the request asks for it, pays the amount back through the payment gateway']:
+    'WooCommerce verbucht diese Rückerstattung, schickt dem Kunden eine E-Mail und erstattet den Betrag über das Zahlungsgateway zurück, wenn die Anfrage das verlangt',
   ['WooCommerce emails the customer about this shipment of their order']:
     'WooCommerce schickt dem Kunden eine E-Mail zu dieser Lieferung seiner Bestellung',
   ['WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account']:
