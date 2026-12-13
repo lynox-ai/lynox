@@ -15,7 +15,7 @@ const SELECT_ALL = /SELECT\s+(?:\w+\.)?\*[^`'"]*\bFROM\s+bulk_targets\b/gi;
 /** Every file that names the column today, with why that is not a way to a model. */
 const EXPECTED: Record<string, { count: number; why: string }> = {
   'src/core/engine-db.ts': { count: 1, why: 'the migration that adds the column' },
-  'src/core/bulk-ledger.ts': { count: 17, why: 'recordRead writes it from the store\'s read (and its doc names it); getPreview reads it for the targets route (the owner and read-only mandates); planUndo copies it, still encrypted, from the source target to the undo target; targetTitlesOf reads it for the owner\'s access log only (`GET /api/access-trail`, owner only, through nameReads, never into a row); purgeIdleRuns sets it to NULL when a family is emptied' },
+  'src/core/bulk-ledger.ts': { count: 22, why: 'recordRead writes it from the store\'s read, on a target left out for what it holds too (and its doc names it); targetTitles reads at most five for shopifyTitlesNotFound, which compares them with the titles the owner named and hands on only those named values, a model only their count; getPreview reads it for the targets route (the owner and read-only mandates); planUndo copies it, still encrypted, from the source target to the undo target; targetTitlesOf reads it for the owner\'s access log only (`GET /api/access-trail`, owner only, through nameReads, never into a row); purgeIdleRuns sets it to NULL when a family is emptied' },
   'src/core/export-tables.ts': { count: 1, why: 'the customer\'s data export decrypts it' },
 };
 
