@@ -1239,13 +1239,22 @@ export interface BulkFieldMarkupChange {
  *  characters show as their marks (`bulkVisibleText`). A `"` in a value shows as `&quot;`, so a
  *  value cannot close its quote and seem to set a second attribute, and a `&` as `&amp;`, so a
  *  typed `&quot;` does not read as a quote; an element outside HTML
- *  carries its namespace (`svg:a`), so an SVG link does not read as an HTML one. */
+ *  carries its namespace (`svg:a`), so an SVG link does not read as an HTML one.
+ *  Names are replaced the same way, and a `<` in them as `&lt;`, so an attribute named `x="y`
+ *  does not read as an attribute with a value; a `:` in an HTML element's name shows as `&colon;`,
+ *  so it does not read as a namespace. Names and values are not running text: every hidden
+ *  character in them shows (`inPlace: false`), also one allowed between letters, so a soft hyphen
+ *  in a link target is marked. Only the element's text is running text. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
 	if (item.kind === 'comment') return bulkVisibleText(`<!--${item.text ?? ''}-->`);
-	const attrs = item.attributes.map(([name, value]) => ` ${name}="${value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"`).join('');
-	const name = item.namespace === 'html' ? item.element : `${item.namespace}:${item.element}`;
+	const replaced = (s: string): string => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+	const shownName = (s: string): string => visibleText(replaced(s).replaceAll('<', '&lt;'), { inPlace: false });
+	const attrs = item.attributes
+		.map(([name, value]) => ` ${shownName(name)}="${visibleText(replaced(value), { inPlace: false })}"`).join('');
+	const element = shownName(item.element);
+	const name = item.namespace === 'html' ? element.replaceAll(':', '&colon;') : `${item.namespace}:${element}`;
 	const open = `<${name}${attrs}>`;
-	return bulkVisibleText(item.text === null ? open : `${open}${item.text}</${name}>`);
+	return item.text === null ? open : `${open}${bulkVisibleText(item.text)}</${name}>`;
 }
 
 /** One line of a target's markup list. */

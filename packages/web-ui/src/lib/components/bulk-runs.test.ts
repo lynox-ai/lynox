@@ -2352,6 +2352,28 @@ describe('the markup list of a target (1010)', () => {
 		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B']] })).toBe(`<a href="https://a.example/${bulkVisibleText('\u200B')}">`);
 	});
 
+	it('shows a name with a quote replaced, so it does not read as an attribute with a value', () => {
+		const named = bulkMarkupItemText({ ...link, attributes: [['x="https://evil.example/', 'y']] });
+		expect(named).toBe('<a x=&quot;https://evil.example/="y">');
+		expect(named).not.toBe(bulkMarkupItemText({ ...link, attributes: [['x', 'https://evil.example/'], ['', 'y']] }));
+		expect(bulkMarkupItemText({ ...link, attributes: [['<b', '1']] })).toBe('<a &lt;b="1">');
+		expect(bulkMarkupItemText({ ...link, element: 'x"y', attributes: [] })).toBe('<x&quot;y>');
+	});
+
+	it('shows a colon in an HTML element name replaced, so it does not read as a namespace', () => {
+		expect(bulkMarkupItemText({ ...link, element: 'svg:a' })).toBe('<svg&colon;a href="https://partner.example/p?q=1&amp;r=2">');
+		expect(bulkMarkupItemText({ ...link, element: 'svg:a' })).not.toBe(bulkMarkupItemText({ ...link, namespace: 'svg' }));
+	});
+
+	it('marks a soft hyphen between letters in a link target, where running text would keep it in place', () => {
+		const shy = String.fromCodePoint(0xad);
+		const target = bulkMarkupItemText({ ...link, attributes: [['href', `https://pay${shy}pal.example/`]] });
+		expect(target).toBe('<a href="https://pay\u27E8U+00AD\u27E9pal.example/">');
+		expect(target).not.toBe(bulkMarkupItemText({ ...link, attributes: [['href', 'https://paypal.example/']] }));
+		// The element's own text is running text: a soft hyphen between its letters stays in place.
+		expect(bulkMarkupItemText({ ...script, text: `ste${shy}al()` })).toBe(`<script>ste${shy}al()</script>`);
+	});
+
 	it('lists a write under a head naming the field, added and removed, and says plain formatting is left out', () => {
 		const list = bulkMarkupList({ field: 'description', added: [link, templated], removed: [image], addsOutsideAllowlist: true }, false, 'Beschreibung', DE);
 		expect(list.head).toBe('Geändertes Markup (Beschreibung):');
