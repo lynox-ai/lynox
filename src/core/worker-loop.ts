@@ -1485,6 +1485,15 @@ export class WorkerLoop {
     }
   }
 
+  /** Whether the run that asked still holds the trigger's lease at `now`, unrecorded (`TaskManager.askingRunLeaseLives`). A store that cannot say reads as no: the row goes the way it went before. */
+  #askingRunLeaseLives(id: string, now: string): boolean {
+    try {
+      return this.engine.getTaskManager()?.askingRunLeaseLives(id, now) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Whether the trigger is a lost wait now (`TaskManager.isLostWait`). A store that cannot say reads as no: the start goes the way it went before. */
   #isLostWait(id: string, now: string): boolean {
     try {
@@ -1990,9 +1999,17 @@ export class WorkerLoop {
       // and before this fence it did exactly that, because the throw escaped
       // straight past the dispatch loop.
       try {
-        for (const parked of taskManager.getExpiredWaitingTriggers()) {
+        const sweptAt = new Date().toISOString();
+        for (const parked of taskManager.getExpiredWaitingTriggers(sweptAt)) {
           // The same for an expired wait: a live test ends its own wait, as a test.
           if (this.activeTasks.get(parked.id)?.handRun === true) continue;
+          // A wait whose deadline passed while the run that asked still holds its lease is left
+          // here. That run, if it lives, ends its own wait: its wait closes the question at the
+          // deadline, and the run records its end under its lease. If it died, the lost-wait sweep
+          // above records it once its lease runs out: interrupted with no retry, any answer
+          // detached. Ended here, it would be recorded failed with its answer still attached, and
+          // a retry would start it again from the top and take that answer.
+          if (this.#askingRunLeaseLives(parked.id, sweptAt) && !this.#isProposal(parked)) continue;
           // Read before the expiry below settles it, and from any status: the engine's own
           // expiry may already have settled the question (register: hand-run question origin).
           const asked = this.engine.getPromptStore()?.getLatestForTrigger(parked.id);

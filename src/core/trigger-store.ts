@@ -487,6 +487,17 @@ const LOST_WAIT_SQL = `${HELD_BY_ASKING_RUN_SQL}
          AND source NOT IN ('webhook', 'inbox_event')
          AND NOT (COALESCE(confirmed_at, '') = '' AND COALESCE(edited_by, created_by, '') LIKE ?)`;
 
+/**
+ * {@link HELD_BY_ASKING_RUN_SQL} whose lease still lives: the run that asked may be alive and end
+ * its own wait, or have died within the lease's lifetime. Left out, as in {@link LOST_WAIT_SQL}:
+ * triggers whose runs come from events (`webhook`, `inbox_event`). Binds two parameters, in this
+ * order: {@link WAITING}, now.
+ */
+const ASKING_RUN_LEASE_LIVES_SQL = `${HELD_BY_ASKING_RUN_SQL}
+         AND lease_until IS NOT NULL
+         AND lease_until > ?
+         AND source NOT IN ('webhook', 'inbox_event')`;
+
 /** What a lost wait looked like when it was settled: read before anything in the row is written. */
 export interface LostWait {
   /** When the lost run took its lease: the start of the run that asked. */
@@ -1475,6 +1486,11 @@ export class TriggerStore {
   /** Whether the trigger is parked under the lease of the run that asked, live or lapsed ({@link HELD_BY_ASKING_RUN_SQL}). */
   heldByAskingRun(id: string): boolean {
     return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${HELD_BY_ASKING_RUN_SQL}`).get(id, WAITING) !== undefined;
+  }
+
+  /** Whether the trigger is parked under a lease of the run that asked that still lives at `now` ({@link ASKING_RUN_LEASE_LIVES_SQL}). */
+  askingRunLeaseLives(id: string, now: string = new Date().toISOString()): boolean {
+    return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${ASKING_RUN_LEASE_LIVES_SQL}`).get(id, WAITING, now) !== undefined;
   }
 
   /** Every parked trigger whose asking run's lease ran out unrecorded by `now` ({@link LOST_WAIT_SQL}). */

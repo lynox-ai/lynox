@@ -793,3 +793,80 @@ describe('a run whose park finds its lease gone', () => {
     expect(a.abort).not.toHaveBeenCalled();
   });
 });
+
+describe('a wait whose deadline passes while the lease of the run that asked lives', () => {
+  /** The question's deadline and the row's wait both run out now, as one number (the park reads one off the other). */
+  function deadlinePasses(p: Proc): void {
+    const past = new Date(Date.now() - 1000).toISOString();
+    p.history.getDb().prepare('UPDATE pending_prompts SET expires_at = ? WHERE id = ?').run(past, question(p).id);
+    p.db.prepare('UPDATE triggers SET waiting_until = ? WHERE id = ?').run(past, 'p');
+  }
+
+  it('a wait whose deadline passes while the lease of the run that asked still lives is left by the expiry sweep, and recorded interrupted without retry once the lease runs out, its answer detached', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a, { once: true, maxRetries: 3 });
+    await askAndPark(a);
+    expect(b.prompts.answerUser(question(b).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    deadlinePasses(a);
+    expect(b.tm.getExpiredWaitingTriggers().map((t) => t.id), 'the deadline passed').toEqual(['p']);
+    await tick(b);
+    await tick(b);
+    const left = row(b);
+    expect(left.status, 'left by the expiry sweep: still waiting').toBe('waiting');
+    expect([left.last_run_status, left.retry_count ?? 0], 'nothing recorded, no retry').toEqual([null, 0]);
+    expect(b.prompts.getAnsweredForTrigger('p'), 'the answer still attached while the lease lives').toBeDefined();
+    expect(b.turns, 'nothing ran').toEqual([]);
+    lapse(a);
+    await tick(b);
+    const ended = row(b);
+    expect([ended.last_run_status, ended.next_run_at, ended.retry_count ?? 0], 'recorded interrupted, never due again, no retry').toEqual(['interrupted', null, 0]);
+    expect(ended.lease_holder, 'its lease cleared').toBeNull();
+    expect(b.prompts.getAnsweredForTrigger('p'), 'the answer detached').toBeUndefined();
+    await tick(b);
+    await tick(b);
+    expect(b.turns, 'not started again').toEqual([]);
+    expect(a.turns, 'the run that asked ran once').toHaveLength(1);
+    expect(row(b).retry_count ?? 0, 'and no retry was booked later').toBe(0);
+  });
+
+  it('a live holder whose deadline passed closes its own question and records its end under its lease; the other loop\'s sweeps do not touch it', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    // Shortened, so that a renewal shows as a later time.
+    const leaseBefore = new Date(Date.now() + 60_000).toISOString();
+    a.db.prepare('UPDATE triggers SET lease_until = ? WHERE id = ?').run(leaseBefore, 'p');
+    await poll();
+    await poll();
+    expect(Date.parse(row(a).lease_until!), 'the holder renewed its lease').toBeGreaterThan(Date.parse(leaseBefore));
+    expect(question(a).status, 'its question still open').toBe('pending');
+    const aRecords = vi.spyOn(a.tm, 'recordTaskRun');
+    const bRecords = vi.spyOn(b.tm, 'recordTaskRun');
+    const bExpires = vi.spyOn(b.prompts, 'expirePendingForTrigger');
+    deadlinePasses(a);
+    await tick(b);
+    await tick(b);
+    expect(row(b).status, 'the other loop left the row waiting').toBe('waiting');
+    expect(question(b).status, 'and the question open').toBe('pending');
+    expect(bExpires, 'its expiry sweep closed nothing').not.toHaveBeenCalled();
+    await poll();
+    await until(() => a.finished === 1, 'the holder\'s run finished');
+    expect(question(a), 'the holder\'s own wait closed its question at the deadline').toMatchObject({ status: 'expired', closed_reason: 'timed_out' });
+    expect(a.answers, 'with no answer').not.toContain(ANSWER);
+    expect(aRecords, 'the holder recorded its end once').toHaveBeenCalledTimes(1);
+    expect(aRecords.mock.calls[0]![3], 'under its lease').toMatchObject({ leaseHolder: expect.any(String) });
+    const ended = row(a);
+    expect([ended.status === 'waiting', ended.lease_holder], 'its wait ended and its lease released').toEqual([false, null]);
+    await tick(b);
+    await tick(b);
+    expect(bRecords, 'the other loop recorded nothing').not.toHaveBeenCalled();
+    expect(bExpires, 'and closed nothing').not.toHaveBeenCalled();
+    expect(told(b)).toEqual([]);
+  });
+});

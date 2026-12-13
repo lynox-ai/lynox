@@ -7068,9 +7068,13 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     h.loop.stop();
   });
 
-  it('twin: an ORDINARY run parked on a question is swept as before, and its live run takes its own answer without a re-arm', async () => {
+  it('twin: an ORDINARY run parked on a question is swept as before once its lease ran out too, and its live run takes its own answer without a re-arm', async () => {
     const a = await startParked(true);
     history.updateTrigger(a.t.id, { waitingUntil: '2020-01-01T00:00:00.000Z' });
+    // While the lease of the run that asked lives, the sweep leaves its wait to that run.
+    const holder = tm.leaseOf(a.t.id)?.holder;
+    expect(holder).toEqual(expect.any(String));
+    expect(tm.renewLease(a.t.id, holder!, new Date(Date.now() - 1000).toISOString())).toBe(true);
     await a.loop.tick();
     expect(tm.getTrigger(a.t.id)!.last_run_status).toBe('failed');
     a.loop.stop();

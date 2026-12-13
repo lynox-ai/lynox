@@ -4175,6 +4175,11 @@ export class RunHistory {
     return this._triggerStore?.heldByAskingRun(id) ?? false;
   }
 
+  /** See {@link TriggerStore.askingRunLeaseLives}. False without a trigger store. */
+  triggerAskingRunLeaseLives(id: string, now?: string): boolean {
+    return this._triggerStore?.askingRunLeaseLives(id, now) ?? false;
+  }
+
   /** See {@link TriggerStore.getLostWaiting}. Empty without a trigger store. */
   getLostWaitingTriggers(now?: string): TriggerRecord[] {
     return this._triggerStore?.getLostWaiting(now) ?? [];

@@ -1165,6 +1165,11 @@ export class TaskManager {
     return this.history.triggerHeldByAskingRun(id);
   }
 
+  /** Whether a parked trigger is held under a lease of the run that asked that still lives at `now`. */
+  askingRunLeaseLives(id: string, now?: string): boolean {
+    return this.history.triggerAskingRunLeaseLives(id, now);
+  }
+
   /** Parked triggers whose asking run's lease ran out without a recorded end: the run is lost. */
   getLostWaiting(now?: string): TriggerRecord[] {
     return this.history.getLostWaitingTriggers(now);
