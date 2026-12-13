@@ -874,6 +874,10 @@ describe('heldBackModelNamed', () => {
     expect(heldBackModelNamed({ background_model: proxied }, { background_model: OPUS55 })).toBe('claude-opus-5-5');
   });
 
+  it('names a stored held-back model sent back on another provider with the same endpoint', () => {
+    expect(heldBackModelNamed({ tier_set: { deep: { provider: 'vertex', model_id: 'claude-opus-5-5' } } }, { tier_set: { deep: OPUS55 } })).toBe('claude-opus-5-5');
+  });
+
   it('names nothing for offered models, cleared slots or an update without models', () => {
     expect(heldBackModelNamed({ tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5' }, fast: null } }, {})).toBeUndefined();
     expect(heldBackModelNamed({ background_model: null }, { background_model: SONNET55 })).toBeUndefined();
