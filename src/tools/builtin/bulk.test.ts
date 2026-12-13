@@ -360,9 +360,11 @@ describe('bulk_plan over data-store rows', () => {
     const s0 = preview.find((t) => t.key === 'S0')!;
     expect(s0).toMatchObject({ change: 'invalid', error: 'bad_value', title: `${MARK}-0`, rejected: { field: 'price', value: 'abc' } });
     expect(s0.before).toEqual({ absent: false, value: { sku: 'S0', price: 10, note: `${MARK}-0` } });
-    // Refused, so no change: no after-state and no diff.
+    // Refused, so no change: no after-state, no diff, and no field changed (null would read as a
+    // judged target still without its verdict).
     expect(s0.after).toBeNull();
     expect(s0.diff).toEqual({ kind: 'none' });
+    expect(s0.changedFields).toBe(0);
     const s1 = preview.find((t) => t.key === 'S1')!;
     expect(s1.rejected).toEqual({ field: 'price' });
     expect(JSON.stringify(s1)).not.toContain(token);

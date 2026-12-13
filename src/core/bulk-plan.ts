@@ -493,12 +493,18 @@ export function planDataStore(
     if ('invalid' in mapped) {
       // Kept for the owner's page: the row as it stands and the field the plan could not write,
       // with the value it planned unless that value holds a secret.
+      // Stored like a valid target's images, so held to the same caps: each one to the per-target
+      // cap (a larger one is left out, the field alone stays), all of them to the plan's total.
+      const value = mapped.value ?? null;
       const rejected: BulkRejectedValue | undefined = mapped.field === undefined ? undefined
-        : scanSecret(JSON.stringify(mapped.value ?? null)) !== null ? { field: mapped.field }
-          : { field: mapped.field, value: mapped.value ?? null };
+        : scanSecret(JSON.stringify(value)) !== null || imageBytes(value) > BULK_MAX_TARGET_BYTES ? { field: mapped.field }
+          : { field: mapped.field, value };
+      const kept = existing !== undefined && imageBytes(existing) <= BULK_MAX_TARGET_BYTES ? existing : undefined;
+      if (kept) budget.charge(imageBytes(kept));
+      if (rejected !== undefined) budget.charge(imageBytes(rejected));
       return {
         key, invalid: mapped.invalid,
-        ...(existing ? { before: { absent: false, value: existing } as BeforeImage } : {}),
+        ...(kept ? { before: { absent: false, value: kept } as BeforeImage } : {}),
         ...(rejected !== undefined ? { rejected } : {}),
         ...nameOf(existing),
       };

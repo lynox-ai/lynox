@@ -2498,7 +2498,9 @@ export class BulkLedger {
       const rejected = refusedRow && r.after_planned !== null ? rejectedShape(JSON.parse(this.engineDb.dec(r.after_planned)) as unknown) : null;
       // A judged target without its verdict holds the template (every field null), not a plan:
       // shown as no after-state, never as a write that empties every field.
-      const undecided = (judged && r.judged_at === null && r.change !== 'invalid') || refusedRow;
+      const pending = judged && r.judged_at === null && r.change !== 'invalid';
+      // A refused data-store row holds the refused value there, not an after-state: shown as none.
+      const undecided = pending || refusedRow;
       const after: unknown = undecided || r.after_planned === null ? null : JSON.parse(this.engineDb.dec(r.after_planned));
       const prior = before !== null && !before.absent ? before.value : null;
       const sentUnchanged = external && prior !== null && typeof prior === 'object' && after !== null && typeof after === 'object'
@@ -2555,7 +2557,7 @@ export class BulkLedger {
       const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(found, after, htmlFields) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
-        changedFields: undecided ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
+        changedFields: pending ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
         error: r.error, deselected: r.deselected_at !== null, written: r.written === 1, undone: r.undone === 1,
         // Only beside an error a target still to write can carry: what the page says about it.
         ...(r.error !== null && r.change !== 'invalid' ? { applied: r.applied === 1, sendUnclear: r.send_unclear === 1 } : {}),

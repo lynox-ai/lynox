@@ -9,7 +9,7 @@ import {
   BULK_MAX_TARGET_BYTES, BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError,
   parseCsv, parseSourceText, planDataStore, planWorkspace, readBulkImage, rowsToSource,
 } from './bulk-plan.js';
-import type { WorkspaceAccess } from './bulk-plan.js';
+import type { SourceRow, WorkspaceAccess } from './bulk-plan.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkLedger } from './bulk-ledger.js';
 import type { PlannedTarget } from './bulk-ledger.js';
 import { EngineDb } from './engine-db.js';
@@ -190,6 +190,50 @@ describe('planDataStore', () => {
       { target: 'S0x', after: { sku: 'other' } },
     ], store, 'products', noSecret))).toEqual(['bad_key', 'bad_key']);
     expect(reasons(planDataStore([{ target: 'abc', after: {} }], store, 'nums', noSecret))).toEqual(['bad_key']);
+  });
+
+  // Rows whose JSON is large but under the per-target cap: 128 KB of control characters, about
+  // 0.77 MB serialized each; a valid target counts its row twice (before and after).
+  function bigRows(n: number): void {
+    store.createCollection({
+      name: 'big', scope, uniqueKey: ['sku'],
+      columns: [{ name: 'sku', type: 'string' }, { name: 'note', type: 'string' }, { name: 'price', type: 'number' }],
+    });
+    const note = '\u0001'.repeat(128 * 1024);
+    for (let i = 0; i < n; i++) store.insertRecords({ collection: 'big', records: [{ sku: `B${String(i)}`, note, price: 1 }], stamp: TEST_STAMP });
+  }
+  const refusedRows = (from: number, n: number): SourceRow[] => Array.from({ length: n }, (_, i) => ({ target: `B${String(from + i)}`, after: { price: 'abc' } }));
+  const validRows = (from: number, n: number): SourceRow[] => Array.from({ length: n }, (_, i) => ({ target: `B${String(from + i)}`, after: { price: 2 } }));
+
+  it('counts the rows a plan keeps for its refused targets against the total cap', () => {
+    bigRows(48);
+    expect(() => planDataStore(refusedRows(0, 48), store, 'big', noSecret)).toThrow('in total');
+  });
+
+  it('counts refused and valid targets against one total, each half under it alone', () => {
+    bigRows(32);
+    expect(reasons(planDataStore(refusedRows(16, 16), store, 'big', noSecret))).toEqual(Array(16).fill('bad_value'));
+    expect(reasons(planDataStore(validRows(0, 16), store, 'big', noSecret))).toEqual(Array(16).fill(null));
+    expect(() => planDataStore([...validRows(0, 16), ...refusedRows(16, 16)], store, 'big', noSecret)).toThrow('in total');
+  });
+
+  it('keeps no row or refused value larger than one target may be, only the field', () => {
+    store.createCollection({
+      name: 'big', scope, uniqueKey: ['sku'],
+      columns: [{ name: 'sku', type: 'string' }, { name: 'note', type: 'string' }, { name: 'price', type: 'number' }],
+    });
+    store.insertRecords({ collection: 'big', records: [{ sku: 'L0', note: 'x'.repeat(BULK_MAX_TARGET_BYTES), price: 1 }, { sku: 'L1', note: 'small', price: 1 }, { sku: 'L2', note: 'small', price: 1 }], stamp: TEST_STAMP });
+    const [large, small, value] = planDataStore([
+      { target: 'L0', after: { price: 'abc' } },
+      { target: 'L1', after: { price: 'abc' } },
+      { target: 'L2', after: { rabatt: 'y'.repeat(BULK_MAX_TARGET_BYTES) } },
+    ], store, 'big', noSecret);
+    expect(large).toMatchObject({ key: 'L0', invalid: 'bad_value', rejected: { field: 'price', value: 'abc' } });
+    expect(large).not.toHaveProperty('before');
+    // Control: a row under the cap is kept.
+    expect(small).toMatchObject({ key: 'L1', before: { absent: false, value: { sku: 'L1', note: 'small', price: 1 } } });
+    expect(value).toMatchObject({ key: 'L2', invalid: 'unknown_column' });
+    expect((value as { rejected?: unknown }).rejected).toEqual({ field: 'rabatt' });
   });
 
   it('reads an empty cell in a typed column as no value', () => {
