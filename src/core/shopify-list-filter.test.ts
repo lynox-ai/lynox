@@ -169,13 +169,13 @@ describe('a Shopify list source with filters, as the planner gives it', () => {
     parseListSource(HOST, { form: 'shopify', filters, after: { title: 'x' } }, 'PATCH', scan);
 
   it('refuses empty filters and an empty value instead of reading every product', () => {
-    for (const f of [{}, [], 'Tee', null, 5]) expect(() => parse(f), JSON.stringify(f)).toThrow('source_list.filters for form shopify must name one or more of product_type, vendor, status.');
+    for (const f of [{}, [], 'Tee', null, 5]) expect(() => parse(f), JSON.stringify(f)).toThrow('source_list.filters for form shopify must name one or more of product_type, vendor, status, title.');
     expect(() => parse({ product_type: '' })).toThrow(shopifyFilterRefusal('product_type'));
     expect(() => parse({ vendor: ' ' })).toThrow(shopifyFilterRefusal('vendor'));
   });
 
   it('refuses a key it does not know, and a value that looks like a credential', () => {
-    expect(() => parse({ product_type: 'Tee', tag: 'x' })).toThrow('source_list.filters for form shopify may only use: product_type, vendor, status.');
+    expect(() => parse({ product_type: 'Tee', tag: 'x' })).toThrow('source_list.filters for form shopify may only use: product_type, vendor, status, title.');
     expect(() => parse({ vendor: 'Acme' }, (t) => (t === 'Acme' ? 'token' : null))).toThrow('source_list.filters.vendor holds something that looks like a credential.');
   });
 

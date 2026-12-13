@@ -247,6 +247,38 @@ describe('approving a preview', () => {
 			await render();
 			expect(texts()).toContain('Gelesen werden nur Produkte mit dem Status „aktiv“.');
 		});
+		it('names the titles no product holds after the title line, before the approval, and no status (U-670)', async () => {
+			german();
+			run = makeRun({ listFilters: { title: ['Bio Tee', 'Gibt es nicht'] }, listTitlesNotFound: ['Gibt es nicht'] });
+			await render();
+			const all = texts();
+			const line = 'Im Shop gibt es kein Produkt mit dem Titel „Gibt es nicht“. Es ist nicht in diesem Lauf. lynox sucht nach dem ganzen Titel, nicht nach einem Teil davon oder einem ähnlichen. Prüf den Titel im Shop und bitte lynox im Chat, dafür einen neuen Lauf zu planen.';
+			expect(all[all.indexOf('Gelesen werden nur die Produkte mit einem dieser Titel: „Bio Tee“ oder „Gibt es nicht“.') + 1]).toBe(line);
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe(line);
+			expect(target.textContent).not.toContain('Status');
+		});
+		it('names the missing titles also where nothing is left to write', async () => {
+			german();
+			// The one listed product holds the first title under another spelling: left out, and its row says why.
+			run = makeRun({ listFilters: { title: ['Gruntee', 'Gibt es nicht'] }, listTitlesNotFound: ['Gibt es nicht'], total: 1, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
+			targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'not_in_filter', deselected: false }];
+			await render();
+			expect(target.querySelector('#bulk-approve-nothing')).not.toBeNull();
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).toContain('Gibt es nicht');
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).not.toContain('Gruntee');
+			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toContain(t('bulk.invalid.not_in_filter_title'));
+			// The titles the sentences speak of stand first, so the owner can compare the spelling (U-676).
+			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+			const lines = [...block.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? '');
+			expect(lines[0]).toBe('Gelesen werden nur die Produkte mit einem dieser Titel: „Gruntee“ oder „Gibt es nicht“.');
+			expect(block.querySelector('p')?.nextElementSibling?.id).toBe('bulk-approve-nothing');
+		});
+		it('names no missing title where every title was found', async () => {
+			german();
+			run = makeRun({ listFilters: { title: 'Bio Tee' }, listTitlesNotFound: [] });
+			await render();
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')).toBeNull();
+		});
 		it('names no status for a list that is not a store\'s products', async () => {
 			german();
 			run = makeRun({ listFilters: null });

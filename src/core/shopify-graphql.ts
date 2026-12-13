@@ -86,7 +86,7 @@ export function shopifyGraphqlEndpoint(host: string): string | null {
 /** The fields a Shopify list may be narrowed by, in the order `$q` names them (PRD shopify-preset §22).
  *  `status` is a product's state in the store: without it the search lists every product, in every
  *  status, gift cards included, so a run meant to leave drafts and archived products out names it. */
-export const SHOPIFY_LIST_FILTER_KEYS = ['product_type', 'vendor', 'status'] as const;
+export const SHOPIFY_LIST_FILTER_KEYS = ['product_type', 'vendor', 'status', 'title'] as const;
 export type ShopifyListFilterKey = (typeof SHOPIFY_LIST_FILTER_KEYS)[number];
 /** The values `status` takes, as the store's search spells them; the read answers them in capitals.
  *  The four of the Admin API's `ProductStatus` (2026-10, read from the schema). */
@@ -190,13 +190,33 @@ export function isShopifyFilterValue(value: unknown): value is string {
   return !value.split(/[^\p{L}\p{M}\p{N}]+/u).some((w) => SEARCH_WORD.test(w));
 }
 
-/** Whether `filters` names only known keys, at least one, each with a value the rule takes. */
+/** How many products a run may name by title: a few to try lynox on, not a group. A store's
+ *  search takes `title:"…"` as the whole title, up to letter case, and no part of it (measured on a
+ *  development store, 2026-12-13, Admin API 2026-10), so each title lists the products of that title. */
+export const SHOPIFY_LIST_TITLE_MAX = 5;
+
+/** Whether a `title` filter's value is one title the value rule takes, or a list of 2–{@link SHOPIFY_LIST_TITLE_MAX} of them. */
+export function isShopifyTitleValues(value: unknown): value is ShopifyListFilterValue {
+  return isShopifyFilterValues(value) && (typeof value === 'string' || value.length <= SHOPIFY_LIST_TITLE_MAX);
+}
+
+/** The one sentence a refused `title` filter gives: its size and that it stands alone, never a value. */
+export const SHOPIFY_TITLE_REFUSAL = `source_list.filters.title names 1 to ${String(SHOPIFY_LIST_TITLE_MAX)} products by their whole title as the store shows it (one as text, 2 to ${String(SHOPIFY_LIST_TITLE_MAX)} as a list, no two the same up to letter case), and stands alone: no product_type, vendor or status beside it.`;
+
+/** The value rule of one filter key: `status` takes its four words, `title` a few titles, the groups the value rule. */
+export function shopifyFilterValueCheck(key: string): (value: unknown) => value is ShopifyListFilterValue {
+  return key === 'status' ? isShopifyStatusValues : key === 'title' ? isShopifyTitleValues : isShopifyFilterValues;
+}
+
+/** Whether `filters` names only known keys, at least one, each with a value the rule takes; a
+ *  `title` names the products of the run by itself, so no other key stands beside it. */
 export function isShopifyListFilters(filters: unknown): filters is ShopifyListFilters {
   if (typeof filters !== 'object' || filters === null || Array.isArray(filters)) return false;
   const keys = Object.keys(filters);
   return keys.length > 0
     && keys.every((k) => (SHOPIFY_LIST_FILTER_KEYS as readonly string[]).includes(k))
-    && keys.every((k) => (k === 'status' ? isShopifyStatusValues : isShopifyFilterValues)((filters as Record<string, unknown>)[k]));
+    && (!keys.includes('title') || keys.length === 1)
+    && keys.every((k) => shopifyFilterValueCheck(k)((filters as Record<string, unknown>)[k]));
 }
 
 /** `$q` of one list page: the products after `afterId`, then each filter as a quoted value, a list
