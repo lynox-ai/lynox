@@ -234,11 +234,11 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/inbox/contacts/:email': { name: 'contact' },
   'GET /api/tasks': { title: 'tasks', description: 'tasks', tags: 'tasks', due_date: 'tasks' },
   // A bulk run's trigger: the run's id, and the store host it works on. A watch's config, stored as
-  // one text: the watched page's address and what it looks for there. Why a watch is held names the
-  // page's host. A workflow plan: the workflow's id, and the parameter values bound to it.
+  // one text: the watched page's address, what it looks for there and, once it has checked, the
+  // model's summary of what it last found. Why a watch is held names the page's host. A workflow plan: the workflow's id, and the parameter values bound to it.
   'GET /api/triggers': {
     title: 'task', description: 'task', 'triggers.bulk_run_id': 'state', 'triggers.bulk_host': 'host',
-    'triggers.watch_config': ['host', 'task'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host',
+    'triggers.watch_config': ['host', 'task', 'result'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host',
     'triggers.pipeline_id': 'state', 'triggers.pipeline_params': 'values',
   },
   'GET /api/artifacts': { title: 'artifact', description: 'artifact', artifacts: 'state' },
@@ -667,7 +667,9 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     tasks.recordTaskRun(plan.id, 'Bericht gesendet', 'success');
     // A watch on a page and what it looks for there, and a scheduled workflow with a bound parameter,
     // through the same calls the plan tools make.
-    tasks.createWatch({ title: 'Preise beobachten', description: 'Melden, wenn der Preis sinkt', watchUrl: 'https://example.com/preise', watchSelector: '.preis' });
+    const watch = tasks.createWatch({ title: 'Preise beobachten', description: 'Melden, wenn der Preis sinkt', watchUrl: 'https://example.com/preise', watchSelector: '.preis' });
+    // A watch that has checked its page: the run stores its baseline and its summary in the same config.
+    tasks.updateWatchConfig(watch.id, { ...JSON.parse(watch.watch_config!) as Record<string, unknown>, last_hash: 'h-carries', last_summary: 'Der Preis sank auf 90' });
     tasks.createPipelineTask({ title: 'Wochenbericht senden', pipelineId: 'w-carries', pipelineParams: JSON.stringify({ kunde: 'Brunner' }), scheduleCron: '0 9 * * 1' });
     need(e.getPromptStore(), 'prompt store').insertAskUser(THREAD, 'Welcher Preis gilt?', ['100', '120']);
 
@@ -1019,19 +1021,19 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(runs.map((r) => r.targetCollection)).toContain('kunden');
     });
 
-    it('the plan list: a watch\'s page and what it looks for, why it is held, and a workflow\'s bound values reach a mandate', async () => {
+    it('the plan list: a watch\'s page, what it looks for and its last summary, why it is held, and a workflow\'s bound values reach a mandate', async () => {
       const res = await ask(pathOf('GET /api/triggers'));
       type Plan = { title: string; watch_config?: unknown; blocked_reason?: unknown; pipeline_params?: unknown };
       const plans = (JSON.parse(await res.text()) as { triggers: Plan[] }).triggers;
       const watch = plans.find((p) => p.title === 'Preise beobachten')!;
       expect(typeof watch.watch_config).toBe('string');
-      expect(JSON.parse(watch.watch_config as string)).toMatchObject({ url: 'https://example.com/preise', selector: '.preis' });
+      expect(JSON.parse(watch.watch_config as string)).toMatchObject({ url: 'https://example.com/preise', selector: '.preis', last_summary: 'Der Preis sank auf 90' });
       expect(watch.blocked_reason).toEqual({ kind: 'watch_allow_list', host: 'example.com' });
       const flow = plans.find((p) => p.title === 'Wochenbericht senden')!;
       expect(JSON.parse(flow.pipeline_params as string)).toEqual({ kunde: 'Brunner' });
       const only = (row: Plan): Measured => measure('GET /api/triggers', 'application/json', JSON.stringify({ triggers: [row] }));
       const config = only({ title: '', watch_config: watch.watch_config });
-      expect([config.reached.get('host'), config.reached.get('task')]).toEqual(['triggers.watch_config', 'triggers.watch_config']);
+      expect([config.reached.get('host'), config.reached.get('task'), config.reached.get('result')]).toEqual(['triggers.watch_config', 'triggers.watch_config', 'triggers.watch_config']);
       expect(only({ title: '', blocked_reason: watch.blocked_reason }).reached.get('host')).toBe('triggers.blocked_reason');
       expect(only({ title: '', pipeline_params: flow.pipeline_params }).reached.get('values')).toBe('triggers.pipeline_params');
     });
