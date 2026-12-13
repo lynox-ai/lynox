@@ -1530,6 +1530,9 @@ export class WorkerLoop {
    * Only after the commit, and only when it was recorded here: the owner is told it was
    * interrupted (not for a paused plan, whose pause is told on its own), and the question is
    * closed, an answer detached. Both best effort; what they leave the next dispatch clears.
+   * The recording inside the transaction also forgets, in memory, that a refusal of the plan was
+   * told and since when other runs held it back (`#recordRun`). A rollback does not bring either
+   * back; the cost is at most that a later refusal is told once more, or its wait counted anew.
    * @returns Whether it was recorded here.
    */
   #settleLostWait(task: TriggerRecord, now: string): boolean {
@@ -1786,9 +1789,15 @@ export class WorkerLoop {
     // start by hand then runs as a new run, without the answer, instead of being refused as
     // waiting for one. A proposal is left to the checks below.
     const lostAt = new Date().toISOString();
-    if (this.#isLostWait(trigger.id, lostAt) && !this.#isProposal(trigger) && this.#settleLostWait(trigger, lostAt)) {
-      trigger = taskManager.getTrigger(trigger.id);
-      if (!trigger) return { ok: false, reason: 'not_found' };
+    if (this.#isLostWait(trigger.id, lostAt) && !this.#isProposal(trigger)) {
+      const settled = this.#settleLostWait(trigger, lostAt);
+      // Settling may pause the plan (its access ended while the run waited): refused as paused, as
+      // above. Read whether it was settled or not, because the pause is taken before the settle.
+      if (this.#pausedNow(trigger.id)) return { ok: false, reason: 'paused' };
+      if (settled) {
+        trigger = taskManager.getTrigger(trigger.id);
+        if (!trigger) return { ok: false, reason: 'not_found' };
+      }
     }
     // ⛔ A trigger with an OPEN QUESTION is running too, and after a restart
     // `activeTasks` cannot say so. In-process the guard above covers it; in the next
@@ -1942,8 +1951,8 @@ export class WorkerLoop {
           // has run out the lost-wait sweep below records it. Re-armed here, the answer would
           // start it again from the top and repeat what came before its question. A proposal
           // and a trigger whose runs come from events keep the way below.
-          if (parked.source !== 'webhook' && parked.source !== 'inbox_event' && !mandateNeedsOwnerStamp(parked)
-            && answered.hand_run !== 1 && this.#heldByAskingRun(parked.id)) continue;
+          if (parked.source !== 'webhook' && parked.source !== 'inbox_event' && !this.#isProposal(parked)
+            && this.#heldByAskingRun(parked.id)) continue;
           if (taskManager.endWait(parked.id, 'open')) {
             // A proposal's question came from a test run by hand; its schedule is not the
             // test's to move. Outside any run, so this asks the ROW (hand-run-door.ts says
@@ -3183,11 +3192,18 @@ export class WorkerLoop {
   }
 
   /**
-   * Run `write` while this loop holds the trigger's run lease. False when another holder has it:
-   * a loop another engine process took the trigger over from leaves the run to that loop, which
-   * reads it on, and the write does not happen. Without a run history there is no lease to hold,
-   * and `write` runs.
+   * Whether a run's wait ended because the run was taken for lost: its question was closed as a
+   * lost run, or (for a run that parked under its lease) this loop no longer holds that lease.
+   * A store that cannot say reads as no: the run goes on as before.
    */
+  #lostWhileWaiting(id: string, promptId: string, active: ActiveTask | undefined): boolean {
+    try {
+      const reason = this.engine.getPromptStore()?.getById(promptId)?.closed_reason;
+      if (reason === 'run_lost_scheduled' || reason === 'run_lost_one_shot') return true;
+    } catch { /* read as not closed as lost */ }
+    return active !== undefined && active.leaseFenced === true && this.#leaseLostAt(id);
+  }
+
   /**
    * Whether this loop no longer holds the run lease of `id`: nobody holds it, or another holder
    * does. False when the trigger is gone or the lease cannot be read.
@@ -3201,6 +3217,12 @@ export class WorkerLoop {
     }
   }
 
+  /**
+   * Run `write` while this loop holds the trigger's run lease. False when another holder has it:
+   * a loop another engine process took the trigger over from leaves the run to that loop, which
+   * reads it on, and the write does not happen. Without a run history there is no lease to hold,
+   * and `write` runs.
+   */
   #underRunLease(task: TriggerRecord, write: () => void): boolean {
     const history = this.engine.getRunHistory();
     if (!history) { write(); return true; }
@@ -4100,6 +4122,26 @@ export class WorkerLoop {
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
         const outcome = await promptStore.waitForSettled(promptId, waitSignal);
         if (outcome.status === 'answered') return outcome.row.answer ?? DISMISSED_ANSWER;
+        // Taken for lost while it waited: another process recorded the run and closed its question
+        // as a lost run, or the lease it parked under is gone. The run ends here as on a park that
+        // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
+        // one), and it tells nobody, because its end was recorded and told where it was taken for lost.
+        if (this.#lostWhileWaiting(task.id, promptId, active)) {
+          process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
+          try {
+            promptStore.expirePrompt(promptId, lostRunReason(task));
+            promptStore.releaseTrigger(promptId);
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox:worker] closing the question of ${task.id} failed: ${processErrorText(err)}\n`);
+          }
+          if (active) {
+            active.displaced = true;
+            try { active.session?.abort(); } catch { /* the controller abort below still ends the run */ }
+            active.controller.abort();
+          }
+          questionWentUnanswered = true;
+          return DISMISSED_ANSWER;
+        }
         // An ABORTED wait leaves the row `pending` — `waitForSettled` resolves
         // off the signal without touching it. Two consequences, both real: the
         // row keeps this session's slot in the partial unique index

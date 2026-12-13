@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { WorkerLoop } from './worker-loop.js';
+import { WorkerLoop, type ActiveTask } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
@@ -513,6 +513,17 @@ describe('what the lost-wait sweep leaves as it is', () => {
     expect(question(b).status).toBe('pending');
   });
 
+  it('an answered question a test run by hand asked is re-armed as before, though the lease it was asked under lives', async () => {
+    const b = boot(newDir());
+    b.script = plain(b);
+    deadAsking(b, { handRun: true });
+    b.db.prepare('UPDATE triggers SET lease_until = ? WHERE id = ?').run(new Date(Date.now() + 10 * 60_000).toISOString(), 'p');
+    expect(b.tm.heldByAskingRun('p'), 'held by the run that asked').toBe(true);
+    expect(b.prompts.answerUser(question(b).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    await b.loop.tick();
+    expect(row(b).status, 'its wait ended by the answer').not.toBe('waiting');
+  });
+
   it('a trigger whose runs come from events (a webhook, an inbox event) is not selected', () => {
     for (const source of ['webhook', 'inbox_event']) {
       const b = boot(newDir());
@@ -859,7 +870,9 @@ describe('a wait whose deadline passes while the lease of the run that asked liv
     await until(() => a.finished === 1, 'the holder\'s run finished');
     expect(question(a), 'the holder\'s own wait closed its question at the deadline').toMatchObject({ status: 'expired', closed_reason: 'timed_out' });
     expect(a.answers, 'with no answer').not.toContain(ANSWER);
+    expect(a.abort, 'and went on: not stopped as a lost run').not.toHaveBeenCalled();
     expect(aRecords, 'the holder recorded its end once').toHaveBeenCalledTimes(1);
+    expect(row(a).last_run_status, 'as the failure it was, as before').toBe('failed');
     expect(aRecords.mock.calls[0]![3], 'under its lease').toMatchObject({ leaseHolder: expect.any(String) });
     const ended = row(a);
     expect([ended.status === 'waiting', ended.lease_holder], 'its wait ended and its lease released').toEqual([false, null]);
@@ -868,5 +881,77 @@ describe('a wait whose deadline passes while the lease of the run that asked liv
     expect(bRecords, 'the other loop recorded nothing').not.toHaveBeenCalled();
     expect(bExpires, 'and closed nothing').not.toHaveBeenCalled();
     expect(told(b)).toEqual([]);
+  });
+});
+
+describe('the follow-ups', () => {
+  it('Run now on a lost wait whose settling pauses its plan is refused as paused and starts nothing', async () => {
+    restorePause = setPlanPauseForTests(true);
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    lapse(a);
+    // The plan is paused while the lost run is settled (its access ended meanwhile).
+    const realSettle = b.tm.settleLostWait.bind(b.tm);
+    vi.spyOn(b.tm, 'settleLostWait').mockImplementation((id, now, book) => {
+      b.db.prepare('UPDATE triggers SET paused_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000), id);
+      return realSettle(id, now, book);
+    });
+    expect(await b.loop.runTriggerNow('p'), 'refused as paused').toEqual({ ok: false, reason: 'paused' });
+    await settle();
+    expect(row(b).last_run_status, 'the lost run was recorded').toBe('interrupted');
+    expect(b.turns, 'and nothing started').toEqual([]);
+    await tick(b);
+    expect(b.turns, 'not on the next tick either').toEqual([]);
+  });
+
+  it('a live run of this loop is not re-armed by its answer even where the store cannot say who holds the lease, and takes the answer itself', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const other = boot(dir);
+    plan(a);
+    await askAndPark(a);
+    const held = vi.spyOn(a.tm, 'heldByAskingRun').mockReturnValue(false);
+    expect(other.prompts.answerUser(question(other).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    const before = row(a).next_run_at;
+    await a.loop.tick();
+    expect(row(a).status, 'not re-armed: still parked').toBe('waiting');
+    expect(row(a).next_run_at, 'and not made due').toBe(before);
+    expect(held, 'left before the lease is asked').not.toHaveBeenCalled();
+    await poll();
+    await until(() => a.finished === 1, 'the run finished');
+    expect(a.answers, 'it took the answer itself').toEqual([ANSWER]);
+    expect(a.turns, 'in the same run').toHaveLength(1);
+  });
+
+  it('a live run whose question was closed as lost stops instead of carrying on, and tells nothing', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    expect(entry, 'the run is live in its loop').toBeDefined();
+    lapse(a);
+    await tick(b);
+    expect(question(b)).toMatchObject({ status: 'expired', closed_reason: 'run_lost_scheduled' });
+    const recorded = row(b);
+    expect(recorded.last_run_status).toBe('interrupted');
+    const aRecords = vi.spyOn(a.tm, 'recordTaskRun');
+    const aPushes = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(entry!.controller.signal.aborted, 'its run was aborted').toBe(true);
+    expect(a.abort, 'and its session').toHaveBeenCalled();
+    expect(a.answers, 'unanswered').toEqual([DISMISSED]);
+    const after = row(a);
+    expect([after.last_run_status, after.last_run_result, after.next_run_at], 'no second end recorded').toEqual([recorded.last_run_status, recorded.last_run_result, recorded.next_run_at]);
+    expect(aRecords.mock.results.every((r) => r.value === false), 'nothing booked by the stopped run').toBe(true);
+    expect(a.notify.mock.calls.length, 'and no push').toBe(aPushes);
   });
 });
