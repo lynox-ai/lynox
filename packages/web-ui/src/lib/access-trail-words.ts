@@ -143,7 +143,7 @@ export type Carry =
 	| 'state' | 'messages' | 'mail' | 'other_mails' | 'task' | 'answer' | 'result' | 'io' | 'values'
 	| 'content' | 'summary' | 'title' | 'interaction' | 'cost' | 'rows' | 'memory' | 'contact'
 	| 'changes' | 'deals' | 'graph' | 'artifact' | 'file' | 'export' | 'names' | 'tasks' | 'rules'
-	| 'steps' | 'workflow';
+	| 'steps' | 'workflow' | 'thinking';
 
 /** The term a word must hold for each kind of content, DE and EN. */
 export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de: RegExp; readonly en: RegExp }>> = {
@@ -174,6 +174,7 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	rules: { de: /Regeln/, en: /rules/i },
 	steps: { de: /Schritte/, en: /step/i },
 	workflow: { de: /Workflow/, en: /workflow/i },
+	thinking: { de: /Gedankengang/, en: /reasoning/i },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -183,11 +184,11 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/sessions/:id/pending-prompt': ['answer'],
 	'GET /api/onboarding/status': ['state'],
 	'GET /api/threads/:id/messages': ['messages'],
-	'GET /api/threads': ['title', 'summary'],
-	'GET /api/threads/:id': ['title', 'summary'],
+	'GET /api/threads': ['title', 'summary', 'cost'],
+	'GET /api/threads/:id': ['title', 'summary', 'cost'],
 	'GET /api/knowledge/queue': ['memory'],
 	'GET /api/knowledge/queue/count': ['state'],
-	'GET /api/runs/:runId/stream': ['answer', 'io'],
+	'GET /api/runs/:runId/stream': ['answer', 'thinking', 'io', 'cost', 'workflow', 'steps', 'task', 'result', 'summary', 'memory'],
 	'GET /api/sessions/:id/changeset': ['changes', 'file'],
 	'GET /api/artifacts': ['artifact'],
 	'GET /api/usage/summary': ['cost'],
@@ -201,7 +202,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/bulk/runs/:id/targets': ['values'],
 	'GET /api/bulk/runs/:id/spread-hosts': ['values'],
 	'GET /api/approvals': ['mail'],
-	'GET /api/workflows/library': ['workflow'],
+	'GET /api/workflows/library': ['workflow', 'steps', 'task'],
 	'GET /api/triggers': ['task', 'result'],
 	'GET /api/inbox/items': ['mail'],
 	'GET /api/inbox/cold-start': ['state'],
@@ -225,16 +226,16 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/inbox/items/:id/thread': ['mail', 'interaction'],
 	'GET /api/inbox/items/:id/context': ['other_mails'],
 	'GET /api/threads/:id/debug-export': ['export'],
-	'GET /api/history/runs/:id/tool-calls': ['io'],
+	'GET /api/history/runs/:id/tool-calls': ['io', 'cost'],
 	'GET /api/files/read': ['content', 'file'],
 	'GET /api/files/download': ['file'],
-	'GET /api/workflows/:id': ['workflow', 'steps', 'task'],
-	'GET /api/workflows/:id/steps': ['result', 'steps'],
+	'GET /api/workflows/:id': ['workflow', 'steps', 'task', 'cost'],
+	'GET /api/workflows/:id/steps': ['result', 'steps', 'cost'],
 	'GET /api/artifacts/:id': ['artifact'],
 	'GET /api/kg/entities/:id': ['graph'],
 	'GET /api/crm/contacts/:name/interactions': ['contact', 'interaction'],
 	'GET /api/crm/contacts/:name/deals': ['contact', 'deals'],
-	'GET /api/subjects/:id/footprint': ['rows', 'memory'],
+	'GET /api/subjects/:id/footprint': ['rows', 'title', 'summary', 'cost', 'memory', 'tasks'],
 	'GET /api/datastore/:collection': ['content', 'rows'],
 	'GET /api/auth/token': ['state'],
 	'GET /api/push/vapid-key': ['state'],
@@ -256,8 +257,8 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/thread-insights': ['title', 'cost'],
 	'GET /api/transcribe/info': ['state'],
 	'GET /api/crm/stats': ['deals'],
-	'GET /api/workflows/stats/cost': ['cost'],
-	'GET /api/workflows/stats/steps': ['workflow', 'steps'],
+	'GET /api/workflows/stats/cost': ['workflow', 'cost'],
+	'GET /api/workflows/stats/steps': ['workflow', 'steps', 'cost'],
 	'GET /api/workflows/:id/stamp-preview': ['steps'],
 	'GET /api/workflows/:id/takeover-preview': ['steps'],
 	'GET /api/tasks/:id/stamp-preview': ['task'],

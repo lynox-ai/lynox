@@ -432,7 +432,9 @@ describe('a mandate\'s reads in the actor trail (real engine)', () => {
   // The owner's view says a read of the run list as what it returns (U-306 N1). Measured on the real
   // route for three fields: task, answer and cost. Each that the answer carries must be in the route's
   // declaration and in the word its key gives, so a declaration that grows does not break the test.
-  // This test knows only these three fields; measuring every field of every route is tracked separately.
+  // Every field of every worded route is placed and held to its declaration in
+  // `mandate-read-carries.test.ts`, which counts a field by its name. This one stays for what that
+  // one does not ask: that a mandate gets the values themselves, end to end into the word it is shown.
   it('the run list a mandate reads carries task, answer and cost, and its declaration and word name each', async () => {
     const history = (api as unknown as { engine: { getRunHistory: () => { insertRun: (p: { sessionId: string; taskText: string; modelTier: string; modelId: string }) => string; updateRun: (id: string, p: { responseText: string; costUsd: number; status: 'completed' }) => void } } }).engine.getRunHistory();
     // A run names its chat: one that names none is left out of a mandate's list (fail-closed).
