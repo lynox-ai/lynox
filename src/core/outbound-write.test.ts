@@ -945,7 +945,7 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc-admin/themes', '/wc-admin/marketing/overview/activate-plugin',
       '/wc-admin/onboarding/profile/update-store-currency-and-measurement-units',
       '/wc/v3/marketplace/subscriptions/connect', '/wccom-site/v3/installer',
-      '/woocommerce-email-editor/v1/send_preview_email',
+      '/woocommerce-email-editor/v1/send_preview_email', '/wp/v2/woo_email/5',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1157,6 +1157,13 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a preview of a shop email sent to an address', `${WP}/woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test","postId":5}'],
       ['an email\'s content reset', `${WP}/woocommerce-email-editor/v1/emails/5/reset`, 'POST', '{}'],
       ['a preview of a shop email under a renamed prefix, past a line break', 'https://shop.example.com/api/woocommerce-email-editor/v1/send_preview_email%0A', 'POST', '{"email":"a@example.test","postId":5}'],
+      // A shop email WordPress serves as a post: its email data sets who receives it.
+      ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s copies by PUT', `${WP}/wp/v2/woo_email/5`, 'PUT', '{"email_data":{"preheader":"x","bcc":"a@example.test"}}'],
+      ['a new shop email with a recipient', `${WP}/wp/v2/woo_email`, 'POST', '{"title":"x","email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s recipient behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/woo_email/5', 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s recipient under a renamed prefix', 'https://shop.example.com/api/wp/v2/woo_email/5', 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a shop email\'s recipient under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/woo_email/5%0A', 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
       ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
       ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
       ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
@@ -1206,9 +1213,13 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a plugins route of another plugin\'s namespace', `${WP}/myplugin/v1/plugins/install`, 'POST', '{"plugins":"x"}'],
       // The onboarding profile's other writes and a route whose name only starts like these keep their flow.
       ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`, 'POST', '{"industry":["x"]}'],
-      ['a route under the admin whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
+      ['a route under WooCommerce whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
       ['a namespace that only starts like WooCommerce.com\'s', `${WP}/wccom-sitex/v3/installer`, 'POST', '{}'],
       ['a namespace that only starts like the email editor\'s', `${WP}/woocommerce-email-editorx/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
+      // A shop email's other fields, and its autosave, which WordPress saves without the email data.
+      ['a shop email\'s title', `${WP}/wp/v2/woo_email/5`, 'POST', '{"title":"x","content":"email_data"}'],
+      ['a shop email\'s autosave', `${WP}/wp/v2/woo_email/5/autosaves`, 'POST', '{"email_data":{"subject":"x","recipient":"a@example.test"}}'],
+      ['a post type whose name only starts like the shop emails', `${WP}/wp/v2/woo_emails/5`, 'POST', '{"email_data":{"subject":"x"}}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
@@ -1235,6 +1246,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the state of an install WooCommerce.com runs', `${WP}/wccom-site/v3/installer/5/state`],
       ['the shop\'s connection to WooCommerce.com', `${WP}/wccom-site/v3/connection/status`],
       ['the email editor\'s personalization tags', `${WP}/woocommerce-email-editor/v1/personalization_tags`],
+      ['a shop email', `${WP}/wp/v2/woo_email/5?context=edit`],
     ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });
@@ -1264,11 +1276,13 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the store currency', `${WP}/wc-admin/onboarding/profile/update-store-currency-and-measurement-units`, { country_code: 'US' }, null, 'money',
         'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows in that currency'],
       ['a WooCommerce.com subscription', `${WP}/wc/v3/marketplace/subscriptions/connect`, { product_key: 'x' }, null, 'credential',
-        'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, activates a subscribed plugin, whose code then runs on the shop with every right the site has, or switches its automatic updates'],
+        'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has, or switches its automatic updates'],
       ['an install by WooCommerce.com', `${WP}/wccom-site/v3/installer`, { 'product-id': 1 }, null, 'credential',
         'WooCommerce.com\'s routes on the shop install a product, whose code then runs on the shop with every right the site has, reset its installer or disconnect the shop from WooCommerce.com'],
       ['a preview of a shop email', `${WP}/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, null, 'third_party_mail',
-        'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets an email\'s content'],
+        'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content'],
+      ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, { email_data: { subject: 'x', recipient: 'a@example.test' } }, 'email_data', 'data_to_third_party',
+        'WooCommerce changes who receives this shop email, its copies included, or whether it is sent at all; an order email carries the order\'s and the customer\'s data'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
