@@ -2587,6 +2587,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.read.api_profile': { de: 'Eine API-Verbindung', en: 'An API connection' },
 	'access_trail.read.api_profile_client': { de: 'App-Zugangsdaten einer Verbindung (ohne Client-Secret)', en: 'App credentials of a connection (without the Client Secret)' },
 	'access_trail.read.connection_records': { de: 'Stand der Widerrufe von Verbindungen', en: 'Status of connection revocations' },
+	'access_trail.read.connection_erasure': { de: 'Stand der Löschung einer Verbindung', en: 'Status of a connection\'s erasure' },
 	'access_trail.read.oauth_connect': { de: 'Start einer Verbindung mit einem Dienst', en: 'Start of a connection to a service' },
 	'access_trail.read.google_oauth_url': { de: 'Anmeldelink für Google', en: 'Google sign-in link' },
 	'access_trail.read.vapid_key': { de: 'Schlüssel für Push-Mitteilungen', en: 'Push notification key' },

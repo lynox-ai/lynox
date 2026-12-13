@@ -508,8 +508,10 @@ export class ContainmentErasure {
     if (store.deleteRefusal(profile, this.deps.secretStore(), 'owner') !== null) return { kind: 'failed', step: 'profile' };
     this.deps.db.prepare('UPDATE containment_erasures SET profile_snapshot = ? WHERE id = ?').run(JSON.stringify(profile), id);
     try {
-      // The same record the owner's own delete writes (`api_setup`).
-      store.remove(connectionId, this.deps.apisDir?.(), { record: erasureOnDeleteEnabled() ? 'erasure' : 'closing' });
+      // The same record the owner's own delete writes (`api_setup`): only the owner starts this run,
+      // and only once the question names the erasure. Literal kinds; a source guard pins both callers.
+      if (erasureOnDeleteEnabled()) store.remove(connectionId, this.deps.apisDir?.(), { record: 'erasure' });
+      else store.remove(connectionId, this.deps.apisDir?.(), { record: 'closing' });
     } catch {
       return { kind: 'pending', step: 'profile' };
     }

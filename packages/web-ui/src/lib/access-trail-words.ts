@@ -98,6 +98,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/api-profiles/:id': 'api_profile',
 	'GET /api/api-profiles/:id/client': 'api_profile_client',
 	'GET /api/connections/records': 'connection_records',
+	'GET /api/connections/erasures/:id': 'connection_erasure',
 	'GET /api/oauth/connect/:id': 'oauth_connect',
 	'GET /api/google/oauth-url': 'google_oauth_url',
 };
@@ -265,6 +266,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/api-profiles/:id': ['state'],
 	'GET /api/api-profiles/:id/client': ['state'],
 	'GET /api/connections/records': ['state'],
+	'GET /api/connections/erasures/:id': ['state'],
 	'GET /api/oauth/connect/:id': ['state'],
 	'GET /api/google/oauth-url': ['state'],
 	'GET /api/llm/catalog': ['state'],
