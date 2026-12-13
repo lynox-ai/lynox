@@ -314,7 +314,8 @@ describe('approving a preview', () => {
 			run = makeRun({ listFilters: { title: ['Gruntee', 'Bio Tee'] }, listTitlesNotFound: [], total: 2, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 2 } });
 			targets = [big(1), big(2)];
 			await render();
-			expect(target.querySelector('[data-testid="bulk-invalid-shared"]')?.textContent).toContain('bitte lynox im Chat, den Lauf neu zu planen');
+			// The sentence over the table says products, as the line does: one noun for the same things.
+			expect(target.querySelector('[data-testid="bulk-invalid-shared"]')?.textContent).toBe('Alle 2 Produkte sind zu gross, als dass lynox sie sicher ändern könnte. lynox ändert sie nicht. Ändere sie selbst, oder bitte lynox im Chat, den Lauf neu zu planen.');
 			// The rows do not show the reason, so the line does not send the owner to them.
 			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 2 Produkte aus.');
 			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);

@@ -1477,7 +1477,7 @@
 						<p class="text-sm mb-2">{skipped.text}</p>
 					{/if}
 					{#if sharedInvalid !== null}
-						<p class="text-sm mb-2" data-testid="bulk-invalid-shared">{bulkSharedInvalidText(sharedInvalid, run.total, view)}</p>
+						<p class="text-sm mb-2" data-testid="bulk-invalid-shared">{bulkSharedInvalidText(sharedInvalid, run.total, view, shopify)}</p>
 					{/if}
 					{#if sameValue.size > 0}
 						<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-same-value-count">{tf(shopify ? 'bulk.preview.same_value' : 'bulk.preview.same_value_targets', { n: String(sameValue.size) })}</p>

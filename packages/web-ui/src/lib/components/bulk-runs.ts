@@ -1720,9 +1720,12 @@ export function bulkSharedInvalid(run: Pick<BulkRun, 'total' | 'changes'>, targe
 }
 
 /** The sentence for a reason every target of a run shares ({@link bulkSharedInvalid}), said once
- *  for all of them. */
-export function bulkSharedInvalidText(reason: string, n: number, i18n: BulkI18n): string {
-	return i18n.tf(`bulk.invalid_all.${BULK_INVALID_LOCAL[reason] ?? reason}`, { n: String(n) });
+ *  for all of them. `shopify` is the condition by which the line above the targets says
+ *  "products" ({@link bulkSkippedHead}): a sentence that has a product form takes it there, so
+ *  the page has one noun for the same things. */
+export function bulkSharedInvalidText(reason: string, n: number, i18n: BulkI18n, shopify = false): string {
+	const key = BULK_INVALID_LOCAL[reason] ?? reason;
+	return i18n.tf(`bulk.invalid_all.${key}${shopify && BULK_INVALID_PRODUCTS.has(key) ? '_products' : ''}`, { n: String(n) });
 }
 
 /** The columns a data-store run's targets change, by name, in the order they first come: only of
@@ -2725,6 +2728,8 @@ const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	after_not_text: 'after_not_text', target_too_large: 'target_too_large',
 	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
 };
+/** The shared reasons a Shopify run records too, whose sentence has a form that says "products". */
+const BULK_INVALID_PRODUCTS: ReadonlySet<string> = new Set(['target_too_large']);
 /** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
  *  bexio on its host under one of its API versions; WooCommerce where the target's path is one of
  *  its own (`/wc/`, `/wc-api`) and no WordPress route follows it, since a site may serve its REST
@@ -2863,7 +2868,8 @@ export function bulkRowsAdvise(
  *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
  *  Where every target is left out, it asks to plan the run again, unless `advised`: a note on
  *  the cause, or each target left out ({@link bulkRowsAdvise}), carries that advice already, and
- *  the page says it once, where the cause is (U-685). */
+ *  the page says it once, where the cause is (U-685). `sharedReason` holds only where at least
+ *  two targets are left out ({@link bulkSharedInvalid}), so its sentences have no form for one. */
 export function bulkSkippedHead(
 	run: Pick<BulkRun, 'changes' | 'deselected' | 'judge'>,
 	shopify: boolean,

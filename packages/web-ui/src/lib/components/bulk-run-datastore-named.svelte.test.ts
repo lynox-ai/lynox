@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
 import { getLocale, setLocale, t, tf } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkStep, bulkTableOf, bulkUndoDroppedNote, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkSharedInvalidText, bulkStep, bulkTableOf, bulkUndoDroppedNote, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // A run on a data-store table names the table, in the list and in its head, and the head names the
 // columns its targets change. A preview with nothing to approve reads so in the list and marks no
@@ -185,7 +185,8 @@ describe('a data-store run names its table', () => {
 		await detail(hopeless, mixed);
 		expect(target.querySelector('[data-testid="bulk-invalid-shared"]')).toBeNull();
 		expect(target.querySelectorAll('[data-testid="bulk-invalid-text"]')).toHaveLength(3);
-		// The heading says there is nothing to approve; the line says why and asks to plan again once.
+		// The heading says there is nothing to approve; the line sends the owner to each target and asks to plan again,
+		// as each row does for its own reason.
 		expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 3 Ziele aus. Die Gründe stehen bei jedem Ziel. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.');
 	});
 
@@ -233,6 +234,14 @@ describe('the helpers', () => {
 		expect(bulkSharedInvalid({ total: 1, changes: changes({ invalid: 1 }) }, [badValue('B01', 0)])).toBeNull();
 		expect(bulkSharedInvalid({ total: 3, changes: changes({ invalid: 2, update: 1 }) }, [badValue('B01', 0), badValue('B02', 1), price('B03', 2)])).toBeNull();
 		expect(bulkSharedInvalid(all, KEYS.map((k, i) => ({ ...badValue(k, i), error: 'new_link_domain' })))).toBeNull();
+	});
+
+	it('a shared reason says products where the line above the targets does, and only where its sentence has that form', () => {
+		const key = { t: (k: string) => k, tf: (k: string, v: Record<string, string>) => `${k} n=${v['n'] ?? ''}` };
+		expect(bulkSharedInvalidText('target_too_large', 2, key, true)).toBe('bulk.invalid_all.target_too_large_products n=2');
+		expect(bulkSharedInvalidText('target_too_large', 2, key, false)).toBe('bulk.invalid_all.target_too_large n=2');
+		expect(bulkSharedInvalidText('target_too_large', 2, key)).toBe('bulk.invalid_all.target_too_large n=2');
+		expect(bulkSharedInvalidText('bad_value', 3, key, true)).toBe('bulk.invalid_all.bad_value n=3');
 	});
 
 	it('the changed columns come once each, in the order they first come, only of targets the run writes', () => {
