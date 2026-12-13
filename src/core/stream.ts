@@ -39,6 +39,9 @@ export class StreamProcessor {
     private onEvent: EmittingStreamHandler,
     private agentName: string,
     private guard?: ImitationGuard | undefined,
+    /** Rewrites a tool call's input once it is read, before it is shown or kept: what this
+     *  returns is the input the event carries and the block keeps. */
+    private toolInputFilter?: ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined,
   ) {}
 
   /** Usage seen so far in the current stream; the `message_delta` merge updates it in place. */
@@ -243,6 +246,9 @@ export class StreamProcessor {
       // decide a live run had died.
       await this.onEvent({ type: 'error', message: `Failed to parse tool input for ${toolBlock.name}`, fatal: false, agent: this.agentName });
       return;
+    }
+    if (this.toolInputFilter) {
+      (toolBlock as { input: unknown }).input = this.toolInputFilter(toolBlock.name, toolBlock.input, content);
     }
 
     await this.onEvent({

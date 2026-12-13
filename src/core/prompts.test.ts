@@ -968,7 +968,13 @@ describe('bulkRunsPromptSuffix', () => {
       // Measured: a two-sentence answer kept the preview and dropped the approval, and one called
       // the changes reversible, which the run's own rules do not promise in general.
       expect(text).toContain('When you describe a bulk run, also in a short answer, say both that it shows this preview and that it writes only after the owner approves it.');
-      expect(text).toContain('Do not describe a bulk run or its changes as reversible.');
+      // Neither way: "reversible" promises a take-back the run's rules do not give in general, and
+      // a bare ban on it read as "cannot be reversed", which is wrong where the run's page offers one.
+      expect(text).toContain('Say nothing about whether its changes can or cannot be reversed.');
+      expect(text).not.toMatch(/\b(ir)?reversible\b/i);
+      // The page and the person by the names a German interface shows (measured: "Bulk runs" in
+      // German answers).
+      expect(text).toContain('it writes only after the owner (in a German interface: Inhaber) approves it on the Bulk runs page (in a German interface: Massenläufe).');
     }
   });
 
@@ -979,9 +985,10 @@ describe('bulkRunsPromptSuffix', () => {
     expect(off).toContain('When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does');
     // The way to switch them on is the one the Bulk runs page names for the viewer (owner or
     // mandate); a path or a person the model forms itself was wrong on a managed instance.
-    expect(off).toContain('say that the page Automation › Bulk runs (in a German interface: Automation › Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on.');
-    // The page's name is the one the run's place note uses, which a test holds to the web UI's labels.
-    for (const lang of ['en', 'de'] as const) expect(off).toContain(`${BULK_RUNS_PLACE[lang].menu} › ${BULK_RUNS_PLACE[lang].tab}`);
+    expect(off).toContain('say that the page Automation → Bulk runs (in a German interface: Automation → Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on.');
+    // The page's name is the one the run's place note uses, which a test holds to the web UI's labels,
+    // written as the app writes its paths.
+    for (const lang of ['en', 'de'] as const) expect(off).toContain(`${BULK_RUNS_PLACE[lang].menu} → ${BULK_RUNS_PLACE[lang].tab}`);
     expect(off).not.toMatch(/Tool permissions|Tool-Berechtigungen|owner of this instance/);
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
     // Off is a decision about mass changes, not only about one tool: a workflow or a loop over the

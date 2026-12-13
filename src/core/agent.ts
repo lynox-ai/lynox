@@ -60,7 +60,10 @@ import {
   FOLLOW_UP_FALLBACK_MAX_TOKENS,
   FOLLOW_UP_TIMEOUT_MS,
   buildFollowUpRequest,
+  dropBulkOffFollowUpInput,
+  dropBulkOffFollowUps,
   normalizeFollowUpSuggestions,
+  turnAssistantText,
   lastUserText,
 } from './follow-up-fallback.js';
 import type { MessageLanguage } from './message-language.js';
@@ -2241,6 +2244,20 @@ export class Agent implements IAgent {
    *
    * Best-effort throughout: any failure leaves the turn exactly as it was.
    */
+  /**
+   * While bulk runs are off, the chips the model writes itself lose the ones that offer a bulk
+   * run, ask how to switch it on, or offer a detour around it (`dropBulkOffFollowUpInput`). Set on
+   * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
+   * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
+   * and removes it (`Engine._applyBulkSwitch`).
+   */
+  private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
+    if (this._entryFor('bulk_plan') !== undefined) return undefined;
+    return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
+      ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content))
+      : input;
+  }
+
   private async _recoverFollowUps(text: string): Promise<void> {
     if (!this.followUpFallback || this._sawFollowUpCall) return;
     // Internal machinery (compaction summaries, title generation) runs on this
@@ -2331,7 +2348,8 @@ export class Agent implements IAgent {
         (b): b is BetaToolUseBlock => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
       );
       if (!call) return;
-      const suggestions = normalizeFollowUpSuggestions(call.input)
+      const normalized = normalizeFollowUpSuggestions(call.input);
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages)) : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous
@@ -4248,7 +4266,7 @@ export class Agent implements IAgent {
               return new ToolCallImitationError(hit.toolName, partial);
             },
           }
-          : undefined);
+          : undefined, this._followUpInputFilter());
 
         // Per-stream timeout: 10 minutes max for a single API call. Cleared in `finally`, so a
         // finished call leaves no timer behind.
