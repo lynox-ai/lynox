@@ -246,6 +246,18 @@ describe('follow-up recovery — the call it makes', () => {
     expect(FOLLOW_UP_FALLBACK_SYSTEM).toContain('- Write labels in the SAME language as the answer.\n');
   });
 
+  it('names the language and offers no bulk run when the user wrote in German and bulk runs are off', async () => {
+    const { agent, inner, reply } = makeAgent();
+    agent.writtenIn = 'de';
+    await inner._recoverFollowUps(ANSWER);
+    const body = reply.mock.calls[0]![0] as Record<string, unknown>;
+    // The language line takes the general one's place, and the bulk-off line comes after the rest.
+    expect(body['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM.replace(
+      '- Write labels in the SAME language as the answer.\n',
+      '- The user wrote in German. Write labels and tasks in German.\n',
+    ) + FOLLOW_UP_FALLBACK_BULK_OFF);
+  });
+
   it('sends an EXCERPT, not the run context — this is what keeps recovery cheap', async () => {
     const { inner, reply } = makeAgent();
     inner.messages = [
