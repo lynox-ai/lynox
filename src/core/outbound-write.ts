@@ -1225,9 +1225,13 @@ interface WriteRequestReading {
  * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`) or a
  * WooCommerce namespace: a path a WordPress site serves, under its own REST prefix or a renamed
  * one. Each namespace the field table names is here, so a path of it that does not normalize
- * cleanly is held wherever it is served, a line break right after the namespace included. A path of another API that holds `wp/v1` or `batch/v1`
- * is read as WordPress's too; that costs at most a question, where its path does not
- * normalize cleanly or holds a character a query parser splits on (`&`, `=`, `+`, `;`, a line break).
+ * cleanly is held wherever it is served. A version counts where a slash, a space or a line break
+ * follows it or the path ends: WordPress matches a route up to a final line break. A `&` or `=`
+ * right after it does not count, and WordPress does not reach that route either, since it encodes
+ * the path's part before it reads the route from it. A path of another API that holds `wp/v1` or
+ * `batch/v1` is read as WordPress's too; that costs at most a question, where its path does not
+ * normalize cleanly or holds a character a query parser splits on (`&`, `=`, `+`, `;`, a line
+ * break).
  */
 const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch)\/v\d+(?:[/\s]|$)/i;
 
