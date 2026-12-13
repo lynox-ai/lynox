@@ -71,7 +71,7 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
       chip('Massenlauf planen'), chip('Plan a bulk run'), chip('Massen-Änderung starten'), chip('Seite öffnen', 'Öffne die Seite Massenläufe.'),
       // Asks how to switch them on.
       chip('Einstellungen öffnen'), chip('Tool-Berechtigungen prüfen'), chip('How do I enable it?'), chip('Turn it on'),
-      chip('Wie schalte ich sie ein?'), chip('Wie schalte ich das frei?'),
+      chip('Wie schalte ich sie ein?'), chip('Wie schalte ich das frei?'), chip('Anschalten'), chip('Wo schalte ich sie an?'),
       // Asks what to do instead.
       chip('Gibt es Alternativen?'), chip('Geht es anders?'), chip('Welche Möglichkeiten habe ich?'), chip('Are there other ways?'), chip('Is there another way?'), chip('What can I do instead?'),
       chip('Gibt es einen anderen Weg?'), chip('Gibt es eine andere Möglichkeit?'),
@@ -108,7 +108,7 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
   });
 
   it('does not read a word that only contains a list word as that word', () => {
-    expect(dropBulkOffFollowUps([chip('Thomassen anrufen'), chip('Andersen kontaktieren')], OFF_ANSWER_DE)).toHaveLength(2);
+    expect(dropBulkOffFollowUps([chip('Thomassen anrufen'), chip('Andersen kontaktieren'), chip('Transkript zusammenfassen'), chip('Manuskript prüfen')], OFF_ANSWER_DE)).toHaveLength(4);
   });
 });
 

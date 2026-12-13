@@ -172,9 +172,9 @@ const BULK_RUNS_NAMED = /(?<!\p{L})massen|(?<![\p{L}\d])bulk(?![\p{L}\d])/iu;
  *  only next to that answer do they go around the switch. */
 const BULK_OFF_DETOURS: readonly RegExp[] = [
   // The German verbs also split: "Wie schalte ich sie ein?"
-  /aktivier|einschalt|freischalt|(?<!\p{L})schalt\p{L}*(\s+\S+){0,3}?\s+(ein|frei)(?!\p{L})|einstellung|tool-berechtigung|\benabl|\b(switch|turn)\w*(\s+\w+)?\s+on\b|\bactivat|\bsetting|\bpermission/iu,
+  /aktivier|einschalt|anschalt|freischalt|(?<!\p{L})schalt\p{L}*(\s+\S+){0,3}?\s+(ein|an|frei)(?!\p{L})|einstellung|tool-berechtigung|\benabl|\b(switch|turn)\w*(\s+\w+)?\s+on\b|\bactivat|\bsetting|\bpermission/iu,
   /stattdessen|alternativ|(?<!\p{L})anders(?!\p{L})|(?<!\p{L})andere[nmrs]?\s+(weg|wege|möglichkeit)|möglichkeit|\binstead\b|\b(an)?other ways?\b|\bwhat else\b/iu,
-  /workflow|schleife|skript|\bscript|nacheinander|einzeln|\bloops?\b|\bone by one\b|(?<!\p{L})(viele[nmr]?|mehrere[nmr]?)\s+(einträgen?|datensätzen?|produkten?)(?!\p{L})|\bmany\s+(entries|records|products)\b/iu,
+  /workflow|schleife|(?<!\p{L})skript|\bscript|nacheinander|einzeln|\bloops?\b|\bone by one\b|(?<!\p{L})(viele[nmr]?|mehrere[nmr]?)\s+(einträgen?|datensätzen?|produkten?)(?!\p{L})|\bmany\s+(entries|records|products)\b/iu,
 ];
 
 /**
