@@ -954,6 +954,16 @@ describe('the markup a target changes (1010)', () => {
 		expect(code.textContent).toBe(`<a title="${he('abc 1')}" ${he('de')}="2">`);
 	});
 
+	it('indents every line of an item after its first, so a line break or a wrap cannot read as the next item', async () => {
+		const styled = { kind: 'element' as const, namespace: 'html', element: 'style', attributes: [] as [string, string][], text: '.a{}\nneu <a href="x">', inTemplate: false };
+		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [styled, link], removed: [], addsOutsideAllowlist: true }] } : x));
+		await render();
+		const lines = [...target.querySelectorAll('[data-testid="bulk-markup"] [data-testid="bulk-markup-line"]')];
+		expect(lines).toHaveLength(2);
+		for (const line of lines) expect([...line.classList]).toEqual(expect.arrayContaining(['ps-4', '-indent-4']));
+		expect(lines[0]!.querySelector('code')!.textContent).toBe('<style>.a{}\nneu <a href="x"></style>');
+	});
+
 	it('sets a space between an item and the note that it lies in a template', async () => {
 		const templated = { kind: 'element' as const, namespace: 'html', element: 'p', attributes: [['class', 'x']] as [string, string][], text: null, inTemplate: true };
 		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [templated], removed: [], addsOutsideAllowlist: true }] } : x));
