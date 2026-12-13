@@ -19,6 +19,7 @@ import type { TierModelInfo } from './prompts.js';
 import { connectCallText } from './oauth-presets.js';
 import { resolveTierModel, setTierSetResolver } from './tier-resolver.js';
 import { getModelId, type LLMProvider, type ModelTier } from '../types/index.js';
+import { BULK_RUNS_PLACE } from '../tools/builtin/bulk.js';
 
 // File-level reset so a forgotten useRealTimers() in a future test can't
 // poison the next case's `new Date()` reads.
@@ -974,7 +975,9 @@ describe('bulkRunsPromptSuffix', () => {
     expect(off).toContain('When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does');
     // The way to switch them on is the one the Bulk runs page names for the viewer (owner or
     // mandate); a path or a person the model forms itself was wrong on a managed instance.
-    expect(off).toContain('say that the page Automation → Bulk runs ("Automation → Massenläufe") says how they are switched on, or why they cannot be. Name no other place and do not say who switches them on.');
+    expect(off).toContain('say that the page Automation › Bulk runs (in a German interface: Automation › Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on.');
+    // The page's name is the one the run's place note uses, which a test holds to the web UI's labels.
+    for (const lang of ['en', 'de'] as const) expect(off).toContain(`${BULK_RUNS_PLACE[lang].menu} › ${BULK_RUNS_PLACE[lang].tab}`);
     expect(off).not.toMatch(/Tool permissions|Tool-Berechtigungen|owner of this instance/);
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
     expect(off).toContain('suggest no follow-up that offers or plans one or asks how to switch them on');
