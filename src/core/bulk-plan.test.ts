@@ -210,6 +210,17 @@ describe('planDataStore', () => {
     expect(() => planDataStore(refusedRows(0, 48), store, 'big', noSecret)).toThrow('in total');
   });
 
+  it('counts the values a plan keeps for its refused targets against the total cap', () => {
+    // Small rows, so only the refused values can fill the total: 720,000 bytes each, under the per-target cap.
+    products(48);
+    const refusedValues = (n: number): SourceRow[] => Array.from({ length: n }, (_, i) => ({ target: `S${String(i)}`, after: { rabatt: 'v'.repeat(720_000) } }));
+    expect(() => planDataStore(refusedValues(48), store, 'products', noSecret)).toThrow('in total');
+    // Control: 40 of them stay under the total, each with its value kept.
+    const under = planDataStore(refusedValues(40), store, 'products', noSecret);
+    expect(reasons(under)).toEqual(Array(40).fill('unknown_column'));
+    expect((under[39] as { rejected?: unknown }).rejected).toEqual({ field: 'rabatt', value: 'v'.repeat(720_000) });
+  });
+
   it('counts refused and valid targets against one total, each half under it alone', () => {
     bigRows(32);
     expect(reasons(planDataStore(refusedRows(16, 16), store, 'big', noSecret))).toEqual(Array(16).fill('bad_value'));
