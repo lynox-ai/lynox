@@ -51,6 +51,24 @@ export function setApartMarked(text: string): string {
 	return apart(text, (c) => printCodePoint(c, true));
 }
 
+/**
+ * {@link setApartMarked} without folding whitespace, for the stamp, where what the owner reads is
+ * what they consent to. A tab, a line break and every space but U+0020 print as their code point,
+ * and so does each U+0020 the page would fold or drop: one at either end and each after the first
+ * of a run. Two values that differ only in the whitespace it is given read apart. For text marked by
+ * `markHidden`, which prints every opening bracket of the mark form, so a typed one never reads as
+ * a mark printed here. An empty value draws an empty box; the caller names it.
+ */
+export function setApartAsWritten(text: string): string {
+	const chars = Array.from(text);
+	// `printCodePoint` only on the characters marked here: it would mark the `⟨` of every mark too.
+	const folds = (c: string, i: number): boolean => (c === ' '
+		? i === 0 || i === chars.length - 1 || chars[i - 1] === ' '
+		: /\s/u.test(c));
+	const shown = chars.map((c, i) => (folds(c, i) ? printCodePoint(c, true) : c)).join('');
+	return `${VALUE_OPEN}${shown.replace(VALUE_MARK, (c) => printCodePoint(c, true))}${VALUE_CLOSE}`;
+}
+
 function apart(text: string, print: (c: string) => string): string {
 	return `${VALUE_OPEN}${text.replace(/\s+/g, ' ').trim().replace(VALUE_MARK, print)}${VALUE_CLOSE}`;
 }

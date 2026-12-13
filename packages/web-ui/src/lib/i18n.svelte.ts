@@ -3405,6 +3405,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// is a binding text (legal POS-069, rafael's approval pending); the rest ux U-058/U-059.
 	'stamp.connections': { de: 'Dieser Plan nutzt Verbindungen, die {person} mit eigenem Login verbunden hat: {connections}.', en: 'This plan uses connections that {person} connected with their own login: {connections}.' },
 	'stamp.account_unknown': { de: 'Konto unbekannt', en: 'account unknown' },
+	'stamp.value_empty': { de: '(leer)', en: '(empty)' },
 	'stamp.none': { de: 'Dieser Plan nutzt keine Verbindung, die jemand mit eigenem Login verbunden hat.', en: 'This plan uses no connection that someone connected with their own login.' },
 	'stamp.check': { de: 'Verbindungen prüfen', en: 'Check connections' },
 	// The hosts an agent plan's words name, which its runs may read from without asking once stamped.

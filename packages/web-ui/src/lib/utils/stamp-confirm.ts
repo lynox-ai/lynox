@@ -9,7 +9,8 @@
 import { t } from '../i18n.svelte.js';
 import { fillTemplate } from '../i18n-fill.js';
 import { markHidden, marksHidden, watchOf } from './trigger-consent.js';
-import { setApartMarked } from './plan-takeover.js';
+import { setApartAsWritten } from './plan-takeover.js';
+import { printCodePoint } from '../visible-text.js';
 
 /** `GET /api/tasks/:id/stamp-preview` (owner only). */
 export interface StampPreview {
@@ -130,12 +131,37 @@ export function usesConnections(row: StampRow): boolean {
  * A value someone else wrote (a person's name, a provider read from a host, an account's label) as
  * the stamp's sentences show it: marked by `markHidden` and by nothing else, the set {@link hiddenIn}
  * checks, so every mark has its "marked above" note and a name with an emoji or a joiner reads as
- * written; then set apart (`setApartMarked`), so a label cannot read as lynox's words. A mark of
- * the box inside the value prints in the same form, without a note: it hides nothing, the box is
- * drawn by it. Not cut: a host is read from its end. The view draws it with `MarkedLine`.
+ * written ({@link askedValue} is the one exception); then set apart (`setApartAsWritten`), so a
+ * label cannot read as lynox's words. A mark of the box inside the value prints in the same form,
+ * without a note: it hides nothing, the box is drawn by it. Its whitespace is not folded: what the
+ * owner reads is what they confirm (a soft hyphen and a CR, which `markHidden` drops, stay unseen).
+ * An empty value is named as empty by lynox's own word behind its box, outside it. Not cut: a host
+ * is read from its end. The view draws it with `MarkedLine`.
  */
-function foreignValue(text: string): string {
-	return setApartMarked(markHidden(text));
+export function foreignValue(text: string): string {
+	return boxed(text, setApartAsWritten(markHidden(text)));
+}
+
+/**
+ * Every character that draws nothing or turns how text reads: format characters, default-ignorables
+ * (joiners, variation selectors, the Hangul fillers), noncharacters, line and paragraph separators,
+ * controls but tab and line break, U+2800, and the CR `markHidden` drops.
+ */
+const DRAWS_NOTHING_OR_TURNS = /^[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}\p{Zl}\p{Zp}\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2800]$/u;
+
+/**
+ * The person a plan's questions reach besides the owner, in the form of {@link foreignValue}'s marks
+ * but with every character of {@link DRAWS_NOTHING_OR_TURNS} marked: whoever answers first steers
+ * the run, so two addresses that differ by a joiner must read apart. Not in {@link hiddenIn} and
+ * without its note: it is the person's own account name, and it never runs as text. An emoji with
+ * its joiner shows the joiner's mark.
+ */
+export function askedValue(text: string): string {
+	return boxed(text, setApartAsWritten(Array.from(text, (c) => printCodePoint(c, DRAWS_NOTHING_OR_TURNS.test(c))).join('')));
+}
+
+function boxed(text: string, box: string): string {
+	return text === '' ? `${box} ${t('stamp.value_empty')}` : box;
 }
 
 /**
