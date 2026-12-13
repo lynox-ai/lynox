@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import BetterSqlite3 from 'better-sqlite3';
 import type Database from 'better-sqlite3';
-import { accessTokenKey, collectVaultKeys, purgeRecordedTokens, recordedWrites, refreshTokenKey, type ApiProfile, type ApiStore, type TokenPurge } from './api-store.js';
+import { accessTokenKey, collectVaultKeys, purgeRecordedTokens, recordedWrites, refreshTokenKey, type ApiAuth, type ApiProfile, type ApiStore, type TokenPurge } from './api-store.js';
 import type { Containment } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { ERASURE_DEADLINE_MS, erasureOnDeleteEnabled } from './connection-erasure.js';
@@ -60,6 +60,23 @@ export type ContainmentErasurePhase = typeof CONTAINMENT_ERASURE_PHASES[number];
 /** The position of a phase, as `phase_no` stores it. */
 export function phaseNo(phase: ContainmentErasurePhase): number {
   return CONTAINMENT_ERASURE_PHASES.indexOf(phase);
+}
+
+/** Of a profile's auth, only the type and the vault names a purge reads (`collectVaultKeys`). */
+function vaultNamesOf(auth: ApiAuth): ApiAuth {
+  const o = auth.oauth;
+  const oauth = o === undefined ? undefined : {
+    ...(o.client_id_key !== undefined ? { client_id_key: o.client_id_key } : {}),
+    ...(o.client_secret_key !== undefined ? { client_secret_key: o.client_secret_key } : {}),
+    ...(o.refresh_token_key !== undefined ? { refresh_token_key: o.refresh_token_key } : {}),
+  };
+  return {
+    type: auth.type,
+    ...(auth.vault_keys !== undefined ? { vault_keys: auth.vault_keys } : {}),
+    ...(auth.username_key !== undefined ? { username_key: auth.username_key } : {}),
+    ...(auth.password_key !== undefined ? { password_key: auth.password_key } : {}),
+    ...(oauth !== undefined ? { oauth } : {}),
+  };
 }
 
 /** The step a run standing at `phase` takes next, by the name a `failed` row gives it. */
@@ -467,9 +484,10 @@ export class ContainmentErasure {
       if (phaseNo(row.phase) < phaseNo('enumerated')) await this.enumerate(id, row);
       const erased = await this.erase(id);
       end = erased.kind === 'done' ? this.finish(id) : erased;
-    } catch {
+    } catch (err) {
       // A throw no step answered counts as an attempt of the step the row stands at, so a run
       // that keeps throwing ends `failed` like any other and the owner can retry it.
+      process.stderr.write(`[lynox] containment erasure ${id}: the run stopped (${err instanceof Error ? err.name : 'error'})\n`);
       end = { kind: 'pending', step: stepAt(this.read(id)?.phase ?? row.phase) };
     }
     this.settle(id, end);
@@ -489,10 +507,11 @@ export class ContainmentErasure {
         process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step} after ${String(r.attempts)} attempts; the mark stays until the owner retries it\n`);
       }
     }
-    // The contents went with `history_done`: their old page images are in the logs until a fold,
-    // so a run that stops short of release folds them too, after its own writes. A fold a reader
-    // kept from finishing is tried again by the sweep.
-    if (phaseNo(this.read(id)?.phase ?? 'marked') >= phaseNo('history_done') && !this.foldLogs()) {
+    // The contents go from `own_done` on (engine.db's at `engine_done`, history.db's at
+    // `history_done`): their old page images are in the logs until a fold, so a run that stops
+    // short of release folds them too, after its own writes. A fold a reader kept from finishing
+    // is tried again by the sweep.
+    if (phaseNo(this.read(id)?.phase ?? 'marked') >= phaseNo('own_done') && !this.foldLogs()) {
       db.prepare('UPDATE containment_erasures SET wal_scrub_pending = 1 WHERE id = ?').run(id);
     }
   }
@@ -533,11 +552,12 @@ export class ContainmentErasure {
       return null;
     }
     if (store.deleteRefusal(profile, this.deps.secretStore(), 'owner') !== null) return { kind: 'failed', step: 'profile' };
-    // Only what the vault step reads (`purgeRecordedTokens`): the id, the auth and the grant's
-    // record of what it wrote; not the profile's address, endpoints or notes.
+    // Only what the vault step reads (`purgeRecordedTokens`, `collectVaultKeys`): the id, the
+    // auth's type and vault names, and the grant's record of what it wrote. Not the profile's
+    // address, endpoints or notes, nor the token endpoint and preset parameters that name the store.
     const snapshot: Pick<ApiProfile, 'id' | 'auth' | 'oauth_grant'> = {
       id: profile.id,
-      ...(profile.auth !== undefined ? { auth: profile.auth } : {}),
+      ...(profile.auth !== undefined ? { auth: vaultNamesOf(profile.auth) } : {}),
       ...(profile.oauth_grant !== undefined ? { oauth_grant: profile.oauth_grant } : {}),
     };
     this.deps.db.prepare('UPDATE containment_erasures SET profile_snapshot = ? WHERE id = ?').run(JSON.stringify(snapshot), id);

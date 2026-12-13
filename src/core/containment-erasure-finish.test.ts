@@ -66,6 +66,12 @@ function secrets(): SecretStoreLike {
   return s as unknown as SecretStoreLike;
 }
 
+/** A history.db sink that throws every time: the history transaction never commits. */
+const historyStuck: ContainedSink = {
+  name: 'history-stuck', reads: ['threads'], target: { kind: 'tx', db: 'history' },
+  erase: () => { throw new Error('history busy'); },
+};
+
 /** A sink that throws while `failing` holds. */
 const flaky: ContainedSink = {
   name: 'flaky-files', reads: ['threads'], target: { kind: 'afterCommit' },
@@ -253,8 +259,10 @@ describe('a store connection\'s erasure runs to the end', () => {
     };
     const id = await begin(e);
     expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed' });
-    // Only what the vault step reads: no address, no endpoints, no description.
+    // Only what the vault step reads: no address, no endpoints, no description, and not the
+    // preset parameters that name the store.
     expect(Object.keys(JSON.parse(row(id).profile_snapshot!) as object).sort()).toEqual(['auth', 'id', 'oauth_grant']);
+    expect(row(id).profile_snapshot).not.toMatch(/preset_params|token_url|myshopify|"shop"/);
     expect(store.storedProfile(X)).toBeUndefined();
     expect(vault.get(xAccess)).toBe(X_TOKEN);
     await e.resumeOpen();
@@ -281,6 +289,19 @@ describe('what was erased is gone from the files, not only from the queries', ()
     expect(historyFiles).toContain(`${CONTENT}-t-y`);
     expect(bytes(join(dir, 'engine.db-wal'))).toBe('');
     expect(bytes(join(dir, 'history.db-wal'))).toBe('');
+  });
+});
+
+describe('a run that stops after engine.db\'s contents went folds its log', () => {
+  it('a history transaction that keeps failing: engine.db\'s write-ahead log holds none of X\'s deleted bulk content', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    const e = erasureWith(registry([historyStuck]));
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'engine_done', attempts: 1 });
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'bulk-x'")).toBe(0);
+    const bytes = (f: string): string => (existsSync(f) ? readFileSync(f).toString('latin1') : '');
+    expect(bytes(join(dir, 'engine.db-wal'))).toBe('');
+    expect(bytes(join(dir, 'engine.db'))).not.toContain(`${BULK_CONTENT}-bulk-x`);
   });
 });
 
@@ -342,7 +363,7 @@ describe('a run that keeps stopping short ends failed, and the owner retries it'
     expect(e.view(id)!.blockingInVault).toEqual([xAccess]);
   });
 
-  it('a step that throws counts as an attempt of that step, and ends failed after the last one', async () => {
+  it('a step that throws is logged by its name, counts as an attempt of that step, and ends failed after the last one', async () => {
     containedWork('t-x', X, 'bulk-x');
     let throwing = true;
     const throwingStore = new Proxy(store, {
@@ -360,6 +381,8 @@ describe('a run that keeps stopping short ends failed, and the owner retries it'
     row0 = begun.id;
     await e.runOnce(row0);
     expect(row(row0)).toMatchObject({ state: 'running', attempts: 1 });
+    // The cause is in the log, by its name only.
+    expect(stderr.mock.calls.some(([line]) => String(line).includes(`containment erasure ${row0}: the run stopped (Error)`))).toBe(true);
     for (let i = 1; i < E6_MAX_ATTEMPTS; i++) await e.resumeOpen();
     expect(row(row0)).toMatchObject({ state: 'failed', failed_step: 'profile', attempts: E6_MAX_ATTEMPTS });
     throwing = false;
