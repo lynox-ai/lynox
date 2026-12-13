@@ -1754,6 +1754,12 @@ const MIGRATIONS: string[] = [
   // (`getPipelineRunWorkflows`, `getWorkflowOriginChats`, `getWorkflowsRunFromChats`). Index only.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (80);
    CREATE INDEX IF NOT EXISTS idx_pipeline_runs_workflow ON pipeline_runs(workflow_id);`,
+  // v81: what a deleted chat's cleanup after the commit still owes (`thread-erasure.ts`,
+  // `retryChatCleanups`): the names of the steps not done yet and the ids they run over. Written
+  // in the transaction that deletes the chat, shortened to the steps that failed once they ran,
+  // NULL when none is left. Ids only, nothing a user wrote. NULL on every older row.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (81);
+   ALTER TABLE deleted_threads ADD COLUMN cleanup_json TEXT;`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */

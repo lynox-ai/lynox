@@ -36,7 +36,7 @@ import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
 import { Containment } from './containment.js';
 import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
-import { durableStoreForRemoval, registerThreadContentSinks } from './thread-erasure.js';
+import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -1742,17 +1742,17 @@ export class Engine {
       } catch (err) {
         process.stderr.write(`[lynox] run-history sweep failed: ${err instanceof Error ? err.message : String(err)}\n`);
       }
-      // The connection erasure sweep (PRD source-connection R8-3): at boot, after the runs a crash
-      // left `running` are ended, so they hold no record open; then every 5 minutes, and from the
-      // delete that writes a record. Fails on its own, like the sweeps above.
-      if (this.engineDb) {
-        this.sweepConnectionErasures();
-        // run-group-starter: started once from init, outside any run; each pass only reads and
-        // writes engine.db and history.db and records an audit row, so it reaches no metered report.
-        this._erasureSweepTimer = setInterval(() => this.sweepConnectionErasures(), ERASURE_SWEEP_INTERVAL_MS);
-        this._erasureSweepTimer.unref?.();
-        this._toolContext.connectionErasureSweep = () => this.sweepConnectionErasures();
-      }
+      // The erasure sweep (PRD source-connection R8-3, and a deleted chat's cleanup): at boot,
+      // after the runs a crash left `running` are ended, so they hold no record open; then every
+      // 5 minutes, and from the delete that writes a record. Fails on its own, like the sweeps
+      // above. The connection part needs engine.db and skips itself without it.
+      this.sweepConnectionErasures();
+      // run-group-starter: started once from init, outside any run; each pass only reads and
+      // writes engine.db and history.db, records an audit row, withdraws deleted chats'
+      // questions and unlinks their capture files, so it reaches no metered report.
+      this._erasureSweepTimer = setInterval(() => this.sweepConnectionErasures(), ERASURE_SWEEP_INTERVAL_MS);
+      this._erasureSweepTimer.unref?.();
+      if (this.engineDb) this._toolContext.connectionErasureSweep = () => this.sweepConnectionErasures();
       // 2a/B4: the pipeline_runs counterpart — flip any workflow run still
       // 'running' at boot to the terminal 'interrupted' (its finalize never ran).
       // Separate try so a failure here can't blank the runs sweep above.
@@ -3099,6 +3099,14 @@ export class Engine {
       void this._toolContext.containmentErasure?.resumeOpen();
     } catch (err: unknown) {
       process.stderr.write(`[lynox] containment erasure resume failed: ${err instanceof Error ? err.name : 'error'}\n`);
+    }
+    // A deleted chat's cleanup after the commit that failed or never ran (`retryChatCleanups`):
+    // only history.db, so also without engine.db. Never throws; a pass already going is skipped.
+    const history = this.runHistory;
+    if (history) {
+      void retryChatCleanups(this.getContainedSinks(), history.getDb()).catch((err: unknown) => {
+        process.stderr.write(`[lynox] deleted chat cleanup sweep failed: ${err instanceof Error ? err.name : 'error'}\n`);
+      });
     }
     if (!this.engineDb || !this.runHistory) return;
     try {
