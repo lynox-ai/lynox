@@ -128,6 +128,7 @@ const mailOf = (kind: Kind): Record<string, Kind> => ({ subject: kind, address: 
 const listOf = (at: string): Record<string, Kind> => ({
   [`${at}.state`]: 'state', [`${at}.idField`]: 'state', [`${at}.pagesRead`]: 'state', [`${at}.filters`]: 'values',
   [`${at}.filters.product_type`]: 'values', [`${at}.filters.vendor`]: 'values', [`${at}.filters.status`]: 'values',
+  [`${at}.filters.title`]: 'values',
 });
 /**
  * A stored API profile's own addresses, at `at`: the service's base and token address, and a shop's
@@ -149,9 +150,12 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/workflows/:id/steps': { 'steps.error': 'result' },
   // A target's error is the shop's answer to writing its values.
   'GET /api/bulk/runs/:id/targets': { diff: 'values', 'targets.error': 'values' },
-  'GET /api/bulk/runs': listOf('runs.list'),
+  // A data-store run's table is named by the owner, free text; a title run's titles no product holds are the owner's filter values.
+  'GET /api/bulk/runs': { ...listOf('runs.list'), 'runs.targetCollection': 'names' },
   'GET /api/bulk/runs/:id': {
     ...listOf('list'), 'listFilters.product_type': 'values', 'listFilters.vendor': 'values', 'listFilters.status': 'values',
+    'listFilters.title': 'values', listTitlesNotFound: 'values', targetCollection: 'names',
+    'unsourced.of': 'state', 'unsourced.read': 'state', 'unsourced.products': 'state', 'unsourced.seen': 'state',
   },
   // A mailbox's address and display name, and the tone instruction its owner wrote for it.
   'GET /api/mail/accounts': { 'accounts.displayName': 'names', 'accounts.address': 'address', 'accounts.persona': 'task' },
@@ -229,7 +233,8 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/inbox/items/:id/thread': { messages: 'interaction', ...mailOf('mail'), bodyMd: 'mail', toJson: 'mail', ccJson: 'mail' },
   'GET /api/inbox/contacts/:email': { name: 'contact' },
   'GET /api/tasks': { title: 'tasks', description: 'tasks', tags: 'tasks', due_date: 'tasks' },
-  'GET /api/triggers': { title: 'task', description: 'task' },
+  // A bulk run's trigger: the run's id, and the store host it works on.
+  'GET /api/triggers': { title: 'task', description: 'task', 'triggers.bulk_run_id': 'state', 'triggers.bulk_host': 'host' },
   'GET /api/artifacts': { title: 'artifact', description: 'artifact', artifacts: 'state' },
   'GET /api/artifacts/:id': { title: 'artifact', description: 'artifact', content: 'artifact' },
   'GET /api/crm/deals': { title: 'deals', contact_name: 'deals', due_date: 'deals', value: 'deals' },
@@ -410,7 +415,13 @@ const NOT_MEASURED: Readonly<Record<string, string>> = {
  * Declared kinds the seed cannot give a value, per route, each with why. The route is measured
  * all the same; only these kinds are not asked to be reached. Kept small and named.
  */
-const DECLARED_UNREACHED: Readonly<Record<string, { readonly kinds: readonly Carry[]; readonly why: string }>> = {};
+const DECLARED_UNREACHED: Readonly<Record<string, { readonly kinds: readonly Carry[]; readonly why: string }>> = {
+  // Measured on a data-store run's own path in a control below, and on the list.
+  'GET /api/bulk/runs/:id': {
+    kinds: ['names'],
+    why: 'the run asked here is a shop run named by title, for its titles no product holds; a table name stands only on a data-store run',
+  },
+};
 
 /** Worded routes a mandate is refused at (403): the trail writes a refused row, never an answer. */
 const REFUSED: readonly string[] = [
@@ -556,6 +567,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
   const inner = (): Inner => api as unknown as Inner;
   /** The concrete path each measured route is asked at, filled in by the seed. */
   const paths: Record<string, string> = {};
+  /** The data-store run the seed plans: its table name is measured in a control, the route's own path being a shop run. */
+  let dataStoreRun = '';
 
   const THREAD = 't-carries';
   const MANDATE_EMAIL = 'ida@example.invalid';
@@ -728,7 +741,32 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       createdBy: 't', principal: OWNER_PRINCIPAL, host: store, source, readContract: listReadContract(store, source),
     });
     if (!listed.ok) throw new Error('fixture: bulk list run');
-    paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${listed.status.id}`;
+    // A run over a data-store table: the list names the table the owner called it.
+    dataStoreRun = need(e.getBulkLedger(), 'bulk ledger').recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'kunden', targetCollection: 'kunden',
+      targets: [{ key: 'K-1', before: { absent: false, value: { name: 'Brunner' } }, after: { name: 'Brunner AG' } }],
+    }).id;
+    // A run over products named by title, listed and previewed as the read would, with no network: one
+    // product listed, holding the first title, so the second is the title no product holds.
+    const ledger = need(e.getBulkLedger(), 'bulk ledger');
+    const titledSource = parseListSource(store, { form: 'shopify', filters: { title: ['Bio Tee', 'Gibt es nicht'] }, after: { title: 'Neuer Titel' } }, 'PATCH', () => null);
+    const titled = ledger.recordExternalListPlan({
+      createdBy: 't', principal: OWNER_PRINCIPAL, host: store, source: titledSource, readContract: listReadContract(store, titledSource),
+    });
+    if (!titled.ok) throw new Error('fixture: bulk title run');
+    const titledId = titled.status.id;
+    const started = ledger.resumePreview(titledId, Date.now(), { listChecksum: ledger.listStartChecksum(titledId)! });
+    if (!started.ok) throw new Error(`fixture: title run not started (${started.reason})`);
+    const pageOk = ledger.recordListPage(titledId, { page: 1, items: [{ key: 'gid://shopify/Product/1', id: '1' }], bytes: 10 });
+    if (!pageOk.ok) throw new Error(`fixture: title run page (${pageOk.reason})`);
+    if (ledger.finishList(titledId, () => listReadContract(store, titledSource)) !== 'listed') throw new Error('fixture: title run not listed');
+    const reading = ledger.resumePreview(titledId);
+    if (!reading.ok) throw new Error(`fixture: title run reads (${reading.reason})`);
+    for (const seq of ledger.listUnread(titledId)) {
+      if (!ledger.recordRead(titledId, seq, { before: { title: 'Bio Tee' } }, null, undefined, 'Bio Tee')) throw new Error('fixture: title read');
+    }
+    if (!ledger.finishPreview(titledId)) throw new Error('fixture: title run not previewed');
+    paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${titledId}`;
     paths['GET /api/bulk/runs/:id/targets'] = `/api/bulk/runs/${planned.status.id}/targets`;
 
     // A connection with everything the owner can write into one, and one this mandate connected with its own login.
@@ -948,6 +986,21 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
         expect(measure('GET /api/api-profiles', 'application/json', JSON.stringify({ profiles: [only] })).reached.get('host'), path).toBe(path);
       }
       expect(shop.store_access_ends.host).toBe('example.myshopify.com');
+    });
+
+    it('a bulk run: a data-store run names its table, a title run the titles no product holds, each with a value', async () => {
+      const res = await ask(`/api/bulk/runs/${dataStoreRun}`);
+      const body = await res.text();
+      expect((JSON.parse(body) as { targetCollection: unknown }).targetCollection).toBe('kunden');
+      const m = measure('GET /api/bulk/runs/:id', res.headers.get('content-type') ?? '', body);
+      expect(m.unknown).toEqual([]);
+      expect(m.reached.get('names')).toBe('targetCollection');
+      expect(undeclared(CARRIES['GET /api/bulk/runs/:id']!.filter((k) => k !== 'names'), m)).toEqual(['names (targetCollection)']);
+      const titled = await ask(pathOf('GET /api/bulk/runs/:id'));
+      expect((JSON.parse(await titled.text()) as { listTitlesNotFound: unknown }).listTitlesNotFound).toEqual(['Gibt es nicht']);
+      const list = await ask(pathOf('GET /api/bulk/runs'));
+      const runs = (JSON.parse(await list.text()) as { runs: { targetCollection: unknown }[] }).runs;
+      expect(runs.map((r) => r.targetCollection)).toContain('kunden');
     });
 
     it('a stream: a kind its declaration leaves out is red, and an unknown event or field is unplaced', async () => {

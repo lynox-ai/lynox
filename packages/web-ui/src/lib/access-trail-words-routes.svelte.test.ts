@@ -128,6 +128,16 @@ describe('the word names what the read returns (U-306 N1)', () => {
 		// A word that leads with "Adressen:" / "addresses:" names a person's address, also when the service's follows.
 		const both = { de: 'API-Verbindungen mit Adressen: die Adressen der Dienste', en: 'API connections with addresses: the services\' addresses' };
 		expect(unnamed('GET /api/api-profiles', ['address', 'host'], (l) => both[l])).toEqual([]);
+		// The plan list names the service's address of a bulk run, and no person's.
+		const plans = { de: 'Liste der Pläne mit Auftrag, letztem Ergebnis und, bei Massenläufen, der Adresse des Dienstes', en: 'List of plans with their instruction, last result and, for bulk runs, the service\'s address' };
+		expect(unnamed('GET /api/triggers', ['host'], (l) => plans[l])).toEqual([]);
+		expect(unnamed('GET /api/triggers', ['address'], (l) => plans[l])).toEqual(['GET /api/triggers: address (de)', 'GET /api/triggers: address (en)']);
+	});
+
+	it('takes a table\'s name as a name, and an address of a service or a mailbox not (control)', () => {
+		expect(CARRY_TERMS.names.en.test('the table\'s name')).toBe(true);
+		expect(CARRY_TERMS.names.en.test('the service\'s address')).toBe(false);
+		expect(CARRY_TERMS.names.en.test('addresses of the mail accounts')).toBe(false);
 	});
 
 	it('gives a HEAD read the word of its GET route', () => {
