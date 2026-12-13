@@ -146,7 +146,7 @@ export function markHidden(text: string): string {
 	// `printCodePoint` prints every `⟨` as well, so typed text that spells a mark with it never
 	// reads as one. Brackets of other scripts that look alike are not covered.
 	const kept = text.replace(DROPPED_SILENTLY, '');
-	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return Array.from(kept, (c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('');
+	if (drawsNothing(text)) return Array.from(kept, (c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('');
 	return Array.from(kept, (c) => printCodePoint(c, MARKED_CHAR.test(c))).join('');
 }
 
@@ -159,6 +159,14 @@ const MARKED_CHAR = new RegExp(`^(?:${MARKED.source})$`, 'u');
  * U+0600-0605, U+06DD): a value of them alone is marked too, the side that refuses.
  */
 const DRAWS_NOTHING = /^[\s\u115F\u1160\u3164\uFFA0\u2800\p{Default_Ignorable_Code_Point}\p{Mn}\p{Cf}]*$/u;
+
+/**
+ * Whether a value draws nothing at all ({@link DRAWS_NOTHING}) but is more than plain space: the
+ * value {@link markHidden} shows character by character.
+ */
+export function drawsNothing(text: string): boolean {
+	return DRAWS_NOTHING.test(text) && /\S/u.test(text);
+}
 
 /**
  * The instruction as the block shows it ({@link instructionOf}), each field marked on its own

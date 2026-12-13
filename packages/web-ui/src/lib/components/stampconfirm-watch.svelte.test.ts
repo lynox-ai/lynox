@@ -212,7 +212,36 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect(boxOf()).toBe('lena⟨U+27E8⟩U+202E⟩@kanzlei.example');
 	});
 
-	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800'], ['FFFE'], ['000D']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
+	it('shows a name of combining marks alone by its code points, so two such names read apart', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		const mark = (hex: string): string => String.fromCodePoint(parseInt(hex, 16));
+		asks = mark('0300');
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩');
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `${mark('0300')} ${mark('0301')}`;
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩ ⟨U+0301⟩');
+		// A control among the marks draws nothing either: the marks still show by their code points.
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `${mark('0300')}${mark('0300')}${mark('001B')}`;
+		await open();
+		expect(boxOf()).toBe('⟨U+0300⟩⟨U+0300⟩⟨U+001B⟩');
+		// With a base the mark draws on it, and the name stays as written.
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = `Le${mark('0300')}na`;
+		await open();
+		expect(boxOf()).toBe(`Le${mark('0300')}na`);
+	});
+
+	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800'], ['FFFE'], ['000D'], ['001B'], ['0085']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
 		watchUrl = 'https://shop.example/preise';
 		asks = `lena${String.fromCodePoint(parseInt(hex, 16))}@kanzlei.example`;
 		await open();
