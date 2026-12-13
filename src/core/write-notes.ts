@@ -56,13 +56,6 @@ export function writeForNote(sentMethod: string, gatedMethod: string, named: rea
 const NOTE_METHODS_LISTED = 3;
 
 /**
- * `writeForNote` for the one line a run report collects (`collectWriteNotes` keeps 300
- * characters): a request can name up to 26 methods, and listing them all pushes the URL out of
- * the line. The method the call is gated as and the one it sends are always named, the gated
- * one first; only the others are counted, so the write the grant is missing is never in the
- * counted rest.
- */
-/**
  * What `writeForNote` adds when the request is gated as the strongest method because its body may
  * carry a method override that cannot be read (`bodyOverrideUnread`): `named` is then the list the
  * request names (`writeMethodsShown`), and the text says the method was not read, not that the
@@ -70,6 +63,13 @@ const NOTE_METHODS_LISTED = 3;
  */
 export const UNREAD_OVERRIDE_NOTE = ' (its body may name another method, which this check cannot read, so it counts as the strongest write)';
 
+/**
+ * `writeForNote` for the one line a run report collects (`collectWriteNotes` keeps 300
+ * characters): a request can name up to 26 methods, and listing them all pushes the URL out of
+ * the line. The method the call is gated as and the one it sends are always named, the gated
+ * one first; only the others are counted, so the write the grant is missing is never in the
+ * counted rest.
+ */
 export function writeForShortNote(sentMethod: string, gatedMethod: string, named: readonly string[], unread = false): string {
   if (unread) return `${writeForShortNote(sentMethod, sentMethod, named)}${UNREAD_OVERRIDE_NOTE}`;
   const sends = named.includes(sentMethod);

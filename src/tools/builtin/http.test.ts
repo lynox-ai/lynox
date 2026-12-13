@@ -50,7 +50,7 @@ function writeKeyOf(method: string, url: string, body = '{}', headers: Array<[st
 import { OUTBOUND_EFFECT_PATHS, SHOWN_BODY_MAX_BYTES, URL_MAX_BYTES, effectiveWriteMethod, sentBytes } from '../../core/outbound-write.js';
 import { UNREAD_OVERRIDE_NOTE, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 /** What the question says when the body may name a method that cannot be read. */
-const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so it counts as the strongest write and is asked every time.';
+const UNREAD_NOTE_SAID = 'Its body may name another method, which lynox cannot read, so it counts as the strongest write.';
 import { collectWriteNotes } from './pipeline.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { flattenPrompt, offBoxPrompt } from '../../core/prompt-value.js';
@@ -4020,6 +4020,17 @@ describe('httpRequestTool', () => {
         const message = await call.then(() => '', (e: unknown) => (e as Error).message);
         expect(message).toContain('The POST reached the server, and it was sent a second time, as POST https://hung.example.com/x/ on its redirect, which the server answered —');
         expect(message).not.toContain('being sent');
+      }, 5000);
+
+      // A body whose method cannot be read is gated as the strongest write; the second sending
+      // is named by the write the request names, never as a delete it does not name.
+      it('a timeout on a multipart write names both sendings as the POST they are', async () => {
+        mockDnsPublic();
+        vi.stubGlobal('fetch', chain(abortableHang()));
+        const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--b--';
+        const message = await handler({ url: 'https://hung.example.com/x', method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: multipart, timeout_ms: 100 }, agentWithPromptFn()).then(() => '', (e: unknown) => (e as Error).message);
+        expect(message).toContain(`The POST may still have reached the server and taken effect${SECOND}`);
+        expect(message).not.toMatch(/DELETE/);
       }, 5000);
 
       it('a timeout names the second sending', async () => {
@@ -9169,12 +9180,16 @@ describe('write approvals for the write the question showed (270)', () => {
     const multipart = '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--b--';
     const { agent, prompt } = agent270();
     await visible({ url: 'https://h.example/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, agent);
-    expect(prompt).toHaveBeenCalledTimes(1);
+    await visible({ url: 'https://h.example/a', method: 'POST', body: multipart, headers: { 'Content-Type': 'multipart/form-data; boundary=b' } }, agent);
+    // Asked again: the Allow is not remembered, as the question says.
+    expect(prompt).toHaveBeenCalledTimes(2);
     expect(question(prompt, 0)).toContain('POST to h.example');
-    expect(question(prompt, 0)).toContain(UNREAD_NOTE_SAID);
+    expect(question(prompt, 0)).toContain(`${UNREAD_NOTE_SAID} It is asked every time.`);
     expect(question(prompt, 0)).not.toMatch(/DELETE/);
     const control = agent270();
     await visible({ url: 'https://h.example/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, control.agent);
+    await visible({ url: 'https://h.example/a', method: 'POST', body: 'note=hello', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, control.agent);
+    expect(control.prompt).toHaveBeenCalledTimes(1);
     expect(question(control.prompt, 0)).not.toContain(UNREAD_NOTE_SAID);
   });
 
@@ -10785,6 +10800,18 @@ describe('write approvals for the write the question showed (270)', () => {
       const followed = redirectTo(`${SHOP}/orders/8`);
       await visible(write, agent).catch(() => undefined);
       expect(followed).toHaveBeenCalledTimes(2);
+    });
+
+    // A multipart body on a host whose fields set something off is held for both reasons: the
+    // question says the method cannot be read and that it sends something, and names no delete.
+    it('a multipart write to an effect host says its method cannot be read, and that it sends something', async () => {
+      const { agent, prompt } = agent270();
+      const multipart = '--b\r\nContent-Disposition: form-data; name="stock_status"\r\n\r\ninstock\r\n--b--';
+      await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: multipart }, agent);
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(question(prompt, 0)).toContain(`${UNREAD_NOTE_SAID} This sends or issues something and is asked every time.`);
+      expect(question(prompt, 0)).toContain('PUT to');
+      expect(question(prompt, 0)).not.toMatch(/DELETE/);
     });
 
     it('an Allow for a stock change is not remembered and says why; CONTROL: an Allow for an ordinary field is', async () => {

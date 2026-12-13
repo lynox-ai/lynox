@@ -700,6 +700,12 @@ export async function fetchWithValidatedRedirects(
       // `/items/` is one, a second is a loop. A hop to the very target it came from is a retry,
       // not a move, and is not followed at all. A method this file cannot read counts as a write.
       const hopWrite = effectiveWriteMethod(method, headers, nextUrl, typeof body === 'string' ? body : undefined);
+      // The hop as its notes name it: the gate's reading, except that a body whose method cannot
+      // be read is named by the write the request names, not by the strongest one it is gated
+      // as (`bodyOverrideUnread`). For the notes only; every decision reads `hopWrite`.
+      const hopShown = hopWrite !== null && bodyOverrideUnread(method, headers, nextUrl, typeof body === 'string' ? body : undefined)
+        ? writeMethodShown(method, headers, nextUrl, typeof body === 'string' ? body : undefined)
+        : hopWrite;
       if (hopWrite === null || isWriteMethod(hopWrite)) {
         // A read turns into a write on this hop only where a guard admitted it. `http_request`
         // reads a contract only for a write, so for a read it passes no guard that could, and no
@@ -720,13 +726,13 @@ export async function fetchWithValidatedRedirects(
         writeSentAgain = true;
         lastWrite = hopWrite;
         if (ownWrite === undefined) {
-          overrideHop = { method: hopWrite ?? undefined, url: nextUrl, via: { method: originalMethod, url } };
+          overrideHop = { method: hopShown ?? undefined, url: nextUrl, via: { method: originalMethod, url } };
           onOverrideWrite?.(overrideHop);
         } else {
           // A hop that requests a GET (a 301/302/303, or a change of origin) sends the write only
           // as an override that GET carries. A HEAD keeps its method on a redirect and is not one.
           pendingAgain = {
-            method: hopWrite ?? undefined,
+            method: hopShown ?? undefined,
             url: nextUrl,
             ...(method === 'GET' ? { carried: true as const } : {}),
             ...(writeFollowedAsRead === undefined || writeFollowedAsRead === nextUrl ? {} : { afterOriginChange: writeFollowedAsRead }),
@@ -4151,10 +4157,13 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             }
             // How far an Allow reaches, or why this write is asked every time. Engine text, so
             // spliced in as frame (a nested `pv`), never as a value.
-            const note = remembers
+            // An unread body says so first, whatever else the note says (`bodyOverrideUnread`):
+            // it is asked as the strongest write, which no other note names.
+            const note = unreadBody && !remembers
+              ? (outboundEffect ? pv`${said.noteUnread}${said.noteEffect}` : connectedAccount ? pv`${said.noteUnread}${said.noteConnected}` : pv`${said.noteUnread}${said.noteEveryTime}`)
+              : remembers
               ? (twins === 1 ? said.noteOnce : said.noteTwins(String(twins)))
               : outboundEffect ? said.noteEffect
-                : unreadBody ? said.noteUnread
                 : gatedMethod === 'DELETE' ? said.noteDelete
                   : connectedAccount ? said.noteConnected
                   : said.noteSession;
@@ -4248,7 +4257,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       wallTimeoutId = setTimeout(() => {
         timedOut = 'wall';
         controller.abort();
-        reject(new Error(httpTimeoutMessage(timeoutMs, gatedMethod, true, answeredStatus, carriedWrite, againWrite)));
+        reject(new Error(httpTimeoutMessage(timeoutMs, shownMethod, true, answeredStatus, carriedWrite, againWrite)));
       }, timeoutMs + HTTP_WALL_GRACE_MS);
     });
     // The run's stop (`currentCallSignal`, linked in the agent) ends the request now, not at the
@@ -4260,7 +4269,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       const onStop = (): void => {
         timedOut ??= 'stopped';
         controller.abort();
-        reject(new Error(httpStoppedMessage(gatedMethod, answeredStatus, carriedWrite, againWrite)));
+        reject(new Error(httpStoppedMessage(shownMethod, answeredStatus, carriedWrite, againWrite)));
       };
       // Stopped while the call was still on its way here (DNS, a question): nothing is sent.
       if (callSignal.aborted) onStop();
@@ -4692,12 +4701,12 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       if (err instanceof RedirectRefusedAfterWrite) blockedVerbatim(err.message);
       if (err instanceof DelegatedHopRefused) blockedVerbatim(err.message);
       if (timedOut === 'stopped') {
-        throw new Error(httpStoppedMessage(gatedMethod, answeredStatus, carriedWrite, againWrite) + repairNote);
+        throw new Error(httpStoppedMessage(shownMethod, answeredStatus, carriedWrite, againWrite) + repairNote);
       }
       if (timedOut !== null) {
         // The note rides the timeout too — see `repairNote` above for why the silent path is
         // the one that matters here.
-        throw new Error(httpTimeoutMessage(timeoutMs, gatedMethod, timedOut === 'wall', answeredStatus, carriedWrite, againWrite) + repairNote);
+        throw new Error(httpTimeoutMessage(timeoutMs, shownMethod, timedOut === 'wall', answeredStatus, carriedWrite, againWrite) + repairNote);
       }
       // Translate SSRF/network errors into business-friendly messages
       if (err instanceof Error && err.message.startsWith('Blocked:')) {
@@ -4719,7 +4728,8 @@ const WRITE_CONTEXT_READ_MAX_BYTES = 1_000_000;
  * provider has nothing to add. Reads with the stored credential on the write's own origin,
  * through the same host policy, following no redirect; a reading that fails, or a write the
  * table cannot describe, refuses the write (`blockedVerbatim`), so it is never asked without.
- * `method` is the write it is gated as, `shownAs` the write as its refusals name it.
+ * `method` is the write as the question shows it (`writeMethodShown` when the body's method cannot
+ * be read, else the write it is gated as), `shownAs` the write as its refusals name it.
  */
 async function describeConnectedWrite(
   profiles: readonly ApiProfile[],
