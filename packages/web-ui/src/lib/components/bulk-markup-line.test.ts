@@ -100,7 +100,7 @@ describe('the text of an element that is not running text', () => {
 
 	it('reads the text of a title or textarea outside HTML as code, where it can hold a link', () => {
 		const shy = ch(0xad);
-		for (const namespace of ['svg', 'math']) {
+		for (const namespace of ['svg', 'mathml', 'other']) {
 			for (const element of ['title', 'textarea']) {
 				const item: BulkMarkupItem = { ...style, namespace, element, text: href };
 				expect(bulkMarkupItemParts(item).filter((p) => p.own && p.text !== element).map((p) => [p.text, p.dir]), `${namespace}:${element}`)

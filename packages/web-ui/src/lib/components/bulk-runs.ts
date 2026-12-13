@@ -1315,8 +1315,8 @@ const BULK_MARKUP_PROSE_ATTRIBUTES = new Set([
 	'aria-label', 'aria-description', 'aria-roledescription', 'aria-placeholder', 'aria-valuetext',
 ]);
 
-/** Elements whose text is running text. Every other element's text reads as code (see
- *  {@link bulkMarkupItemText}). */
+/** HTML elements whose text is running text; the same names in SVG or MathML, and every other
+ *  element, read as code (see {@link bulkMarkupItemText}). Only for an item in the HTML namespace. */
 const BULK_MARKUP_PROSE_TEXT = new Set(['title', 'textarea']);
 
 /** A piece of a markup line: the line's own syntax, or a name, a value or a text the item carries. */

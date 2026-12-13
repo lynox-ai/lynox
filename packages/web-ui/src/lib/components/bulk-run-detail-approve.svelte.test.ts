@@ -960,7 +960,7 @@ describe('the markup a target changes (1010)', () => {
 		await render();
 		const lines = [...target.querySelectorAll('[data-testid="bulk-markup"] [data-testid="bulk-markup-line"]')];
 		expect(lines).toHaveLength(2);
-		for (const line of lines) expect([...line.classList]).toEqual(expect.arrayContaining(['pl-4', '-indent-4']));
+		for (const line of lines) expect([...line.classList]).toEqual(expect.arrayContaining(['ps-4', '-indent-4']));
 		expect(lines[0]!.querySelector('code')!.textContent).toBe('<style>.a{}\nneu <a href="x"></style>');
 	});
 

@@ -1321,7 +1321,7 @@
 			<ul class="space-y-0.5">
 				{#each list.lines as markupLine, i (i)}
 					<!-- Hanging indent: a wrapped or broken line of an item starts to the right of where an item starts, so it cannot read as the next item. -->
-					<li class="min-w-0 pl-4 -indent-4" data-testid="bulk-markup-line"><span class="text-text-subtle">{markupLine.label}</span> <code dir="ltr" class="whitespace-pre-wrap break-all">{#each markupLine.parts as markupPart, j (j)}{#if markupPart.own}<bdi dir={markupPart.dir} data-testid="bulk-markup-own">{markupPart.text}</bdi>{:else}{markupPart.text}{/if}{/each}</code><span class="text-text-subtle">{markupLine.template === null ? '' : ` ${markupLine.template}`}</span></li>
+					<li class="min-w-0 ps-4 -indent-4" data-testid="bulk-markup-line"><span class="text-text-subtle">{markupLine.label}</span> <code dir="ltr" class="whitespace-pre-wrap break-all">{#each markupLine.parts as markupPart, j (j)}{#if markupPart.own}<bdi dir={markupPart.dir} data-testid="bulk-markup-own">{markupPart.text}</bdi>{:else}{markupPart.text}{/if}{/each}</code><span class="text-text-subtle">{markupLine.template === null ? '' : ` ${markupLine.template}`}</span></li>
 				{/each}
 			</ul>
 			<p class="text-text-subtle">{list.note}</p>
