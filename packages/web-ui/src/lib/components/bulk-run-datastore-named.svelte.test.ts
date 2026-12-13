@@ -1,0 +1,185 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { readable } from 'svelte/store';
+import { getLocale, setLocale } from '../i18n.svelte.js';
+import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
+import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkStep, bulkTableOf, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+
+// A run on a data-store table names the table, in the list and in its head, and the head names the
+// columns its targets change. A preview with nothing to approve reads so in the list and marks no
+// step after the preview. A reason every target shares stands once over the table, not in each row.
+
+vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app/hub?section=bulk') }) }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+// `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
+// for the client, so it is mounted with the client entry, loaded by path.
+const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
+type SvelteClient = {
+	mount: (c: unknown, o: { target: Element; props?: Record<string, unknown> }) => Record<string, unknown>;
+	unmount: (c: Record<string, unknown>) => void;
+	flushSync: () => void;
+	tick: () => Promise<void>;
+};
+const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
+
+function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
+	return {
+		id: 'r1', createdAt: '2026-11-18T00:00:00Z', targetSystem: 'http:demo.myshopify.com', phase: 'approved', total: 3,
+		changes: { update: 3, create: 0, delete: 0, unchanged: 0, invalid: 0 }, applied: 0, failed: 0, conflicts: 0, sentUnknown: 0, undone: 0,
+		kind: 'apply', atomic: false, sourceRunId: null, writeMethod: null, probeConfirmed: true, writeForm: 'measured', haltReason: null, haltKey: null,
+		costUsd: 0, costCapUsd: null, judge: null, maxTargets: null, failedOnce: null, failureLimit: 0, resumeOpen: 0, resumeTries: 0, resumeSends: 0, deselected: 0,
+		checksum: 'c1', writeFormNote: null, writeFormConfirmation: null, judgeModel: null, resumesAt: null, probe: null, undoable: 0,
+		listFirstPage: null, listStartChecksum: null, listNote: null, listFilters: null, judgeRule: null, judgeRuleHash: null, judgeServedBy: null, judgeOwnKey: false,
+		...o,
+	};
+}
+
+let target: HTMLElement;
+let component: Record<string, unknown> | undefined;
+let run: BulkRunDetailData;
+let runTargets: BulkTarget[] = [];
+let listRuns: BulkRunDetailData[] = [];
+let locale: ReturnType<typeof getLocale>;
+
+beforeEach(() => {
+	locale = getLocale();
+	setLocale('de');
+	target = document.createElement('div');
+	document.body.appendChild(target);
+	resetSettingsViewer();
+	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+		const u = String(url);
+		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+		if (u.endsWith('/bulk/runs')) return reply({ runs: listRuns });
+		if (u.endsWith('/merges')) return reply({ merges: [] });
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
+		if (page) return reply({ targets: runTargets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		return reply(run);
+	}));
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = undefined;
+	target.remove();
+	resetSettingsViewer();
+	setLocale(locale);
+	vi.unstubAllGlobals();
+});
+
+async function settle(): Promise<void> {
+	for (let i = 0; i < 10; i++) {
+		await new Promise((r) => setTimeout(r, 0));
+		await tick();
+		flushSync();
+	}
+}
+
+const KEYS = ['B01', 'B02', 'B03'];
+const price = (key: string, i: number): BulkTarget => ({
+	seq: i + 1, key, change: 'update', error: null, deselected: false,
+	diff: { kind: 'fields', fields: [{ field: 'preis_chf', before: 4.5, after: 4.8 }] },
+});
+const badValue = (key: string, i: number): BulkTarget => ({ seq: i + 1, key, change: 'invalid', error: 'bad_value', deselected: false, diff: { kind: 'none' } });
+const valid = { targetSystem: 'data_store', targetCollection: 'sortiment', phase: 'previewed' as const, total: 3, probeConfirmed: false };
+const hopeless = { ...valid, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 3 } };
+
+async function detail(o: Partial<BulkRunDetailData>, targets: BulkTarget[]): Promise<void> {
+	run = makeRun(o);
+	runTargets = targets;
+	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+	await settle();
+}
+
+const text = (sel: string): string => target.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+const marked = (): string | null => target.querySelector('li[aria-current="step"]')?.textContent?.trim() ?? null;
+
+describe('a data-store run names its table', () => {
+	it('the list tells a run with nothing to approve from one ready to approve, and names the table of both', async () => {
+		listRuns = [
+			makeRun({ ...hopeless, id: 'c8', createdAt: '2026-11-18T01:00:00Z' }),
+			makeRun({ ...valid, id: '11', createdAt: '2026-11-18T02:00:00Z' }),
+		];
+		const { default: BulkRunsView } = await import('./BulkRunsView.svelte');
+		component = mount(BulkRunsView, { target });
+		await settle();
+		const rows = [...target.querySelectorAll('tbody tr')];
+		expect(rows).toHaveLength(2);
+		const chips = rows.map((tr) => tr.querySelector('[data-testid="bulk-run-phase"]')?.textContent?.trim());
+		expect(chips).toEqual(expect.arrayContaining(['Nichts freizugeben', 'Vorschau bereit']));
+		for (const tr of rows) {
+			expect(tr.querySelector('[data-testid="bulk-run-host"]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Tabelle sortiment');
+			expect(tr.querySelector('[data-testid="bulk-run-host"] [data-testid="bulk-run-table"]')?.textContent).toBe('sortiment');
+		}
+	});
+
+	it('the head names the table in the title and as the target, and the column its targets change', async () => {
+		await detail(valid, KEYS.map(price));
+		expect(text('[data-testid="bulk-title"]')).toBe('3 Ziele · Tabelle sortiment');
+		expect(target.querySelector('[data-testid="bulk-title"] [data-testid="bulk-table"]')?.textContent).toBe('sortiment');
+		const dts = [...target.querySelectorAll('dt')].map((d) => d.textContent?.trim());
+		expect(dts).toContain('Spalte');
+		expect(text('[data-testid="bulk-columns"]')).toBe('preis_chf');
+		expect(target.querySelector('dd [data-testid="bulk-table"]')?.textContent).toBe('sortiment');
+		expect(marked()).toBe('Freigabe');
+	});
+
+	it('a run the engine names no table for reads „Datenspeicher“, as before', async () => {
+		await detail({ ...valid, targetCollection: null }, KEYS.map(price));
+		expect(text('[data-testid="bulk-title"]')).toBe('3 Ziele · Datenspeicher');
+		expect(target.querySelector('[data-testid="bulk-table"]')).toBeNull();
+	});
+
+	it('a run with nothing to approve marks no step after its preview, and says the shared reason once over the table', async () => {
+		await detail(hopeless, KEYS.map(badValue));
+		expect(marked()).toBe('Vorschau');
+		const shared = target.querySelectorAll('[data-testid="bulk-invalid-shared"]');
+		expect(shared).toHaveLength(1);
+		expect(shared[0]?.textContent).toContain('Der neue Wert passt nicht zum Typ der Spalte');
+		expect(target.querySelectorAll('[data-testid="bulk-invalid-text"]')).toHaveLength(0);
+	});
+
+	it('reasons that differ stay in their rows', async () => {
+		const mixed = [badValue('B01', 0), badValue('B02', 1), { ...badValue('B03', 2), error: 'unknown_column' }];
+		await detail(hopeless, mixed);
+		expect(target.querySelector('[data-testid="bulk-invalid-shared"]')).toBeNull();
+		expect(target.querySelectorAll('[data-testid="bulk-invalid-text"]')).toHaveLength(3);
+	});
+});
+
+describe('the helpers', () => {
+	const changes = (o: Partial<BulkRunDetailData['changes']>): BulkRunDetailData['changes'] => ({ update: 0, create: 0, delete: 0, unchanged: 0, invalid: 0, ...o });
+
+	it('only a data-store run has a table, and only a named one', () => {
+		expect(bulkTableOf({ targetSystem: 'data_store', targetCollection: 'sortiment' })).toBe('sortiment');
+		expect(bulkTableOf({ targetSystem: 'data_store', targetCollection: '' })).toBeNull();
+		expect(bulkTableOf({ targetSystem: 'data_store' })).toBeNull();
+		expect(bulkTableOf({ targetSystem: 'workspace', targetCollection: 'sortiment' })).toBeNull();
+	});
+
+	it('nothing to approve holds for a preview with no write, not for one that writes or a run past its preview', () => {
+		expect(bulkNothingToApprove({ phase: 'previewed', changes: changes({ invalid: 3 }) })).toBe(true);
+		expect(bulkNothingToApprove({ phase: 'previewed', changes: changes({ update: 1, invalid: 2 }) })).toBe(false);
+		expect(bulkNothingToApprove({ phase: 'done', changes: changes({ invalid: 3 }) })).toBe(false);
+		expect(bulkStep(makeRun({ phase: 'previewed', changes: changes({ invalid: 3 }) }))).toBe('preview');
+		expect(bulkStep(makeRun({ phase: 'previewed', changes: changes({ update: 1 }) }))).toBe('approval');
+	});
+
+	it('a shared reason needs every target, two at least, and a sentence that names no target', () => {
+		const all = { total: 3, changes: changes({ invalid: 3 }) };
+		expect(bulkSharedInvalid(all, KEYS.map(badValue))).toBe('bad_value');
+		expect(bulkSharedInvalid(all, KEYS.slice(0, 2).map(badValue))).toBeNull();
+		expect(bulkSharedInvalid({ total: 1, changes: changes({ invalid: 1 }) }, [badValue('B01', 0)])).toBeNull();
+		expect(bulkSharedInvalid({ total: 3, changes: changes({ invalid: 2, update: 1 }) }, [badValue('B01', 0), badValue('B02', 1), price('B03', 2)])).toBeNull();
+		expect(bulkSharedInvalid(all, KEYS.map((k, i) => ({ ...badValue(k, i), error: 'new_link_domain' })))).toBeNull();
+	});
+
+	it('the changed columns come once each, in the order they first come', () => {
+		const two: BulkTarget = { ...price('B02', 1), diff: { kind: 'fields', fields: [{ field: 'artikel', before: 'a', after: 'b' }, { field: 'preis_chf', before: 1, after: 2 }] } };
+		expect(bulkChangedColumns([price('B01', 0), two, badValue('B03', 2)])).toEqual(['preis_chf', 'artikel']);
+	});
+});

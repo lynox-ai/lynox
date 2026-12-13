@@ -285,7 +285,7 @@ describe('the runs list at phone width', () => {
 			makeRun({ id: 'aborted', total: 3, applied: 1, phase: 'aborted', atomic: true, haltReason: 'x', haltKey: 'atomicRolledBack' }),
 			// Waiting for its start is no halt to name: the phase alone, one part.
 			makeRun({ id: 'waits', total: 3, phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart' }),
-			makeRun({ id: 'ready', total: 3, phase: 'previewed' }),
+			makeRun({ id: 'ready', total: 3, phase: 'previewed', changes: { update: 3, create: 0, delete: 0, unchanged: 0, invalid: 0 } }),
 		];
 		const chips = async (): Promise<{ text: string; parts: string[] }[]> => {
 			const list = await dateLines();

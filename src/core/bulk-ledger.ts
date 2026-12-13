@@ -272,6 +272,9 @@ export interface BulkRunStatus {
   /** Wider than {@link BulkTargetSystem} on purpose: the column is meant to hold the
    *  systems not built yet (`http:<host>`, …), and a status read must not break on them. */
   targetSystem: string;
+  /** The data-store table a `data_store` run changes, so the owner can tell two runs on two
+   *  tables apart; null for every other system. */
+  targetCollection: string | null;
   phase: BulkPhase;
   undo: UndoKind | 'mixed';
   total: number;
@@ -2904,7 +2907,8 @@ export class BulkLedger {
     // claim bound, is not sent again either, though the owner is not shown it as unclear.
     const resumeSends = externalHostOf(row.target_system) === null ? resumeTries : Math.max(0, resumeTries - (pass.openUnclear ?? 0));
     return {
-      id: row.id, createdAt: row.created_at, targetSystem: row.target_system, phase: row.phase, undo: row.undo,
+      id: row.id, createdAt: row.created_at, targetSystem: row.target_system,
+      targetCollection: row.target_system === 'data_store' ? row.target_collection ?? null : null, phase: row.phase, undo: row.undo,
       // An emptied planned run has no before-image left: none of its targets counts as unread.
       total: row.targets_total, unread: row.phase === 'planned' && row.purged_at === null ? outcome.unread ?? 0 : 0, changes, deselected, invalidReasons,
       // The targets failed now, read off the targets like the conflicts — not `targets_failed`,
