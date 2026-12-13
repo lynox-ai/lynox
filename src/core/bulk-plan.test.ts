@@ -10,7 +10,7 @@ import {
   parseCsv, parseSourceText, planDataStore, planWorkspace, readBulkImage, rowsToSource,
 } from './bulk-plan.js';
 import type { WorkspaceAccess } from './bulk-plan.js';
-import { BULK_MAX_PREVIEWED_RUNS, BulkLedger } from './bulk-ledger.js';
+import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkLedger } from './bulk-ledger.js';
 import type { PlannedTarget } from './bulk-ledger.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
@@ -260,6 +260,8 @@ describe('BulkLedger', () => {
     if (!out.ok) throw new Error(out.reason);
     expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
     expect(ledger.getStatus(previews[0]!)).toBeNull();
+    // The undo names the plan its planning dropped, for the owner's page.
+    expect(out.dropped.map((d) => d.id)).toEqual([previews[0]]);
     expect(ledger.getStatus(extra)?.phase).toBe('previewed');
   });
 
@@ -269,7 +271,18 @@ describe('BulkLedger', () => {
     const out = ledger.planUndo(src);
     if (!out.ok) throw new Error(out.reason);
     expect(ledger.getStatus(previews[1]!), 'the discarded run went').toBeNull();
+    expect(out.dropped, 'a run the owner threw away goes unnamed: it was already gone for them').toEqual([]);
     expect(ledger.getStatus(previews[0]!)?.phase, 'the oldest preview stays').toBe('previewed');
+    expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
+  });
+
+  it('an undo planned with a token names a run another start replaced, which it drops', () => {
+    const { src, previews, count } = overTheCap();
+    engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted', halt_reason = ? WHERE id = ?").run(BULK_HALT_REASONS.superseded, previews[1]);
+    const out = ledger.planUndo(src);
+    if (!out.ok) throw new Error(out.reason);
+    expect(ledger.getStatus(previews[1]!)).toBeNull();
+    expect(out.dropped.map((d) => [d.id, d.replaced])).toEqual([[previews[1], true]]);
     expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
   });
 
@@ -278,6 +291,7 @@ describe('BulkLedger', () => {
     const out = ledger.planUndo(src);
     if (!out.ok) throw new Error(out.reason);
     expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS + 1);
+    expect(out.dropped).toEqual([]);
     expect(ledger.getStatus(previews[0]!)?.phase).toBe('previewed');
   });
 

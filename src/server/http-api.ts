@@ -161,7 +161,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
@@ -12723,8 +12723,13 @@ export class LynoxHTTPApi {
       // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
       const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
-      // A previewed undo run: approving it is the second approval (§3.5).
-      jsonResponse(res, 201, { ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id) });
+      // A previewed undo run: approving it is the second approval (§3.5). The unapproved plans its
+      // planning dropped to stay under the cap go along: deleted with their previews, they are
+      // named nowhere else; the cap goes along so the page says it without a number of its own.
+      jsonResponse(res, 201, {
+        ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id),
+        dropped: out.dropped, previewCap: BULK_MAX_PREVIEWED_RUNS,
+      });
     }, ownerOnly('undo a bulk run')));
 
     // ── Subject merges, as runs an owner can take back (PRD bulk-changes-reversible §3.7, form B) ──

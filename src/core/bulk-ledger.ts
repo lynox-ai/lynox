@@ -4303,7 +4303,7 @@ export class BulkLedger {
    * shown, not overwritten. An undo of an undo is the same mechanism.
    */
   planUndo(sourceRunId: string, params: { createdBy?: string | undefined; ownerWatching?: boolean } = {}):
-    { ok: true; status: BulkRunStatus } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' | 'purged' } {
+    { ok: true; status: BulkRunStatus; dropped: readonly BulkDroppedRun[] } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' | 'purged' } {
     const src = this.runRow(sourceRunId);
     if (!src) return { ok: false, reason: 'not_found' };
     if (src.purged_at !== null) return { ok: false, reason: 'purged' };
@@ -4391,6 +4391,7 @@ export class BulkLedger {
     const insertInvalid = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, source_seq, error, target_title) VALUES (?, ?, ?, 'invalid', ?, ?, ?)`,
     );
+    let dropped: readonly BulkDroppedRun[] = [];
     // IMMEDIATE, and the source checked again under its lock: another process may have emptied the
     // source since the check above, after this one read its keys and before-images. An undo written
     // from them would hold them again, under a root the sweep no longer visits, and could still be
@@ -4432,15 +4433,16 @@ export class BulkLedger {
       // signed in by cookie (the web UI), the owner's rule, over all planners; otherwise (a token) only
       // runs already given up go, and runs over the cap stay rather than lose a preview nobody
       // gave up. The undo itself is not an apply run and does not count.
-      if (params.ownerWatching === true) this.pruneUnapproved(OWNER_PRINCIPAL, 0, null, false);
+      // The plans it drops go back to the owner's page, the one place left that can say which are gone.
+      if (params.ownerWatching === true) dropped = this.pruneUnapproved(OWNER_PRINCIPAL, 0, null, false);
       else {
         const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;
-        this.pruneUnapproved(OWNER_PRINCIPAL, Math.max(0, total - BULK_MAX_PREVIEWED_RUNS), null, true);
+        dropped = this.pruneUnapproved(OWNER_PRINCIPAL, Math.max(0, total - BULK_MAX_PREVIEWED_RUNS), null, true);
       }
       return true;
     }).immediate();
     if (!inserted) return { ok: false, reason: 'purged' };
-    return { ok: true, status: this.getStatus(id)! };
+    return { ok: true, status: this.getStatus(id)!, dropped };
   }
 
   /**
