@@ -1133,11 +1133,11 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // marketing overview, install a theme from the theme directory or from an uploaded file and
   // switch the site to it. An active plugin or theme runs with every right the site has and can
   // register routes of its own this table does not know. Beside them, the admin's plugins routes
-  // connect the shop to WooCommerce.com and store that account's keys, and start a connection to
-  // WooPayments or Square.
+  // connect the shop to WooCommerce.com and store that account's keys, and return the link that
+  // starts a connection to WooPayments or Square.
   // Every write under them counts; reading the list of plugins keeps its flow, as every read does.
   { path: WP_PLUGINS, fields: 'any', effect: 'credential', says: 'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has' },
-  { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes|marketing/overview/activate-plugin)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has, or connects the shop to a WooCommerce.com account' },
+  { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes|marketing/overview/activate-plugin)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy

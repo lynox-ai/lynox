@@ -1134,9 +1134,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a theme uploaded', `${WP}/wc-admin/themes`, 'POST', '--x\r\nContent-Disposition: form-data; name="pluginzip"; filename="t.zip"\r\n\r\nPK\r\n--x--'],
       ['an installed plugin activated from the marketing overview', `${WP}/wc-admin/marketing/overview/activate-plugin`, 'POST', '{"plugin":"akismet"}'],
       ['an installed plugin activated from the marketing overview under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/marketing/overview/activate-plugin%0A', 'POST', '{"plugin":"akismet"}'],
-      // The admin's plugins routes that connect the shop to an account count as well.
+      // The admin's plugins routes that connect the shop to WooCommerce.com, or return the link that
+      // starts a payment provider's connection, count as well.
       ['the shop connected to WooCommerce.com', `${WP}/wc-admin/plugins/finish-wccom-connect`, 'POST', '{"request_token":"x"}'],
-      ['a connection to WooPayments started', `${WP}/wc-admin/plugins/connect-wcpay`, 'POST', '{}'],
+      ['a request for the link that starts a WooPayments connection', `${WP}/wc-admin/plugins/connect-wcpay`, 'POST', '{}'],
       ['a plugin installed by the admin behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/plugins/install', 'POST', '{"plugins":"jetpack"}'],
       ['a plugin installed by the admin under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/plugins/install%0A', 'POST', '{"plugins":"jetpack"}'],
       ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
@@ -1230,9 +1231,9 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a plugin installed and activated', `${WP}/wp/v2/plugins`, { slug: 'hello-dolly', status: 'active' }, null, 'credential',
         'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has'],
       ['a plugin the admin installs', `${WP}/wc-admin/plugins/install`, { plugins: 'jetpack' }, null, 'credential',
-        'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has, or connects the shop to a WooCommerce.com account'],
+        'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
       ['an installed plugin the marketing overview activates', `${WP}/wc-admin/marketing/overview/activate-plugin`, { plugin: 'akismet' }, null, 'credential',
-        'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has, or connects the shop to a WooCommerce.com account'],
+        'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
