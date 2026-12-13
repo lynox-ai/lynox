@@ -19,7 +19,7 @@ import { BulkWriterHalt } from './bulk-apply.js';
 import type { BulkInvalidReason, BulkRunStatus, ListPageItem } from './bulk-ledger.js';
 import type { BulkNotices, ShopifyFilterKind } from './bulk-notices.js';
 import {
-  SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_METAFIELD_NAMESPACE, asciiLower, isShopifyFilterValues, isShopifyMetafieldDigest, isShopifyMetafieldType, isShopifyStatusValues,
+  SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_METAFIELD_NAMESPACE, asciiLower, isShopifyMetafieldDigest, isShopifyMetafieldType, shopifyFilterValueCheck,
   mediaImageGidNumber, productGidNumber, shopifyFilterValues, shopifyMetafieldField, shopifyMetafieldKeyOf, shopifyMetafieldKeysOf, type ShopifyListFilterValue, type ShopifyWrite, type ShopifyWriteForm,
 } from './shopify-graphql.js';
 import { BULK_HALT_REASONS, type BulkMetafieldBinding } from './bulk-ledger.js';
@@ -282,12 +282,13 @@ export function shopifyBeforeImage(data: unknown, gid: string): { value: Record<
 export function shopifyInFilter(data: unknown, filters: Readonly<Record<string, ShopifyListFilterValue>>): boolean {
   const product = isPlainObject(data) && isPlainObject(data['product']) ? data['product'] : {};
   // `status` is answered in capitals (`ACTIVE`) and searched in small letters: ASCII case folds them.
-  const field: Readonly<Record<string, string>> = { product_type: 'productType', vendor: 'vendor', status: 'status' };
+  // A `title` holds the product whose whole title equals it, as the store's search takes it.
+  const field: Readonly<Record<string, string>> = { product_type: 'productType', vendor: 'vendor', status: 'status', title: 'title' };
   return Object.entries(filters).every(([key, value]) => {
     const name = Object.hasOwn(field, key) ? field[key]! : null;
     const held = name === null ? undefined : product[name];
     // A value the rule does not take (a stored source no parse built) holds no product.
-    if (!(key === 'status' ? isShopifyStatusValues(value) : isShopifyFilterValues(value))) return false;
+    if (!shopifyFilterValueCheck(key)(value)) return false;
     return typeof held === 'string' && shopifyFilterValues(value).some((v) => asciiLower(held) === asciiLower(v));
   });
 }
@@ -297,6 +298,8 @@ function filterKind(filters: Readonly<Record<string, ShopifyListFilterValue>>): 
   const type = filters['product_type'] !== undefined;
   const vendor = filters['vendor'] !== undefined;
   const status = filters['status'] !== undefined;
+  // Products named by title: the title stands alone (`isShopifyListFilters`).
+  if (filters['title'] !== undefined) return 'title';
   // A status alone: the group is the whole store, so only the status can be to blame.
   if (!type && !vendor) return status ? 'status' : null;
   // A group read among one status may match none for either reason: neither is named as the one,
@@ -315,6 +318,41 @@ function filterKind(filters: Readonly<Record<string, ShopifyListFilterValue>>): 
 export function shopifyNoMatchSentence(filters: Readonly<Record<string, ShopifyListFilterValue>>, say: BulkNotices): string | null {
   const kind = filterKind(filters);
   return kind === null ? null : say.listNoMatch(kind, Object.values(filters).some((v) => typeof v !== 'string'));
+}
+
+/** A title as the store's search matches it: letter case and diacritics folded (measured, M-F2). */
+function searchFolded(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+/**
+ * The titles of a list of products named by title that no product the store listed holds, in the
+ * filter's order and spelling; null for a list not named by title. `titles` are the titles the
+ * preview's reads stored ({@link BulkLedger.targetTitles}), `listed` how many targets the list
+ * holds. A title is found where a listed product's title matches it as the store's search does,
+ * diacritics folded: a product spelled otherwise (`Grüntee` for `Gruntee`) is not named as missing,
+ * though the check after the read ({@link shopifyInFilter}) leaves it out of the run, and its own
+ * row says so. Null where a read kept no title (`titles` fewer than `listed`): a title only that
+ * product holds would be named as one the store does not have.
+ */
+export function shopifyTitlesNotFound(
+  filters: Readonly<Record<string, ShopifyListFilterValue>>, titles: readonly string[], listed: number,
+): readonly string[] | null {
+  const named = filters['title'];
+  if (named === undefined || titles.length < listed) return null;
+  const held = new Set(titles.map(searchFolded));
+  return shopifyFilterValues(named).filter((t) => !held.has(searchFolded(t)));
+}
+
+/** What a list of products named by title adds to the summary the model reads once its preview or
+ *  its judge is done: how many named titles no listed product holds, never which ({@link BulkNotices.titlesNotFound}).
+ *  Empty where every title was found, the list is not named by title, or a read kept no title. */
+export function shopifyTitlesNotFoundSentence(
+  filters: Readonly<Record<string, ShopifyListFilterValue>>, titles: readonly string[], listed: number, say: BulkNotices,
+): string {
+  const missing = shopifyTitlesNotFound(filters, titles, listed);
+  const named = filters['title'];
+  return missing === null || missing.length === 0 || named === undefined ? '' : ` ${say.titlesNotFound(missing.length, shopifyFilterValues(named).length)}`;
 }
 
 /**

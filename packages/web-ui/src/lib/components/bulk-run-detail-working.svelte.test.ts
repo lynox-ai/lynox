@@ -399,6 +399,33 @@ describe('a run whose list is not read yet', () => {
 		expect(shown()).toContain('Der Lauf kam nicht weiter.');
 	});
 
+	it('names the titles before the halt of a run that listed more than five products of them, and no filter line for a group run (U-676)', async () => {
+		run = makeRun({ total: 0, list: LIST, haltKey: 'listTooLarge', haltReason: 'engine English', listForm: 'shopify_filtered', listFilters: { title: 'Gift Card' } });
+		await render();
+		const cause = target.querySelector('[data-testid="bulk-halt-cause"]')!;
+		const text = cause.textContent?.replace(/[\u2068\u2069]/g, '') ?? '';
+		expect(cause.querySelector('p')?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe('Gelesen werden nur die Produkte mit dem Titel „Gift Card“.');
+		expect(text.indexOf('Gift Card')).toBeLessThan(text.indexOf('Liste gelesen: Mehr als fünf Produkte'));
+		unmount(component!);
+		component = undefined;
+		run = makeRun({ total: 0, list: LIST, haltKey: 'listTooLarge', haltReason: 'engine English', listForm: 'shopify_filtered', listFilters: { product_type: 'Tee' } });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"] p')).toBeNull();
+	});
+
+	it('shows the titles once on a run named by title that waits for its start, and not before a halt that does not speak of them', async () => {
+		const filterLines = (): number => [...target.querySelectorAll('p')].filter((p) => p.textContent?.includes('Gelesen werden nur die Produkte mit dem Titel')).length;
+		run = makeRun({ total: 0, list: LIST, listFirstPage: `https://${HOST}/admin/api/2026-10/graphql.json`, haltKey: 'awaitingStart', haltReason: 'engine English', listForm: 'shopify_filtered', listFilters: { title: 'Gift Card' } });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"] p')).toBeNull();
+		expect(filterLines()).toBe(1);
+		unmount(component!);
+		component = undefined;
+		run = makeRun({ total: 0, list: LIST, haltKey: 'timeBudget', haltReason: 'engine English', listForm: 'shopify_filtered', listFilters: { title: 'Gift Card' } });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"] p')).toBeNull();
+	});
+
 	it('says the list was not read, without „yet“, when the run halted on a cause it has to be planned again for, in DE and EN', async () => {
 		run = makeRun({ total: 0, list: LIST, haltKey: 'listTooLarge', haltReason: 'engine English' });
 		await render();

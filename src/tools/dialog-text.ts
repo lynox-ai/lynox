@@ -98,6 +98,8 @@ export interface GuardText {
   readonly destroysData: string;
   readonly modifiesExternal: string;
   readonly destructiveOperation: string;
+  /** A write held as the strongest method because its body may name another one that cannot be read. */
+  readonly unreadMethod: string;
   readonly writeNeedsOk: string;
   readonly suspiciousSpawn: (patterns: string) => string;
 }
@@ -125,6 +127,7 @@ export const GUARD_TEXT: Readonly<Record<DialogLanguage, GuardText>> = {
     destroysData: 'destroys stored data',
     modifiesExternal: 'modifies external data',
     destructiveOperation: 'destructive operation',
+    unreadMethod: 'its body may name another method, which cannot be read, so the request counts as the strongest write and needs your OK',
     writeNeedsOk: 'write operation, needs your OK',
     suspiciousSpawn: (patterns) => `spawn task contains suspicious patterns (${patterns}). Review needed.`,
   },
@@ -150,6 +153,7 @@ export const GUARD_TEXT: Readonly<Record<DialogLanguage, GuardText>> = {
     destroysData: 'löscht gespeicherte Daten',
     modifiesExternal: 'ändert Daten ausserhalb von lynox',
     destructiveOperation: 'zerstörende Aktion',
+    unreadMethod: 'der Body der Anfrage kann eine andere Methode nennen, die sich nicht lesen lässt. Darum zählt die Anfrage als stärkster Schreibzugriff und braucht dein OK',
     writeNeedsOk: 'schreibende Anfrage, braucht dein OK',
     suspiciousSpawn: (patterns) => `der Auftrag an die Teilaufgabe enthält verdächtige Muster (${patterns}). Bitte prüfen.`,
   },
@@ -361,6 +365,10 @@ export interface HttpDialog {
   readonly noteTwins: (twins: string) => PromptText;
   readonly noteEffect: PromptText;
   readonly noteDelete: PromptText;
+  /** The write is asked as the strongest method because its body may name another one that cannot be read. */
+  readonly noteUnread: PromptText;
+  /** That the write is asked every time, after `noteUnread` when nothing else says so. */
+  readonly noteEveryTime: PromptText;
   readonly noteConnected: PromptText;
   readonly noteSession: PromptText;
   readonly sentNote: (method: string, names: string) => PromptText;
@@ -381,6 +389,8 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteTwins: (twins) => pv` This step makes the same request ${twins} times; allowing sends all ${twins} now, and it will ask again next time.`,
     noteEffect: pv` This sends or issues something and is asked every time.`,
     noteDelete: pv` A DELETE is asked every time.`,
+    noteUnread: pv` Its body may name another method, which lynox cannot read, so the request counts as the strongest write.`,
+    noteEveryTime: pv` It is asked every time.`,
     noteConnected: pv` A write to a connected account is asked every time.`,
     noteSession: pv` In this session every write is asked.`,
     sentNote: (method, names) => pv` It is sent as a ${method} that also names ${names}; a server may run any of these.`,
@@ -399,6 +409,8 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteTwins: (twins) => pv` Dieser Schritt macht dieselbe Anfrage ${twins}-mal; Erlauben sendet jetzt alle ${twins}, beim nächsten Mal fragt lynox wieder.`,
     noteEffect: pv` Das sendet oder veranlasst etwas, darum fragt lynox jedes Mal.`,
     noteDelete: pv` Bei DELETE fragt lynox jedes Mal.`,
+    noteUnread: pv` Der Body der Anfrage kann eine andere Methode nennen, die lynox nicht lesen kann. Darum zählt die Anfrage als stärkster Schreibzugriff.`,
+    noteEveryTime: pv` lynox fragt jedes Mal.`,
     noteConnected: pv` Beim Schreiben in ein verbundenes Konto fragt lynox jedes Mal.`,
     noteSession: pv` In dieser Sitzung fragt lynox bei jedem Schreiben.`,
     sentNote: (method, names) => pv` Sie geht als ${method} hinaus und nennt dabei auch ${names}; ein Server kann jede davon ausführen.`,

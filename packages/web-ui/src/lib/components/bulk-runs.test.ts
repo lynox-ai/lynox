@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
-	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
+	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n,
 	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
@@ -490,7 +490,7 @@ describe('the approved unchecked-change texts', () => {
 // site that forgets it fails here. Engine-authored text (halt reasons, the host from a parsed URL,
 // catalog labels) is not in the list.
 describe('the bulk pages show supplied text only through bulkVisibleText', () => {
-	const SUPPLIED = /target\.key|target\.error|target\.sentUnchanged|\bf\.field\b|\bline\b|markupLine\.code|\bfield\b|\bc\.key\b|run\.probe\.key|run\.probe\.fields|run\.listFirstPage|run\.listFilters|run\.judgeRule\.rule|merge\.dupName|merge\.canonicalName/g;
+	const SUPPLIED = /target\.key|target\.error|target\.sentUnchanged|\bf\.field\b|\bline\b|markupLine\.code|markupPart\.text|\bfield\b|\bc\.key\b|run\.probe\.key|run\.probe\.fields|run\.listFirstPage|run\.listFilters|run\.judgeRule\.rule|merge\.dupName|merge\.canonicalName/g;
 	const unwrapped = (svelte: string): string[] => {
 		const markup = svelte.split('</script>').slice(1).join('</script>');
 		// Every top-level {…} of the markup, braces counted, so an object literal inside a call
@@ -517,9 +517,9 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 				if (/bulkInvalidText\($/.test(before)) continue;
 				// The target's address names the program the sentence names (bulkEffectApp); nothing of it is shown.
 				if (hit[0] === 'target.key' && /^bulkInvalidText\(target\.error, [^{}()]*\{[^{}]*, target: $/.test(before)) continue;
-				// A markup line is set whole: bulkMarkupItemText marks every hidden character in it
-				// itself, and a second pass would mark the marks (tested in the approval view).
-				if (hit[0] === 'markupLine.code' && before.trim() === '' && after.trim() === '') continue;
+				// A markup line is set whole or in its parts: bulkMarkupItemParts marks every hidden
+				// character in them itself, and a second pass would mark the marks (tested in the approval view).
+				if ((hit[0] === 'markupLine.code' || hit[0] === 'markupPart.text') && before.trim() === '' && after.trim() === '') continue;
 				// A key of an object literal names a placeholder; it shows nothing.
 				if (/^\s*:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue;
 				// A test of the value, not a display of it: a length or a comparison.
@@ -545,6 +545,10 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: target.key })}</p>')).toEqual([]);
 		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: merge.dupName })}</p>')).toHaveLength(1);
 		expect(unwrapped("<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x }) + tf('k', { a: y, target: target.key })}</p>")).toHaveLength(1);
+		// A markup line or one of its parts is free only on its own; joined with anything, it is shown raw.
+		expect(unwrapped('<script></script><code>{markupLine.code}</code><code>{markupPart.text}</code>')).toEqual([]);
+		expect(unwrapped("<script></script><code>{markupLine.code + ' ' + x}</code><code>{tf('k', { a: markupPart.text })}</code>"))
+			.toEqual(["markupLine.code + ' ' + x", "tf('k', { a: markupPart.text })"]);
 	});
 });
 
@@ -2422,8 +2426,8 @@ describe('the markup list of a target (1010)', () => {
 		const target = bulkMarkupItemText({ ...link, attributes: [['href', `https://pay${shy}pal.example/`]] });
 		expect(target).toBe('<a href="https://pay\u27E8U+00AD\u27E9pal.example/">');
 		expect(target).not.toBe(bulkMarkupItemText({ ...link, attributes: [['href', 'https://paypal.example/']] }));
-		// The element's own text is running text: a soft hyphen between its letters stays in place.
-		expect(bulkMarkupItemText({ ...templated, text: `Was${shy}ser` })).toBe(`<p>Was${shy}ser</p>`);
+		// A title's text is running text: a soft hyphen between its letters stays in place.
+		expect(bulkMarkupItemText({ ...templated, element: 'title', text: `Was${shy}ser` })).toBe(`<title>Was${shy}ser</title>`);
 	});
 
 	it('marks a no-break space in an attribute name, so one name does not read as two attributes', () => {
@@ -2459,11 +2463,14 @@ describe('the markup list of a target (1010)', () => {
 		const list = bulkMarkupList({ field: 'description', added: [link, templated], removed: [image], addsOutsideAllowlist: true }, false, 'Beschreibung', DE);
 		expect(list.head).toBe('Geändertes Markup (Beschreibung):');
 		expect(list.restoresNote).toBeNull();
-		expect(list.lines).toEqual([
+		expect(list.lines.map(({ label, code, template }) => ({ label, code, template }))).toEqual([
 			{ label: 'neu:', code: '<a href="https://partner.example/p?q=1&amp;r=2">', template: null },
 			{ label: 'neu:', code: '<p>', template: '(in einem <template>-Block)' },
 			{ label: 'entfernt:', code: '<img src="/a.jpg" alt="Rot">', template: null },
 		]);
+		// The parts are the item's, cut for the page; joined, they are the line.
+		expect(list.lines.map((l) => l.parts)).toEqual([link, templated, image].map(bulkMarkupItemParts));
+		expect(list.lines.map((l) => l.parts.map((p) => p.text).join(''))).toEqual(list.lines.map((l) => l.code));
 		expect(list.note).toBe('Einfache Formatierung wie Absätze, Fettschrift oder Listen ist nicht aufgeführt.');
 		const en = bulkMarkupList({ field: 'description', added: [templated], removed: [image] }, false, 'Description', EN);
 		expect([en.head, en.lines.map((l) => [l.label, l.template]), en.note]).toEqual([

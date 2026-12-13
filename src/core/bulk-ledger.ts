@@ -272,6 +272,9 @@ export interface BulkRunStatus {
   /** Wider than {@link BulkTargetSystem} on purpose: the column is meant to hold the
    *  systems not built yet (`http:<host>`, …), and a status read must not break on them. */
   targetSystem: string;
+  /** The data-store table a `data_store` run changes, so the owner can tell two runs on two
+   *  tables apart; null for every other system. */
+  targetCollection: string | null;
   phase: BulkPhase;
   undo: UndoKind | 'mixed';
   total: number;
@@ -769,6 +772,8 @@ export const BULK_MAX_PREVIEWED_RUNS = 10;
  *  `bulk_status` shows of it, so the planner can say which plan is gone. */
 export interface BulkDroppedRun {
   id: string; targetSystem: string;
+  /** The table a data-store plan changed, as the run's status names it; null for any other system. */
+  targetCollection: string | null;
   /** `bulk_runs.created_at`: UTC, in `datetime('now')`'s form. */
   createdAt: string;
   /** Its targets: for a list plan whose list was not read to the end, the ones read so far. */
@@ -1916,23 +1921,23 @@ export class BulkLedger {
   private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null, unattended = true): BulkDroppedRun[] {
     const db = this.engineDb.getDb();
     const [tag, mandateId] = planner(principal);
-    type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
+    type Doomed = { id: string; target_system: string; target_collection: string | null; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
     const doomed = isOwnerPrincipal(principal) && unattended
       // The owner's planning the owner does not watch: the given-up runs {@link capRoomFor} counted.
       ? own <= 0 ? [] : db.prepare(
-        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS} AND id IS NOT ?
+        `SELECT id, target_system, target_collection, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS} AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
       ).all(newRun, own) as Doomed[]
       : isOwnerPrincipal(principal)
       ? db.prepare(
-        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
+        `SELECT id, target_system, target_collection, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
            SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS}
            ORDER BY created_at DESC, rowid DESC LIMIT ?)
          ORDER BY created_at ASC, rowid ASC`,
       ).all(BULK_MAX_PREVIEWED_RUNS) as Doomed[]
       : own <= 0 ? []
       : db.prepare(
-        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
+        `SELECT id, target_system, target_collection, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
       ).all(tag, mandateId, newRun, own) as Doomed[];
     const triggers = new TriggerStore(this.engineDb);
@@ -1945,7 +1950,8 @@ export class BulkLedger {
     // discarded. A discarded run is deleted like the others but not named: the user threw it away,
     // and an answer that called it gone and offered to plan it again would say the opposite.
     return doomed.filter((d) => !(d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.discarded)).map((d) => ({
-      id: d.id, targetSystem: d.target_system, createdAt: d.created_at, targets: d.targets_total,
+      id: d.id, targetSystem: d.target_system, targetCollection: d.target_system === 'data_store' ? d.target_collection : null,
+      createdAt: d.created_at, targets: d.targets_total,
       listUnread: d.list_state === 'pending', replaced: d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.superseded,
     }));
   }
@@ -2376,6 +2382,19 @@ export class BulkLedger {
       if (found.size === keys.size) break;
     }
     return found;
+  }
+
+  /**
+   * The titles a run's reads stored, at most `max` of them in plan order: for a run over a few
+   * products named by title, which of the named titles a product the store listed holds
+   * (`shopifyTitlesNotFound`). A target left out for what it holds keeps its title where its read
+   * gave one; one whose read failed has none.
+   */
+  targetTitles(runId: string, max: number): string[] {
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL ORDER BY seq LIMIT ?')
+      .all(runId, Math.max(0, Math.floor(max))) as { target_title: string }[];
+    return rows.map((r) => this.engineDb.dec(r.target_title));
   }
 
   /** The most recent runs, newest first, as counters. */
@@ -2904,7 +2923,8 @@ export class BulkLedger {
     // claim bound, is not sent again either, though the owner is not shown it as unclear.
     const resumeSends = externalHostOf(row.target_system) === null ? resumeTries : Math.max(0, resumeTries - (pass.openUnclear ?? 0));
     return {
-      id: row.id, createdAt: row.created_at, targetSystem: row.target_system, phase: row.phase, undo: row.undo,
+      id: row.id, createdAt: row.created_at, targetSystem: row.target_system,
+      targetCollection: row.target_system === 'data_store' ? row.target_collection ?? null : null, phase: row.phase, undo: row.undo,
       // An emptied planned run has no before-image left: none of its targets counts as unread.
       total: row.targets_total, unread: row.phase === 'planned' && row.purged_at === null ? outcome.unread ?? 0 : 0, changes, deselected, invalidReasons,
       // The targets failed now, read off the targets like the conflicts — not `targets_failed`,
@@ -4809,6 +4829,14 @@ export class BulkLedger {
     const guard = `run_id = ? AND seq = ? AND change != 'invalid' AND before IS NULL
       AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL)`;
     if ('invalid' in read) {
+      // A target left out for what its read held keeps the title that read answered, where given:
+      // the owner sees which product was left out, and a run over products named by title sees
+      // that the store has one of that title (`shopifyTitlesNotFound`).
+      if (typeof titleNow === 'string') {
+        const title = bulkTargetTitleCell(titleNow);
+        return db.prepare(`UPDATE bulk_targets SET change = 'invalid', undo = NULL, error = ?, link_domain = ?, target_title = ? WHERE ${guard}`)
+          .run(read.invalid, this.linkDomainCell(read.invalid, read.linkDomain), title === null ? null : this.engineDb.enc(title), runId, seq, runId).changes === 1;
+      }
       return db.prepare(`UPDATE bulk_targets SET change = 'invalid', undo = NULL, error = ?, link_domain = ? WHERE ${guard}`)
         .run(read.invalid, this.linkDomainCell(read.invalid, read.linkDomain), runId, seq, runId).changes === 1;
     }
@@ -5707,6 +5735,23 @@ export class BulkLedger {
   isStopRequested(runId: string): boolean {
     return this.engineDb.getDb().prepare('SELECT 1 FROM bulk_runs WHERE id = ? AND stop_requested_at IS NOT NULL')
       .get(runId) !== undefined;
+  }
+
+  /**
+   * Whether the run ended short of done and left a write in the target that nothing took back: a
+   * target written, or sent and never recorded, whose `undone_at` is empty. Judged by the targets,
+   * not by the halt reason, so an atomic run whose rollback did not complete and an external run
+   * stopped part-way count alike. A target found already holding its value with no send that may
+   * have landed ({@link FOUND_SQL}) was not written by the run: the rollback leaves it, and so does
+   * this. The written set is the `written` head of {@link BULK_HEAD_SQL} with the targets sent and
+   * never recorded; a found target a send may have landed on stays in it. `false` for no such run.
+   */
+  leftWrites(runId: string): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs r WHERE r.id = ? AND r.phase NOT IN ('done','undone') AND EXISTS (
+         SELECT 1 FROM bulk_targets t WHERE t.run_id = r.id AND t.undone_at IS NULL AND ${WRITING_SQL}
+           AND ((t.applied_at IS NOT NULL AND NOT ${FOUND_SQL}) OR (t.applied_at IS NULL AND t.write_sent = 1)))`,
+    ).get(runId) !== undefined;
   }
 
   loadTarget(runId: string, seq: number): ApplyTarget | null {

@@ -1014,6 +1014,12 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
     expect(shopifyPresetSuffix(true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
   });
 
+  it('offers a run over products the user names by title, planned without reading the store, and keeps the read chat read-only', () => {
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('- The user names one product, or a few (up to 5), to change by its title, for example to try lynox on one product first: do not read the store. Plan the bulk run with source_list.filters.title set to each product\'s whole title as the user wrote it, and say "I plan a run for just this product. Its preview shows the current and the new text before anything is written; if the store has no product with this title, the preview says so."');
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.');
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('- The user asks to change other products (titles, descriptions, SEO fields, or the products\' own metafields): before your first read of the store, say');
+  });
+
   it('sends the model to connect with the shared text, which may answer without a link', () => {
     // A model told to pass on "the link it returns" looks for one or writes one when connect gives none.
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain(`3. Once the client ID and secret are entered, ${connectCallText()}`);

@@ -74,7 +74,7 @@ import { billingTierSet, eraseRefusal, importRefusal } from '../core/sidecar-ref
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
-import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
+import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -165,7 +165,7 @@ import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_MAX_P
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
-import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
+import { SHOPIFY_LIST_TITLE_MAX, shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
 import { TriggerStore, bulkPreviewTriggerId } from '../core/trigger-store.js';
 import { WorkflowStore, type WorkflowAuthorship } from '../core/workflow-store.js';
@@ -12151,6 +12151,14 @@ export class LynoxHTTPApi {
         // A Shopify product list's filters ({} for every product): shown wherever the run is started or
         // approved, so the owner sees which group and which statuses it reads (PRD shopify-preset §22.2 item 5).
         listFilters: shopifyListFiltersOf(status.list === null ? null : ledger.getListRun(params['id']!)),
+        // A run over products named by title, once previewed: the titles no listed product holds,
+        // so the page names them before the approval (U-670). Null for any other run, before the
+        // preview, and where a read kept no title (`shopifyTitlesNotFound`).
+        listTitlesNotFound: (() => {
+          const filters = shopifyListFiltersOf(status.list === null ? null : ledger.getListRun(params['id']!));
+          if (filters === null || status.phase === 'planned') return null;
+          return shopifyTitlesNotFound(filters, ledger.targetTitles(params['id']!, SHOPIFY_LIST_TITLE_MAX), status.total);
+        })(),
         // The form a list run reads, as stored, and whether its judge decides an HTML field: the
         // sentences under a target lynox leaves out and the halt's step are worded on them.
         listForm: status.list === null ? null : ledger.getListRun(params['id']!)?.source.form ?? null,

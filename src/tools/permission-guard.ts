@@ -1,5 +1,5 @@
 import { realpathSync, existsSync } from 'node:fs';
-import { bodyMayWriteGraphql, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql } from '../core/outbound-write.js';
+import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
 import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifyWrite } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
@@ -2339,9 +2339,16 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const headers = req.headers !== null && typeof req.headers === 'object'
       ? Object.fromEntries(Object.entries(req.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]))
       : {};
-    const method = effectiveWriteMethod(String(req.method ?? 'GET'), headers, String(req.url ?? ''), typeof req.body === 'string' ? req.body : undefined) ?? 'OVERRIDE';
+    const reqBody = typeof req.body === 'string' ? req.body : undefined;
+    const method = effectiveWriteMethod(String(req.method ?? 'GET'), headers, String(req.url ?? ''), reqBody) ?? 'OVERRIDE';
     if (method === 'DELETE') {
       if (autonomy === 'autonomous') {
+        // Held as a DELETE only because the body may name a method that cannot be read: the
+        // owner is told that, with the write the request names, never a delete it does not name.
+        if (bodyOverrideUnread(String(req.method ?? 'GET'), headers, String(req.url ?? ''), reqBody)) {
+          const shown = writeMethodShown(String(req.method ?? 'GET'), headers, String(req.url ?? ''), reqBody) ?? method;
+          return askable(framed`⚠ ${tool(toolName)}: HTTP ${system(shown)} [${system(T.blocked)} — ${system(T.unreadMethod)}]`);
+        }
         return askable(framed`⚠ ${tool(toolName)}: HTTP DELETE [${system(T.blocked)} — ${system(T.destructiveOperation)}]`);
       }
     }

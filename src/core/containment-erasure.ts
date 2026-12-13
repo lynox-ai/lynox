@@ -13,6 +13,7 @@ import type { PromptClosedReason } from './prompt-store.js';
 import type { SecretStoreLike } from '../types/index.js';
 import type { ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
+import { bulkTriggerIds } from './store-erasure-sinks.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -109,6 +110,14 @@ function stepAt(phase: ContainmentErasurePhase): string {
 
 /** How long the run waits on each thing it stops (a chat turn, a refresh, a connect). Proposed, not measured. */
 export const ERASURE_WAIT_BOUND_MS = 60_000;
+
+/**
+ * How long, from the mark, the run waits for the bulk runs it stopped to let go of their run
+ * lease before it deletes their rows anyway: twice the longest lease a bulk effect holds (a
+ * preview's or a judge's, 15 minutes, `worker-loop.ts`). A live loop renews its lease, so this
+ * bounds a loop that keeps renewing; one that died lets it lapse sooner.
+ */
+export const BULK_LEASE_WAIT_MS = 30 * 60_000;
 
 /** Attempts before a run ends `failed`: an hour of the 5-minute sweep. Proposed, not measured. */
 export const E6_MAX_ATTEMPTS = 12;
@@ -221,7 +230,9 @@ type AttemptEnd =
   /** Stopped short at `step`; the next attempt goes on from there. */
   | { readonly kind: 'pending'; readonly step: string }
   /** Cannot go on without the owner: `failed` at once. */
-  | { readonly kind: 'failed'; readonly step: string };
+  | { readonly kind: 'failed'; readonly step: string }
+  /** Waits on something it stopped that has a bound of its own; not counted as an attempt. */
+  | { readonly kind: 'waiting'; readonly step: string };
 
 /** What the owner reads of a run: ids, counts and states, never content. */
 export interface ContainmentErasureView {
@@ -240,7 +251,33 @@ export interface ContainmentErasureView {
   readonly keptInVault: readonly string[];
   /** Names in the vault that keep the run from finishing (a value it cannot tell is the connection's): names only. */
   readonly blockingInVault: readonly string[];
+  /**
+   * Bulk runs of the connection the erasure cannot confirm as rolled back: one that ended short of
+   * done with a write nothing took back (an atomic rollback that did not complete, an external run
+   * stopped part-way), and one still held when the wait ran out. The store may hold values they
+   * wrote, and their records are erased with the run. When in doubt a run is counted. A count,
+   * nothing else.
+   */
+  readonly bulkRunsNotRolledBack: number;
 }
+
+/** What the run stops of the connection's bulk runs before it deletes them. */
+export interface ErasureBulkFence {
+  readonly triggers: { removeIdle(id: string, now: string): 'removed' | 'held' | 'absent' };
+  /**
+   * The ledger's side (`store-erasure-bulk.ts`); `null` without it: the triggers are still
+   * removed and waited on.
+   */
+  readonly ledger: {
+    /** Ask a run that writes to stop, and halt a preview or a judge that reads. */
+    stop(runId: string): void;
+    /** Whether the run ended short of done with a write in the target nothing took back. */
+    leftWrites(runId: string): boolean;
+  } | null;
+}
+
+/** The record's entry for the bulk runs it stopped (`sinks_json`). */
+export const BULK_STOP = 'bulk-stop';
 
 /** What the run stops: the engine's chat turns, and the server's own hold on a thread. */
 export interface ErasureRunStopper {
@@ -257,6 +294,8 @@ export interface ContainmentErasureDeps {
   readonly containment: () => Pick<Containment, 'namesConnection'> | null;
   readonly secretStore: () => SecretStoreLike | null;
   readonly runs?: (() => ErasureRunStopper | null) | undefined;
+  /** The connection's bulk runs: their triggers and the ledger's stop; `null` leaves them to the sinks. */
+  readonly bulk?: (() => ErasureBulkFence | null) | undefined;
   /** history.db, where the chats and their runs are. */
   readonly historyDb?: (() => Database.Database | null) | undefined;
   /** The sinks the contents go through; `null` leaves the run at `enumerated`. */
@@ -288,6 +327,10 @@ export interface ErasureSinkState {
   readonly kept?: readonly string[] | undefined;
   /** `vault` only: the names that keep the step pending, by name. */
   readonly blocking?: readonly string[] | undefined;
+  /** `bulk-stop` only: the bulk runs it asked to stop, by id. */
+  readonly stopped?: readonly string[] | undefined;
+  /** `bulk-stop` only: the runs it cannot confirm as rolled back (`bulkRunsNotRolledBack`). */
+  readonly notRolledBack?: number | undefined;
 }
 
 interface StoredRow {
@@ -409,6 +452,7 @@ export class ContainmentErasure {
       attempts: extra.attempts, markedAt: row.markedAt, doneAt: extra.done_at,
       containers: { threads: row.containers.threads.length, bulkRuns: row.containers.bulkRuns.length },
       steps, keptInVault: sinks['vault']?.kept ?? [], blockingInVault: sinks['vault']?.blocking ?? [],
+      bulkRunsNotRolledBack: sinks[BULK_STOP]?.notRolledBack ?? 0,
     };
   }
 
@@ -500,9 +544,12 @@ export class ContainmentErasure {
     if (row === undefined || row.state !== 'running') return;
     let end: AttemptEnd;
     try {
-      if (phaseNo(row.phase) < phaseNo('enumerated')) await this.enumerate(id, row);
-      const erased = await this.erase(id);
-      end = erased.kind === 'done' ? this.finish(id) : erased;
+      const waited = phaseNo(row.phase) < phaseNo('enumerated') ? await this.enumerate(id, row) : null;
+      if (waited !== null) end = waited;
+      else {
+        const erased = await this.erase(id);
+        end = erased.kind === 'done' ? this.finish(id) : erased;
+      }
     } catch (err) {
       // A throw no step answered counts as an attempt of the step the row stands at, so a run
       // that keeps throwing ends `failed` like any other and the owner can retry it.
@@ -516,6 +563,11 @@ export class ContainmentErasure {
   private settle(id: string, end: AttemptEnd): void {
     if (end.kind === 'done') return;
     const db = this.deps.db;
+    if (end.kind === 'waiting') {
+      // The sweep comes back; nothing was erased, so there is nothing to fold.
+      process.stderr.write(`[lynox] containment erasure ${id}: waits at ${end.step}\n`);
+      return;
+    }
     if (end.kind === 'failed') {
       db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id);
       process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step}; the mark stays until the owner retries it\n`);
@@ -684,12 +736,18 @@ export class ContainmentErasure {
     }
   }
 
-  /** Steps (2) and (3). */
-  private async enumerate(id: string, row: ContainmentErasureRow): Promise<void> {
+  /**
+   * Steps (2) and (3). `waiting` while a bulk run it stopped still holds its lease, until
+   * {@link BULK_LEASE_WAIT_MS} from the mark; `null` once the run stands at `enumerated`.
+   */
+  private async enumerate(id: string, row: ContainmentErasureRow): Promise<AttemptEnd | null> {
     await this.seams.afterMark?.(id);
     // (2) Stop what runs in the containers, and the connection's own refresh and connect.
     this.advance(id, 'aborting');
     await this.abortRunning(row);
+    // And the bulk runs, over the containers read again as well, as step (3) takes them.
+    const bulkRuns = [...new Set([...row.containers.bulkRuns, ...this.containersOf(row.kind, row.connectionId).bulkRuns])].sort();
+    if (this.disarmBulk(id, bulkRuns, row.markedAt)) return { kind: 'waiting', step: 'bulk' };
     // (3) The containers again: the trigger refused every new row and the copy follows only
     // engine rows, so this is what (1) froze. Taken as the union all the same, so nothing read
     // here is lost to the record.
@@ -704,6 +762,42 @@ export class ContainmentErasure {
       this.writeContainers(id, union);
     }
     this.advance(id, 'enumerated');
+    return null;
+  }
+
+  /**
+   * Step (2) for bulk runs. Each trigger nobody holds is removed, so it cannot start the run
+   * again; a run whose trigger is held is asked to stop (a write) and its preview halted (a
+   * read), and the run waits for the lease to go: a loop that writes on would write into rows
+   * the sinks delete. True while one is still held and the wait has time left. Past it the sinks
+   * delete the triggers anyway, which fences the loop's later records. Then the runs it cannot
+   * confirm as rolled back are counted for the owner (`bulk-stop`, `bulkRunsNotRolledBack`).
+   */
+  private disarmBulk(id: string, bulkRuns: readonly string[], markedAt: string): boolean {
+    const fence = this.deps.bulk?.() ?? null;
+    if (fence === null || bulkRuns.length === 0) return false;
+    const now = this.deps.now?.() ?? new Date();
+    const nowIso = now.toISOString();
+    const held = bulkRuns.filter((runId) =>
+      bulkTriggerIds(runId).map((t) => fence.triggers.removeIdle(t, nowIso)).includes('held'));
+    const stopped = [...new Set([...(this.readSinks(id)[BULK_STOP]?.stopped ?? []), ...held])].sort();
+    // Recorded before the stop: a crash after it still finds the run among the stopped.
+    if (held.length > 0) this.writeSink(id, BULK_STOP, { state: 'pending', count: stopped.length, stopped });
+    for (const runId of held) fence.ledger?.stop(runId);
+    const waitLeft = now.getTime() < Date.parse(markedAt) + BULK_LEASE_WAIT_MS;
+    if (held.length > 0 && waitLeft) return true;
+    // A run still held cannot be confirmed; any other by what it left in the target.
+    const notRolledBack = bulkRuns.filter((runId) => held.includes(runId) || (fence.ledger?.leftWrites(runId) ?? false)).length;
+    if (stopped.length > 0 || notRolledBack > 0) {
+      this.writeSink(id, BULK_STOP, { state: 'done', count: stopped.length, stopped, notRolledBack });
+    }
+    return false;
+  }
+
+  private writeSink(id: string, name: string, state: ErasureSinkState): void {
+    const now = this.readSinks(id);
+    now[name] = state;
+    this.deps.db.prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(now), id);
   }
 
   /**
@@ -780,7 +874,7 @@ export class ContainmentErasure {
     const r = this.deps.db.prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string } | undefined;
     const out: Record<string, ErasureSinkState> = {};
     try {
-      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown; blocking?: unknown }>;
+      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown; blocking?: unknown; stopped?: unknown; notRolledBack?: unknown }>;
       const names = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.filter((n): n is string => typeof n === 'string') : undefined);
       for (const [k, v] of Object.entries(parsed)) {
         const covered = coverageFrom(v.covered);
@@ -790,6 +884,8 @@ export class ContainmentErasure {
           state: v.state === 'done' ? 'done' : 'pending', count: typeof v.count === 'number' ? v.count : 0,
           ...(covered !== undefined ? { covered } : {}), ...(kept !== undefined ? { kept } : {}),
           ...(blocking !== undefined ? { blocking } : {}),
+          ...(names(v.stopped) !== undefined ? { stopped: names(v.stopped) } : {}),
+          ...(typeof v.notRolledBack === 'number' ? { notRolledBack: v.notRolledBack } : {}),
         };
       }
     } catch { /* nothing done */ }

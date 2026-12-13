@@ -100,7 +100,7 @@ const KNOWN_METHODS = new Set([
 const NOT_A_METHOD = '\0';
 
 /**
- * Whether a form, query or multipart name (after its `%XX` escapes) may reach some server as a
+ * Whether a form or query name (after its `%XX` escapes) may reach some server as a
  * method override. Parsers disagree, so this reads the name every way a common one does and
  * counts it when any reading names the override. That reads more names than any one parser,
  * never fewer:
@@ -184,15 +184,6 @@ function foreignCharset(contentType: string): boolean {
     if (!ASCII_READING_CHARSETS.has(match[2]!)) return true;
   }
   return false;
-}
-
-/**
- * Whether a body declared as multipart has a part a server may name `_method`: one read in the
- * strict shape ({@link multipartParts}) and named so, or a body that shape does not read.
- */
-function multipartNamesMethod(body: string, types: readonly string[]): boolean {
-  const parts = multipartParts(body, types);
-  return parts.unread || parts.names.some(isOverrideFieldName);
 }
 
 /**
@@ -324,7 +315,7 @@ export const GATE_READ_MAX_BYTES = 256 * 1024;
  * as JSON: no server reads that as a form. `unreadable` is set when a server may read an
  * override this module cannot: a body that looks like JSON (by its type or its first character),
  * does not parse and holds a `"_method":` key; JSON that names the same `_method` key twice (in
- * any case, at any depth); a body under a multipart type with a part named `_method`; or a body
+ * any case, at any depth); any body under a multipart type ({@link multipartMayOverride}); or a body
  * sent with a `Content-Encoding` other than `identity`, or in a charset outside a fixed list of
  * UTF-8 and single-byte ASCII supersets; and a body larger than {@link GATE_READ_MAX_BYTES}, which
  * is not read at all.
@@ -353,6 +344,19 @@ function bodyOverrides(body: string, headers: Record<string, string>): BodyOverr
     BODY_READING_CACHE.length = Math.min(BODY_READING_CACHE.length, BODY_READING_CACHE_SIZE);
   }
   return reading;
+}
+
+/**
+ * Whether a body under a multipart type may carry a method override: always, unless it is empty.
+ * Servers name a multipart part by rules of their own (PHP, Rack, others each differently), and the
+ * gate does not rebuild any of them to find a `_method` part. So every such body counts as one a
+ * server may read an override from, and the write is gated as the strongest method. A multipart
+ * write under a POST grant is therefore asked, or refused where no one can be asked. The tool
+ * sends a body as text, so this touches no file upload. The part names are still read for the
+ * fields a write changes ({@link multipartParts}).
+ */
+function multipartMayOverride(body: string, contentType: string): boolean {
+  return body !== '' && declaresMultipart(contentType);
 }
 
 function bodyOverridesRead(body: string, headers: Record<string, string>): BodyOverrideReading {
@@ -387,7 +391,7 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
     // and a server that takes the first one reads the form: the multipart check is added to the
     // two readings, not put in their place.
     unreadable: (looksJson && json === null && namesMethodKey(body)) || duplicateKey ||
-      (declaresMultipart(contentType) && multipartNamesMethod(body, types)) ||
+      multipartMayOverride(body, contentType) ||
       (body !== '' && (encodedBody(headers) || foreignCharset(contentType))),
   };
 }
@@ -407,10 +411,23 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
  * request without naming the value.
  */
 export function effectiveWriteMethod(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string | null {
+  return strongestNamed(method, headers, url, body, 'DELETE');
+}
+
+/**
+ * `effectiveWriteMethod` as the question and the refusals show it: the strongest write the request
+ * names, without the strongest method an unread body is gated as (`bodyOverrideUnread`). For
+ * display only; every check reads `effectiveWriteMethod`.
+ */
+export function writeMethodShown(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string | null {
+  return strongestNamed(method, headers, url, body, null);
+}
+
+function strongestNamed(method: string, headers: Record<string, string>, url: string, body: BodyReadings | undefined, unreadAs: string | null): string | null {
   let effective = method.trim().toUpperCase();
   // The schema offers six methods, but nothing below may rely on the model having kept to it.
   if (!KNOWN_METHODS.has(effective)) return null;
-  for (const raw of overrideCandidates(method, headers, url, body)) {
+  for (const raw of overrideCandidates(method, headers, url, body, unreadAs)) {
     const m = raw.trim().toUpperCase();
     if (m === '') continue;
     if (!KNOWN_METHODS.has(m)) return null;
@@ -431,7 +448,7 @@ export type BodyReadings = string | readonly string[];
  * parameter a server may read as an override (`isOverrideFieldName`), then each body reading's
  * (see `bodyOverrides`) unless the sent method is one that sends no body.
  */
-function overrideCandidates(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
+function overrideCandidates(method: string, headers: Record<string, string>, url: string, body?: BodyReadings, unreadAs: string | null = 'DELETE'): string[] {
   const candidates: string[] = [];
   for (const [name, value] of Object.entries(headers)) {
     if (readsAsOverride(name)) candidates.push(value);
@@ -459,7 +476,7 @@ function overrideCandidates(method: string, headers: Record<string, string>, url
       const fromBody = bodyOverrides(reading, headers);
       candidates.push(...fromBody.declared);
       candidates.push(...fromBody.other.filter((value) => KNOWN_METHODS.has(value.trim().toUpperCase())));
-      if (fromBody.unreadable) candidates.push('DELETE');
+      if (fromBody.unreadable && unreadAs !== null) candidates.push(unreadAs);
     }
   }
   return candidates;
@@ -477,6 +494,32 @@ function overrideCandidates(method: string, headers: Record<string, string>, url
 export function writeMethodsNamed(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
   const named = new Set<string>();
   for (const raw of [method, ...overrideCandidates(method, headers, url, body)]) {
+    const m = raw.trim().toUpperCase();
+    if (KNOWN_METHODS.has(m) && rank(m) > 0) named.add(m);
+  }
+  return [...named].sort();
+}
+
+/**
+ * Whether the request is gated as the strongest method because its body may carry a method
+ * override this module cannot read (`bodyOverrides`), not because it names one. The question and
+ * the refusals then say that the method could not be read, never that the request deletes.
+ */
+export function bodyOverrideUnread(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): boolean {
+  return overrideCandidates(method, headers, url, body, UNREAD_BODY).includes(UNREAD_BODY);
+}
+
+/** The marker `bodyOverrideUnread` looks for: no method, and no value a request can carry. */
+const UNREAD_BODY = '\0unread-body';
+
+/**
+ * `writeMethodsNamed` as the question and the refusals show it: the writes the request names,
+ * without the strongest method an unread body is gated as (`bodyOverrideUnread`). For display
+ * only; every check reads `writeMethodsNamed`.
+ */
+export function writeMethodsShown(method: string, headers: Record<string, string>, url: string, body?: BodyReadings): string[] {
+  const named = new Set<string>();
+  for (const raw of [method, ...overrideCandidates(method, headers, url, body, null)]) {
     const m = raw.trim().toUpperCase();
     if (KNOWN_METHODS.has(m) && rank(m) > 0) named.add(m);
   }
