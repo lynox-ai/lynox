@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import type { LynoxUserConfig, ModelProfile, ModelTier, TierSet, TierSlot } from '../types/index.js';
-import { isModelProfile, isTierSlot, MISTRAL_API_BASE, modelCapability, parseBlockedModelIds, isBlockedModelId, modelIdExceedsMaxTier, profileNamed } from '../types/index.js';
+import { isModelProfile, isTierSlot, MISTRAL_API_BASE, MODEL_MAP, modelCapability, parseBlockedModelIds, isBlockedModelId, modelIdExceedsMaxTier, profileNamed } from '../types/index.js';
 import { isMistralHost, toMistralEuBase } from '../types/index.js';
 import { cpSuppliesLLMKey } from '../server/billing-tier.js';
 import { readEnvAlias, envTier } from './env.js';
@@ -10,7 +10,7 @@ import { ensureDirSync, writeFileAtomicSync } from './atomic-write.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { getErrorMessage } from './utils.js';
 import { jsonFault } from './json-fault.js';
-import { pinnedVaultSlotForEndpoint } from './llm/catalog.js';
+import { pinnedVaultSlotForEndpoint, HELD_BACK_MODEL_IDS } from './llm/catalog.js';
 import { TIER_PRESETS, expandTierPreset, FIREWORKS_API_BASE, managedFireworksEnabled } from './tier-presets.js';
 import { providerListApplies, refusedProfileClass } from './contained-providers.js';
 
@@ -1088,6 +1088,23 @@ function buildConfig(userConfig: LynoxUserConfig | null, projectConfig: LynoxUse
   }
   if (merged.background_model?.api_base_url) {
     merged.background_model = { ...merged.background_model, api_base_url: toMistralEuBase(merged.background_model.api_base_url) };
+  }
+  // A model the catalog holds back (HELD_BACK_MODEL_IDS) can still sit in a file saved before it
+  // was held back. Its Anthropic tier slot runs that band's default Anthropic model instead, noted
+  // as a replaced slot so the settings page says which model runs; a held-back background model
+  // is dropped, as a refused one is below. PUT /api/config refuses to store either anew.
+  if (merged.tier_set) {
+    for (const band of ['fast', 'balanced', 'deep'] as const) {
+      const slot = merged.tier_set[band];
+      if (slot === undefined || slot.provider !== 'anthropic' || !HELD_BACK_MODEL_IDS.has(slot.model_id)) continue;
+      notes.replacedSlots.push({ tier: band, model_id: slot.model_id, runs: MODEL_MAP[band] });
+      merged.tier_set[band] = { ...slot, model_id: MODEL_MAP[band] };
+      notes.warn(`[lynox] tier_set slot "${band}" names "${slot.model_id}", which this version does not offer; that band runs "${MODEL_MAP[band]}".`);
+    }
+  }
+  if (merged.background_model && HELD_BACK_MODEL_IDS.has(merged.background_model.model_id)) {
+    notes.warn(`[lynox] background_model "${merged.background_model.model_id}" is not offered on this version; background tasks use the default model.`);
+    merged.background_model = undefined;
   }
   // The user's background-task model, held to the user bounds (admitBackgroundModel).
   // A choice that fails one is dropped in memory only: config.json keeps it, and the

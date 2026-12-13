@@ -1880,6 +1880,53 @@ describe('Config', () => {
 
   // On a pool tier the CP's key is the only LLM credential. A profile in config.json carries
   // the user's own `api_key`, and spawn(profile) would send it in the pool's place.
+  describe('a held-back model stored before it was held back', () => {
+    it('runs the band\'s default Anthropic model for a held-back Anthropic tier slot, and reports the replacement', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({
+          routing_mode: 'hybrid',
+          tier_set: {
+            deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' },
+            balanced: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' },
+            fast: { provider: 'anthropic', model_id: 'claude-haiku-4-5-20251001' },
+          },
+        });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        const loaded = loadConfig();
+        expect(loaded.tier_set?.deep?.model_id).toBe('claude-opus-4-6');
+        expect(loaded.tier_set?.balanced?.model_id).toBe('claude-sonnet-4-6');
+        expect(loaded.tier_set?.fast?.model_id).toBe('claude-haiku-4-5-20251001');
+        expect(replacedTierSlots()).toEqual([
+          { tier: 'balanced', model_id: 'claude-sonnet-5-5', runs: 'claude-sonnet-4-6' },
+          { tier: 'deep', model_id: 'claude-opus-5-5', runs: 'claude-opus-4-6' },
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('drops a held-back background model, so background tasks use the default model', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' } });
+        const { loadConfig } = await import('./config.js');
+        expect(loadConfig().background_model).toBeUndefined();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('checkCandidateConfig reports a held-back slot as replaced, and writes nothing', async () => {
+      writeUserConfig({});
+      const { checkCandidateConfig } = await import('./config.js');
+      expect(checkCandidateConfig({
+        routing_mode: 'hybrid',
+        tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } },
+      })).toEqual({ replacedSlots: [{ tier: 'deep', model_id: 'claude-opus-5-5', runs: 'claude-opus-4-6' }] });
+    });
+  });
+
   describe('a model profile from config.json on a pool tier', () => {
     const fileProfile = { provider: 'openai', api_base_url: 'https://api.eu.mistral.ai/v1', api_key: 'sk-own', model_id: 'mistral-large-2512' };
     const envProfile = { provider: 'openai', api_base_url: 'https://api.eu.mistral.ai/v1', api_key: 'sk-pool', model_id: 'mistral-large-2512' };
