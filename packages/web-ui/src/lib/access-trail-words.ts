@@ -143,7 +143,7 @@ export type Carry =
 	| 'state' | 'messages' | 'mail' | 'other_mails' | 'task' | 'answer' | 'result' | 'io' | 'values'
 	| 'content' | 'summary' | 'title' | 'interaction' | 'cost' | 'rows' | 'memory' | 'contact'
 	| 'changes' | 'deals' | 'graph' | 'artifact' | 'file' | 'export' | 'names' | 'tasks' | 'rules'
-	| 'steps' | 'workflow' | 'thinking' | 'address';
+	| 'steps' | 'workflow' | 'thinking' | 'address' | 'host';
 
 /** The term a word must hold for each kind of content, DE and EN. */
 export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de: RegExp; readonly en: RegExp }>> = {
@@ -175,7 +175,9 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	steps: { de: /Schritte/, en: /step/i },
 	workflow: { de: /Workflow/, en: /workflow/i },
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
-	address: { de: /Adresse/, en: /address/i },
+	// A person's address: a login, a mailbox. A service's address is `host`, and does not count here.
+	address: { de: /Adressen?(?![a-zß]| de[rs] Dienste?s?)/, en: /(?<!service's |services' )address/i },
+	host: { de: /Adressen? des Dienstes|Adressen der Dienste/, en: /service's address|services' addresses/ },
 };
 
 /** What each worded route returns (U-306 N1). Every key of `WORDS` and `SETTINGS_PAGES`, no other. */
@@ -265,7 +267,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/tasks/:id/stamp-preview': ['task'],
 	'GET /api/triggers/:id/takeover-preview': ['task', 'result'],
 	'GET /api/triggers/:id/confirm-recipients-preview': ['task'],
-	'GET /api/api-profiles/:id': ['task', 'address'],
+	'GET /api/api-profiles/:id': ['task', 'address', 'host'],
 	'GET /api/api-profiles/:id/client': ['state'],
 	'GET /api/connections/records': ['state'],
 	'GET /api/connections/erasures/:id': ['state'],
@@ -277,7 +279,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/google/status': ['state'],
 	'GET /api/search/reranker/capability': ['state'],
 	'GET /api/inbox/notification-prefs': ['names', 'address'],
-	'GET /api/api-profiles': ['task', 'address'],
+	'GET /api/api-profiles': ['task', 'address', 'host'],
 	'GET /api/backups': ['state'],
 	'GET /api/migration/preview': ['state'],
 };

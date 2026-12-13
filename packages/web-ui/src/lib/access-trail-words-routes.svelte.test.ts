@@ -113,6 +113,23 @@ describe('the word names what the read returns (U-306 N1)', () => {
 		expect(unnamed('GET /api/subjects', ['address'], (l) => names[l])).toEqual(['GET /api/subjects: address (de)', 'GET /api/subjects: address (en)']);
 	});
 
+	it('keeps a service\'s address apart from a person\'s: one names only `host`, the other only `address` (control)', () => {
+		const services = {
+			de: ['Eine API-Verbindung mit der Adresse des Dienstes', 'API-Verbindungen mit den Adressen der Dienste'],
+			en: ['An API connection with the service\'s address', 'API connections with the services\' addresses'],
+		};
+		for (const i of [0, 1]) {
+			expect(unnamed('GET /api/api-profiles', ['address'], (l) => services[l][i]!)).toEqual(['GET /api/api-profiles: address (de)', 'GET /api/api-profiles: address (en)']);
+			expect(unnamed('GET /api/api-profiles', ['host'], (l) => services[l][i]!)).toEqual([]);
+		}
+		const mailboxes = { de: 'Postfächer mit den Adressen der Mailkonten', en: 'Mailboxes with the addresses of the mail accounts' };
+		expect(unnamed('GET /api/mail/accounts', ['address'], (l) => mailboxes[l])).toEqual([]);
+		expect(unnamed('GET /api/mail/accounts', ['host'], (l) => mailboxes[l])).toEqual(['GET /api/mail/accounts: host (de)', 'GET /api/mail/accounts: host (en)']);
+		// A word that leads with "Adressen:" / "addresses:" names a person's address, also when the service's follows.
+		const both = { de: 'API-Verbindungen mit Adressen: die Adressen der Dienste', en: 'API connections with addresses: the services\' addresses' };
+		expect(unnamed('GET /api/api-profiles', ['address', 'host'], (l) => both[l])).toEqual([]);
+	});
+
 	it('gives a HEAD read the word of its GET route', () => {
 		expect(readWord('HEAD /api/threads')).toEqual(readWord('GET /api/threads'));
 		expect(readWord('HEAD /api/backups')).toEqual(readWord('GET /api/backups'));
