@@ -1129,12 +1129,14 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
   // Code that runs on the shop. WordPress's plugins route installs a plugin from the plugin
   // directory, activates it and deactivates or deletes one; WooCommerce's admin routes install and
-  // activate plugins, in one call during onboarding as well, install a theme from the theme
-  // directory or from an uploaded file and switch the site to it. An active plugin or theme runs
-  // with every right the site has and can register routes of its own this table does not know.
+  // activate plugins, in one call during onboarding as well, activate an installed plugin from the
+  // marketing overview, install a theme from the theme directory or from an uploaded file and
+  // switch the site to it. An active plugin or theme runs with every right the site has and can
+  // register routes of its own this table does not know. Beside them, the admin's plugins routes
+  // connect the shop to WooCommerce.com, WooPayments or Square and store that account's keys.
   // Every write under them counts; reading the list of plugins keeps its flow, as every read does.
   { path: WP_PLUGINS, fields: 'any', effect: 'credential', says: 'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has' },
-  { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has' },
+  { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes|marketing/overview/activate-plugin)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has, or connects the shop to an account of WooCommerce.com or a payment provider' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy

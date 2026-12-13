@@ -942,7 +942,7 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc-api/v3/orders/5', '/batch/v1', '/wc-push-notifications/orders/5',
       '/wp/v2/plugins', '/wp/v2/plugins/akismet/akismet', '/wc-admin/plugins/install',
       '/wc-admin/onboarding/plugins/install-and-activate', '/wc-admin/onboarding/themes/install',
-      '/wc-admin/themes',
+      '/wc-admin/themes', '/wc-admin/marketing/overview/activate-plugin',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1132,6 +1132,11 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a theme installed during onboarding', `${WP}/wc-admin/onboarding/themes/install`, 'POST', '{"theme":"storefront"}'],
       ['a theme switched to during onboarding', `${WP}/wc-admin/onboarding/themes/activate`, 'POST', '{"theme":"storefront"}'],
       ['a theme uploaded', `${WP}/wc-admin/themes`, 'POST', '--x\r\nContent-Disposition: form-data; name="pluginzip"; filename="t.zip"\r\n\r\nPK\r\n--x--'],
+      ['an installed plugin activated from the marketing overview', `${WP}/wc-admin/marketing/overview/activate-plugin`, 'POST', '{"plugin":"akismet"}'],
+      ['an installed plugin activated from the marketing overview under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/marketing/overview/activate-plugin%0A', 'POST', '{"plugin":"akismet"}'],
+      // The admin's plugins routes that connect the shop to an account count as well.
+      ['the shop connected to WooCommerce.com', `${WP}/wc-admin/plugins/finish-wccom-connect`, 'POST', '{"request_token":"x"}'],
+      ['the shop connected to WooPayments', `${WP}/wc-admin/plugins/connect-wcpay`, 'POST', '{}'],
       ['a plugin installed by the admin behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/plugins/install', 'POST', '{"plugins":"jetpack"}'],
       ['a plugin installed by the admin under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/plugins/install%0A', 'POST', '{"plugins":"jetpack"}'],
       ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
@@ -1201,6 +1206,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the admin\'s installed plugins', `${WP}/wc-admin/plugins/installed`],
       ['an install the admin runs', `${WP}/wc-admin/plugins/install/status/job_1`],
       ['an install onboarding scheduled', `${WP}/wc-admin/onboarding/plugins/scheduled-installs/job_1`],
+      ['the plugins the marketing overview lists', `${WP}/wc-admin/marketing/overview/installed-plugins`],
     ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });
@@ -1224,7 +1230,9 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a plugin installed and activated', `${WP}/wp/v2/plugins`, { slug: 'hello-dolly', status: 'active' }, null, 'credential',
         'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has'],
       ['a plugin the admin installs', `${WP}/wc-admin/plugins/install`, { plugins: 'jetpack' }, null, 'credential',
-        'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
+        'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has, or connects the shop to an account of WooCommerce.com or a payment provider'],
+      ['an installed plugin the marketing overview activates', `${WP}/wc-admin/marketing/overview/activate-plugin`, { plugin: 'akismet' }, null, 'credential',
+        'WooCommerce installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has, or connects the shop to an account of WooCommerce.com or a payment provider'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
