@@ -567,3 +567,56 @@ describe('the heading over the instruction a person with access reads', () => {
 		expect(boxes('[data-consent-text-by]')).toEqual(['ole@kanzlei.example']);
 	});
 });
+
+describe('a confirmed plan whose words name hosts its stamp does not carry', () => {
+	const CONFIRMED = { ...HELD, confirmed_at: '2026-10-01T00:00:00.000Z', edited_by: 'owner' };
+	const hidden = '[@media(hover:hover)]:opacity-0';
+
+	it('says so, keeps "Check" in sight, and the check shows the hosts with their mark and confirms them', async () => {
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		previewAnswers = [{ ...PREVIEW, connections: [], hosts: [{ host: 'shop.example', afterTaint: true }] }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')!.textContent).toBe('Dieser Plan nennt Seiten, von denen er lesen soll. Ohne Rückfrage liest er dort erst, wenn du sie bestätigst.');
+		expect(q('[data-trigger-check]')!.className).not.toContain(hidden);
+		expect(q('[data-trigger-check]')!.textContent).toBe('Seiten prüfen');
+		(q('[data-trigger-check]') as HTMLButtonElement).click();
+		await settle();
+		expect(q('[data-stamp-hosts]')!.textContent).toContain('Dieser Plan liest ohne Rückfrage von diesen Seiten:');
+		expect([...target.querySelectorAll('[data-stamp-host]')].map((li) => li.textContent?.trim())).toEqual(['shop.example']);
+		expect(q('[data-stamp-hosts-after-taint]')).not.toBeNull();
+		confirmButton()!.click();
+		await settle();
+		expect(posts).toEqual([{ expect: 'digest-1' }]);
+	});
+
+	it('control: without the flag, no line, and "Check" waits for hover under its own name', async () => {
+		rows = [CONFIRMED];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')).toBeNull();
+		expect(q('[data-trigger-check]')!.className).toContain(hidden);
+		expect(q('[data-trigger-check]')!.textContent).toBe('Verbindungen prüfen');
+	});
+
+	it('a plan whose stamp lists a connection keeps "Check connections", hosts or not', async () => {
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true, stamp_listed: { lapsed: false, ended: false, entries: [{ provider: 'api.crm.example', account: null, state: 'listed' }] } }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]'), 'positive control: the hosts line is shown').not.toBeNull();
+		expect(q('[data-trigger-check]')!.textContent).toBe('Verbindungen prüfen');
+	});
+
+	it('in English, a plan with sites only says "Check sites"', async () => {
+		setLocale('en');
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')!.textContent).toBe('This plan names sites it is to read from. It reads there without asking only once you confirm them.');
+		expect(q('[data-trigger-check]')!.textContent).toBe('Check sites');
+	});
+
+	it('not for a helper, flag or not', async () => {
+		viewer = 'mandate';
+		rows = [{ ...CONFIRMED, hosts_unconfirmed: true }];
+		await render();
+		expect(q('[data-hosts-unconfirmed]')).toBeNull();
+		expect(q('[data-trigger-check]')).toBeNull();
+	});
+});

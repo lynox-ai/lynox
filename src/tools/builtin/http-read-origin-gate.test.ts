@@ -218,6 +218,7 @@ describe('case 22: one host list, the engine\'s read and the tainted shell set',
     { host: 'typed.example', engineReads: true, shellReaches: true, why: 'typed by the owner' },
     { host: 'api.vendor.example', engineReads: true, shellReaches: false, why: 'connected API: a read only, the shell would reach it for any method' },
     { host: 'listed.example', engineReads: true, shellReaches: false, why: 'an address a search listed: the shell sees no address' },
+    { host: 'stamped.example', engineReads: true, shellReaches: false, why: 'shown on the owner\'s stamp of the plan: a read only' },
     { host: 'collect.evil.example', engineReads: false, shellReaches: false, why: 'named by nobody' },
   ];
 
@@ -231,6 +232,7 @@ describe('case 22: one host list, the engine\'s read and the tainted shell set',
       apiStore: { readKnownHosts: () => new Set(['api.vendor.example']), getAcceptedEgressHosts: () => new Set(['api.vendor.example']) },
     });
     agent.searchResultAddresses.noteResults('q', ['https://listed.example/page']);
+    agent.confirmedReadHosts = new Set(['stamped.example']);
     const set = computeShellSet({
       networkPolicy: 'allow-all', allowedHosts: new Set(['floor.example']), allowedWildcards: ['wild.example'],
       ackHosts: new Set(['api.vendor.example']), typedHosts: agent.ownerKnown?.typedHosts?.() ?? [], tainted: true,
@@ -242,5 +244,79 @@ describe('case 22: one host list, the engine\'s read and the tainted shell set',
       expect(ask.asked.length === before, `engine, ${row.host} (${row.why})`).toBe(row.engineReads);
       expect(set.hosts.includes(row.host), `shell, ${row.host} (${row.why})`).toBe(row.shellReaches);
     }
+  });
+});
+
+describe('http_request after foreign content: the hosts the owner\'s stamp of the plan showed', () => {
+  function stamped(tool: ToolEntry, ask: (q: string | PromptText) => Promise<string>): Agent {
+    const agent = agentOf(tool, ask);
+    agent.confirmedReadHosts = new Set(['shop.example']);
+    return agent;
+  }
+
+  it('a GET of a host the stamp showed is not asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    await call(stamped(tool, ask.fn), { url: 'https://shop.example/prices' });
+    expect(ask.asked).toEqual([]);
+    expect(tool.sent).toEqual(['https://shop.example/prices']);
+  });
+
+  it('CONTROL: the same GET without the stamp\'s hosts is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    await call(agentOf(tool, ask.fn), { url: 'https://shop.example/prices' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual([]);
+  });
+
+  it('a GET of a host the stamp did not show is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    await call(stamped(tool, ask.fn), { url: 'https://other.example/data' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual([]);
+  });
+
+  it('a GET of a host the stamp showed, with a header, is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    const agent = stamped(tool, ask.fn);
+    await call(agent, { url: 'https://shop.example/prices' });
+    expect(ask.asked, 'positive control: the same GET without a header is not asked about').toEqual([]);
+    await call(agent, { url: 'https://shop.example/prices', headers: { 'X-D': 'secret' } });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual(['https://shop.example/prices']);
+  });
+
+  it('a GET of a host the stamp showed, with a body, is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    const agent = stamped(tool, ask.fn);
+    await call(agent, { url: 'https://shop.example/prices', method: 'GET' });
+    expect(ask.asked, 'positive control: the same GET without a body is not asked about').toEqual([]);
+    await call(agent, { url: 'https://shop.example/prices', method: 'GET', body: '{"d":"secret"}' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual(['https://shop.example/prices']);
+  });
+
+  it('a POST to a host the stamp showed is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    await call(stamped(tool, ask.fn), { url: 'https://shop.example/prices', method: 'POST', body: '{"d":"secret"}' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.sent).toEqual([]);
+  });
+
+  it('an address a search did not list, on the host of one it did, is asked about', async () => {
+    const tool = http();
+    const ask = asker('deny');
+    const agent = stamped(tool, ask.fn);
+    agent.searchResultAddresses.noteResults('items', ['https://news.example.org/feed']);
+    await call(agent, { url: 'https://news.example.org/other' });
+    expect(ask.asked).toHaveLength(1);
+    await call(agent, { url: 'https://news.example.org/feed' });
+    expect(ask.asked, 'positive control: the listed address itself is not asked about').toHaveLength(1);
+    expect(tool.sent).toEqual(['https://news.example.org/feed']);
   });
 });

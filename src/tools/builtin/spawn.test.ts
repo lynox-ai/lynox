@@ -446,6 +446,14 @@ describe('spawn_agent tool', () => {
     expect(config['sendOrigin']).toEqual({ kind: 'childAgent' });
   });
 
+  it('a child gets the hosts the owner\'s stamp of its parent\'s run showed, by reference', async () => {
+    const { Agent: MockAgent } = await import('../../core/agent.js');
+    vi.mocked(MockAgent).mockClear();
+    const hosts: ReadonlySet<string> = new Set(['shop.example']);
+    await spawnAgentTool.handler({ agents: [{ name: 'child', task: 'Analyze' }] }, makeAgent({ confirmedReadHosts: hosts } as Partial<IAgent>));
+    expect((vi.mocked(MockAgent).mock.calls[0]![0] as unknown as Record<string, unknown>)['confirmedReadHosts']).toBe(hosts);
+  });
+
   it('a child shares the parent\'s record of what this conversation\'s searches listed', async () => {
     const { Agent: MockAgent } = await import('../../core/agent.js');
     vi.mocked(MockAgent).mockClear();
