@@ -2792,12 +2792,6 @@ export function bulkInvalidText(
 	return support !== undefined && managed !== false ? `${text} ${i18n.t(support)}` : text;
 }
 
-/** The line above a preview's targets: how many lynox leaves out and the owner took out, and
- *  whether anything is left to approve. `nothing` disables the approval: the engine would
- *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
- *  Where every target is left out, it asks to plan the run again, unless `advised`: a note on
- *  the cause, or each target left out ({@link bulkRowsAdvise}), carries that advice already, and
- *  the page says it once, where the cause is (U-685). */
 /** Whether every target lynox leaves out carries its own advice to plan the run again: on a run
  *  over products named by title, each one a product listed under another spelling. Only from the
  *  targets loaded, and only when all the run's left-out targets are among them; otherwise the line
@@ -2813,6 +2807,12 @@ export function bulkRowsAdvise(
 	return left.length === run.changes.invalid && left.every((t) => t.error === 'not_in_filter');
 }
 
+/** The line above a preview's targets: how many lynox leaves out and the owner took out, and
+ *  whether anything is left to approve. `nothing` disables the approval: the engine would
+ *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
+ *  Where every target is left out, it asks to plan the run again, unless `advised`: a note on
+ *  the cause, or each target left out ({@link bulkRowsAdvise}), carries that advice already, and
+ *  the page says it once, where the cause is (U-685). */
 export function bulkSkippedHead(
 	run: Pick<BulkRun, 'changes' | 'deselected' | 'judge'>,
 	shopify: boolean,
