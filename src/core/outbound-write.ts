@@ -1051,6 +1051,12 @@ const WP_USERS = /\/wp\/v2\/users(?:\/(?:\d+|me))?$/;
 const WP_APPLICATION_PASSWORDS = /\/wp\/v2\/users\/(?:\d+|me)\/application-passwords(?:\/.*)?$/;
 /** The site's plugins, every route under them (WordPress core, `wp/v2`). */
 const WP_PLUGINS = /\/wp\/v2\/plugins(?:\/.*)?$/;
+/** WooCommerce.com's routes on the shop, every route under them (`wccom-site/v3`). */
+const WCCOM_SITE = /\/wccom-site\/v\d+(?:\/.*)?$/;
+/** WooCommerce's email editor, every route under it (`woocommerce-email-editor/v1`). */
+const WC_EMAIL_EDITOR = /\/woocommerce-email-editor\/v\d+(?:\/.*)?$/;
+/** WooCommerce's shop emails as WordPress serves them, every route under them (`wp/v2/woo_email`). */
+const WP_WOO_EMAIL = /\/wp\/v2\/woo_email(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1138,6 +1144,25 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // Every write under them counts; reading the list of plugins keeps its flow, as every read does.
   { path: WP_PLUGINS, fields: 'any', effect: 'credential', says: 'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has' },
   { path: WOO('(?:plugins|onboarding/plugins|themes|onboarding/themes|marketing/overview/activate-plugin)(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has' },
+  // The shop's store currency and its account at WooCommerce.com. The onboarding profile's
+  // currency route sets the store currency, its number format and the weight and size units to
+  // those of a country. The marketplace routes connect and disconnect the shop's WooCommerce.com
+  // subscriptions, activate a subscribed plugin or theme and switch its automatic updates.
+  // WooCommerce.com's own routes on the shop (`wccom-site`) install a product, reset that
+  // installer and disconnect the shop; they take the site's usual sign-in as well, from a user
+  // with the rights each route checks. The email editor sends a preview of a shop email to an
+  // address the request names and resets, rewrites or restores an email's content. Every write
+  // under them counts. Where the shop has turned on the block email editor, WordPress serves each
+  // shop email as a post. Its `woocommerce_data` field sets the email's recipient, its copies and
+  // whether it is sent; the editor's own page adds an `email_data` field that saves nothing today.
+  // Which fields such a post takes is WooCommerce's to extend, so every write under its route
+  // counts, its content and its autosave included: an autosave can write a draft's content and
+  // status onto the email itself, and publishing it makes it the email its type sends.
+  { path: WOO('onboarding/profile/update-store-currency-and-measurement-units', ''), fields: 'any', effect: 'money', says: 'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals' },
+  { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
+  { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
+  { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
+  { path: WP_WOO_EMAIL, fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy
@@ -1235,18 +1260,19 @@ interface WriteRequestReading {
 }
 
 /**
- * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`) or a
- * WooCommerce namespace: a path a WordPress site serves, under its own REST prefix or a renamed
- * one. Each namespace the field table names is here, so a path of it that does not normalize
- * cleanly is held wherever it is served. A version counts where a slash, a space or a line break
- * follows it or the path ends: WordPress matches a route up to a final line break. A `&` or `=`
- * right after it does not count, and WordPress does not reach that route either, since it encodes
- * the path's part before it reads the route from it. A path of another API that holds `wp/v1` or
- * `batch/v1` is read as WordPress's too; that costs at most a question, where its path does not
- * normalize cleanly or holds a character a query parser splits on (`&`, `=`, `+`, `;`, a line
- * break).
+ * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
+ * WooCommerce namespace, or WooCommerce.com's or the email editor's (`wccom-site/v3`,
+ * `woocommerce-email-editor/v1`): a path a WordPress site serves, under its own REST prefix or a
+ * renamed one. Each namespace the field table names is here, so a path of it that does not
+ * normalize cleanly is held wherever it is served. A version counts where a slash, a space or a
+ * line break follows it or the path ends: WordPress matches a route up to a final line break. A
+ * `&` or `=` right after it does not count, and WordPress does not reach that route either, since
+ * it encodes the path's part before it reads the route from it. A path of another API that holds
+ * `wp/v1`, `batch/v1`, `wccom-site/v1` or `woocommerce-email-editor/v1` is read as WordPress's
+ * too; that costs at most a question, where its path does not normalize cleanly or holds a
+ * character a query parser splits on (`&`, `=`, `+`, `;`, a line break).
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch)\/v\d+(?:[/\s]|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every
