@@ -5715,7 +5715,8 @@ export class BulkLedger {
    * not by the halt reason, so an atomic run whose rollback did not complete and an external run
    * stopped part-way count alike. A target found already holding its value with no send that may
    * have landed ({@link FOUND_SQL}) was not written by the run: the rollback leaves it, and so does
-   * this. The written set is {@link getPreview}'s. `false` for no such run.
+   * this. The written set is the `written` head of {@link BULK_HEAD_SQL} with the targets sent and
+   * never recorded; a found target a send may have landed on stays in it. `false` for no such run.
    */
   leftWrites(runId: string): boolean {
     return this.engineDb.getDb().prepare(
