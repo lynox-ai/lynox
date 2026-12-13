@@ -47,6 +47,12 @@ export interface StampPreview {
 	 */
 	asks?: string | null;
 	connections: { id: string; profile: string; provider: string; account: string | null }[];
+	/**
+	 * The hosts the plan's words name, which its runs may read from without asking once stamped;
+	 * `afterTaint` when the plan came from a chat that had read outside content. Absent from an
+	 * older engine: none.
+	 */
+	hosts?: { host: string; afterTaint: boolean }[];
 }
 
 const MANDATE_TAG = 'mandate:';
@@ -76,6 +82,10 @@ export function readPreview(raw: unknown): StampPreview | null {
 	// a person a person erasure took the address of: the view names them "deleted person".
 	const a = raw['asks'];
 	if (a !== undefined && a !== null && typeof a !== 'string') return null;
+	// The hosts are part of what the owner consents to as well: absent is none, any other shape
+	// refuses the preview.
+	const h = raw['hosts'];
+	if (h !== undefined && !(Array.isArray(h) && h.every((e) => isObj(e) && typeof e['host'] === 'string' && typeof e['afterTaint'] === 'boolean'))) return null;
 	// `text_by` is not checked here: it only picks the heading (`planTextHeading`), which reads an
 	// absent value or one of another shape (an older engine) as no known writer, not as a fault.
 	return raw as unknown as StampPreview;

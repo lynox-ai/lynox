@@ -293,6 +293,17 @@ const TRIGGER_READ_COLS =
  * Optional columns map `null → undefined` (the legacy cast types them
  * `string | undefined`; both mean "absent" and every consumer treats them so).
  */
+/** The stored hosts of an owner's stamp (`confirmed_hosts`): host names only, none when unreadable. */
+function parseConfirmedHosts(raw: string | null): string[] | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const hosts = parsed.filter((h): h is string => typeof h === 'string' && h !== '');
+    return hosts.length > 0 ? hosts : null;
+  } catch { return null; }
+}
+
 /**
  * The stored lines of a last run; a malformed or empty value is none, never a throw. A run end
  * stores its lines as an array, each read as it was recorded, so a line that holds `\n• ` itself
@@ -581,6 +592,8 @@ export class TriggerStore {
         max_retries = excluded.max_retries,
         retry_count = excluded.retry_count,
         confirmed_at = excluded.confirmed_at,
+        -- A re-write never carries the hosts an owner was shown: whatever stamp it writes, none.
+        confirmed_hosts = NULL,
         -- One way: a re-write may record a creator's taint, never clear one already recorded,
         -- also not by writing the clean cause 'none' over it.
         created_untrusted = COALESCE(NULLIF(excluded.created_untrusted, 'none'), triggers.created_untrusted),
@@ -887,7 +900,7 @@ export class TriggerStore {
    *  surface's write. `confirmedAt` = an ISO timestamp to confirm a `run_agent`
    *  trigger for unattended execution, or null to un-confirm. Exact-id (same idiom
    *  as {@link setEnabled}); returns false if no row matched. */
-  setConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined): boolean {
+  setConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined, confirmedHosts?: readonly string[] | undefined): boolean {
     // A named stamper takes the trigger over: it becomes the last party in `edited_by`,
     // which is what the mandate gate in {@link getDue} reads. Without it, a schedule a
     // mandate set up would be held again by the owner's own later rename, forever.
@@ -906,8 +919,24 @@ export class TriggerStore {
       // a list clears any earlier one. Every other write that moves the stamp leaves the column
       // as it is, and the list stops counting because it names the stamp it was written with
       // (`stampFromRow` in plan-stamp.ts).
-      `UPDATE triggers SET confirmed_at = ?, confirmed_by = ?, edited_by = CASE WHEN ? IS NULL OR ${EDITED_BY_RUN_SQL} THEN edited_by ELSE ? END, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', '?')}, stamp_connections = ?, updated_at = datetime('now') WHERE id = ?`,
-    ).run(confirmedAt, by, by, by, confirmedAt, confirmedAt === null ? null : (stampConnections ?? null), id).changes > 0;
+      // The hosts the owner was shown go with this stamp alone, like the list: every write here
+      // that passes none clears them, so only the confirm from the preview names any.
+      `UPDATE triggers SET confirmed_at = ?, confirmed_by = ?, edited_by = CASE WHEN ? IS NULL OR ${EDITED_BY_RUN_SQL} THEN edited_by ELSE ? END, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', '?')}, stamp_connections = ?, confirmed_hosts = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(confirmedAt, by, by, by, confirmedAt, confirmedAt === null ? null : (stampConnections ?? null),
+      confirmedAt === null || confirmedHosts === undefined || confirmedHosts.length === 0 ? null : JSON.stringify([...confirmedHosts]), id).changes > 0;
+  }
+
+  /**
+   * The stamp and the hosts the owner was shown with it, read in one row so the two cannot come
+   * from different stamps. Kept out of {@link TRIGGER_READ_COLS}, like the connection list: the
+   * hosts come from the plan's words, which a reader who may not see those words must not get
+   * through any route that hands out a trigger. Hosts that cannot be read are none.
+   */
+  getConfirmedHosts(id: string): { confirmedAt: string | null; confirmedHosts: string[] | null } | undefined {
+    const row = this.db.prepare('SELECT confirmed_at, confirmed_hosts FROM triggers WHERE id = ?').get(id) as
+      { confirmed_at: string | null; confirmed_hosts: string | null } | undefined;
+    if (row === undefined) return undefined;
+    return { confirmedAt: row.confirmed_at, confirmedHosts: parseConfirmedHosts(row.confirmed_hosts) };
   }
 
   /**
@@ -946,7 +975,7 @@ export class TriggerStore {
     const params: Array<string | null> = editor.kind === 'mandate' ? [editedBy, editedBy, editor.mandateId ?? null] : [editedBy];
     return this.db.prepare(
       clearStamp
-        ? `UPDATE triggers SET edited_by = ?${mandate}, confirmed_at = NULL, confirmed_by = NULL, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}, updated_at = datetime('now') WHERE id = ?`
+        ? `UPDATE triggers SET edited_by = ?${mandate}, confirmed_at = NULL, confirmed_by = NULL, confirmed_hosts = NULL, consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}, updated_at = datetime('now') WHERE id = ?`
         : `UPDATE triggers SET edited_by = ?${mandate}, updated_at = datetime('now') WHERE id = ?`,
     ).run(...params, id).changes > 0;
   }
@@ -1043,7 +1072,7 @@ export class TriggerStore {
     // that repoints a watch has to clear consent right here; `trigger-consent.test.ts`
     // pins the set of files that may name the setter, so a new one shows up red.
     if (params.title !== undefined || params.description !== undefined) {
-      sets.push('confirmed_at = NULL', 'confirmed_by = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
+      sets.push('confirmed_at = NULL', 'confirmed_by = NULL', 'confirmed_hosts = NULL', `consent_reminded_at = ${KEEP_MARKER_IF_UNSTAMPED_SQL.replace('?NEW', 'NULL')}`);
       // An instruction rewritten in a turn that had read outside content carries that mark, as
       // one created there does (task_create). Add-only: a clean edit leaves a mark standing, or
       // creating clean and editing later would shed it.

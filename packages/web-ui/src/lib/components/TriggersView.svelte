@@ -114,6 +114,9 @@
 		// Its workflow ran from a chat this person may not read: no title, no name, no instruction
 		// (`GET /api/triggers`); the list says so in place of the title.
 		chat_unreadable?: boolean;
+		// A confirmed plan whose words name hosts its stamp does not carry, so its runs ask before
+		// reading from them (`GET /api/triggers`, the owner's only, sent only where it holds).
+		hosts_unconfirmed?: boolean;
 	}
 
 	// A bulk run's trigger is titled with its run id, which the model reads; the list names it by
@@ -283,7 +286,17 @@
 	// "Check connections": then the button stays visible, like Take over, not only on hover.
 	function checkAsked(trigger: Trigger): boolean {
 		const l = trigger.stamp_listed;
-		return offersCheck(trigger) && !!l && !l.ended && listedNote(l, pausedOpen(trigger)) !== null;
+		return offersCheck(trigger) && (hostsAsked(trigger) || (!!l && !l.ended && listedNote(l, pausedOpen(trigger)) !== null));
+	}
+	// A confirmed plan whose hosts the owner has not been shown with its stamp: the same "Check"
+	// opens its preview, where the hosts are listed and a new stamp carries them.
+	function hostsAsked(trigger: Trigger): boolean {
+		return offersCheck(trigger) && trigger.hosts_unconfirmed === true;
+	}
+	// Such a plan whose stamp lists no connection: the check is about its sites only, and says so.
+	// With a connection it keeps "Check connections", the name other notes quote it by.
+	function checksHostsOnly(trigger: Trigger): boolean {
+		return hostsAsked(trigger) && (trigger.stamp_listed?.entries.length ?? 0) === 0;
 	}
 	async function stamped(trigger: Trigger): Promise<void> {
 		checking[trigger.id] = false;
@@ -913,6 +926,9 @@
 									{/if}
 								</div>
 							{/if}
+							{#if hostsAsked(trigger)}
+								<p class="mt-2 text-xs text-warning" data-hosts-unconfirmed>{t('stamp.hosts_unconfirmed')}</p>
+							{/if}
 							{#if ownerActs && trigger.recipients_unconfirmed === true && trigger.status !== 'completed'}
 								<!-- The engine does not count this trigger's instruction as the owner's, so its run
 								     sends to none of the recipients it names. The hint leads to the button; the
@@ -972,7 +988,7 @@
 								<button onclick={() => deleteTrigger(trigger)} disabled={busy[trigger.id]} data-trigger-delete class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-danger/30 bg-danger/10 px-2 py-0.5 text-[10px] text-danger hover:bg-danger/20 transition-opacity disabled:opacity-40">{t('triggers.delete')}</button>
 							{/if}
 							{#if offersCheck(trigger)}
-								<button onclick={() => (checking[trigger.id] = !checking[trigger.id])} aria-expanded={checking[trigger.id] === true} class="{checkAsked(trigger) ? '' : 'sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity" data-trigger-check>{t('stamp.check')}</button>
+								<button onclick={() => (checking[trigger.id] = !checking[trigger.id])} aria-expanded={checking[trigger.id] === true} class="{checkAsked(trigger) ? '' : 'sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity" data-trigger-check>{t(checksHostsOnly(trigger) ? 'stamp.check_hosts' : 'stamp.check')}</button>
 							{/if}
 							<!-- Take over: always visible, like Stop — a paused plan does nothing until it is.
 							     Last, so it ends the row where the hidden controls hold their place (ux). -->

@@ -124,6 +124,7 @@
 		} catch { return null; }
 	});
 	const sentence = $derived(preview ? connectionsParts(preview) : null);
+	const hosts = $derived(preview?.hosts ?? []);
 </script>
 
 <div class="mt-2 space-y-1.5 text-xs text-text-muted" data-stamp-confirm={mode}>
@@ -168,6 +169,15 @@
 				<span class="font-medium" data-stamp-text-heading>{head.heading}:</span>
 				{#if head.byLine !== null}<p class="text-text-muted break-words" data-stamp-text-by><MarkedLine text={head.byLine} /></p>{/if}
 				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markedInstruction({ title: s.title, description: s.description ?? undefined })}</p>
+				{#if hosts.length > 0}
+					<!-- The hosts the stamp lets its runs read from without asking, one per line; under them,
+					     once for the whole plan, a line when it came from a chat that had read outside content. -->
+					<div class="mt-1" data-stamp-hosts>
+						<span class="font-medium">{t('stamp.hosts')}</span>
+						<ul class="mt-0.5 list-disc pl-4 space-y-0.5">{#each hosts as h (h.host)}<li class="break-words" data-stamp-host><bdi class="font-mono">{markHidden(h.host)}</bdi></li>{/each}</ul>
+						{#if hosts.some((h) => h.afterTaint)}<p class="mt-0.5 text-warning" data-stamp-hosts-after-taint>{t('stamp.hosts_after_taint')}</p>{/if}
+					</div>
+				{/if}
 			</div>
 		{:else if as === 'reminder'}
 			<!-- A reminder sends its title to the owner's devices and runs nothing: the title is what
@@ -215,7 +225,7 @@
 			<p class="text-warning" data-stamp-workflow-unconfirmed>{preview.workflow?.ended === true ? tf('stamp.workflow_unconfirmed_ended', { button: t('workflow_library.takeover.button') }) : t('stamp.workflow_unconfirmed')}</p>
 		{:else if !confirmable(preview)}
 			<!-- A watch whose page cannot be read: nothing to agree to, so no button. -->
-		{:else if mode === 'held' || sentence !== null}
+		{:else if mode === 'held' || sentence !== null || (as === 'instruction' && hosts.length > 0)}
 			<button onclick={() => void confirm()} disabled={busy} aria-label={t('triggers.confirm_label')} title={t('triggers.confirm_label')} class="rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1 text-xs text-accent-text hover:bg-accent/15 disabled:opacity-40" data-stamp-confirm-button>{t('triggers.confirm')}</button>
 		{/if}
 	{/if}

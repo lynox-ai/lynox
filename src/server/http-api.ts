@@ -41,7 +41,7 @@ import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
-import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
+import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
@@ -64,7 +64,7 @@ import { openRunGroup, type RunScopeHandle } from '../core/run-group.js';
 import { RUN_IDLE_GRACE_MS } from '../core/run-executor.js';
 import { backfillMetadata as inboxBackfillMetadata } from '../integrations/inbox/backfill-metadata.js';
 import type { Lang } from '../core/speak.js';
-import type { UntrustedCause } from '../core/untrusted-signals.js';
+import { storedUntrustedCause, type UntrustedCause } from '../core/untrusted-signals.js';
 import { getLynoxDir, loadConfig, describePinForDisplay, admitBackgroundModel, poolEndpointFor, POOL_ANTHROPIC_ENDPOINT, POOL_MISTRAL_ENDPOINTS } from '../core/config.js';
 import { expandTierPreset, FIREWORKS_API_BASE, managedFireworksEnabled } from '../core/tier-presets.js';
 import { buildTierPresetSignal } from '../core/tier-preset-signal.js';
@@ -635,8 +635,9 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  * watch the network policy holds keeps no reason either: that reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
-export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
-  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason };
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
+  // `hosts_unconfirmed` says something about the plan's words, so it leaves with them.
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, hosts_unconfirmed: _hosts, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason; hosts_unconfirmed?: unknown };
   const done = row.paused_done_workflow;
   return {
     ...rest,
@@ -645,6 +646,23 @@ export function withoutChatWords<T extends { title: string; title_workflow?: str
     ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };
+}
+
+/**
+ * Whether a confirmed agent plan set up after outside content names hosts in its words that its
+ * stamp does not carry (a stamp from before the hosts were shown, or one written without a
+ * preview): its runs then ask before reading from them. A row that cannot be read is not flagged.
+ */
+export function hostsUnconfirmed(trigger: TriggerRecord, history: Pick<RunHistory, 'getTriggerConfirmedHosts'> | null | undefined): boolean {
+  if (!trigger.confirmed_at || storedUntrustedCause(trigger.created_untrusted) === 'none') return false;
+  if (stampHostsFor(trigger).length === 0) return false;
+  try {
+    const row = history?.getTriggerConfirmedHosts(trigger.id);
+    if (row === undefined) return false;
+    return row.confirmedAt !== trigger.confirmed_at || row.confirmedHosts === null;
+  } catch {
+    return false;
+  }
 }
 
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
@@ -7971,17 +7989,21 @@ export class LynoxHTTPApi {
       // runs is blanked (the runs stay: they are the cost ledger), the chat is deleted and the
       // captured wire snapshots go. A failure up to there answers 500 with the chat still there,
       // and deleting again runs every step again. After the commit its questions are withdrawn,
-      // the workflows' step outputs forgotten and the debug capture's files unlinked. A run or
-      // workflow still going is not stopped here; what it writes later is blanked as it lands.
+      // the workflows' step outputs forgotten and the debug capture's files unlinked. Those steps
+      // are recorded as owed in the transaction that deletes the chat, and the record keeps the
+      // ones that failed: the engine's erasure sweep runs them again (`retryChatCleanups`), since
+      // a second delete finds no chat. A run or workflow still going is not stopped here; what it
+      // writes later is blanked as it lands.
       // A contained chat keeps its `contained` rows: they hold ids only.
       const id = params['id']!;
       const runHistory = engine.getRunHistory();
       if (!requireService(res, runHistory, 'Run history')) return;
-      const { eraseThreads, threadErasureIds } = await import('../core/thread-erasure.js');
+      const { eraseThreads, threadErasureIds, recordChatCleanup, settleChatCleanup } = await import('../core/thread-erasure.js');
       const erased = await eraseThreads(
         engine.getContainedSinks(),
         { history: runHistory.getDb(), engine: engine.getEngineDb()?.getDb() ?? null },
         { kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(runHistory.getDb(), [id]) },
+        { inHistoryTx: recordChatCleanup(id) },
       );
       if (!erased.ok && erased.stage === 'own') {
         process.stderr.write(`[lynox:thread-delete] Not deleted, marking the source failed for thread ${id.slice(0, 8)}: ${erased.failed.join('; ')}\n`);
@@ -7997,7 +8019,11 @@ export class LynoxHTTPApi {
         return;
       }
       for (const sink of erased.sinks) {
-        if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed: ${(sink.failed ?? []).join('; ')}\n`);
+        if (sink.state === 'failed') process.stderr.write(`[lynox:thread-delete] ${sink.name} of deleted thread ${id.slice(0, 8)} failed, the sweep tries again: ${(sink.failed ?? []).join('; ')}\n`);
+      }
+      // A failed write keeps the record as the transaction wrote it: every step is run again, and each erases by id.
+      try { settleChatCleanup(runHistory.getDb(), id, erased); } catch (err: unknown) {
+        process.stderr.write(`[lynox:thread-delete] the cleanup record of deleted thread ${id.slice(0, 8)} could not be written: ${processErrorText(err)}\n`);
       }
       jsonResponse(res, 200, { ok: true });
     }, OWN));
@@ -11016,6 +11042,10 @@ export class LynoxHTTPApi {
             // A person with access switches on only a plan of their own; the view offers no resume
             // on any other, and says who resumes it. Sent only where it holds.
             ...(switchOnIsOwners(principal, trigger) ? { owner_switches_on: true } : {}),
+            // A confirmed plan from a chat that had read outside content, whose words name hosts its
+            // stamp does not: its runs ask before reading from them, and the owner's "Check" shows
+            // them for a new stamp. The owner's only, and only whether; never which hosts.
+            ...(isOwnerPrincipal(principal) && hostsUnconfirmed(trigger, history) ? { hosts_unconfirmed: true } : {}),
             ...(isBulk ? { bulk_host: bulkSystem === undefined ? null : externalHostOf(bulkSystem) } : {}),
             setup: setupNameOf === null ? [] : setupLines(NO_APPROVAL_ENTRY, triggerSetupMarks(trigger), undefined, setupNameOf),
             // The workflow's name where the title is that name as the engine wrote it (scheduled
@@ -11564,6 +11594,9 @@ export class LynoxHTTPApi {
         workflow,
         asks,
         connections: profiles.map((p) => ({ id: p.id, profile: p.name, provider: connectionShown(p).provider, account: p.oauth_grant?.account?.label ?? null })),
+        // The hosts the plan's words name, which its runs may then read from without asking, each
+        // with whether the plan came from a chat that had read outside content. In `expect` too.
+        hosts: stampHostsFor(trigger).map((h) => ({ host: h.host, afterTaint: h.afterTaint })),
       });
     }, ownerOnly('see what a schedule would be confirmed with')));
 
@@ -11598,9 +11631,12 @@ export class LynoxHTTPApi {
         return;
       }
       if (listed !== null && listed.entries.length > 0) connections = listed;
+      // The hosts the preview showed, read from the very row the digest was compared against: the
+      // stamp names these and no others.
+      const hosts = stampHostsFor(now).map((h) => h.host);
       let trigger;
       try {
-        trigger = taskManager.confirmTrigger(params['id']!, undefined, principalTag(this._principalOf(_req)), connections);
+        trigger = taskManager.confirmTrigger(params['id']!, undefined, principalTag(this._principalOf(_req)), connections, hosts);
       } catch (err: unknown) {
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
         throw err;

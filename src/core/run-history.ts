@@ -1754,6 +1754,12 @@ const MIGRATIONS: string[] = [
   // (`getPipelineRunWorkflows`, `getWorkflowOriginChats`, `getWorkflowsRunFromChats`). Index only.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (80);
    CREATE INDEX IF NOT EXISTS idx_pipeline_runs_workflow ON pipeline_runs(workflow_id);`,
+  // v81: what a deleted chat's cleanup after the commit still owes (`thread-erasure.ts`,
+  // `retryChatCleanups`): the names of the steps not done yet and the ids they run over. Written
+  // in the transaction that deletes the chat, shortened to the steps that failed once they ran,
+  // NULL when none is left. Ids only, nothing a user wrote. NULL on every older row.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (81);
+   ALTER TABLE deleted_threads ADD COLUMN cleanup_json TEXT;`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -3973,8 +3979,13 @@ export class RunHistory {
   /** Triggers-consent: stamp/clear the human first-run-confirm on a trigger (the
    *  consent surface's write). Pass an ISO timestamp to confirm a `run_agent`
    *  trigger for unattended execution, null to un-confirm. */
-  setTriggerConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined): boolean {
-    return this._requireTriggerStore().setConfirmedAt(id, confirmedAt, confirmedBy, stampConnections);
+  setTriggerConfirmedAt(id: string, confirmedAt: string | null, confirmedBy?: string | undefined, stampConnections?: string | undefined, confirmedHosts?: readonly string[] | undefined): boolean {
+    return this._requireTriggerStore().setConfirmedAt(id, confirmedAt, confirmedBy, stampConnections, confirmedHosts);
+  }
+
+  /** The stamp and the hosts the owner was shown with it (`TriggerStore.getConfirmedHosts`). */
+  getTriggerConfirmedHosts(id: string): { confirmedAt: string | null; confirmedHosts: string[] | null } | undefined {
+    return this._requireTriggerStore().getConfirmedHosts(id);
   }
 
   /** The stamp and the connections it lists, for a run's dispatch (`TriggerStore.getStampConnections`). */
