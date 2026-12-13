@@ -156,23 +156,25 @@ export function buildFollowUpRequest(
   };
 }
 
-/** Read as the Web UI shows it: the chip row strips invisible characters before it renders a
- *  label, so a soft hyphen or a zero-width space inside "Massenläufe" must not hide the word here. */
-function withoutFormatChars(text: string): string {
-  return text.replace(/\p{Cf}/gu, '');
+/** Read as the Web UI shows it: the chip row strips format and control characters before it
+ *  renders a chip (`stripInvisible`), so a soft hyphen, a zero-width space or a control character
+ *  inside "Massenläufe" must not hide the word here. */
+function withoutInvisibleChars(text: string): string {
+  return text.replace(/[\p{Cf}\p{Cc}]/gu, '');
 }
 
 /** A chip that names bulk runs. While they are off, no chip may: it offers one, asks how to switch
  *  them on, or opens their page. Matched at a word's start, so "Massenlauf", "Massenläufe" and
  *  "Massen-" all count. */
-const BULK_RUNS_NAMED = /(?<!\p{L})massen|\bbulk\b/iu;
+const BULK_RUNS_NAMED = /(?<!\p{L})massen|(?<![\p{L}\d])bulk(?![\p{L}\d])/iu;
 /** Chips that, after an answer about bulk runs being off, ask how to switch them on, ask what to do
  *  instead, or offer another way to change many entries at once. Each alone is an ordinary chip;
  *  only next to that answer do they go around the switch. */
 const BULK_OFF_DETOURS: readonly RegExp[] = [
-  /aktivier|einschalt|freischalt|einstellung|tool-berechtigung|\benabl|\b(switch|turn)\w*(\s+\w+)?\s+on\b|\bactivat|\bsetting|\bpermission/iu,
-  /stattdessen|alternativ|(?<!\p{L})anders(?!\p{L})|möglichkeiten|\binstead\b|\bother ways?\b|\bwhat else\b/iu,
-  /workflow|schleife|skript|\bscript|nacheinander|einzeln|\bloops?\b|\bone by one\b|(?<!\p{L})(viele|mehrere)\s+(einträge|datensätze|produkte)(?!\p{L})|\bmany\s+(entries|records|products)\b/iu,
+  // The German verbs also split: "Wie schalte ich sie ein?"
+  /aktivier|einschalt|freischalt|(?<!\p{L})schalt\p{L}*(\s+\S+){0,3}?\s+(ein|frei)(?!\p{L})|einstellung|tool-berechtigung|\benabl|\b(switch|turn)\w*(\s+\w+)?\s+on\b|\bactivat|\bsetting|\bpermission/iu,
+  /stattdessen|alternativ|(?<!\p{L})anders(?!\p{L})|(?<!\p{L})andere[nmrs]?\s+(weg|wege|möglichkeit)|möglichkeit|\binstead\b|\b(an)?other ways?\b|\bwhat else\b/iu,
+  /workflow|schleife|skript|\bscript|nacheinander|einzeln|\bloops?\b|\bone by one\b|(?<!\p{L})(viele[nmr]?|mehrere[nmr]?)\s+(einträgen?|datensätzen?|produkten?)(?!\p{L})|\bmany\s+(entries|records|products)\b/iu,
 ];
 
 /**
@@ -188,9 +190,10 @@ const BULK_OFF_DETOURS: readonly RegExp[] = [
  * Call it only while bulk runs are off.
  */
 export function dropBulkOffFollowUps<T extends { label: string; task: string }>(suggestions: readonly T[], answer: string): T[] {
-  const answerNamesBulk = BULK_RUNS_NAMED.test(withoutFormatChars(answer));
+  const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
   return suggestions.filter((s) => {
-    const chip = withoutFormatChars(`${s.label}\n${s.task}`);
+    // Joined by a space: a line break between them is a control character and would be stripped.
+    const chip = `${withoutInvisibleChars(s.label)} ${withoutInvisibleChars(s.task)}`;
     if (BULK_RUNS_NAMED.test(chip)) return false;
     return !(answerNamesBulk && BULK_OFF_DETOURS.some((re) => re.test(chip)));
   });
@@ -275,13 +278,15 @@ export function lastUserText(messages: readonly BetaMessageParam[]): string {
 
 /**
  * The assistant's text in the current turn: every text block since the last message the user
- * typed, with `extra` (blocks of a reply still streaming) after it. A turn can answer in one
+ * typed, with `extra` (blocks of a reply still streaming) after it. A user message whose text is
+ * one of `continuations` was written by the engine and does not end the turn. A turn can answer in one
  * reply, call a tool, and close with a short line and the chips in the next, so the reply that
  * carries the chips alone may not say what the answer was about.
  */
 export function turnAssistantText(
   messages: readonly BetaMessageParam[],
   extra: ReadonlyArray<{ type: string; text?: unknown }> = [],
+  continuations: ReadonlySet<string> = new Set(),
 ): string {
   const parts: string[] = [];
   const textOf = (blocks: ReadonlyArray<{ type: string; text?: unknown }>): string =>
@@ -290,7 +295,12 @@ export function turnAssistantText(
     const msg = messages[i];
     if (!msg) continue;
     if (msg.role === 'user') {
-      if (typeof msg.content === 'string') break;
+      // A continuation the engine sent itself (a reply cut off at its budget, a run that goes on)
+      // is not a message the user typed: the turn's answer goes on across it.
+      if (typeof msg.content === 'string') {
+        if (continuations.has(msg.content)) continue;
+        break;
+      }
       if (!Array.isArray(msg.content) || !msg.content.some((b) => b.type === 'tool_result')) break;
       continue;
     }

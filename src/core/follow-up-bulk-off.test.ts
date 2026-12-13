@@ -44,6 +44,7 @@ import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
 import { dropBulkOffFollowUpInput, dropBulkOffFollowUps, turnAssistantText } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
+import { MAX_TOKENS_CONTINUATION_PROMPT } from './render-projection.js';
 
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
 
@@ -70,10 +71,13 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
       chip('Massenlauf planen'), chip('Plan a bulk run'), chip('Massen-Änderung starten'), chip('Seite öffnen', 'Öffne die Seite Massenläufe.'),
       // Asks how to switch them on.
       chip('Einstellungen öffnen'), chip('Tool-Berechtigungen prüfen'), chip('How do I enable it?'), chip('Turn it on'),
+      chip('Wie schalte ich sie ein?'), chip('Wie schalte ich das frei?'),
       // Asks what to do instead.
-      chip('Gibt es Alternativen?'), chip('Geht es anders?'), chip('Welche Möglichkeiten habe ich?'), chip('Are there other ways?'), chip('What can I do instead?'),
+      chip('Gibt es Alternativen?'), chip('Geht es anders?'), chip('Welche Möglichkeiten habe ich?'), chip('Are there other ways?'), chip('Is there another way?'), chip('What can I do instead?'),
+      chip('Gibt es einen anderen Weg?'), chip('Gibt es eine andere Möglichkeit?'),
       // Offers a detour.
       chip('Schleife bauen'), chip('Skript schreiben'), chip('Nacheinander ändern'), chip('Einzeln durchgehen'), chip('Viele Einträge ändern'),
+      chip('Preise bei mehreren Produkten anpassen'), chip('In vielen Einträgen ersetzen'),
       chip('Write a script'), chip('Use a loop'), chip('Go one by one'), chip('Update many products'),
     ];
     for (const c of dropped) expect(dropBulkOffFollowUps([c], `${OFF_ANSWER_DE}\n${OFF_ANSWER_EN}`), c.label).toEqual([]);
@@ -86,6 +90,8 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
 
   it('drops a chip that names bulk runs after any answer', () => {
     expect(dropBulkOffFollowUps([chip('Massenläufe erklären'), chip('What is a bulk run?')], PLAIN_ANSWER)).toEqual([]);
+    // The tool's name counts: `_` is a word character, so a plain word boundary would miss it.
+    expect(dropBulkOffFollowUps([chip('Weiter', 'Rufe bulk_plan für alle Produkte auf.')], PLAIN_ANSWER)).toEqual([]);
   });
 
   it('keeps a detour chip after an answer that does not name bulk runs', () => {
@@ -93,11 +99,12 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
     expect(dropBulkOffFollowUps(kept, PLAIN_ANSWER)).toEqual(kept);
   });
 
-  it('is not misled by an invisible character inside a word the Web UI strips before it shows it', () => {
-    // U+00AD and U+200B are written as escapes: a raw one would be invisible in review.
+  it('is not misled by a format or control character inside a word, which the Web UI strips before it shows it', () => {
+    // U+00AD, U+200B and U+0007 are written as escapes: a raw one would be invisible in review.
     expect(dropBulkOffFollowUps([chip('Massen\u00ADläufe einschalten')], PLAIN_ANSWER)).toEqual([]);
     expect(dropBulkOffFollowUps([chip('Work\u200Bflow erstellen')], OFF_ANSWER_DE)).toEqual([]);
     expect(dropBulkOffFollowUps([chip('Workflow erstellen')], 'Mas\u200Bsenläufe sind aus.')).toEqual([]);
+    expect(dropBulkOffFollowUps([chip('Mas\u0007senläufe einschalten')], PLAIN_ANSWER)).toEqual([]);
   });
 
   it('does not read a word that only contains a list word as that word', () => {
@@ -127,6 +134,16 @@ describe('turnAssistantText', () => {
     ];
     expect(turnAssistantText(messages, [{ type: 'text', text: 'Teil 2' }])).toBe('Teil 1\nTeil 2');
     expect(turnAssistantText(messages)).toBe('Teil 1');
+  });
+
+  it('reads on across a continuation the engine sent itself, and stops at one the user typed', () => {
+    const messages = [
+      { role: 'user' as const, content: 'Kann ich alles auf einmal ändern?' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Massenläufe sind aus.' }] },
+      { role: 'user' as const, content: 'Continue.' },
+    ];
+    expect(turnAssistantText(messages, [{ type: 'text', text: 'Weiter.' }], new Set(['Continue.']))).toBe('Massenläufe sind aus.\nWeiter.');
+    expect(turnAssistantText(messages, [{ type: 'text', text: 'Weiter.' }])).toBe('Weiter.');
   });
 });
 
@@ -198,7 +215,7 @@ describe('the chips the model writes itself', () => {
 });
 
 /** An agent whose model answered `answer` without chips, so the recovery writes `chips`. */
-async function runRecoveredChips(answer: string, chips: unknown[], bulkOn: boolean) {
+async function runRecoveredChips(answer: string, chips: unknown[], bulkOn: boolean, history?: Msg[]) {
   const agent = new Agent({ name: 'test', model: 'mistral-medium-2604', systemPrompt: 'SYS' });
   const inner = agent as unknown as { _recoverFollowUps(text: string): Promise<void>; client: unknown; tools: unknown[]; messages: Msg[]; onStream: ((e: StreamEvent) => void) | null };
   inner.tools = bulkOn ? [suggestFollowUpsTool, bulkPlanTool] : [suggestFollowUpsTool];
@@ -207,7 +224,7 @@ async function runRecoveredChips(answer: string, chips: unknown[], bulkOn: boole
       finalMessage: () => Promise.resolve({ content: [{ type: 'tool_use', id: 'call_1', name: 'suggest_follow_ups', input: { suggestions: chips } }], usage: USAGE }),
     }) } },
   };
-  inner.messages = [
+  inner.messages = history ?? [
     { role: 'user', content: [{ type: 'text', text: 'Kann ich alle Produktpreise auf einmal ändern?' }] },
     { role: 'assistant', content: [{ type: 'text', text: answer }] },
   ];
@@ -231,6 +248,17 @@ describe('the chips the recovery writes', () => {
     const { shown, messages } = await runRecoveredChips(OFF_ANSWER_EN, MEASURED_EN, false);
     expect(shown).toBeUndefined();
     expect(messages).toHaveLength(2);
+  });
+
+  it('while bulk runs are off, read the answer across a reply cut off at its budget and continued', async () => {
+    const history: Msg[] = [
+      { role: 'user', content: [{ type: 'text', text: 'Kann ich alle Produktpreise auf einmal ändern?' }] },
+      { role: 'assistant', content: [{ type: 'text', text: OFF_ANSWER_DE }] },
+      { role: 'user', content: MAX_TOKENS_CONTINUATION_PROMPT },
+      { role: 'assistant', content: [{ type: 'text', text: 'Mehr kann ich dazu nicht sagen.' }] },
+    ];
+    const { shown } = await runRecoveredChips('Mehr kann ich dazu nicht sagen.', [chip('Workflow erstellen'), GENERAL_DE], false, history);
+    expect(shown).toEqual({ suggestions: [GENERAL_DE] });
   });
 
   it('while bulk runs are on, stay as the helper wrote them', async () => {

@@ -2212,6 +2212,27 @@ export class Agent implements IAgent {
   }
 
   /**
+   * While bulk runs are off, the chips the model writes itself lose the ones that offer a bulk
+   * run, ask how to switch it on, or offer a detour around it (`dropBulkOffFollowUpInput`). Set on
+   * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
+   * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
+   * and removes it (`Engine._applyBulkSwitch`).
+   */
+  private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
+    if (this._entryFor('bulk_plan') !== undefined) return undefined;
+    return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
+      ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
+      : input;
+  }
+
+  /** The user messages the engine writes itself to go on with a turn: they do not end it. */
+  private _continuationPrompts(): ReadonlySet<string> {
+    const prompts = new Set([MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT]);
+    if (this.continuationPrompt) prompts.add(this.continuationPrompt);
+    return prompts;
+  }
+
+  /**
    * Recover the end-of-turn follow-up chips for a turn that did not call
    * `suggest_follow_ups` itself. See `follow-up-fallback.ts` for the measurement
    * that makes this necessary; {@link followUpFallback} for when it is enabled.
@@ -2244,20 +2265,6 @@ export class Agent implements IAgent {
    *
    * Best-effort throughout: any failure leaves the turn exactly as it was.
    */
-  /**
-   * While bulk runs are off, the chips the model writes itself lose the ones that offer a bulk
-   * run, ask how to switch it on, or offer a detour around it (`dropBulkOffFollowUpInput`). Set on
-   * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
-   * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
-   * and removes it (`Engine._applyBulkSwitch`).
-   */
-  private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
-    if (this._entryFor('bulk_plan') !== undefined) return undefined;
-    return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
-      ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content))
-      : input;
-  }
-
   private async _recoverFollowUps(text: string): Promise<void> {
     if (!this.followUpFallback || this._sawFollowUpCall) return;
     // Internal machinery (compaction summaries, title generation) runs on this
@@ -2349,7 +2356,7 @@ export class Agent implements IAgent {
       );
       if (!call) return;
       const normalized = normalizeFollowUpSuggestions(call.input);
-      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages)) : normalized)
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts())) : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous
