@@ -80,15 +80,17 @@ function storeErasureSinks(stores: StoreErasureStores): ContainedSink[] {
       },
     },
     {
-      // The audit rows of what the connection's chats' runs requested: their targets name the
-      // store's addresses. Rows of other runs stay. Only a connection's erasure deletes them; a
-      // user's delete of one chat leaves the audit trail as it is.
+      // The audit rows of what the connection's chats' runs requested, and of what its bulk runs
+      // read and wrote (the bulk path records under the bulk run's id, `worker-loop.ts`
+      // `bulkReadRecorder`, `bulkRunTrail`): their targets name the store's addresses. Rows of
+      // other runs stay. Only a connection's erasure deletes them; a user's delete of one chat
+      // leaves the audit trail as it is.
       name: 'audit-requests',
-      reads: ['runs'],
+      reads: ['runs', 'bulkRuns'],
       connectionOnly: true,
       target: { kind: 'tx', db: 'engine' },
       erase(ctx: ContainedSinkCtx, tx: Database.Database): number {
-        const ids = ctx.containerIds.runs;
+        const ids = [...new Set([...ctx.containerIds.runs, ...ctx.containerIds.bulkRuns])];
         if (ids.length === 0) return 0;
         return deleteIn(tx, (m) => `DELETE FROM audit_log WHERE run_id IN (${m})`, ids);
       },

@@ -108,6 +108,8 @@ function containedWork(t: string, connectionId: string, bulkRun: string): { run:
   for (const tid of bulkTriggerIds(bulkRun)) db.prepare('INSERT INTO triggers (id, title) VALUES (?, ?)').run(tid, tid);
   containment.contain({ kind: 'bulk_run', id: bulkRun }, { kind: 'api', connectionId });
   db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'owner', 'http:get', 'GET https://acme.myshopify.com/x', 'done', 'c', ?)").run(run);
+  // The bulk path's own trail: recorded under the bulk run's id, not a chat run's.
+  db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'mandate', 'bulk:read', ?, 'done', 'c', ?)").run(`GET https://${bulkRun}.example/products`, bulkRun);
   return { run };
 }
 
@@ -153,7 +155,7 @@ afterEach(() => {
 });
 
 describe('a store connection\'s erasure runs to the end', () => {
-  it('deletes X\'s bulk runs with their targets, probes and triggers, and the audit rows of its runs; Y\'s stay', async () => {
+  it('deletes X\'s bulk runs with their targets, probes and triggers, and the audit rows of its chat and bulk runs; Y\'s stay', async () => {
     const x = containedWork('t-x', X, 'bulk-x');
     const y = containedWork('t-y', Y, 'bulk-y');
     const id = await begin(erasureWith());
@@ -163,6 +165,7 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(count("SELECT COUNT(*) AS n FROM bulk_host_probes WHERE run_id = 'bulk-x'")).toBe(0);
     expect(count('SELECT COUNT(*) AS n FROM triggers WHERE id IN (?, ?)', ...bulkTriggerIds('bulk-x'))).toBe(0);
     expect(count('SELECT COUNT(*) AS n FROM audit_log WHERE run_id = ?', x.run)).toBe(0);
+    expect(count("SELECT COUNT(*) AS n FROM audit_log WHERE run_id = 'bulk-x'")).toBe(0);
     expect(forgotten).toEqual(['bulk-x']);
     // Y's: every row as it was.
     expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'bulk-y'")).toBe(1);
@@ -170,6 +173,7 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(count("SELECT COUNT(*) AS n FROM bulk_host_probes WHERE run_id = 'bulk-y'")).toBe(1);
     expect(count('SELECT COUNT(*) AS n FROM triggers WHERE id IN (?, ?)', ...bulkTriggerIds('bulk-y'))).toBe(2);
     expect(count('SELECT COUNT(*) AS n FROM audit_log WHERE run_id = ?', y.run)).toBe(1);
+    expect(count("SELECT COUNT(*) AS n FROM audit_log WHERE run_id = 'bulk-y'")).toBe(1);
     // The contained rows stay as the ids-only record, X's bulk run's too.
     expect(count("SELECT COUNT(*) AS n FROM contained WHERE container_kind = 'bulk_run' AND container_id = 'bulk-x'")).toBe(1);
   });
@@ -321,6 +325,7 @@ describe('a user\'s delete of one chat runs none of these sinks', () => {
     expect(threads.getThread('t-x')).toBeUndefined();
     expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'bulk-x'")).toBe(1);
     expect(count('SELECT COUNT(*) AS n FROM audit_log WHERE run_id = ?', x.run)).toBe(1);
+    expect(count("SELECT COUNT(*) AS n FROM audit_log WHERE run_id = 'bulk-x'")).toBe(1);
     expect(forgotten).toEqual([]);
   });
 });
