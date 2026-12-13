@@ -10700,6 +10700,78 @@ describe('write approvals for the write the question showed (270)', () => {
     const unattended = (contract: object) =>
       ({ governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
     const REFUSED = 'requires user consent but no interactive prompt is available';
+    const STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
+    const STATUS_SAYS = 'WooCommerce emails the customer and the shop when an order changes status';
+    const PAID_SAYS = 'WooCommerce completes the payment, reduces stock and emails the customer';
+    const ROUTE_SAYS = 'WordPress may route this request to another resource than its address names';
+
+    // A reason never points away from where the write lands: a request that may reach another
+    // route than its path names is told that, never the reason of the path's own entry.
+    it('asks for a write that names a second route by the route reason, never by its path\'s', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270({ answer: 'deny' });
+      const refused = await visible({ url: `${SHOP}/orders/1?rest_route=/wp/v2/users/1`, method: 'POST', headers: JSON_CT, body: '{"status":"pending","roles":["administrator"]}' }, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${ROUTE_SAYS}. It is asked every time.`);
+      expect(question(prompt, 0)).not.toContain(STATUS_SAYS);
+      expect(refused).toContain(`Why it is held: ${ROUTE_SAYS}.`);
+      expect(refused).not.toContain(STATUS_SAYS);
+    });
+
+    it('names every entry a write meets, an entry two of its fields meet once, and above three the general note', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270();
+      await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true}' }, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${STATUS_SAYS}. Why: ${PAID_SAYS}. It is asked every time.`);
+      // Two stock fields of one entry: its reason once.
+      await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock","manage_stock":true}' }, agent);
+      expect(question(prompt, 1).split(STOCK_SAYS).length).toBe(2);
+      // Four reasons: the general note, no list.
+      await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true,"customer_id":3,"meta_data":[{"key":"_order_key","value":"x"}]}' }, agent);
+      expect(question(prompt, 2)).toContain('This sends or issues something and is asked every time.');
+      expect(question(prompt, 2)).not.toContain(' Why: ');
+    });
+    const german = (agent: never): never => Object.assign(agent as object, { dialogLanguage: 'de' }) as never;
+
+    // The entry the write meets says why it is held: in the owner's question, in the instance's
+    // language, and to the model when the write is refused, unattended or by the owner.
+    it('asks for an order status change saying why, in English and in German', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const status = { url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' };
+      const { agent, prompt } = agent270();
+      await visible(status, agent);
+      expect(question(prompt, 0)).toContain(` Why: ${STATUS_SAYS}. It is asked every time.`);
+      const { agent: de, prompt: gefragt } = agent270();
+      await visible(status, german(de));
+      expect(question(gefragt, 0)).toContain(' Grund: WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert. Darum fragt lynox jedes Mal.');
+      expect(question(gefragt, 0)).not.toContain(STATUS_SAYS);
+    });
+
+    it('tells the model why a held write was refused, unattended and when the owner declines', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const status = { url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' };
+      const refused = await visible(status, unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*')));
+      expect(refused).toContain(REFUSED);
+      expect(refused).toContain(`Why it is held: ${STATUS_SAYS}.`);
+      const { agent } = agent270({ answer: 'deny' });
+      const denied = await visible(status, agent);
+      expect(denied).toContain('denied by user.');
+      expect(denied).toContain(`Why it is held: ${STATUS_SAYS}.`);
+      expect(fetchMock).not.toHaveBeenCalled();
+      // CONTROL: an ordinary field the owner declines names no reason.
+      const plain = await visible({ ...status, body: '{"customer_note":"x"}' }, agent270({ answer: 'deny' }).agent);
+      expect(plain).toContain('denied by user.');
+      expect(plain).not.toContain('Why it is held');
+    });
+
+    it('names the payments settings by their own reason; CONTROL: another settings group keeps the settings reason', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
+      const { agent, prompt } = agent270();
+      await visible({ url: 'https://shop.example/wp-json/wc-admin/settings/payments/providers/order', method: 'POST', headers: JSON_CT, body: '{"order_map":{}}' }, agent);
+      expect(question(prompt, 0)).toContain('WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account.');
+      await visible({ url: `${SHOP}/settings/email_new_order/recipient`, method: 'PUT', headers: JSON_CT, body: '{"value":"x@example.org"}' }, agent);
+      expect(question(prompt, 1)).toContain('WooCommerce\'s settings decide, among other things, where the shop sends its order mail');
+    });
 
     it('a grant sends no order status change; CONTROL: it sends an ordinary field of the same order', async () => {
       const fetchMock = vi.fn().mockImplementation(async () => ok());
@@ -10803,13 +10875,13 @@ describe('write approvals for the write the question showed (270)', () => {
     });
 
     // A multipart body on a host whose fields set something off is held for both reasons: the
-    // question says the method cannot be read and that it sends something, and names no delete.
-    it('a multipart write to an effect host says its method cannot be read, and that it sends something', async () => {
+    // question says the method cannot be read and what the field it sets sets off, and names no delete.
+    it('a multipart write to an effect host says its method cannot be read, and what it sets off', async () => {
       const { agent, prompt } = agent270();
       const multipart = '--b\r\nContent-Disposition: form-data; name="stock_status"\r\n\r\ninstock\r\n--b--';
       await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, body: multipart }, agent);
       expect(prompt).toHaveBeenCalledTimes(1);
-      expect(question(prompt, 0)).toContain(`${UNREAD_NOTE_SAID} This sends or issues something and is asked every time.`);
+      expect(question(prompt, 0)).toContain(`${UNREAD_NOTE_SAID} Why: ${STOCK_SAYS}. It is asked every time.`);
       expect(question(prompt, 0)).toContain('PUT to');
       expect(question(prompt, 0)).not.toMatch(/DELETE/);
     });
@@ -10820,7 +10892,8 @@ describe('write approvals for the write the question showed (270)', () => {
       await visible(stock, agent);
       await visible(stock, agent);
       expect(prompt).toHaveBeenCalledTimes(2);
-      expect(question(prompt, 0)).toContain('This sends or issues something and is asked every time.');
+      expect(question(prompt, 0)).toContain(` Why: ${STOCK_SAYS}. It is asked every time.`);
+      expect(question(prompt, 0)).not.toContain('This sends or issues something');
       const { agent: other, prompt: asked } = agent270();
       const name = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' };
       await visible(name, other);

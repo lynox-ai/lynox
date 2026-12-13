@@ -15,7 +15,7 @@
 import type { ConsentAction, ConsentKey, ConsentKind } from '../contract/prompt.js';
 import type { NoticeLanguage } from '../core/notice-language.js';
 import type { SendRoleKind, SendSlot } from '../core/profile-secret-view.js';
-import { pv, singleLine } from '../core/prompt-value.js';
+import { promptFrame, pv, singleLine } from '../core/prompt-value.js';
 import { PROMPT_TEXT_BRAND, type PromptText } from '../types/agent.js';
 
 /** The language a confirmation dialog is asked in. */
@@ -364,6 +364,10 @@ export interface HttpDialog {
   readonly noteOnce: PromptText;
   readonly noteTwins: (twins: string) => PromptText;
   readonly noteEffect: PromptText;
+  /** One fixed reason of the field table a held write meets (`effectSaysIn`), one per reason. */
+  readonly noteEffectWhy: (why: PromptText) => PromptText;
+  /** After the reasons of {@link noteEffectWhy}: it is asked every time, said once. */
+  readonly noteEffectEnd: PromptText;
   readonly noteDelete: PromptText;
   /** The write is asked as the strongest method because its body may name another one that cannot be read. */
   readonly noteUnread: PromptText;
@@ -388,6 +392,8 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteOnce: pv` Allowing sends this request once, now; it will ask again next time.`,
     noteTwins: (twins) => pv` This step makes the same request ${twins} times; allowing sends all ${twins} now, and it will ask again next time.`,
     noteEffect: pv` This sends or issues something and is asked every time.`,
+    noteEffectWhy: (why) => pv` Why: ${why}.`,
+    noteEffectEnd: pv` It is asked every time.`,
     noteDelete: pv` A DELETE is asked every time.`,
     noteUnread: pv` Its body may name another method, which lynox cannot read, so the request counts as the strongest write.`,
     noteEveryTime: pv` It is asked every time.`,
@@ -408,6 +414,8 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     noteOnce: pv` Erlauben sendet diese Anfrage einmal, jetzt; beim nächsten Mal fragt lynox wieder.`,
     noteTwins: (twins) => pv` Dieser Schritt macht dieselbe Anfrage ${twins}-mal; Erlauben sendet jetzt alle ${twins}, beim nächsten Mal fragt lynox wieder.`,
     noteEffect: pv` Das sendet oder veranlasst etwas, darum fragt lynox jedes Mal.`,
+    noteEffectWhy: (why) => pv` Grund: ${why}.`,
+    noteEffectEnd: pv` Darum fragt lynox jedes Mal.`,
     noteDelete: pv` Bei DELETE fragt lynox jedes Mal.`,
     noteUnread: pv` Der Body der Anfrage kann eine andere Methode nennen, die lynox nicht lesen kann. Darum zählt die Anfrage als stärkster Schreibzugriff.`,
     noteEveryTime: pv` lynox fragt jedes Mal.`,
@@ -416,6 +424,98 @@ export const HTTP_DIALOG: Readonly<Record<DialogLanguage, HttpDialog>> = {
     sentNote: (method, names) => pv` Sie geht als ${method} hinaus und nennt dabei auch ${names}; ein Server kann jede davon ausführen.`,
   },
 };
+
+/**
+ * The German words of each fixed reason the field table gives a held write
+ * (`OUTBOUND_EFFECT_FIELDS` and `UNCLEAR_SAYS` in `outbound-write.ts`), by its English words: the
+ * owner's question shows the reason in the instance's language, the model is told the English.
+ * A test holds both tables to the same sentences.
+ */
+export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
+  ['WooCommerce emails the customer and the shop when an order changes status']:
+    'WooCommerce schickt dem Kunden und dem Shop eine E-Mail, wenn sich der Status einer Bestellung ändert',
+  ['WooCommerce completes the payment, reduces stock and emails the customer']:
+    'WooCommerce schliesst die Zahlung ab, senkt den Lagerbestand und schickt dem Kunden eine E-Mail',
+  ['WooCommerce moves the order, with its addresses, into another customer\'s account']:
+    'WooCommerce verschiebt die Bestellung mit ihren Adressen in das Konto eines anderen Kunden',
+  ['WooCommerce changes how the customer signs in; a changed email address also receives the password reset']:
+    'WooCommerce ändert, wie sich der Kunde anmeldet, und an eine geänderte E-Mail-Adresse geht auch das Zurücksetzen des Passworts',
+  ['WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment']:
+    'WooCommerce speichert diesen Meta-Eintrag als eigene Daten der Bestellung: ihren Kunden, ihren Schlüssel oder ihre Zahlung',
+  ['WooCommerce keeps a customer\'s meta entries as the account\'s own data, its role and its sign-in sessions included']:
+    'WooCommerce speichert die Meta-Einträge eines Kunden als eigene Daten des Kontos, auch seine Rolle und seine Anmeldesitzungen',
+  ['a WooCommerce batch write saves each object in it as a single write would, stock, order status, sign-in and webhook fields included']:
+    'Ein Sammelaufruf von WooCommerce speichert jedes Objekt darin wie ein einzelner Aufruf, auch Lager-, Bestellstatus-, Anmelde- und Webhook-Felder',
+  ['a WooCommerce webhook decides where the shop sends its order and customer data']:
+    'Ein WooCommerce-Webhook bestimmt, wohin der Shop seine Bestell- und Kundendaten schickt',
+  ['WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it']:
+    'WooCommerce setzt aus diesem Feld den Lagerstatus des Produkts, und eine Benachrichtigung „wieder an Lager“ kann den Kunden, die sich dafür eingetragen haben, eine E-Mail schicken',
+  ['WooCommerce pays this refund back, by default through the payment gateway']:
+    'WooCommerce erstattet diesen Betrag zurück, standardmässig über das Zahlungsgateway',
+  ['WooCommerce emails the order, or a message about it, to the customer']:
+    'WooCommerce schickt dem Kunden die Bestellung oder eine Nachricht dazu per E-Mail',
+  ['WooCommerce emails a note marked for the customer to the customer']:
+    'WooCommerce schickt dem Kunden eine für ihn bestimmte Notiz per E-Mail',
+  ['WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account']:
+    'Die Zahlungseinstellungen von WooCommerce bestimmen, welche Zahlungsarten der Shop in welcher Reihenfolge anbietet, und über sie wird sein WooPayments-Konto verbunden, getrennt oder zurückgesetzt',
+  ['WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data']:
+    'Die Einstellungen von WooCommerce bestimmen unter anderem, wohin der Shop seine Bestellmails mit den Daten der Bestellung und des Kunden schickt',
+  ['a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go']:
+    'Die Einstellungen eines WooCommerce-Zahlungsgateways bestimmen, wie und an wen die Zahlungen des Shops gehen',
+  ['WooCommerce\'s test helper writes or deletes any stored option, installs a WooCommerce build from any address, completes a checkout without a payment or turns the shop\'s mail off']:
+    'Der Testhelfer von WooCommerce schreibt oder löscht jede gespeicherte Option, installiert eine WooCommerce-Version von einer beliebigen Adresse, schliesst einen Checkout ohne Zahlung ab oder schaltet die Mails des Shops ab',
+  ['WooCommerce\'s stored options decide where the shop\'s payments go, and on older WooCommerce versions a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included']:
+    'Die gespeicherten Optionen von WooCommerce bestimmen, wohin die Zahlungen des Shops gehen, und in älteren WooCommerce-Versionen kann ein Schreiben hier jede gespeicherte Option ändern, darunter, ob sich jeder registrieren kann und welche Rolle ein neues Konto bekommt, Administrator eingeschlossen',
+  ['WordPress changes the site\'s admin address, which receives the shop\'s order mail when an email has no recipient of its own']:
+    'WordPress ändert die Admin-Adresse der Website, an die die Bestellmails des Shops gehen, wenn eine E-Mail keinen eigenen Empfänger hat',
+  ['WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on']:
+    'WordPress ändert die Adresse der Anmelde- und Admin-Seiten der Website und der Skripte, die ihre Seiten laden, auch der Zahlungsseiten, und die Administratoren des Shops melden sich danach an der neuen Adresse an',
+  ['a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out']:
+    'Die Einstellungen eines Zahlungs-Plugins bestimmen, mit welchem Konto und welchen Schlüsseln der Shop seine Zahlungen annimmt und wohin sie ausgezahlt werden',
+  ['WordPress changes how this user signs in and what they may do']:
+    'WordPress ändert, wie sich dieser Benutzer anmeldet und was er darf',
+  ['WordPress issues or changes a password that signs in as this user']:
+    'WordPress stellt ein Passwort aus oder ändert eines, mit dem man sich als dieser Benutzer anmeldet',
+  ['WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has']:
+    'WordPress installiert, aktiviert, deaktiviert oder löscht ein Plugin, und der Code eines aktiven Plugins läuft im Shop mit allen Rechten der Website',
+  ['WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has']:
+    'WooCommerce verbindet den Shop mit einem WooCommerce.com-Konto oder installiert oder aktiviert ein Plugin oder ein Theme, dessen Code danach im Shop mit allen Rechten der Website läuft',
+  ['WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals']:
+    'WooCommerce stellt die Shopwährung, ihr Zahlenformat und die Gewichts- und Grösseneinheiten auf die eines Landes um, und jeder Preis zeigt danach seinen gespeicherten Betrag in dieser Währung, gerundet auf die Nachkommastellen dieses Landes',
+  ['WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has']:
+    'WooCommerce verbindet oder trennt die WooCommerce.com-Abos des Shops, schaltet ihre automatischen Updates um oder aktiviert ein abonniertes Plugin oder Theme, dessen Code danach im Shop mit allen Rechten der Website läuft',
+  ['WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has']:
+    'Die Routen von WooCommerce.com im Shop trennen den Shop von WooCommerce.com, setzen die Installation eines WooCommerce.com-Produkts zurück oder installieren eines, dessen Code danach im Shop mit allen Rechten der Website läuft',
+  ['WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content']:
+    'Der E-Mail-Editor von WooCommerce schickt eine Vorschau einer Shop-E-Mail an die Adresse, die die Anfrage nennt, oder setzt den Inhalt einer E-Mail zurück, schreibt ihn neu oder stellt ihn wieder her',
+  ['WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data']:
+    'WooCommerce ändert, was diese Shop-E-Mail sagt, wer sie oder eine Kopie davon bekommt oder ob sie überhaupt gesendet wird, und eine Bestellmail enthält die Daten der Bestellung und des Kunden',
+  ['the legacy WooCommerce API sets order status and payment, customer sign-in, webhooks and stock from fields nested in the body']:
+    'Die alte WooCommerce-API setzt Bestellstatus und Zahlung, Kundenanmeldung, Webhooks und Lagerbestand aus Feldern, die im Body verschachtelt sind',
+  ['each request of a batch runs against the route it names']:
+    'Jede Anfrage eines Sammelaufrufs läuft gegen die Route, die sie nennt',
+  ['bexio pays this amount out on this date']:
+    'bexio zahlt diesen Betrag an diesem Datum aus',
+  ['bexio invoices this order again on this schedule']:
+    'bexio verrechnet diesen Auftrag erneut nach diesem Zeitplan',
+  ['bexio pays this bill: from which account, how much, when and to whom']:
+    'bexio bezahlt diese Rechnung: von welchem Konto, wie viel, wann und an wen',
+  ['bexio payroll pays this employee\'s salary into this account']:
+    'bexio Lohn zahlt den Lohn dieses Mitarbeiters auf dieses Konto',
+  ['bexio payroll reaches this employee at this address']:
+    'bexio Lohn erreicht diesen Mitarbeiter unter dieser Adresse',
+  ['WordPress may route this request to another resource than its address names']:
+    'WordPress kann diese Anfrage an eine andere Ressource leiten, als ihre Adresse nennt',
+  ['WooCommerce\'s legacy API may act on this request']:
+    'Die alte WooCommerce-API kann diese Anfrage ausführen',
+  ['a part of this request cannot be read here, so what it sets is not known']:
+    'Ein Teil dieser Anfrage lässt sich hier nicht lesen, darum ist nicht bekannt, was sie setzt',
+};
+
+/** The reason a held write's field-table entry gives, in `language`: engine text, so frame. */
+export function effectSaysIn(language: DialogLanguage, says: string): PromptText {
+  return promptFrame(language === 'de' ? (EFFECT_SAYS_DE[says] ?? says) : says);
+}
 
 /** `spawn_agent`'s deep-tier consent, in each language. */
 export interface SpawnDialog {

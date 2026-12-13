@@ -110,6 +110,15 @@ export function headerListForNote(names: readonly string[]): string {
 }
 
 /**
+ * What the model is told when a write the field table holds is refused: the entry's fixed reason
+ * (`OUTBOUND_EFFECT_FIELDS`), the words the owner's question shows. Engine text, never the
+ * caller's words.
+ */
+export function effectHeldNote(says: string): string {
+  return `Why it is held: ${says}.`;
+}
+
+/**
  * The headers a reviewed grant refused this call for, or `undefined`. Only when the headers
  * are THE reason: the same call without them would be granted, and is no write the
  * outbound-effect table holds back from every grant. Otherwise naming a header would point

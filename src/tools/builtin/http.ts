@@ -1,6 +1,6 @@
 import type { ToolEntry } from '../../types/index.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent, type ConsentOutcome } from '../../core/consent-ask.js';
-import { HTTP_DIALOG, exfilWarning as exfilWarningText } from '../dialog-text.js';
+import { HTTP_DIALOG, effectSaysIn, exfilWarning as exfilWarningText } from '../dialog-text.js';
 import { DEFAULT_MAX_TOOL_RESULT_CHARS } from '../../types/index.js';
 import { urlScanForms } from '../../core/url-scan-forms.js';
 import { shellIsolation } from '../../core/shell-isolation.js';
@@ -28,7 +28,7 @@ import { repairStrayCloseTag } from './model-json-body.js';
 import { fetchPinned, flattenHeaders, redirectHopHeaders, isCrossOriginHop, assertHostPolicy, refuseRedirectToStore } from '../../core/network-guard.js';
 import type { EgressCall, HostPolicyContext } from '../../core/network-guard.js';
 import { contractGrants } from '../permission-guard.js';
-import { WRITE_POSSIBLY_LANDED_PREFIX, hostShowsStoredValue, refusedReviewedHeaders, ungrantedWriteNote, urlForNote, writeFollowedAsReadNote, writeForNote, writeForShortNote } from '../../core/write-notes.js';
+import { WRITE_POSSIBLY_LANDED_PREFIX, effectHeldNote, hostShowsStoredValue, refusedReviewedHeaders, ungrantedWriteNote, urlForNote, writeFollowedAsReadNote, writeForNote, writeForShortNote } from '../../core/write-notes.js';
 import { isEndpointAcked, isVettedEgressHost } from '../../core/llm/endpoint-allowlist.js';
 import { engineEnvSecretHeldAsHost, isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
 import type { SecretShape, SecretShapeKind } from '../../core/secret-store.js';
@@ -41,14 +41,14 @@ import {
   MIN_USEFUL_EXTRACT_CHARS,
 } from '../../core/html-extract.js';
 import type { HtmlExtractResult } from '../../core/html-extract.js';
-import { onBoxBlock, pv } from '../../core/prompt-value.js';
+import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
 import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
-import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
+import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, type StorePass } from '../../core/store-pass.js';
@@ -3944,7 +3944,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // counts the same, on a host with or without a connected account: the same table a bulk run
     // holds back from (`OUTBOUND_EFFECT_FIELDS`), read from the query and from the body as sent.
     const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
-      isOutboundEffectFieldWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
+      outboundEffectOfWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers) !== null;
+    // Why the field table holds it, for the owner's question and for the model when it is refused
+    // (`outboundEffectReasons`): display only, the decision above stays the table's.
+    const effectReasons = outboundEffectReasons(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
+    const effectHeld = effectReasons.map((says) => ` ${effectHeldNote(says)}`).join('');
     // A write to an account connected through a built-in provider (a profile with `preset_id`)
     // is asked every time, and no contract grants one: one scope of such a provider can cover
     // creating, changing, cancelling, booking a payment, issuing and sending, and a provider
@@ -4009,7 +4013,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       while (!takeTicket()) {
         if (!agent.promptUser) {
           blockedVerbatim(
-            `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).` +
+            `Blocked: outbound ${refusedAs} to ${service()} requires user consent but no interactive prompt is available (autonomous/background mode).${effectHeld}` +
             `\n${ungrantedWriteNote(writeForShortNote(sentMethod, gatedMethod, shownNamed, unreadBody), input.url, governing?.withheld === 'untrusted', refusedReviewedHeaders(input, contract), hostHoldsSecret(), mask)}`,
           );
         }
@@ -4159,11 +4163,15 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
             // spliced in as frame (a nested `pv`), never as a value.
             // An unread body says so first, whatever else the note says (`bodyOverrideUnread`):
             // it is asked as the strongest write, which no other note names.
+            // A field of the field table says what it sets off (`effectSaysIn`); a write that is held
+            // by its path alone keeps the general note.
+            const effectNote = effectReasons.length === 0 ? said.noteEffect
+              : pv`${joinPrompts(effectReasons.map((says) => said.noteEffectWhy(effectSaysIn(agent.dialogLanguage ?? 'en', says))), '')}${said.noteEffectEnd}`;
             const note = unreadBody && !remembers
-              ? (outboundEffect ? pv`${said.noteUnread}${said.noteEffect}` : connectedAccount ? pv`${said.noteUnread}${said.noteConnected}` : pv`${said.noteUnread}${said.noteEveryTime}`)
+              ? (outboundEffect ? pv`${said.noteUnread}${effectNote}` : connectedAccount ? pv`${said.noteUnread}${said.noteConnected}` : pv`${said.noteUnread}${said.noteEveryTime}`)
               : remembers
               ? (twins === 1 ? said.noteOnce : said.noteTwins(String(twins)))
-              : outboundEffect ? said.noteEffect
+              : outboundEffect ? effectNote
                 : gatedMethod === 'DELETE' ? said.noteDelete
                   : connectedAccount ? said.noteConnected
                   : said.noteSession;
@@ -4200,7 +4208,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         }
         const outcome = await pending;
         if (outcome !== 'allow') {
-          blockedVerbatim(consentRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()} denied by user.`));
+          blockedVerbatim(consentRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()} denied by user.${effectHeld}`));
         }
         // Outside a batch, and for a write asked every time, the answer covers this call alone.
         if (!remembers || batch === undefined) break;

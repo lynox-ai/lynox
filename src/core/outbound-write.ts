@@ -1072,8 +1072,9 @@ interface OutboundEffectField {
   readonly meta?: 'reserved' | 'any';
   readonly effect: OutboundEffectClass;
   /**
-   * What it does, as a fixed text, never the caller's words. Today only the tests read it: a
-   * bulk run and the http tool act on whether an entry matches, and the run page names the app.
+   * What it does, as a fixed text, never the caller's words. The http tool shows it in the
+   * owner's question and names it to the model when the write is refused, in German from
+   * `EFFECT_SAYS_DE` (`dialog-text.ts`); a bulk run acts only on whether an entry matches.
    */
   readonly says: string;
 }
@@ -1145,12 +1146,14 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // The shop's settings decide where its order mail goes (an email group's recipient), and a
   // payment gateway's settings decide where its payments go. Every settings group counts, not
   // only the email groups: an extension registers groups of its own, and a list of named ones
-  // would let each new one through, and a route counts at any depth below `settings`: the admin's
+  // would let each new one through, and a route counts at any depth below `settings`. The admin's
   // payments settings (`wc-admin/settings/payments/…`) reorder the gateways and connect or reset
-  // WooPayments' account. The settings batch routes set the same values for several at once.
+  // WooPayments' account: an entry of their own before the settings', so their reason names that.
+  // The settings batch routes set the same values for several at once.
   // The admin's options route (`wc-admin/options`) writes stored options themselves: newer
   // WooCommerce versions only a fixed list of them, the payment gateways' among them, older ones
   // every stored option, the ones that open sign-up and set the role a new account gets included.
+  { path: WOO('settings/payments(?:/[^/]+)*', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account' },
   { path: WOO('settings(?:/[^/]+)+', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data' },
   { path: WOO('payment_gateways(?:/[^/]+)?', ''), fields: 'any', effect: 'money', says: 'a WooCommerce payment gateway\'s settings decide how and to whom the shop\'s payments go' },
   // WooCommerce's test helper writes and deletes any stored option under a namespace of its own,
@@ -1257,6 +1260,62 @@ export function outboundEffectOfWrite(
 ): OutboundEffectHit | null {
   if (isReadMethod(method.toUpperCase())) return null;
   return effectOfReading(readWriteRequest(url, body, headers));
+}
+
+/** More distinct reasons than this, and the question says the general note instead of a list. */
+export const EFFECT_REASONS_MAX = 3;
+
+/**
+ * Paths WordPress serves no route of its own at, where a `rest_route` alone decides the route: the
+ * site's root, `/index.php` and the bare REST prefix, as {@link normalizeWritePath} gives them.
+ */
+const ROUTE_FREE_PATHS: ReadonlySet<string> = new Set(['/', '/index.php', '/wp-json']);
+
+/**
+ * Whether a reading may land on more than one route: its distinct routes, a `rest_route` that names
+ * the path's own route (under the default prefix) counted once, and without a path WordPress routes
+ * by `rest_route` alone ({@link ROUTE_FREE_PATHS}) where exactly one `rest_route` route remains
+ * beside it.
+ */
+function mayReachTwoRoutes(reading: WriteRequestReading): boolean {
+  const [path, ...named] = reading.routes;
+  const others = [...new Set(named)].filter((route) => route !== path && `/wp-json${route}` !== path);
+  return others.length > 1 || (others.length === 1 && !ROUTE_FREE_PATHS.has(path ?? ''));
+}
+
+/**
+ * Why a write the field table holds is held, as the owner's question and the model are told: the
+ * fixed reasons, each once, in table order; empty where it is not held by the table, or where
+ * more than {@link EFFECT_REASONS_MAX} reasons would apply (the general note says it then). Never
+ * a reason that could point away from where the write lands, so one reason alone, in this order:
+ * - a request that may reach more than one route ({@link mayReachTwoRoutes}), or whose route is not
+ *   known (a `rest_route` not read, a name that may be one): that WordPress may route it elsewhere;
+ * - a request WooCommerce's legacy API may take: that;
+ * - a request a part of which was not read: that what it sets is not known.
+ * Otherwise every entry it meets, which all sit on the one route it reaches.
+ * Display only: whether a write is held stays {@link outboundEffectOfWrite}'s.
+ */
+export function outboundEffectReasons(
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+): readonly string[] {
+  if (isReadMethod(method.toUpperCase())) return [];
+  const reading = readWriteRequest(url, body, headers);
+  if (effectOfReading(reading) === null) return [];
+  if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
+  if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
+  if (reading.everyField) return [UNCLEAR_SAYS.part_unread];
+  const reasons: string[] = [];
+  for (const entry of entriesOnPath(reading)) {
+    const { fields, meta } = entry;
+    const hit = fields === 'any' || fields.some((f) => reading.fields.has(f))
+      || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
+    if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
+  }
+  if (reading.unclear) {
+    const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
+    if (!reasons.includes(unclear)) reasons.push(unclear);
+  }
+  return reasons.length > EFFECT_REASONS_MAX ? [] : reasons;
 }
 
 /**
@@ -1505,19 +1564,26 @@ function fieldNameRead(key: string): 'plain' | 'none' | 'unread' | 'unread_route
 
 /** Why a reading is unclear ({@link WriteRequestReading}). */
 type UnclearWhy = 'route' | 'legacy_api' | 'part_unread';
-/** The fixed text a request that is unclear gets, by its reason; as with the table's, only the tests read it today. */
-const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
+/** The fixed text a request that is unclear gets, by its reason, shown and named as the table's is. */
+export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   route: 'WordPress may route this request to another resource than its address names',
   legacy_api: 'WooCommerce\'s legacy API may act on this request',
-  part_unread: 'a part of this body cannot be read here, so what it sets is not known',
+  part_unread: 'a part of this request cannot be read here, so what it sets is not known',
 };
+
+/**
+ * The entries of {@link OUTBOUND_EFFECT_FIELDS} on a reading's routes, in table order. A path that
+ * does not normalize cleanly counts for the entries bound to its host, as in
+ * `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear`.
+ */
+function entriesOnPath(reading: WriteRequestReading): readonly OutboundEffectField[] {
+  return OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
+    && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+}
 
 /** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
 function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
-  // A path that does not normalize cleanly counts for the entries bound to its host, as in
-  // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
-  const onPath = OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
-    && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
+  const onPath = entriesOnPath(reading);
   for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };

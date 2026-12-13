@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDangerousDetailed, type DangerSignal } from './permission-guard.js';
 import { flattenPrompt } from '../core/prompt-value.js';
-import { ACTION_WORDS, API_SETUP_DIALOG, CONSENT_LABELS, GUARD_TEXT, RULE_LABELS_DE, SECRET_DIALOG, SPAWN_DIALOG, endsSentence, exfilWarning, type DialogLanguage } from './dialog-text.js';
+import { OUTBOUND_EFFECT_FIELDS, UNCLEAR_SAYS } from '../core/outbound-write.js';
+import { effectSaysIn } from './dialog-text.js';
+import { ACTION_WORDS, API_SETUP_DIALOG, CONSENT_LABELS, EFFECT_SAYS_DE, GUARD_TEXT, RULE_LABELS_DE, SECRET_DIALOG, SPAWN_DIALOG, endsSentence, exfilWarning, type DialogLanguage } from './dialog-text.js';
 import { DIALOG_ONLY_WORDS, DIALOG_ONLY_WORDS_DE, TOOL_LINE_WORDS, TOOL_LINE_WORDS_DE, dialogToolHead } from './tool-words.js';
 import type { ToolEntry } from '../types/index.js';
 
@@ -140,6 +142,17 @@ describe('the German texts are complete', () => {
     for (const label of labels) expect(Object.hasOwn(RULE_LABELS_DE, label), label).toBe(true);
     // and no German label for a rule that is gone
     for (const label of Object.keys(RULE_LABELS_DE)) expect(labels.includes(label), label).toBe(true);
+  });
+
+  it('has German words for every reason the field table gives a held write, and none for a reason that is gone', () => {
+    const said = [...new Set([...OUTBOUND_EFFECT_FIELDS.map((entry) => entry.says), ...Object.values(UNCLEAR_SAYS)])];
+    expect(said.length, 'positive control: the reasons are found').toBeGreaterThanOrEqual(39);
+    expect(Object.keys(EFFECT_SAYS_DE).sort()).toEqual([...said].sort());
+    for (const says of said) {
+      expect(EFFECT_SAYS_DE[says], says).not.toBe(says);
+      expect(flattenPrompt(effectSaysIn('de', says)), says).toBe(EFFECT_SAYS_DE[says]);
+      expect(flattenPrompt(effectSaysIn('en', says)), says).toBe(says);
+    }
   });
 
   it('has the same keys in both languages for every word and action', () => {
