@@ -14,6 +14,11 @@
  * becomes one line with a count and a span, expandable to each. A bulk run watched for five
  * minutes would leave 60 lines otherwise. It is the same object every time, so nothing is lost;
  * the engine still keeps each row.
+ *
+ * A repeat spans the marked reads in between: an open tab polls every few seconds, so
+ * without that the same read every few seconds stays one line per poll. Any other entry breaks it.
+ * The polls in between are not moved into the repeat: they stand after it as their own group,
+ * expandable like any other.
  */
 
 /** The fields of a view entry the grouping reads. */
@@ -77,6 +82,14 @@ export function foldInterfacePolls<E extends FoldableEntry>(entries: readonly E[
 	let run: Array<Extract<E, { kind: 'event' }>> = [];
 	const close = (): void => {
 		if (run.length === 0) return;
+		// Polls on both sides of a read the repeat took in stand next to each other after
+		// it: the same person's are one group, not two.
+		const prev = out[out.length - 1];
+		const prevPolls = prev === undefined ? [] : prev.kind === 'polls' ? prev.entries : prev.kind === 'entry' && isMarkedRead(prev.entry) ? [prev.entry] : [];
+		if (prevPolls.length > 0 && personOf(prevPolls[0]!) === personOf(run[0]!)) {
+			out.pop();
+			run = [...prevPolls, ...run];
+		}
 		// One entry is no group (U-306 N1): it stands as its own line, with its word, and nothing to expand.
 		if (run.length === 1) {
 			out.push({ kind: 'entry', entry: run[0]! });
@@ -99,17 +112,20 @@ export function foldInterfacePolls<E extends FoldableEntry>(entries: readonly E[
 			continue;
 		}
 		close();
-		const last = out[out.length - 1];
+		// The read before this one, past the polls in between: they do not break a repeat.
+		let at = out.length - 1;
+		while (at >= 0 && (out[at]!.kind === 'polls' || (out[at]!.kind === 'entry' && isMarkedRead((out[at] as { entry: E }).entry)))) at--;
+		const last = at >= 0 ? out[at] : undefined;
 		if (isOwnRead(e) && last !== undefined) {
 			if (last.kind === 'repeat' && same(last.entries[0]!, e)) {
 				const entries = [...last.entries, e];
 				const times = entries.map((x) => x.at).sort((a, b) => Date.parse(a) - Date.parse(b));
-				out[out.length - 1] = { kind: 'repeat', id: last.id, entries, from: times[0]!, to: times[times.length - 1]! };
+				out[at] = { kind: 'repeat', id: last.id, entries, from: times[0]!, to: times[times.length - 1]! };
 				continue;
 			}
 			if (last.kind === 'entry' && isOwnRead(last.entry) && same(last.entry, e)) {
 				const times = [last.entry.at, e.at].sort((a, b) => Date.parse(a) - Date.parse(b));
-				out[out.length - 1] = { kind: 'repeat', id: `repeat:${last.entry.id}`, entries: [last.entry, e], from: times[0]!, to: times[1]! };
+				out[at] = { kind: 'repeat', id: `repeat:${last.entry.id}`, entries: [last.entry, e], from: times[0]!, to: times[1]! };
 				continue;
 			}
 		}

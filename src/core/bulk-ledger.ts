@@ -2384,6 +2384,19 @@ export class BulkLedger {
     return found;
   }
 
+  /**
+   * The titles a run's reads stored, at most `max` of them in plan order: for a run over a few
+   * products named by title, which of the named titles a product the store listed holds
+   * (`shopifyTitlesNotFound`). A target left out for what it holds keeps its title where its read
+   * gave one; one whose read failed has none.
+   */
+  targetTitles(runId: string, max: number): string[] {
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL ORDER BY seq LIMIT ?')
+      .all(runId, Math.max(0, Math.floor(max))) as { target_title: string }[];
+    return rows.map((r) => this.engineDb.dec(r.target_title));
+  }
+
   /** The most recent runs, newest first, as counters. */
   listRuns(limit = 10, now: number = Date.now()): BulkRunStatus[] {
     this.freeDeadReads();
@@ -4816,6 +4829,14 @@ export class BulkLedger {
     const guard = `run_id = ? AND seq = ? AND change != 'invalid' AND before IS NULL
       AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL)`;
     if ('invalid' in read) {
+      // A target left out for what its read held keeps the title that read answered, where given:
+      // the owner sees which product was left out, and a run over products named by title sees
+      // that the store has one of that title (`shopifyTitlesNotFound`).
+      if (typeof titleNow === 'string') {
+        const title = bulkTargetTitleCell(titleNow);
+        return db.prepare(`UPDATE bulk_targets SET change = 'invalid', undo = NULL, error = ?, link_domain = ?, target_title = ? WHERE ${guard}`)
+          .run(read.invalid, this.linkDomainCell(read.invalid, read.linkDomain), title === null ? null : this.engineDb.enc(title), runId, seq, runId).changes === 1;
+      }
       return db.prepare(`UPDATE bulk_targets SET change = 'invalid', undo = NULL, error = ?, link_domain = ? WHERE ${guard}`)
         .run(read.invalid, this.linkDomainCell(read.invalid, read.linkDomain), runId, seq, runId).changes === 1;
     }
