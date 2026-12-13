@@ -2,8 +2,9 @@
  * The erasure of a store connection stops its bulk runs before it deletes them: a trigger nobody
  * holds is removed at once, a run whose trigger is held is asked to stop (or its preview halted)
  * and the run waits for the lease to go, bounded, without counting the wait as an attempt. A run
- * it stopped whose rollback did not complete is counted for the owner. Real engine.db (bulk
- * ledger, triggers, containment) and a real history.db.
+ * it cannot confirm as rolled back is counted for the owner, by what it left in the target, and a
+ * run still held when the wait runs out is counted as such. Real engine.db (bulk ledger, triggers,
+ * containment) and a real history.db.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -95,10 +96,14 @@ function erasureWith(opts: { sinks?: ContainedSinkRegistry | null; bulk?: (() =>
   });
 }
 
-/** A bulk run contained for `connectionId` in `phase`, with its target and both triggers. */
-function bulkRun(id: string, connectionId: string, phase: string): void {
+/**
+ * A bulk run contained for `connectionId` in `phase`, with its target and both triggers. An
+ * external run is never atomic; a local one here is.
+ */
+function bulkRun(id: string, connectionId: string, phase: string, system: 'external' | 'local' = 'external'): void {
   const db = engine.getDb();
-  db.prepare("INSERT INTO bulk_runs (id, created_at, rule_hash, target_system, undo, phase) VALUES (?, '2026-12-01 00:00:00', 'h', 'external', 'restorable', ?)").run(id, phase);
+  db.prepare("INSERT INTO bulk_runs (id, created_at, rule_hash, target_system, undo, phase, atomic) VALUES (?, '2026-12-01 00:00:00', 'h', ?, 'restorable', ?, ?)")
+    .run(id, system, phase, system === 'local' ? 1 : 0);
   db.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, before) VALUES (?, 1, 'products/1', 'update', 'before')").run(id);
   for (const tid of bulkTriggerIds(id)) db.prepare('INSERT INTO triggers (id, title) VALUES (?, ?)').run(tid, tid);
   containment.contain({ kind: 'bulk_run', id }, { kind: 'api', connectionId });
@@ -108,6 +113,16 @@ function bulkRun(id: string, connectionId: string, phase: string): void {
 function hold(runId: string, untilMs: number, which: 0 | 1 = 0): void {
   engine.getDb().prepare('UPDATE triggers SET lease_holder = ?, lease_until = ?, lease_since = ? WHERE id = ?')
     .run('worker-1', new Date(untilMs).toISOString(), new Date(clock).toISOString(), bulkTriggerIds(runId)[which]);
+}
+
+/** What the run did to its target: written and recorded, or sent and never recorded; and taken back or not. */
+function wrote(runId: string, how: 'applied' | 'sent', undone: boolean): void {
+  engine.getDb().prepare('UPDATE bulk_targets SET applied_at = ?, write_sent = 1, undone_at = ? WHERE run_id = ? AND seq = 1')
+    .run(how === 'applied' ? '2026-12-13T07:00:00.000Z' : null, undone ? '2026-12-13T07:30:00.000Z' : null, runId);
+}
+
+function ended(runId: string, phase: string): void {
+  engine.getDb().prepare('UPDATE bulk_runs SET phase = ? WHERE id = ?').run(phase, runId);
 }
 
 function letGo(runId: string): void {
@@ -197,7 +212,7 @@ describe('the bulk runs, stopped before they are deleted', () => {
     hold('bulk-x', T0 + 15 * 60_000, 1);
     const id = await begin(erasureWith());
     expect(row(id).phase).toBe('aborting');
-    expect(ledger.haltReasonOf('bulk-x')).toBe(BULK_HALT_REASONS.credential);
+    expect(engine.getDb().prepare('SELECT halt_reason FROM bulk_runs WHERE id = ?').get('bulk-x')).toEqual({ halt_reason: BULK_HALT_REASONS.credential });
   });
 
   it('goes on at once past a lease that lapsed', async () => {
@@ -235,26 +250,90 @@ describe('the bulk runs, stopped before they are deleted', () => {
     expect(triggersOf('bulk-x')).toBe(0);
   });
 
-  it('counts for the owner a run it stopped whose rollback did not complete, and no other', async () => {
-    bulkRun('bulk-x', X, 'writing');
-    bulkRun('bulk-x2', X, 'writing');
-    bulkRun('bulk-y', Y, 'writing');
-    hold('bulk-x', T0 + 2 * 60_000);
-    hold('bulk-x2', T0 + 2 * 60_000);
+  it('counts for the owner, by what they left in the target, the runs it stopped that did not take their writes back, and no other', async () => {
+    const mine = ['bulk-atomic-left', 'bulk-atomic-back', 'bulk-external-left', 'bulk-sent-left'];
+    bulkRun('bulk-atomic-left', X, 'writing', 'local');
+    bulkRun('bulk-atomic-back', X, 'writing', 'local');
+    bulkRun('bulk-external-left', X, 'writing');
+    bulkRun('bulk-sent-left', X, 'writing');
+    bulkRun('bulk-y', Y, 'writing', 'local');
+    for (const r of [...mine, 'bulk-y']) hold(r, T0 + 2 * 60_000);
     const e = erasureWith();
     const id = await begin(e);
     expect(row(id).phase).toBe('aborting');
-    // The loops end the runs by the stop: one rolls back in full, one cannot (its attach is refused).
-    const db = engine.getDb();
-    db.prepare('UPDATE bulk_runs SET halt_reason = ? WHERE id = ?').run(BULK_HALT_REASONS.atomicStoppedRollbackIncomplete, 'bulk-x');
-    db.prepare('UPDATE bulk_runs SET halt_reason = ? WHERE id = ?').run(BULK_HALT_REASONS.atomicStoppedRolledBack, 'bulk-x2');
-    db.prepare('UPDATE bulk_runs SET halt_reason = ? WHERE id = ?').run(BULK_HALT_REASONS.atomicStoppedRollbackIncomplete, 'bulk-y');
-    letGo('bulk-x');
-    letGo('bulk-x2');
+    // The loops end the runs by the stop: one atomic rollback does not complete, one does; the
+    // external run stopped part-way takes nothing back; one write was sent and never recorded.
+    wrote('bulk-atomic-left', 'applied', false);
+    wrote('bulk-atomic-back', 'applied', true);
+    wrote('bulk-external-left', 'applied', false);
+    wrote('bulk-sent-left', 'sent', false);
+    wrote('bulk-y', 'applied', false);
+    for (const r of [...mine, 'bulk-y']) ended(r, 'aborted');
+    for (const r of mine) letGo(r);
     await e.runOnce(id);
     expect(row(id).state).toBe('done');
-    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(1);
+    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(3);
+    expect(e.view(id)?.steps[BULK_STOP]).toEqual({ state: 'done', count: 4 });
+  });
+
+  it('does not count a run that finished, nor one that wrote nothing', async () => {
+    bulkRun('bulk-done', X, 'writing');
+    bulkRun('bulk-nothing', X, 'writing');
+    hold('bulk-done', T0 + 2 * 60_000);
+    hold('bulk-nothing', T0 + 2 * 60_000);
+    const e = erasureWith();
+    const id = await begin(e);
+    wrote('bulk-done', 'applied', false);
+    ended('bulk-done', 'done');
+    ended('bulk-nothing', 'aborted');
+    letGo('bulk-done');
+    letGo('bulk-nothing');
+    await e.runOnce(id);
+    expect(row(id).state).toBe('done');
+    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(0);
     expect(e.view(id)?.steps[BULK_STOP]).toEqual({ state: 'done', count: 2 });
+  });
+
+  it('counts a run whose loop died part-way without a stop, by the write it left', async () => {
+    bulkRun('bulk-x', X, 'writing');
+    wrote('bulk-x', 'applied', false);
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ phase: 'done', state: 'done' });
+    expect(ledger.isStopRequested('bulk-x')).toBe(false);
+    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(1);
+    expect(e.view(id)?.steps[BULK_STOP]).toEqual({ state: 'done', count: 0 });
+  });
+
+  it('counts a run still held when the wait runs out as not confirmed, though it has no halt yet and no write recorded', async () => {
+    bulkRun('bulk-x', X, 'writing', 'local');
+    hold('bulk-x', T0 + BULK_LEASE_WAIT_MS * 2);
+    const e = erasureWith();
+    const id = await begin(e);
+    clock = T0 + BULK_LEASE_WAIT_MS;
+    await e.runOnce(id);
+    expect(row(id)).toMatchObject({ phase: 'done', state: 'done' });
+    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(1);
+    expect(e.view(id)?.steps[BULK_STOP]).toEqual({ state: 'done', count: 1 });
+  });
+
+  it('records a held run among the stopped before it asks it to stop, so a crash at the stop still counts it', async () => {
+    bulkRun('bulk-x', X, 'writing', 'local');
+    hold('bulk-x', T0 + 2 * 60_000);
+    const crashing: ErasureBulkFence = {
+      triggers: new TriggerStore(engine),
+      ledger: { stop: () => { throw new Error('crash at the stop'); }, leftWrites: () => false },
+    };
+    const id = await begin(erasureWith({ bulk: () => crashing }));
+    const sinks = JSON.parse((engine.getDb().prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string }).sinks_json) as Record<string, unknown>;
+    expect(sinks[BULK_STOP]).toEqual({ state: 'pending', count: 1, stopped: ['bulk-x'] });
+    // The loop ends the run by the stop and lets go before the next attempt: removeIdle answers
+    // `removed` now, and the run is still among the stopped.
+    letGo('bulk-x');
+    const after = erasureWith();
+    await after.runOnce(id);
+    expect(row(id).state).toBe('done');
+    expect(after.view(id)?.steps[BULK_STOP]).toEqual({ state: 'done', count: 1 });
   });
 
   it('refuses an undo of one of the runs planned while the mark holds', async () => {

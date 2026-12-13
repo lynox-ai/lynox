@@ -5709,10 +5709,17 @@ export class BulkLedger {
       .get(runId) !== undefined;
   }
 
-  /** Why the run stopped short, or `null` (not halted, or no such run). */
-  haltReasonOf(runId: string): string | null {
-    const r = this.engineDb.getDb().prepare('SELECT halt_reason FROM bulk_runs WHERE id = ?').get(runId) as { halt_reason: string | null } | undefined;
-    return r?.halt_reason ?? null;
+  /**
+   * Whether the run ended short of done and left a write in the target that nothing took back: a
+   * target written, or sent and never recorded, whose `undone_at` is empty. Judged by the targets,
+   * not by the halt reason, so an atomic run whose rollback did not complete and an external run
+   * stopped part-way count alike. `false` for no such run.
+   */
+  leftWrites(runId: string): boolean {
+    return this.engineDb.getDb().prepare(
+      `SELECT 1 FROM bulk_runs r WHERE r.id = ? AND r.phase NOT IN ('done','undone') AND EXISTS (
+         SELECT 1 FROM bulk_targets t WHERE t.run_id = r.id AND (t.applied_at IS NOT NULL OR t.write_sent = 1) AND t.undone_at IS NULL)`,
+    ).get(runId) !== undefined;
   }
 
   loadTarget(runId: string, seq: number): ApplyTarget | null {

@@ -252,8 +252,11 @@ export interface ContainmentErasureView {
   /** Names in the vault that keep the run from finishing (a value it cannot tell is the connection's): names only. */
   readonly blockingInVault: readonly string[];
   /**
-   * Bulk runs the erasure stopped while they wrote whose rollback did not complete: the store may
-   * hold values they wrote, and their records are erased with the run. A count, nothing else.
+   * Bulk runs of the connection the erasure cannot confirm as rolled back: one that ended short of
+   * done with a write nothing took back (an atomic rollback that did not complete, an external run
+   * stopped part-way), and one still held when the wait ran out. The store may hold values they
+   * wrote, and their records are erased with the run. When in doubt a run is counted. A count,
+   * nothing else.
    */
   readonly bulkRunsNotRolledBack: number;
 }
@@ -268,8 +271,8 @@ export interface ErasureBulkFence {
   readonly ledger: {
     /** Ask a run that writes to stop, and halt a preview or a judge that reads. */
     stop(runId: string): void;
-    /** Of `runIds`, how many ended with a rollback that did not complete. */
-    notRolledBack(runIds: readonly string[]): number;
+    /** Whether the run ended short of done with a write in the target nothing took back. */
+    leftWrites(runId: string): boolean;
   } | null;
 }
 
@@ -326,7 +329,7 @@ export interface ErasureSinkState {
   readonly blocking?: readonly string[] | undefined;
   /** `bulk-stop` only: the bulk runs it asked to stop, by id. */
   readonly stopped?: readonly string[] | undefined;
-  /** `bulk-stop` only: the stopped runs whose rollback did not complete. */
+  /** `bulk-stop` only: the runs it cannot confirm as rolled back (`bulkRunsNotRolledBack`). */
   readonly notRolledBack?: number | undefined;
 }
 
@@ -767,29 +770,25 @@ export class ContainmentErasure {
    * again; a run whose trigger is held is asked to stop (a write) and its preview halted (a
    * read), and the run waits for the lease to go: a loop that writes on would write into rows
    * the sinks delete. True while one is still held and the wait has time left. Past it the sinks
-   * delete the triggers anyway, which fences the loop's later records. Once nothing is held, the
-   * runs it stopped whose rollback did not complete are counted for the owner (`bulk-stop`).
+   * delete the triggers anyway, which fences the loop's later records. Then the runs it cannot
+   * confirm as rolled back are counted for the owner (`bulk-stop`, `bulkRunsNotRolledBack`).
    */
   private disarmBulk(id: string, bulkRuns: readonly string[], markedAt: string): boolean {
     const fence = this.deps.bulk?.() ?? null;
     if (fence === null || bulkRuns.length === 0) return false;
     const now = this.deps.now?.() ?? new Date();
     const nowIso = now.toISOString();
-    const held: string[] = [];
-    for (const runId of bulkRuns) {
-      const states = bulkTriggerIds(runId).map((t) => fence.triggers.removeIdle(t, nowIso));
-      if (!states.includes('held')) continue;
-      held.push(runId);
-      fence.ledger?.stop(runId);
-    }
+    const held = bulkRuns.filter((runId) =>
+      bulkTriggerIds(runId).map((t) => fence.triggers.removeIdle(t, nowIso)).includes('held'));
     const stopped = [...new Set([...(this.readSinks(id)[BULK_STOP]?.stopped ?? []), ...held])].sort();
+    // Recorded before the stop: a crash after it still finds the run among the stopped.
+    if (held.length > 0) this.writeSink(id, BULK_STOP, { state: 'pending', count: stopped.length, stopped });
+    for (const runId of held) fence.ledger?.stop(runId);
     const waitLeft = now.getTime() < Date.parse(markedAt) + BULK_LEASE_WAIT_MS;
-    if (held.length > 0 && waitLeft) {
-      this.writeSink(id, BULK_STOP, { state: 'pending', count: stopped.length, stopped });
-      return true;
-    }
-    if (stopped.length > 0 || held.length > 0) {
-      const notRolledBack = fence.ledger?.notRolledBack(stopped) ?? 0;
+    if (held.length > 0 && waitLeft) return true;
+    // A run still held cannot be confirmed; any other by what it left in the target.
+    const notRolledBack = bulkRuns.filter((runId) => held.includes(runId) || (fence.ledger?.leftWrites(runId) ?? false)).length;
+    if (stopped.length > 0 || notRolledBack > 0) {
       this.writeSink(id, BULK_STOP, { state: 'done', count: stopped.length, stopped, notRolledBack });
     }
     return false;
