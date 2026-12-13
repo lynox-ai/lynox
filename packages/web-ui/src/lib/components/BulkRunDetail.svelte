@@ -1266,7 +1266,9 @@
 
 <!-- The markup a target's new value adds and removes in an HTML field (1010), as code text with
      every attribute whole (sec-core M3): set as text, never rendered, and wrapped so a long value
-     stays in view. On an undo it says what the undo writes back and takes out. -->
+     stays in view. On an undo it says what the undo writes back and takes out. Each name, value
+     and text of the item stands in its own `bdi`, so letters written right to left in one cannot
+     carry the quotes, `=` and the next attribute out of their order. -->
 <!-- A product target by its title where the store's read answered one (as text, never markup),
      with its admin link below; without a title, the link alone as before. A WooCommerce product has
      no admin link lynox knows: its name stands the same way, with its id below (U-550); without a
@@ -1318,7 +1320,7 @@
 			{#if list.restoresNote}<p class={list.restoresActive ? 'text-warning' : 'text-text-subtle'} data-testid="bulk-markup-restores-note">{list.restoresNote}</p>{/if}
 			<ul class="space-y-0.5">
 				{#each list.lines as markupLine, i (i)}
-					<li class="min-w-0"><span class="text-text-subtle">{markupLine.label}</span> <code class="whitespace-pre-wrap break-all">{markupLine.code}</code><span class="text-text-subtle">{markupLine.template === null ? '' : ` ${markupLine.template}`}</span></li>
+					<li class="min-w-0"><span class="text-text-subtle">{markupLine.label}</span> <code dir="ltr" class="whitespace-pre-wrap break-all">{#each markupLine.parts as markupPart, j (j)}{#if markupPart.own}<bdi dir={markupPart.dir} data-testid="bulk-markup-own">{markupPart.text}</bdi>{:else}{markupPart.text}{/if}{/each}</code><span class="text-text-subtle">{markupLine.template === null ? '' : ` ${markupLine.template}`}</span></li>
 				{/each}
 			</ul>
 			<p class="text-text-subtle">{list.note}</p>

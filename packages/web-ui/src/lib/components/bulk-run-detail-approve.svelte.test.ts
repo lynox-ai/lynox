@@ -940,6 +940,20 @@ describe('the markup a target changes (1010)', () => {
 		expect(code).not.toContain('U+27E8');
 	});
 
+	it('sets each name and value of an item apart, so letters written right to left cannot reorder the line', async () => {
+		const he = (s: string): string => s.replace(/[a-e]/gu, (c) => String.fromCodePoint(0x5d0 + c.charCodeAt(0) - 97));
+		const item = { ...link, attributes: [['title', he('abc 1')], [he('de'), '2']] as [string, string][] };
+		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [item], removed: [], addsOutsideAllowlist: true }] } : x));
+		await render();
+		const code = target.querySelector('[data-testid="bulk-markup"] code')!;
+		// The line runs left to right, and each name and value stands in its own isolate, in order.
+		expect(code.getAttribute('dir')).toBe('ltr');
+		expect([...code.querySelectorAll('bdi')].map((b) => [b.textContent, b.getAttribute('dir')]))
+			.toEqual([['a', 'ltr'], ['title', 'ltr'], [he('abc 1'), 'auto'], [he('de'), 'ltr'], ['2', 'ltr']]);
+		expect([...code.childNodes].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual(['<', ' ', '="', '"', ' ', '="', '"', '>']);
+		expect(code.textContent).toBe(`<a title="${he('abc 1')}" ${he('de')}="2">`);
+	});
+
 	it('sets a space between an item and the note that it lies in a template', async () => {
 		const templated = { kind: 'element' as const, namespace: 'html', element: 'p', attributes: [['class', 'x']] as [string, string][], text: null, inTemplate: true };
 		targets = targets.map((x) => (x.seq === 1 ? { ...x, markupChanges: [{ field: 'descriptionHtml', added: [templated], removed: [], addsOutsideAllowlist: true }] } : x));

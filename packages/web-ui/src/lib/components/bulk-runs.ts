@@ -1289,26 +1289,84 @@ export interface BulkFieldMarkupChange {
  *  as layout (a URL parser drops it, so a target broken over lines would read as its first line),
  *  and so does any space in a name other than the plain one: the tokenizer ends a name only at
  *  ASCII whitespace, so `a` + U+00A0 + `href` is one name that would read as two.
- *  The element's text is running text, except in `script` and `style`: there a joiner between
- *  letters is part of a name the code uses, so it is marked as well.
+ *  The same holds in a value, except in one that is running text (`alt`, `title` and the like,
+ *  BULK_MARKUP_PROSE_ATTRIBUTES): a list attribute (`rel`, `class`, `sandbox`) splits only at
+ *  ASCII whitespace, so `nofollow` + U+00A0 + `noopener` is one token that would read as two, and
+ *  an attribute not in that set is read as such a value.
+ *  An element's text is running text only in `title` and `textarea` (BULK_MARKUP_PROSE_TEXT);
+ *  in every other element (`script`, `style`, `noscript`, `iframe`, and any the engine adds later)
+ *  it is code or markup some reader renders, read as a value is: a joiner between letters is part
+ *  of a name it uses, so it is marked as well, and in `style` so is any space other than the plain
+ *  one, which CSS reads as part of a name (`.a` + U+00A0 + `b` is one class).
+ *  A tab or line break shows as its mark in every text but script and style, whose layout is the
+ *  code's: as layout it could make the text's end read as a second line of the list.
  *  The result is the line as the page shows it: it must not be passed through
  *  `bulkVisibleText` again, which would mark the marks. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
-	if (item.kind === 'comment') return bulkVisibleText(`<!--${item.text ?? ''}-->`);
+	return bulkMarkupItemParts(item).map((p) => p.text).join('');
+}
+
+/** Values that are running text, not names or lists of tokens: a space other than the plain one
+ *  stays as it is in them. Every other attribute's value shows it as its mark. */
+const BULK_MARKUP_PROSE_ATTRIBUTES = new Set([
+	'alt', 'title', 'placeholder', 'label', 'abbr', 'summary',
+	'aria-label', 'aria-description', 'aria-roledescription', 'aria-placeholder', 'aria-valuetext',
+]);
+
+/** Elements whose text is running text. Every other element's text reads as code (see
+ *  {@link bulkMarkupItemText}). */
+const BULK_MARKUP_PROSE_TEXT = new Set(['title', 'textarea']);
+
+/** A piece of a markup line: the line's own syntax, or a name, a value or a text the item carries. */
+export interface BulkMarkupPart {
+	text: string;
+	/** A name, value or text from the item: the page sets it apart (`bdi`), so letters written right
+	 *  to left in it cannot carry the quotes, `=` and the next attribute out of their order. */
+	own: boolean;
+	/** The direction of its isolate: `ltr` for a name, a value that is not running text, and an
+	 *  element's text that is not, which read left to right whatever letter comes first (`//` + a Hebrew letter +
+	 *  `.evil.example/bank.example` must not read backwards, ending in the bank); `auto` for running
+	 *  text, which reads in its own direction. `null` for the line's own syntax. */
+	dir: 'ltr' | 'auto' | null;
+}
+
+/** The line of {@link bulkMarkupItemText}, cut where the page isolates what the item carries. */
+export function bulkMarkupItemParts(item: BulkMarkupItem): BulkMarkupPart[] {
+	const syntax = (text: string): BulkMarkupPart => ({ text, own: false, dir: null });
+	const own = (text: string, dir: 'ltr' | 'auto' = 'ltr'): BulkMarkupPart => ({ text, own: true, dir });
+	// printCodePoint only on the characters marked here: it would mark the `⟨` of every mark too.
+	const markedWhere = (s: string, mark: (c: string) => boolean): string =>
+		Array.from(s, (c) => (mark(c) ? printCodePoint(c, true) : c)).join('');
+	const layout = (c: string): boolean => c === '\t' || c === '\n' || c === '\r';
+	const space = (c: string): boolean => c !== ' ' && /\p{Zs}/u.test(c);
+	const layoutMarked = (s: string, spaces: boolean): string =>
+		markedWhere(s, (c) => layout(c) || (spaces && space(c)));
+	if (item.kind === 'comment') {
+		// Read in its frame, as the line shows it: a mark allowed before punctuation stays in place before `-->`.
+		const framed = bulkVisibleText(`<!--${item.text ?? ''}-->`).slice('<!--'.length, -'-->'.length);
+		return [syntax('<!--'), own(layoutMarked(framed, false), 'auto'), syntax('-->')];
+	}
 	const replaced = (s: string): string => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-	const marked = (s: string, spaces: boolean): string =>
-		// printCodePoint only on the characters marked here: it would mark the `⟨` of every mark too.
-		Array.from(visibleText(s, { inPlace: false }), (c) =>
-			c === '\t' || c === '\n' || c === '\r' || (spaces && c !== ' ' && /\p{Zs}/u.test(c)) ? printCodePoint(c, true) : c).join('');
+	const marked = (s: string, spaces: boolean): string => layoutMarked(visibleText(s, { inPlace: false }), spaces);
 	const shownName = (s: string): string => marked(replaced(s).replaceAll('<', '&lt;'), true);
-	const attrs = item.attributes
-		.map(([name, value]) => ` ${shownName(name)}="${marked(replaced(value), false)}"`).join('');
 	const element = shownName(item.element);
-	const name = item.namespace === 'html' ? element.replaceAll(':', '&colon;') : `${item.namespace}:${element}`;
-	const open = `<${name}${attrs}>`;
-	if (item.text === null) return open;
-	const code = item.element.toLowerCase() === 'script' || item.element.toLowerCase() === 'style';
-	return `${open}${visibleText(item.text, { inPlace: !code })}</${name}>`;
+	const name: BulkMarkupPart[] = item.namespace === 'html'
+		? [own(element.replaceAll(':', '&colon;'))]
+		: [syntax(`${item.namespace}:`), own(element)];
+	const parts: BulkMarkupPart[] = [syntax('<'), ...name];
+	for (const [attr, value] of item.attributes) {
+		const prose = BULK_MARKUP_PROSE_ATTRIBUTES.has(attr.toLowerCase());
+		parts.push(syntax(' '), own(shownName(attr)), syntax('="'), own(marked(replaced(value), !prose), prose ? 'auto' : 'ltr'), syntax('"'));
+	}
+	parts.push(syntax('>'));
+	if (item.text === null) return parts.filter((p) => p.text !== '');
+	const tag = item.element.toLowerCase();
+	const prose = BULK_MARKUP_PROSE_TEXT.has(tag);
+	const text = visibleText(item.text, { inPlace: prose });
+	const shown = prose ? own(layoutMarked(text, false), 'auto')
+		: own(tag === 'style' ? markedWhere(text, space) : tag === 'script' ? text : layoutMarked(text, false), 'ltr');
+	parts.push(shown, syntax('</'), ...name, syntax('>'));
+	return parts.filter((p) => p.text !== '');
 }
 
 /** One line of a target's markup list. */
@@ -1317,6 +1375,8 @@ export interface BulkMarkupLine {
 	 *  her / nimmt wieder heraus“ (ux U-151). */
 	label: string;
 	code: string;
+	/** `code` cut where the page sets a name, value or text apart ({@link bulkMarkupItemParts}). */
+	parts: BulkMarkupPart[];
 	/** Set where the element sits inside a `template`'s content. */
 	template: string | null;
 }
@@ -1330,8 +1390,10 @@ export function bulkMarkupList(
 	change: BulkFieldMarkupChange, undo: boolean, fieldName: string, i18n: BulkI18n,
 ): { head: string | null; restoresNote: string | null; restoresActive: boolean; lines: BulkMarkupLine[]; note: string } {
 	const template = i18n.t('bulk.markup.in_template');
-	const line = (key: string) => (item: BulkMarkupItem): BulkMarkupLine =>
-		({ label: i18n.t(key), code: bulkMarkupItemText(item), template: item.inTemplate ? template : null });
+	const line = (key: string) => (item: BulkMarkupItem): BulkMarkupLine => {
+		const parts = bulkMarkupItemParts(item);
+		return { label: i18n.t(key), code: parts.map((p) => p.text).join(''), parts, template: item.inTemplate ? template : null };
+	};
 	// Only harmless markup restored: the sentence stands neutral, not as a warning about the owner's
 	// own table. An engine that does not say reads as active.
 	const restoresActive = change.addsOnlyPassive !== true;
