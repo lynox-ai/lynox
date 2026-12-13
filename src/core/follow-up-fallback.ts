@@ -126,7 +126,7 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
 /** The fallback's rule while bulk runs are off: its six lines know nothing of the instance, and
  *  the chip it would write after an answer about bulk runs offers to start one. */
 export const FOLLOW_UP_FALLBACK_BULK_OFF =
-  '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run, or asks how to switch them on.';
+  '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, or offers another way to change many entries at once (a workflow, a loop, one by one).';
 
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last

@@ -980,6 +980,9 @@ describe('bulkRunsPromptSuffix', () => {
     for (const lang of ['en', 'de'] as const) expect(off).toContain(`${BULK_RUNS_PLACE[lang].menu} › ${BULK_RUNS_PLACE[lang].tab}`);
     expect(off).not.toMatch(/Tool permissions|Tool-Berechtigungen|owner of this instance/);
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
+    // Off is a decision about mass changes, not only about one tool: a workflow or a loop over the
+    // entries offered in its place would go around it.
+    expect(off).toContain('Suggest no other way to change many entries at once instead either, such as a workflow, a loop or going through them one by one, in the answer or as a follow-up: they are off on purpose.');
     expect(off).toContain('suggest no follow-up that offers or plans one or asks how to switch them on');
     // A setup's sentences may send a change to a bulk run; their notice that the chat then only
     // reads still has to be said. The text names no setup: it is present on every instance.
