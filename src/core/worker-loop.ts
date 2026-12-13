@@ -41,7 +41,7 @@ import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, pa
 import type { PlannedPipeline } from '../types/pipeline.js';
 import { OWNER_PRINCIPAL, eventMandate, isMandateTag, isOwnerPrincipal, mandateNeedsOwnerStamp, ownedBy, ownerInstructionCounts, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag, setUpByOther, shownMandate } from './request-principal.js';
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
-import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
+import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER, type PromptClosedReason } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
 import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
@@ -473,6 +473,15 @@ export interface RunStarterSlot {
   endedPaused?: boolean | undefined;
   /** The run's effect. A bulk run's end is booked only under its run lease (`#recordRun`). */
   effect?: string | undefined;
+  /**
+   * The run parked its trigger on a question, or tried to: from then on its end is booked only
+   * under its run lease (`#recordRun`), as a bulk run's is. While it waited, another process may
+   * have taken it for lost and recorded it (the tick's lost-wait sweep). Set at the park, whether
+   * the park took or not, and never cleared for the rest of the run.
+   */
+  leaseFenced?: boolean | undefined;
+  /** The run no longer holds its lease, so nothing of its end is booked or told from here (`#recordRun`). */
+  displaced?: boolean | undefined;
 }
 
 /** What recording a run's end did (`WorkerLoop.#recordRun`). */
@@ -486,6 +495,14 @@ interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
  */
 function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
   process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
+}
+
+/**
+ * The reason a question is closed with when the run that asked it was lost: whether a schedule
+ * (a cron or a watch) runs the plan again, or nothing does.
+ */
+export function lostRunReason(task: Pick<TriggerRecord, 'schedule_cron' | 'watch_config'>): PromptClosedReason {
+  return task.schedule_cron || task.watch_config ? 'run_lost_scheduled' : 'run_lost_one_shot';
 }
 
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
@@ -588,6 +605,10 @@ export interface ActiveTask {
   accessEnded?: boolean | undefined;
   /** See {@link RunStarterSlot.endedPaused}. */
   endedPaused?: boolean | undefined;
+  /** See {@link RunStarterSlot.leaseFenced}. */
+  leaseFenced?: boolean | undefined;
+  /** See {@link RunStarterSlot.displaced}. */
+  displaced?: boolean | undefined;
   /**
    * Aborted by `stopTask` and by nothing else — the owner's stop as a signal of its own.
    *
@@ -1023,8 +1044,9 @@ export class WorkerLoop {
    * non-owner started gets no retry whichever path ends it: a retry carries no request, so it
    * would run as the schedule's run, not the request's (§3.12 point 6, "once per request"). Read off the running entry, so a run that took its starter from an answered
    * question after a restart is covered too. A test pins that this is the only caller.
-   * @returns `retry`: whether recording scheduled a retry. `displaced`: a bulk run whose lease this
-   *   loop no longer holds, so nothing was booked — another engine process carries the run on and
+   * @returns `retry`: whether recording scheduled a retry. `displaced`: a bulk run, or a run that
+   *   parked on a question ({@link RunStarterSlot.leaseFenced}), whose lease this loop no longer
+   *   holds, so nothing was booked — another engine process carries the run on and
    *   tells its end, or the lease was released and the run starts again as its schedule says, or
    *   its trigger is gone with its run. This loop tells the owner nothing of it either.
    */
@@ -1034,7 +1056,7 @@ export class WorkerLoop {
     result: string,
     status: RunEndStatus,
     run?: RunStarterSlot | null,
-    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string },
+    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly scheduleFrom?: string },
   ): RunBooked {
     // A request of this run that would have carried someone else's own login was refused: what
     // ends as a success halts (`withMemberNotes`), and its lines are recorded apart from the
@@ -1076,15 +1098,24 @@ export class WorkerLoop {
     // A bulk run's end is booked only while this loop holds the run's lease: a loop another engine
     // process took the run over from neither ends nor re-arms the trigger that loop runs under.
     const bulk = BULK_EFFECTS.has(slot?.effect ?? live?.effect ?? '');
+    // So is the end of a run that parked on a question: while it waited, another process may have
+    // taken it for lost and recorded it, and then this end is not booked a second time.
+    const fenced = bulk || slot?.leaseFenced === true || live?.leaseFenced === true;
     let displaced = false;
+    const onLeaseLost = (): void => {
+      displaced = true;
+      if (slot !== undefined) slot.displaced = true;
+      if (live !== undefined) live.displaced = true;
+    };
     const record = {
       ...(startedByOther(slot) || opts?.noRetry === true ? { noRetry: true } : {}),
       ...(opts?.keepSchedule === true ? { keepSchedule: true } : {}),
       // Why this run failed or never started, as a cause lynox knows; the run's end stores it, or clears it.
       ...(opts?.cause !== undefined ? { cause: opts.cause } : {}),
       ...(memberNotes.length > 0 ? { memberNotes } : {}),
-      ...(bulk ? { leaseHolder: this.leaseHolder, onLeaseLost: () => { displaced = true; } } : {}),
+      ...(fenced ? { leaseHolder: this.leaseHolder, onLeaseLost } : {}),
       ...(opts?.retryAt !== undefined ? { retryAt: opts.retryAt } : {}),
+      ...(opts?.scheduleFrom !== undefined ? { scheduleFrom: opts.scheduleFrom } : {}),
     };
     const retry = tm?.recordTaskRun(id, result, status, ...(Object.keys(record).length > 0 ? [record] : [])) ?? false;
     return { retry, displaced };
@@ -1446,6 +1477,107 @@ export class WorkerLoop {
     return db !== undefined && pausedAtNow(db, id) !== null;
   }
 
+  /**
+   * Close a trigger's open question with `reason` and detach an answered one, so no answer reaches
+   * a later run of it. Throws what the store throws; the callers keep it best effort.
+   */
+  #closeTriggerPrompts(id: string, reason: PromptClosedReason): void {
+    const prompts = this.engine.getPromptStore();
+    if (!prompts) return;
+    prompts.expirePendingForTrigger(id, reason);
+    // Bounded: every release detaches one row, and a row that does not detach ends the loop.
+    for (let i = 0; i < 100; i++) {
+      const answered = prompts.getAnsweredForTrigger(id);
+      if (answered === undefined || !prompts.releaseTrigger(answered.id)) return;
+    }
+  }
+
+  /** Whether the run that asked still holds the trigger's lease unrecorded (`TaskManager.heldByAskingRun`). A store that cannot say reads as no: the row goes the way it went before. */
+  #heldByAskingRun(id: string): boolean {
+    try {
+      return this.engine.getTaskManager()?.heldByAskingRun(id) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the run that asked still holds the trigger's lease at `now`, unrecorded (`TaskManager.askingRunLeaseLives`). A store that cannot say reads as no: the row goes the way it went before. */
+  #askingRunLeaseLives(id: string, now: string): boolean {
+    try {
+      return this.engine.getTaskManager()?.askingRunLeaseLives(id, now) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the trigger is a lost wait now (`TaskManager.isLostWait`). A store that cannot say reads as no: the start goes the way it went before. */
+  #isLostWait(id: string, now: string): boolean {
+    try {
+      return this.engine.getTaskManager()?.isLostWait(id, now) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the trigger is a proposal for the lost-wait handling: a plan waiting for the owner's
+   * stamp, or one whose latest question a test run by hand asked. A question that cannot be read
+   * counts as `onReadError`: by default as such, so the row is left as it is.
+   */
+  #isProposal(task: TriggerRecord, onReadError = true): boolean {
+    if (mandateNeedsOwnerStamp(task)) return true;
+    try {
+      return this.engine.getPromptStore()?.getLatestForTrigger(task.id)?.hand_run === 1;
+    } catch {
+      return onReadError;
+    }
+  }
+
+  /**
+   * A run that parked its trigger on a question and lost its process: its lease ran out and it
+   * recorded nothing (`TaskManager.getLostWaiting`). It is recorded once, in one transaction with
+   * the end of its wait and the clearing of its lease, and never started again from the top:
+   *   · `interrupted` with no retry. Its schedule is counted from when the lost run started, so
+   *     an occurrence of its own that came due since runs once, without the answer; a next run
+   *     already later than that start (a run by hand before the plan's time) is kept. A one-shot
+   *     ends.
+   *   · `stopped` with the schedule kept, where its plan is paused (read before the transaction,
+   *     as the expiry sweep reads it).
+   * Only after the commit, and only when it was recorded here: the owner is told it was
+   * interrupted (not for a paused plan, whose pause is told on its own), and the question is
+   * closed, an answer detached. Both best effort; what they leave the next dispatch clears.
+   * The recording inside the transaction also forgets, in memory, that a refusal of the plan was
+   * told and since when other runs held it back (`#recordRun`). A rollback does not bring either
+   * back; the cost is at most that a later refusal is told once more, or its wait counted anew.
+   * @returns Whether it was recorded here.
+   */
+  #settleLostWait(task: TriggerRecord, now: string): boolean {
+    const tm = this.engine.getTaskManager();
+    if (!tm) return false;
+    const paused = this.#pauseForStop(task.id);
+    const interrupted = this.#notices().interrupted;
+    const settled = tm.settleLostWait(task.id, now, (lost) => (paused
+      ? this.#recordRun(tm, task.id, PLAN_ENDED_RESULT, 'stopped', null, { keepSchedule: true })
+      : this.#recordRun(tm, task.id, interrupted, 'interrupted', null, lost.nextRunAt !== null && lost.nextRunAt > lost.leaseSince
+        ? { noRetry: true, keepSchedule: true }
+        : { noRetry: true, scheduleFrom: lost.leaseSince })));
+    if (!settled.settled) return false;
+    process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} lost the run that asked its question; recorded ${paused ? 'as paused' : 'interrupted'}\n`);
+    if (!paused) {
+      try {
+        this.recordAndNotify(task, this.#notices().interrupted, 'interrupted', this.#notices().interrupted, { booked: settled.value });
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox:worker] telling the lost run of ${task.id} failed: ${processErrorText(err)}\n`);
+      }
+    }
+    try {
+      this.#closeTriggerPrompts(task.id, paused ? 'plan_paused' : lostRunReason(task));
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] closing the question of the lost run of ${task.id} failed: ${processErrorText(err)}\n`);
+    }
+    return true;
+  }
+
   /** Whether the plan's latest question was closed because a mandate ended (`PausedFor.closedPrompt`). */
   #closedPromptOf(id: string): boolean {
     try {
@@ -1641,7 +1773,7 @@ export class WorkerLoop {
   ): Promise<RunTriggerNowOutcome> {
     const taskManager = this.engine.getTaskManager();
     if (!taskManager) return { ok: false, reason: 'not_found' };
-    const trigger = taskManager.getTrigger(triggerId);
+    let trigger = taskManager.getTrigger(triggerId);
     if (!trigger) return { ok: false, reason: 'not_found' };
     // A paused plan (`plan-pause.ts`) waits for its takeover, by hand as well: refused before
     // anything is recorded, read fresh.
@@ -1668,6 +1800,21 @@ export class WorkerLoop {
       return { ok: false, reason: 'awaiting_hand_test', asker: handTest.created_by, askerGrant: handTest.mandate_id, ...(tester !== undefined ? { tester } : {}) };
     }
     if (this.activeTasks.has(trigger.id)) return this.#alreadyRunning(trigger.id);
+    // A run that parked on a question and lost its process (its lease ran out unrecorded) is
+    // recorded first, as the tick's lost-wait sweep records it, and its question closed: the
+    // start by hand then runs as a new run, without the answer, instead of being refused as
+    // waiting for one. A proposal is left to the checks below.
+    const lostAt = new Date().toISOString();
+    if (this.#isLostWait(trigger.id, lostAt) && !this.#isProposal(trigger)) {
+      const settled = this.#settleLostWait(trigger, lostAt);
+      // Settling may pause the plan (its access ended while the run waited): refused as paused, as
+      // above. Read whether it was settled or not, because the pause is taken before the settle.
+      if (this.#pausedNow(trigger.id)) return { ok: false, reason: 'paused' };
+      if (settled) {
+        trigger = taskManager.getTrigger(trigger.id);
+        if (!trigger) return { ok: false, reason: 'not_found' };
+      }
+    }
     // ⛔ A trigger with an OPEN QUESTION is running too, and after a restart
     // `activeTasks` cannot say so. In-process the guard above covers it; in the next
     // process the map is empty and the lease is free — on a graceful deploy immediately,
@@ -1809,11 +1956,21 @@ export class WorkerLoop {
       // only happens for the winner.
       try {
         for (const parked of taskManager.getWaitingTriggers()) {
-          // A live test run by hand waits for its own answer in this process and records
-          // its end as a test. The row cannot say so: the owner may have stamped it since.
-          if (this.activeTasks.get(parked.id)?.handRun === true) continue;
+          // A run of this process waits for its own answer and takes it from its wait; a live
+          // test run by hand records its end as a test. The row cannot say so: the owner may have
+          // stamped it since.
+          if (this.activeTasks.has(parked.id)) continue;
           const answered = this.engine.getPromptStore()?.getAnsweredForTrigger(parked.id);
           if (!answered) continue;
+          // The run that asked still holds the lease it asked under and recorded nothing: while
+          // it lives (in another process) it takes the answer from its wait, and once its lease
+          // has run out the lost-wait sweep below records it. Re-armed here, the answer would
+          // start it again from the top and repeat what came before its question. A proposal
+          // and a trigger whose runs come from events keep the way below.
+          // A latest question that cannot be read is judged by the answer already read, so a read
+          // error does not pass over the lease of the run that asked.
+          if (parked.source !== 'webhook' && parked.source !== 'inbox_event' && !this.#isProposal(parked, answered.hand_run === 1)
+            && this.#heldByAskingRun(parked.id)) continue;
           if (taskManager.endWait(parked.id, 'open')) {
             // A proposal's question came from a test run by hand; its schedule is not the
             // test's to move. Outside any run, so this asks the ROW (hand-run-door.ts says
@@ -1842,6 +1999,26 @@ export class WorkerLoop {
         );
       }
 
+      // A run that parked on a question and lost its process: its lease ran out and it recorded
+      // nothing. Recorded once here, before the expiry sweep below, so a wait whose deadline
+      // passed too ends `interrupted` with no retry rather than `failed` (which a one-shot with
+      // retries would start again from the top). Fenced per row, and as a whole, like the sweeps.
+      try {
+        const now = new Date().toISOString();
+        for (const lost of taskManager.getLostWaiting(now)) {
+          try {
+            if (this.activeTasks.has(lost.id)) continue;
+            // A proposal's question came from a test run by hand: the expiry sweep keeps ending it.
+            if (this.#isProposal(lost)) continue;
+            this.#settleLostWait(lost, now);
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox:worker] could not record the lost run of ${lost.id}: ${processErrorText(err)}\n`);
+          }
+        }
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox:worker] lost-wait sweep failed: ${processErrorText(err)}\n`);
+      }
+
       //
       // Fenced off from the dispatch below. Collecting abandoned waits is
       // housekeeping; firing due triggers is the loop's job. A store error here
@@ -1849,9 +2026,17 @@ export class WorkerLoop {
       // and before this fence it did exactly that, because the throw escaped
       // straight past the dispatch loop.
       try {
-        for (const parked of taskManager.getExpiredWaitingTriggers()) {
+        const sweptAt = new Date().toISOString();
+        for (const parked of taskManager.getExpiredWaitingTriggers(sweptAt)) {
           // The same for an expired wait: a live test ends its own wait, as a test.
           if (this.activeTasks.get(parked.id)?.handRun === true) continue;
+          // A wait whose deadline passed while the run that asked still holds its lease is left
+          // here. That run, if it lives, ends its own wait: its wait closes the question at the
+          // deadline, and the run records its end under its lease. If it died, the lost-wait sweep
+          // above records it once its lease runs out: interrupted with no retry, any answer
+          // detached. Ended here, it would be recorded failed with its answer still attached, and
+          // a retry would start it again from the top and take that answer.
+          if (this.#askingRunLeaseLives(parked.id, sweptAt) && !this.#isProposal(parked)) continue;
           // Read before the expiry below settles it, and from any status: the engine's own
           // expiry may already have settled the question (register: hand-run question origin).
           const asked = this.engine.getPromptStore()?.getLatestForTrigger(parked.id);
@@ -2151,6 +2336,18 @@ export class WorkerLoop {
             );
           }
           continue;
+        }
+        // A run recorded `interrupted` may have left its question behind: the lost-wait sweep
+        // closes it after its commit, best effort, and an answer can also come in after that.
+        // Neither is this run's: an open question is closed, an answer detached, before it starts.
+        // Only under the lease this loop now holds, so a fresh question of a run another process
+        // just started is never touched. A proposal keeps its question.
+        if (lease === 'claimed' && task.last_run_status === 'interrupted' && !this.#isProposal(task)) {
+          try {
+            this.#closeTriggerPrompts(task.id, lostRunReason(task));
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox:worker] closing the question left by the interrupted run of ${task.id} failed: ${processErrorText(err)}\n`);
+          }
         }
         // Fire and forget — don't await, execute in parallel. Release the
         // reservation once the task settles, via .finally so it runs even if
@@ -3008,6 +3205,32 @@ export class WorkerLoop {
   }
 
   /**
+   * Whether a run's wait ended because the run was taken for lost: its question was closed as a
+   * lost run, or (for a run that parked under its lease) this loop no longer holds that lease.
+   * A store that cannot say reads as no: the run goes on as before.
+   */
+  #lostWhileWaiting(id: string, promptId: string, active: ActiveTask | undefined): boolean {
+    try {
+      const reason = this.engine.getPromptStore()?.getById(promptId)?.closed_reason;
+      if (reason === 'run_lost_scheduled' || reason === 'run_lost_one_shot') return true;
+    } catch { /* read as not closed as lost */ }
+    return active !== undefined && active.leaseFenced === true && this.#leaseLostAt(id);
+  }
+
+  /**
+   * Whether this loop no longer holds the run lease of `id`: nobody holds it, or another holder
+   * does. False when the trigger is gone or the lease cannot be read.
+   */
+  #leaseLostAt(id: string): boolean {
+    try {
+      const lease = this.engine.getTaskManager()?.leaseOf(id) ?? null;
+      return lease !== null && lease.holder !== this.leaseHolder;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Run `write` while this loop holds the trigger's run lease. False when another holder has it:
    * a loop another engine process took the trigger over from leaves the run to that loop, which
    * reads it on, and the write does not happen. Without a run history there is no lease to hold,
@@ -3802,14 +4025,41 @@ export class WorkerLoop {
       // wait forever. Not parking is the safe direction: the run still waits in
       // memory exactly as it did before this slice, and the trigger stays where
       // the ordinary status writers can reach it.
+      //
+      // Under the run's own lease. While it waits, another process may take the run for lost
+      // once its lease runs out unrenewed, record it and clear the lease (the tick's lost-wait
+      // sweep). A run that then asks again must not park the trigger a second time: its park
+      // changes no row, and the lease is gone or someone else's. That run is over here — its
+      // question is closed, it is aborted as a stop aborts it (but not recorded as one) and it
+      // tells nobody, because its end was recorded and told where it was taken for lost. A row
+      // that is gone, or a store that cannot say whose the lease is, goes the way it went before.
       const parkedUntil = promptStore.getById(promptId)?.expires_at;
       if (parkedUntil !== undefined) {
+        // From the first park on, whether it took or not, the run's end is booked only under its lease.
+        if (active) active.leaseFenced = true;
+        let parkedRow: boolean | undefined;
         try {
-          this.engine.getRunHistory()?.updateTrigger(task.id, { status: 'waiting', waitingUntil: parkedUntil });
+          parkedRow = this.engine.getRunHistory()?.updateTrigger(task.id, { status: 'waiting', waitingUntil: parkedUntil }, { leaseHolder: this.leaseHolder });
         } catch (err: unknown) {
           process.stderr.write(
             `[lynox:worker] park failed for ${task.id}: ${err instanceof Error ? err.message : String(err)}\n`,
           );
+        }
+        if (parkedRow === false && this.#leaseLostAt(task.id)) {
+          process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease while it asks; the run ends here\n`);
+          try {
+            promptStore.expirePrompt(promptId, lostRunReason(task));
+            promptStore.releaseTrigger(promptId);
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox:worker] closing the question of ${task.id} failed: ${processErrorText(err)}\n`);
+          }
+          if (active) {
+            active.displaced = true;
+            try { active.session?.abort(); } catch { /* the controller abort below still ends the run's waits */ }
+            active.controller.abort();
+          }
+          questionWentUnanswered = true;
+          return DISMISSED_ANSWER;
         }
       }
       if (active) {
@@ -3885,6 +4135,26 @@ export class WorkerLoop {
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
         const outcome = await promptStore.waitForSettled(promptId, waitSignal);
         if (outcome.status === 'answered') return outcome.row.answer ?? DISMISSED_ANSWER;
+        // Taken for lost while it waited: another process recorded the run and closed its question
+        // as a lost run, or the lease it parked under is gone. The run ends here as on a park that
+        // finds its lease gone: no further step, aborted as a stop aborts it (but not recorded as
+        // one), and it tells nobody, because its end was recorded and told where it was taken for lost.
+        if (this.#lostWhileWaiting(task.id, promptId, active)) {
+          process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was taken for lost while it waited; the run ends here\n`);
+          try {
+            promptStore.expirePrompt(promptId, lostRunReason(task));
+            promptStore.releaseTrigger(promptId);
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox:worker] closing the question of ${task.id} failed: ${processErrorText(err)}\n`);
+          }
+          if (active) {
+            active.displaced = true;
+            try { active.session?.abort(); } catch { /* the controller abort below still ends the run */ }
+            active.controller.abort();
+          }
+          questionWentUnanswered = true;
+          return DISMISSED_ANSWER;
+        }
         // An ABORTED wait leaves the row `pending` — `waitForSettled` resolves
         // off the signal without touching it. Two consequences, both real: the
         // row keeps this session's slot in the partial unique index
@@ -4041,7 +4311,10 @@ export class WorkerLoop {
         // the sweep exists to collect, so the cost is bounded by `waiting_until`.
         if (!keepsQuestionForNextProcess(active)) {
           try {
-            this.engine.getRunHistory()?.endTriggerWait(task.id, 'open');
+            // A run that parked ends the wait only under its own lease: once it was taken for
+            // lost, the wait it would end may be a new run's.
+            if (active?.leaseFenced === true) this.#underRunLease(task, () => { this.engine.getRunHistory()?.endTriggerWait(task.id, 'open'); });
+            else this.engine.getRunHistory()?.endTriggerWait(task.id, 'open');
           } catch (err: unknown) {
             process.stderr.write(
               `[lynox:worker] un-park failed for ${task.id}: ${err instanceof Error ? err.message : String(err)}\n`,
@@ -4242,12 +4515,18 @@ export class WorkerLoop {
       // restarted the run its owner had just stopped. The flag is sufficient here
       // because the controller abort is what produced the dismissal. Declared above the
       // block because the notification below reads it too.
-      this.#recordRun(
+      const booked = this.#recordRun(
         taskManager,
         task.id,
         truncatedResult,
         endedByOwner ? 'stopped' : (questionWentUnanswered || budgetCut !== null ? 'failed' : 'success'),
       );
+      // A run that parked and was taken for lost meanwhile: its end was recorded and told where it
+      // was taken for lost, so nothing of it is told from here either.
+      if (booked.displaced) {
+        logDisplaced(task);
+        return;
+      }
     }
 
     // A refused member connection is told as `#recordRun` recorded it: its lines under the
@@ -4886,7 +5165,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true; readonly booked?: RunBooked }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4899,7 +5178,9 @@ export class WorkerLoop {
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
       // end or to tell: nothing was booked here, and nothing is told from here either.
-      const recorded = this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined);
+      // `booked`: the caller recorded the run already, inside a transaction of its own, and only
+      // the telling is left for after it committed.
+      const recorded = opts?.booked ?? this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined);
       if (recorded.displaced) {
         logDisplaced(task);
         return;

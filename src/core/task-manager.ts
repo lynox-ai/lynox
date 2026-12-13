@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { UntrustedCause } from './untrusted-signals.js';
 import type { RunHistory } from './run-history.js';
+import type { LostWait } from './trigger-store.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, TaskStatus, TaskPriority, MemoryScopeRef, PipelineMode, ModelTier } from '../types/index.js';
 import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { BulkTriggerEffect } from '../types/pipeline.js';
@@ -1162,6 +1163,31 @@ export class TaskManager {
     this.history.releaseTriggerLease(id, holder);
   }
 
+  /** Whether a parked trigger is held under the lease of the run that asked, live or lapsed. */
+  heldByAskingRun(id: string): boolean {
+    return this.history.triggerHeldByAskingRun(id);
+  }
+
+  /** Whether a parked trigger is held under a lease of the run that asked that still lives at `now`. */
+  askingRunLeaseLives(id: string, now?: string): boolean {
+    return this.history.triggerAskingRunLeaseLives(id, now);
+  }
+
+  /** Parked triggers whose asking run's lease ran out without a recorded end: the run is lost. */
+  getLostWaiting(now?: string): TriggerRecord[] {
+    return this.history.getLostWaitingTriggers(now);
+  }
+
+  /** Whether one trigger is such a lost wait now. */
+  isLostWait(id: string, now?: string): boolean {
+    return this.history.isLostTriggerWait(id, now);
+  }
+
+  /** Settle a lost wait in one transaction: the wait ends, `book` records the run, the lease is cleared. */
+  settleLostWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this.history.settleLostTriggerWait(id, now, book);
+  }
+
   /** Update the watch_config JSON for a watch trigger (e.g. to store last_hash). */
   updateWatchConfig(id: string, config: Record<string, unknown>): void {
     this.history.updateTriggerWatchConfig(id, JSON.stringify(config));
@@ -1235,6 +1261,10 @@ export class TaskManager {
    *   (`worker-loop.ts`), so switching it on again makes it due.
    * @param opts.retryAt For a one-shot recorded `not_run`: when it is due again. Ignored for any
    *   other status, a schedule kept for another reason, a cron and a watch.
+   * @param opts.scheduleFrom The time a cron's next occurrence and a watch's next interval are
+   *   counted from, instead of now: for a run recorded long after it started (a lost run whose
+   *   question waited), so an occurrence that came due since it started runs once. A one-shot
+   *   and a schedule kept for another reason ignore it.
    * @returns Whether this scheduled a retry of the run. The caller reports a failure only
    *   when it did not, so this is the one place that decides — a second copy of the retry
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
@@ -1242,7 +1272,7 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; scheduleFrom?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1259,7 +1289,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; scheduleFrom?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1310,6 +1340,8 @@ export class TaskManager {
     }
 
     const now = new Date();
+    // Where the next run is counted from: now, or the start of a run recorded late (`scheduleFrom`).
+    const from = opts?.scheduleFrom !== undefined && Number.isFinite(Date.parse(opts.scheduleFrom)) ? new Date(opts.scheduleFrom) : now;
     const truncatedResult = result.length > MAX_RUN_RESULT_CHARS
       ? result.slice(0, MAX_RUN_RESULT_CHARS)
       : result;
@@ -1324,7 +1356,7 @@ export class TaskManager {
 
     if (task.schedule_cron) {
       // Recurring cron trigger — always compute next run
-      nextRunAt = nextOccurrence(task.schedule_cron, now).toISOString();
+      nextRunAt = nextOccurrence(task.schedule_cron, from).toISOString();
       // Reset retry count on success
       if (status === 'success') retryCount = 0;
       // Surface the latest run outcome in `status` so silently-failing
@@ -1345,7 +1377,7 @@ export class TaskManager {
     } else if (task.watch_config) {
       // Watch trigger — compute next run from interval
       const config = JSON.parse(task.watch_config) as { interval_minutes: number };
-      nextRunAt = new Date(now.getTime() + config.interval_minutes * 60_000).toISOString();
+      nextRunAt = new Date(from.getTime() + config.interval_minutes * 60_000).toISOString();
       // Reset retry count on success
       if (status === 'success') retryCount = 0;
     } else if (

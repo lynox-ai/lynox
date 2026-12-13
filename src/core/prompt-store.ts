@@ -49,6 +49,8 @@ export type PromptClosedReason =
   | 'plan_paused'       // its plan was paused, because the access the plan ran under ended
   | 'plan_taken_over'   // the owner took its plan over
   | 'plan_ended'        // its plan was no longer waiting on it, and was run again
+  | 'run_lost_scheduled' // the run that asked was lost, and its schedule (a cron or a watch) runs it again
+  | 'run_lost_one_shot'  // the run that asked was lost, and no schedule runs the plan again
   | 'superseded';       // a question the agent asked replaced an open onboarding card
 
 export interface PendingPromptRow {
