@@ -2399,6 +2399,8 @@ describe('the markup list of a target (1010)', () => {
 		const zwj = String.fromCodePoint(0x200d);
 		expect(bulkMarkupItemText({ ...script, text: `location=a${zwnj}b` })).toBe('<script>location=a⟨U+200C⟩b</script>');
 		expect(bulkMarkupItemText({ ...script, text: `location=a${zwnj}b` })).not.toBe(bulkMarkupItemText({ ...script, text: 'location=ab' }));
+		expect(bulkMarkupItemText({ ...script, element: 'style', text: `.a${zwnj}b{}` })).toBe('<style>.a⟨U+200C⟩b{}</style>');
+		// A ZWJ between letters is marked in any text; the case above is the one only code text marks.
 		expect(bulkMarkupItemText({ ...script, element: 'style', text: `.a${zwj}b{}` })).toBe('<style>.a⟨U+200D⟩b{}</style>');
 		// A mark the value already carries is not marked a second time.
 		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B\n']] })).toBe('<a href="https://a.example/⟨U+200B⟩⟨U+000A⟩">');
