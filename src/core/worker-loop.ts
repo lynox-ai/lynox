@@ -1506,14 +1506,14 @@ export class WorkerLoop {
   /**
    * Whether the trigger is a proposal for the lost-wait handling: a plan waiting for the owner's
    * stamp, or one whose latest question a test run by hand asked. A question that cannot be read
-   * counts as such, so the row is left as it is.
+   * counts as `onReadError`: by default as such, so the row is left as it is.
    */
-  #isProposal(task: TriggerRecord): boolean {
+  #isProposal(task: TriggerRecord, onReadError = true): boolean {
     if (mandateNeedsOwnerStamp(task)) return true;
     try {
       return this.engine.getPromptStore()?.getLatestForTrigger(task.id)?.hand_run === 1;
     } catch {
-      return true;
+      return onReadError;
     }
   }
 
@@ -1951,7 +1951,9 @@ export class WorkerLoop {
           // has run out the lost-wait sweep below records it. Re-armed here, the answer would
           // start it again from the top and repeat what came before its question. A proposal
           // and a trigger whose runs come from events keep the way below.
-          if (parked.source !== 'webhook' && parked.source !== 'inbox_event' && !this.#isProposal(parked)
+          // A latest question that cannot be read is judged by the answer already read, so a read
+          // error does not pass over the lease of the run that asked.
+          if (parked.source !== 'webhook' && parked.source !== 'inbox_event' && !this.#isProposal(parked, answered.hand_run === 1)
             && this.#heldByAskingRun(parked.id)) continue;
           if (taskManager.endWait(parked.id, 'open')) {
             // A proposal's question came from a test run by hand; its schedule is not the

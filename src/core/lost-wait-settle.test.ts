@@ -955,3 +955,60 @@ describe('the follow-ups', () => {
     expect(a.notify.mock.calls.length, 'and no push').toBe(aPushes);
   });
 });
+
+describe('the re-arm and the end of a wait, one condition each', () => {
+  it('the re-arm leaves a row its asking run still holds when the latest question cannot be read', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a);
+    await askAndPark(a);
+    expect(b.prompts.answerUser(question(b).id, ANSWER, OWNER_PRINCIPAL)).toBe(true);
+    const before = row(b).next_run_at;
+    vi.spyOn(b.prompts, 'getLatestForTrigger').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const ended = vi.spyOn(b.tm, 'endWait');
+    await tick(b);
+    expect(row(b).status, 'still parked').toBe('waiting');
+    expect(row(b).next_run_at, 'not made due').toBe(before);
+    expect(ended, 'its wait not ended').not.toHaveBeenCalled();
+    expect(b.turns, 'nothing ran').toEqual([]);
+  });
+
+  it('a live run whose lease was cleared ends as displaced when its question times out: aborted, nothing booked, nothing pushed', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    a.db.prepare('UPDATE triggers SET lease_holder = NULL, lease_until = NULL, lease_since = NULL WHERE id = ?').run('p');
+    a.history.getDb().prepare('UPDATE pending_prompts SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), question(a).id);
+    const records = vi.spyOn(a.tm, 'recordTaskRun');
+    const pushed = a.notify.mock.calls.length;
+    await poll();
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(question(a), 'its question timed out, pending until then').toMatchObject({ status: 'expired', closed_reason: 'timed_out' });
+    expect(entry!.controller.signal.aborted, 'aborted').toBe(true);
+    expect(entry!.displaced, 'as displaced').toBe(true);
+    expect(records.mock.results.every((r) => r.value === false), 'nothing booked').toBe(true);
+    expect(row(a).last_run_status, 'no end on the row').toBeNull();
+    expect(a.notify.mock.calls.length, 'nothing pushed').toBe(pushed);
+  });
+
+  it('a live run whose question was closed as lost ends as displaced though it still holds its lease', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    plan(a);
+    await askAndPark(a);
+    const entry = (a.loop as unknown as { activeTasks: Map<string, ActiveTask> }).activeTasks.get('p');
+    const holder = a.tm.leaseOf('p')?.holder;
+    expect(holder, 'the run holds its lease').toEqual(expect.any(String));
+    expect(a.prompts.expirePrompt(question(a).id, 'run_lost_scheduled')).toBe(true);
+    await until(() => a.finished === 1, 'the run\'s turn returned');
+    await settle();
+    expect(entry!.controller.signal.aborted, 'aborted').toBe(true);
+    expect(entry!.displaced, 'as displaced').toBe(true);
+    expect(a.abort, 'its session too').toHaveBeenCalled();
+  });
+});
