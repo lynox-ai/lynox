@@ -1153,13 +1153,15 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // with the rights each route checks. The email editor sends a preview of a shop email to an
   // address the request names and resets, rewrites or restores an email's content. Every write
   // under them counts. Where the shop has turned on the block email editor, WordPress serves each
-  // shop email as a post, and its `email_data` field sets the email's recipient, its copies and
-  // whether it is sent; WordPress's autosave of such a post does not save that field.
+  // shop email as a post. Its `woocommerce_data` field sets the email's recipient, its copies and
+  // whether it is sent, and on the editor's own page `email_data` does the same; which fields such
+  // a post takes is WooCommerce's to extend, so every write to it counts, its content included.
+  // WordPress's autosave of such a post saves none of its fields.
   { path: WOO('onboarding/profile/update-store-currency-and-measurement-units', ''), fields: 'any', effect: 'money', says: 'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows in that currency' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has, or switches its automatic updates' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop install a product, whose code then runs on the shop with every right the site has, reset its installer or disconnect the shop from WooCommerce.com' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
-  { path: WP_WOO_EMAIL, fields: ['email_data'], effect: 'data_to_third_party', says: 'WooCommerce changes who receives this shop email, its copies included, or whether it is sent at all; an order email carries the order\'s and the customer\'s data' },
+  { path: WP_WOO_EMAIL, fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce changes this shop email: its content, who receives it, its copies included, or whether it is sent at all; an order email carries the order\'s and the customer\'s data' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
   // `requests[].path`), which this reading does not follow: every write there counts. The legacy
