@@ -98,6 +98,19 @@ describe('the text of an element that is not running text', () => {
 		expect(bulkMarkupItemText({ ...style, element: 'title', text: `pay${shy}pal` })).toBe(`<title>pay${shy}pal</title>`);
 	});
 
+	it('reads the text of a title or textarea outside HTML as code, where it can hold a link', () => {
+		const shy = ch(0xad);
+		for (const namespace of ['svg', 'math']) {
+			for (const element of ['title', 'textarea']) {
+				const item: BulkMarkupItem = { ...style, namespace, element, text: href };
+				expect(bulkMarkupItemParts(item).filter((p) => p.own && p.text !== element).map((p) => [p.text, p.dir]), `${namespace}:${element}`)
+					.toEqual([[href, 'ltr']]);
+				expect(bulkMarkupItemText({ ...item, text: `pay${shy}pal` })).toBe(`<${namespace}:${element}>pay${mark(0xad)}pal</${namespace}:${element}>`);
+			}
+		}
+		expect(dir('title', href)).toEqual([[href, 'auto']]);
+	});
+
 	it('marks a line break in it, except in script and style, whose layout is the code', () => {
 		expect(bulkMarkupItemText({ ...style, element: 'noscript', text: 'a\nb' })).toBe(`<noscript>a${mark(0x0a)}b</noscript>`);
 		expect(bulkMarkupItemText({ ...style, element: 'script', text: 'a\nb' })).toBe('<script>a\nb</script>');
