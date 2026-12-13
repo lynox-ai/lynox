@@ -33,7 +33,7 @@ import {
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { bulkWriterFor, runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
-import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyPairedAfter, shopifyProductWriteAccess, shopifySeoEntityFields, shopifyTargetIo } from './bulk-shopify.js';
+import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyPairedAfter, shopifyProductWriteAccess, shopifySeoEntityFields, shopifyTargetIo, shopifyTitlesNotFound } from './bulk-shopify.js';
 import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
@@ -220,11 +220,11 @@ function serve(s: Store): () => void {
     if (typeof variables['q'] === 'string') {
       // The search as the store reads it, strictly: a `$q` of another shape fails the test.
       // A term is one quoted value, or a list of them joined by OR in parentheses, all of one key.
-      const m = /^id:>(\d+)((?: AND (?:(?:product_type|vendor|status):"[^"]*"|\((?:product_type|vendor|status):"[^"]*"(?: OR (?:product_type|vendor|status):"[^"]*")+\)))*)$/.exec(variables['q'])!;
+      const m = /^id:>(\d+)((?: AND (?:(?:product_type|vendor|status|title):"[^"]*"|\((?:product_type|vendor|status|title):"[^"]*"(?: OR (?:product_type|vendor|status|title):"[^"]*")+\)))*)$/.exec(variables['q'])!;
       const afterId = Number(m[1]);
-      const terms = [...m[2]!.matchAll(/ AND (?:\(([^)]*)\)|((?:product_type|vendor|status):"[^"]*"))/g)].map((t) => {
-        const parts = [...(t[1] ?? t[2]!).matchAll(/(product_type|vendor|status):"([^"]*)"/g)];
-        const key = parts[0]![1] as 'product_type' | 'vendor' | 'status';
+      const terms = [...m[2]!.matchAll(/ AND (?:\(([^)]*)\)|((?:product_type|vendor|status|title):"[^"]*"))/g)].map((t) => {
+        const parts = [...(t[1] ?? t[2]!).matchAll(/(product_type|vendor|status|title):"([^"]*)"/g)];
+        const key = parts[0]![1] as 'product_type' | 'vendor' | 'status' | 'title';
         if (parts.some((x) => x[1] !== key)) throw new Error(`an OR group mixes keys: ${variables['q'] as string}`);
         return [key, parts.map((x) => x[2]!)] as const;
       });
@@ -233,8 +233,9 @@ function serve(s: Store): () => void {
       // Matched like Shopify matches a quoted value: whole value, letter case ignored (measured,
       // M-F1), and diacritics folded, so `Gemuse` lists `Gemüse` too (measured, M-F2).
       const folded = (t: string): string => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+      // A title is the product's own, matched whole as the store's search takes it (measured 2026-12-13).
       const inGroup = (id: number): boolean => terms.every(([k, vs]) => {
-        const held = s.groups?.get(id)?.[k];
+        const held = k === 'title' ? s.products.get(id)?.['title'] as string | undefined : s.groups?.get(id)?.[k];
         return held !== undefined && vs.some((v) => folded(held) === folded(v));
       });
       const ids = [...s.products.keys()].filter((id) => id > afterId && inGroup(id)).sort((a, b) => a - b).slice(0, variables['n'] as number);
@@ -825,6 +826,91 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     expect(shopifyListFiltersOf({ source: source() })).toEqual({});
     expect(shopifyListFiltersOf({ source: parseListSource(HOST, { form: 'shopify_media', after: { alt: 'x' } }, 'PATCH', scan) })).toBeNull();
     expect(shopifyListFiltersOf(null)).toBeNull();
+  });
+});
+
+// A run over a few products the owner names by title (to try lynox on one product first).
+describe('reading a store\'s products named by title', () => {
+  const named = (title: string | string[]): BulkListSource =>
+    parseListSource(HOST, { form: 'shopify', filters: { title }, after: { seo_title: 'New title' } }, 'PATCH', scan);
+  /** Read each listed product too, under the flag, as the owner's start does. */
+  async function previewed(id: string): Promise<Awaited<ReturnType<typeof runBulkPreview>>> {
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    vi.stubEnv(FLAG, '1');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    return runBulkPreview(id, deps());
+  }
+
+  it('lists exactly the products of that title, under a grant for that title', async () => {
+    fill(4);
+    const id = startedList(named('T2'));
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(s.requests.map((r) => r.variables['q'])).toEqual(['id:>0 AND title:"T2"']);
+    expect(minted).toEqual([{ phase: 'list', afterId: 0, filters: { title: 'T2' } }]);
+    expect(ledger.externalTargetKeys(id)).toEqual([gid(20)]);
+  });
+
+  it('previews the products found and says how many named titles no product holds, without naming them', async () => {
+    fill(4);
+    const id = startedList(named(['T3', 'Gibt es nicht']));
+    const out = await previewed(id);
+    expect(out.status).toBe('done');
+    expect(ledger.getStatus(id)!.phase).toBe('previewed');
+    expect(ledger.getPreview(id).map((t) => t.key)).toEqual([gid(30)]);
+    expect(out.summary).toContain(BULK_NOTICES.en.titlesNotFound(1, 2));
+    expect(out.summary).not.toContain('Gibt es nicht');
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.invalidReasons)).toEqual(['Gibt es nicht']);
+  });
+
+  it('says nothing is missing where every title was found', async () => {
+    fill(4);
+    const id = startedList(named(['T1', 'T4']));
+    const out = await previewed(id);
+    expect(out.summary).not.toContain('match no product');
+    expect(shopifyTitlesNotFound(ledger.getListRun(id)!.source.filters, ledger.targetTitles(id, 5), ledger.getStatus(id)!.invalidReasons)).toEqual([]);
+  });
+
+  it('takes both products of a title two products share, for the owner to see in the preview', async () => {
+    fill(4);
+    s.products.get(40)!['title'] = 'T2';
+    const id = startedList(named('T2'));
+    expect((await previewed(id)).status).toBe('done');
+    expect(ledger.getPreview(id).map((t) => t.key)).toEqual([gid(20), gid(40)]);
+  });
+
+  it('halts before anything is read for a preview where more than five products hold the titles named', async () => {
+    fill(7);
+    for (const p of s.products.values()) p['title'] = 'Same';
+    const id = startedList(named('Same'));
+    const out = await runBulkPreview(id, deps());
+    expect(out.status).toBe('halted');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.listTooLarge);
+  });
+
+  it('takes five products of one title', async () => {
+    fill(5);
+    for (const p of s.products.values()) p['title'] = 'Same';
+    const id = startedList(named('Same'));
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.externalTargetKeys(id)).toHaveLength(5);
+  });
+
+  it('says no product has the title where the store lists none', async () => {
+    fill(4);
+    const id = startedList(named('Gibt es nicht'));
+    const out = await runBulkPreview(id, deps());
+    expect(out.summary).toContain(BULK_NOTICES.en.listNoMatch('title'));
+  });
+
+  it('keeps the products its list read: one given the title after the list was read is not added', async () => {
+    fill(4);
+    const id = startedList(named('T2'));
+    await previewed(id);
+    const before = s.requests.filter((r) => typeof r.variables['q'] === 'string').length;
+    s.products.get(30)!['title'] = 'T2';
+    expect(ledger.resumePreview(id).ok).toBe(false);
+    expect(ledger.externalTargetKeys(id)).toEqual([gid(20)]);
+    expect(s.requests.filter((r) => typeof r.variables['q'] === 'string')).toHaveLength(before);
   });
 });
 

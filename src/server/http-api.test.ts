@@ -16514,6 +16514,33 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('names a title run\'s titles no product holds only once it is previewed, and nothing for a run not named by title', async () => {
+      const host = 'acme.myshopify.com';
+      const plan = (filters?: Record<string, unknown>): string => {
+        const source = parseListSource(host, { form: 'shopify', ...(filters ? { filters } : {}), after: { seo_title: 'x' } }, 'PATCH', () => null);
+        const planned = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source, readContract: listReadContract(host, source) });
+        if (!planned.ok) throw new Error('not planned');
+        return planned.status.id;
+      };
+      const shown = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['listTitlesNotFound'];
+      const titled = plan({ title: ['Bio Tee', 'Gibt es nicht'] });
+      expect(await shown(titled)).toBeNull();
+      // Previewed with no product read (the store held neither title): both are named, in the filter's order.
+      const titles = vi.spyOn(bulkLedger, 'targetTitles').mockReturnValue(['bio tee']);
+      const real = bulkLedger.getStatus.bind(bulkLedger);
+      const status = vi.spyOn(bulkLedger, 'getStatus').mockImplementation((...args: Parameters<typeof bulkLedger.getStatus>) => {
+        const got = real(...args);
+        return got === null ? null : { ...got, phase: 'previewed' };
+      });
+      try {
+        expect(await shown(titled)).toEqual(['Gibt es nicht']);
+        expect(await shown(plan({ product_type: 'Tee' }))).toBeNull();
+      } finally {
+        titles.mockRestore();
+        status.mockRestore();
+      }
+    });
+
     it('shows a Shopify list\'s read address as the store\'s GraphQL endpoint, with no write verb, and its filters as an empty set', async () => {
       const host = 'acme.myshopify.com';
       const source = parseListSource(host, { form: 'shopify', after: { seo_title: 'x' } }, 'PATCH', () => null);

@@ -33,9 +33,9 @@ import {
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
 import { shownLinkDomain, verdictTextRefusalOf } from './bulk-judge.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
-import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
+import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFound, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
-import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
+import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyFilterValues, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
 import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
@@ -425,13 +425,17 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // A filtered list whose every listed product fell out as `not_in_filter` matched nothing either
   // (PRD shopify-preset §22.2 item 7): it says so as a list that listed none does.
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
+  // Products named by title: a named title no product of the run holds is said, as a count.
+  const missing = list === null ? null : shopifyTitlesNotFound(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.invalidReasons ?? { read_failed: 1 });
+  const named = list?.source.filters['title'];
+  const notFound = missing === null || missing.length === 0 || named === undefined ? '' : ` ${say.titlesNotFound(missing.length, shopifyFilterValues(named).length)}`;
   // Closed under the trigger's run lease, as a halt is: the loop that reads the run on closes it.
   let finished = false;
   if (!leased(() => { finished = ledger.finishPreview(runId); })) return displaced();
   if (!finished) {
     return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.previewStopped, say) };
   }
-  return { status: 'done', summary: costed(summarize(ledger, runId, noneLeft ?? say.previewDone, say)) };
+  return { status: 'done', summary: costed(summarize(ledger, runId, noneLeft ?? `${say.previewDone}${notFound}`, say)) };
 
   /**
    * Read the run's list, page by page from the one after the last recorded, until a short
@@ -615,6 +619,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         if (recorded.reason === 'too_large') return halt(BULK_HALT_REASONS.listTooLarge);
         return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.listStopped, say) };
       }
+      // A run over products named by title reads a few products, never a group: two products may
+      // share a title, so the cap is on the products listed, not only on the titles named.
+      if (filters['title'] !== undefined && recorded.total > SHOPIFY_LIST_TITLE_MAX) return halt(BULK_HALT_REASONS.listTooLarge);
       if (page.count < (media ? SHOPIFY_MEDIA_LIST_PAGE_SIZE : SHOPIFY_LIST_PAGE_SIZE)) break;
       // A full page whose ids were all unusable leaves the cursor where it was: the next page
       // would be the same one.

@@ -26,8 +26,8 @@ export type BulkPhase = 'apply' | 'preview' | 'judge';
 export type BulkAtomicCause = 'failed' | 'stopped' | 'time' | 'operator';
 
 /** Which filters a Shopify list names, for its sentences: its group (`both` = type and vendor), a
- *  status alone, or a group read among one status (`group_status`). */
-export type ShopifyFilterKind = 'product_type' | 'vendor' | 'both' | 'status' | 'group_status';
+ *  status alone, a group read among one status (`group_status`), or products named by title. */
+export type ShopifyFilterKind = 'product_type' | 'vendor' | 'both' | 'status' | 'group_status' | 'title';
 
 export interface BulkNotices {
   readonly applyDone: string;
@@ -41,6 +41,9 @@ export interface BulkNotices {
   /** A filtered list whose search listed products, every one of them spelled otherwise than the
    *  filter (`not_in_filter`, PRD shopify-preset §22.4): products exist, none as written. */
   listNoneLeft(filters: ShopifyFilterKind, many?: boolean): string;
+  /** A list of products named by title whose preview found `missing` of the `named` titles in no
+   *  product: how many, never which (the owner's page names them; the model has its own plan). */
+  titlesNotFound(missing: number, named: number): string;
   readonly judgeDone: string;
   applyCounts(c: BulkApplyCounts): string;
   previewCounts(read: number, invalid: number, unread: number, total: number): string;
@@ -160,7 +163,9 @@ const EN: BulkNotices = Object.freeze({
   listEmpty: 'Bulk list read done. The list holds no target that could be planned.',
   listWaiting: 'Bulk list read done. Review the targets, then start reading them.',
   // `many`: at least one filter lists values (ux U-175); one value each reads as it always did.
-  listNoMatch: (filters: ShopifyFilterKind, many = false) => filters === 'status'
+  listNoMatch: (filters: ShopifyFilterKind, many = false) => filters === 'title'
+    ? `List read: no product has ${many ? 'any of the titles' : 'the title'} in the filter. Check ${many ? 'the titles' : 'the title'} in the store, then ask lynox in a chat to plan the list again.`
+    : filters === 'status'
     ? `List read: no product has ${many ? 'any of the statuses' : 'the status'} in the filter. Check the products' status in the store, then ask lynox in a chat to plan the list again.`
     : filters === 'group_status'
     ? 'List read: no product matches both the group and the status in the filter. Check them in the store, then ask lynox in a chat to plan the list again.'
@@ -171,7 +176,9 @@ const EN: BulkNotices = Object.freeze({
     : filters === 'both'
     ? 'List read: no product has both the product type and the vendor in the filter. Check both values in the store, then ask lynox in a chat to plan the list again.'
     : `List read: no product has the ${filters === 'product_type' ? 'product type' : 'vendor'} in the filter. Check the value in the store, then ask lynox in a chat to plan the list again.`,
-  listNoneLeft: (filters: ShopifyFilterKind, many = false) => filters === 'status'
+  listNoneLeft: (filters: ShopifyFilterKind, many = false) => filters === 'title'
+    ? `Preview: products found, but none with ${many ? 'a title spelled as one' : 'the title spelled as'} in the filter. Ask lynox in a chat to plan again with the spelling the store shows.`
+    : filters === 'status'
     ? `Preview: products found, but none with ${many ? 'any of the statuses' : 'the status'} in the filter. Ask lynox in a chat to plan the list again.`
     : filters === 'group_status'
     ? 'Preview: products found, but none with both group and status as in the filter. Ask lynox in a chat to plan again with the spellings the store shows.'
@@ -182,6 +189,7 @@ const EN: BulkNotices = Object.freeze({
     : filters === 'both'
     ? 'Preview: products found, but none with both product type and vendor spelled as in the filter. Ask lynox in a chat to plan again with the spellings the store shows.'
     : `Preview: products found, but none with the ${filters === 'product_type' ? 'product type' : 'vendor'} spelled as in the filter. Ask lynox in a chat to plan again with the spelling the store shows.`,
+  titlesNotFound: (missing: number, named: number) => `${String(missing)} of the ${String(named)} titles in the filter match no product in the store; those products are not in this run, and the run's page names the titles.`,
   judgeDone: 'Bulk judge done. The run is ready for review.',
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unclear: sent without a clear answer, not sent again.`,
@@ -419,7 +427,9 @@ const DE: BulkNotices = Object.freeze({
   readDone: 'Lesen fertig. Als Nächstes werden die Ziele beurteilt.',
   listEmpty: 'Liste gelesen. Sie enthält kein Ziel, das sich planen lässt.',
   listWaiting: 'Liste gelesen. Prüf die Ziele und starte dann das Lesen.',
-  listNoMatch: (filters: ShopifyFilterKind, many = false) => filters === 'status'
+  listNoMatch: (filters: ShopifyFilterKind, many = false) => filters === 'title'
+    ? `Liste gelesen: Kein Produkt hat ${many ? 'einen der Titel' : 'den Titel'} aus dem Filter. Prüf ${many ? 'die Titel' : 'den Titel'} im Shop und bitte lynox im Chat, die Liste neu zu planen.`
+    : filters === 'status'
     ? `Liste gelesen: Kein Produkt hat ${many ? 'einen der Status' : 'den Status'} aus dem Filter. Prüf den Status der Produkte im Shop und bitte lynox im Chat, die Liste neu zu planen.`
     : filters === 'group_status'
     ? 'Liste gelesen: Kein Produkt passt zugleich zur Gruppe und zum Status aus dem Filter. Prüf beides im Shop und bitte lynox im Chat, die Liste neu zu planen.'
@@ -430,7 +440,9 @@ const DE: BulkNotices = Object.freeze({
     : filters === 'both'
     ? 'Liste gelesen: Kein Produkt hat zugleich Produkttyp und Anbieter aus dem Filter. Prüf beide Werte im Shop und bitte lynox im Chat, die Liste neu zu planen.'
     : `Liste gelesen: Kein Produkt hat den ${filters === 'product_type' ? 'Produkttyp' : 'Anbieter'} aus dem Filter. Prüf den Wert im Shop und bitte lynox im Chat, die Liste neu zu planen.`,
-  listNoneLeft: (filters: ShopifyFilterKind, many = false) => filters === 'status'
+  listNoneLeft: (filters: ShopifyFilterKind, many = false) => filters === 'title'
+    ? `Vorschau: Produkte gefunden, aber bei keinem ist der Titel so geschrieben wie ${many ? 'einer' : 'der'} im Filter. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.`
+    : filters === 'status'
     ? `Vorschau: Produkte gefunden, aber keines hat ${many ? 'einen der Status' : 'den Status'} aus dem Filter. Bitte lynox im Chat, die Liste neu zu planen.`
     : filters === 'group_status'
     ? 'Vorschau: Produkte gefunden, aber bei keinem stimmen Gruppe und Status beide mit dem Filter überein. Bitte lynox im Chat, mit den Schreibweisen aus dem Shop neu zu planen.'
@@ -441,6 +453,7 @@ const DE: BulkNotices = Object.freeze({
     : filters === 'both'
     ? 'Vorschau: Produkte gefunden, aber bei keinem sind Produkttyp und Anbieter beide wie im Filter geschrieben. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.'
     : `Vorschau: Produkte gefunden, aber bei keinem ist der ${filters === 'product_type' ? 'Produkttyp' : 'Anbieter'} wie im Filter geschrieben. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.`,
+  titlesNotFound: (missing: number, named: number) => `${String(missing)} der ${String(named)} Titel aus dem Filter passen zu keinem Produkt im Shop; diese Produkte sind nicht in diesem Lauf, die Seite des Laufs nennt die Titel.`,
   judgeDone: 'Beurteilung fertig. Der Massenlauf wartet auf deine Prüfung.',
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unklar: gesendet ohne klare Antwort, nicht wiederholt.`,

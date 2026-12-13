@@ -2378,6 +2378,19 @@ export class BulkLedger {
     return found;
   }
 
+  /**
+   * The titles a run's reads stored, at most `max` of them in plan order: for a run over a few
+   * products named by title, which of the named titles a product of the run holds
+   * (`shopifyTitlesNotFound`). Only targets with a title: one left out unread, or for a value it
+   * holds, has none.
+   */
+  targetTitles(runId: string, max: number): string[] {
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL ORDER BY seq LIMIT ?')
+      .all(runId, Math.max(0, Math.floor(max))) as { target_title: string }[];
+    return rows.map((r) => this.engineDb.dec(r.target_title));
+  }
+
   /** The most recent runs, newest first, as counters. */
   listRuns(limit = 10, now: number = Date.now()): BulkRunStatus[] {
     this.freeDeadReads();

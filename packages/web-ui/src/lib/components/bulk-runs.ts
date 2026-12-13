@@ -209,6 +209,9 @@ export interface BulkRunDetailData extends BulkRun {
 	listFirstPage: string | null;
 	/** A Shopify list narrowed to a product type and/or vendor: the values as the planner gave them (supplied text). */
 	listFilters: Readonly<Record<string, string | readonly string[]>> | null;
+	/** A run over products named by title, once previewed: the named titles no product of the run
+	 *  holds (supplied text). Null or absent for any other run and on an older engine. */
+	listTitlesNotFound?: readonly string[] | null | undefined;
 	listStartChecksum: string | null;
 	/** An undone run: the undo that took it back and when its last target was taken back. Absent on an older engine. */
 	undoneBy?: { runId: string; at: string } | null | undefined;
@@ -401,7 +404,7 @@ export function bulkEveryPhaseCause(
  *  plan: a write run halts on some of the same keys for other reasons (three failed writes,
  *  not reads), so it keeps the engine's reason. */
 export function bulkHaltText(
-	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'targetSystem' | 'costUsd' | 'costCapUsd' | 'judge' | 'listFirstPage' | 'judgeServedBy' | 'judgeOwnKey'> & { listForm?: string | null | undefined },
+	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'targetSystem' | 'costUsd' | 'costCapUsd' | 'judge' | 'listFirstPage' | 'judgeServedBy' | 'judgeOwnKey'> & { listForm?: string | null | undefined; listFilters?: BulkRunDetailData['listFilters'] | undefined },
 	managed: boolean | null,
 	i18n: BulkI18n,
 	/** Whether the preview marks a target with a failure ({@link bulkShowsFailure}). */
@@ -425,6 +428,8 @@ export function bulkHaltText(
 	const beforeKey = key === 'blocked' || key === 'spendLimit' ? `bulk.halt.${key}_before_${tier}`
 		: judgedUnavailable ? 'bulk.halt.unavailable_judge_before'
 		// A Shopify list narrows by product type or vendor; any other list only where its source splits (U-186).
+		// A run over a few products named by title holds at most five: two may share a title.
+		: key === 'listTooLarge' && run.listFilters?.['title'] !== undefined ? 'bulk.halt.listTooLarge_before_title'
 		: key === 'listTooLarge' && (run.listForm === 'shopify' || run.listForm === 'shopify_filtered') ? 'bulk.halt.listTooLarge_before_shopify'
 		: `bulk.halt.${key}_before`;
 	// A step that promises going on stands only where the page offers to go on (ux U-105 L1): a
@@ -1083,6 +1088,9 @@ export function bulkListFilterText(filters: Readonly<Record<string, string | rea
 	const values = bulkFilterValues(i18n, folded);
 	const type = filters['product_type'];
 	const vendor = filters['vendor'];
+	// Products named by title stand alone: "the products", as two may share a title (U-670).
+	const title = filters['title'];
+	if (title !== undefined) return i18n.tf(typeof title === 'string' ? 'bulk.list.filter_title' : 'bulk.list.filter_titles', { titles: values(title) });
 	if (type !== undefined && vendor !== undefined) return i18n.tf('bulk.list.filter_both', { type: values(type), vendor: values(vendor) });
 	if (type !== undefined) return i18n.tf('bulk.list.filter_type', { type: values(type) });
 	if (vendor !== undefined) return i18n.tf('bulk.list.filter_vendor', { vendor: values(vendor) });
@@ -1109,7 +1117,8 @@ function bulkFilterValues(i18n: BulkI18n, folded: boolean): (v: string | readonl
  *  filter: a planner asked for every product often lists all of them, and "only" beside the whole
  *  set would promise a narrowing there is not. */
 export function bulkListStatusText(filters: Readonly<Record<string, string | readonly string[]>> | null, i18n: BulkI18n): string | null {
-	if (filters === null) return null;
+	// Products named by title: the title line names them, in whatever status they are.
+	if (filters === null || filters['title'] !== undefined) return null;
 	const status = filters['status'];
 	if (status !== undefined) {
 		const values = typeof status === 'string' ? [status] : status;
@@ -1123,6 +1132,17 @@ export function bulkListStatusText(filters: Readonly<Record<string, string | rea
 	}
 	const group = filters['product_type'] !== undefined || filters['vendor'] !== undefined;
 	return i18n.t(group ? 'bulk.list.any_status' : 'bulk.list.all_status');
+}
+
+/** The line naming the titles of a run over products named by title that no product of the run
+ *  holds, above the targets where the run is approved (U-670): each title isolated in its own
+ *  quotes, as the filter line names it; null when every title was found or the run names none. */
+export function bulkTitlesNotFoundText(missing: readonly string[] | null | undefined, i18n: BulkI18n): string | null {
+	if (!missing || missing.length === 0) return null;
+	const quoted = missing.map((x) => i18n.tf('bulk.list.value', { value: bulkIsolatedName(x) }));
+	return missing.length === 1
+		? i18n.tf('bulk.list.title_not_found', { title: quoted[0]! })
+		: i18n.tf('bulk.list.titles_not_found', { titles: quoted.join(', ') });
 }
 
 /** Every status a Shopify product can have, as the store's search spells them. */

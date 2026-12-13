@@ -27,7 +27,7 @@ import { LIST_QUERY_MAX } from '../tools/permission-guard.js';
 import {
   SHOPIFY_ALT_MAX_CHARS, SHOPIFY_LIST_FILTER_KEYS, SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS,
   shopifyMetafieldKeyOf,
-  isShopifyAltLength, isShopifyFilterValue, isShopifyFilterValues, isShopifyListFilters, isShopifyStatusValues, isShopifyStoreHostName, SHOPIFY_STATUS_REFUSAL, shopifyFilterListRefusal, shopifyFilterRefusal,
+  isShopifyAltLength, isShopifyFilterValue, isShopifyFilterValues, isShopifyListFilters, isShopifyStatusValues, isShopifyStoreHostName, isShopifyTitleValues, SHOPIFY_STATUS_REFUSAL, SHOPIFY_TITLE_REFUSAL, shopifyFilterListRefusal, shopifyFilterRefusal,
   type ShopifyListFilterValue, type ShopifyWriteForm,
 } from './shopify-graphql.js';
 
@@ -339,8 +339,8 @@ function parseShopifyListSource(host: string, input: Record<string, unknown>, sc
 
 /**
  * A Shopify list's filters as the planner gave them: absent for every product; otherwise an
- * object naming `product_type`, `vendor`, `status` or several, each value one its rule takes. An empty
- * object or an empty value is refused, never read as "no filter": that would turn a run over
+ * object naming `product_type`, `vendor`, `status` or several, or `title` alone, each value one its
+ * rule takes. An empty object or an empty value is refused, never read as "no filter": that would turn a run over
  * one group into a run over the whole store.
  */
 function parseShopifyFilters(raw: unknown, scan: (text: string) => string | null): Record<string, ShopifyListFilterValue> {
@@ -367,6 +367,8 @@ function parseShopifyFilters(raw: unknown, scan: (text: string) => string | null
       }
       // Its size and its duplicates: after each value, so a refused value is named as such.
       if (!isShopifyFilterValues(value)) throw new BulkSourceError(shopifyFilterListRefusal(key));
+      // A few products by title, never a group's worth: its own cap, not the groups' list size.
+      if (key === 'title' && !isShopifyTitleValues(value)) throw new BulkSourceError(SHOPIFY_TITLE_REFUSAL);
       filters[key] = [...(value as string[])];
       continue;
     }
@@ -374,6 +376,8 @@ function parseShopifyFilters(raw: unknown, scan: (text: string) => string | null
     if (scan(value) !== null) throw new BulkSourceError(`source_list.filters.${key} holds something that looks like a credential.`);
     filters[key] = value;
   }
+  // A title names the run's products by itself: a group or a status beside it is refused, not dropped.
+  if (filters['title'] !== undefined && Object.keys(filters).length > 1) throw new BulkSourceError(SHOPIFY_TITLE_REFUSAL);
   return filters;
 }
 

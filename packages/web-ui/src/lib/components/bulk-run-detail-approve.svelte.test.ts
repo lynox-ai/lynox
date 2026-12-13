@@ -247,6 +247,22 @@ describe('approving a preview', () => {
 			await render();
 			expect(texts()).toContain('Gelesen werden nur Produkte mit dem Status „aktiv“.');
 		});
+		it('names the titles no product holds after the title line, before the approval, and no status (U-670)', async () => {
+			german();
+			run = makeRun({ listFilters: { title: ['Bio Tee', 'Gibt es nicht'] }, listTitlesNotFound: ['Gibt es nicht'] });
+			await render();
+			const all = texts();
+			const line = 'Im Shop gibt es kein Produkt mit dem Titel „Gibt es nicht“. Es ist nicht in diesem Lauf. lynox sucht nach dem ganzen Titel, nicht nach einem Teil davon oder einem ähnlichen. Prüf den Titel im Shop und bitte lynox im Chat, dafür einen neuen Lauf zu planen.';
+			expect(all[all.indexOf('Gelesen werden nur die Produkte mit einem dieser Titel: „Bio Tee“ oder „Gibt es nicht“.') + 1]).toBe(line);
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent?.replace(/[\u2068\u2069]/g, '')).toBe(line);
+			expect(target.textContent).not.toContain('Status');
+		});
+		it('names no missing title where every title was found', async () => {
+			german();
+			run = makeRun({ listFilters: { title: 'Bio Tee' }, listTitlesNotFound: [] });
+			await render();
+			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')).toBeNull();
+		});
 		it('names no status for a list that is not a store\'s products', async () => {
 			german();
 			run = makeRun({ listFilters: null });
