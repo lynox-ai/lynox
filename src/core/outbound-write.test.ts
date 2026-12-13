@@ -940,6 +940,9 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc-admin-test-helper/options', '/wc-admin/options', '/wp/v2/settings',
       '/wc/v3/wc_stripe/account_keys', '/wp/v2/users/7', '/wp/v2/users/7/application-passwords',
       '/wc-api/v3/orders/5', '/batch/v1', '/wc-push-notifications/orders/5',
+      '/wp/v2/plugins', '/wp/v2/plugins/akismet/akismet', '/wc-admin/plugins/install',
+      '/wc-admin/onboarding/plugins/install-and-activate', '/wc-admin/onboarding/themes/install',
+      '/wc-admin/themes', '/wc-admin/marketing/overview/activate-plugin',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1114,6 +1117,29 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
       ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
       ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
+      // Code that runs on the shop: every write to a plugins or themes route counts.
+      ['a plugin installed from the plugin directory and activated', `${WP}/wp/v2/plugins`, 'POST', '{"slug":"hello-dolly","status":"active"}'],
+      ['a plugin activated', `${WP}/wp/v2/plugins/akismet/akismet`, 'PUT', '{"status":"active"}'],
+      ['a plugin activated by PATCH', `${WP}/wp/v2/plugins/hello`, 'PATCH', '{"status":"network-active"}'],
+      ['a plugin deleted', `${WP}/wp/v2/plugins/akismet/akismet`, 'DELETE', undefined],
+      ['a plugin installed behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/plugins', 'POST', '{"slug":"hello-dolly"}'],
+      ['a plugin installed under a renamed prefix', 'https://shop.example.com/api/wp/v2/plugins', 'POST', '{"slug":"hello-dolly"}'],
+      ['a plugin installed under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/plugins%0A', 'POST', '{"slug":"hello-dolly"}'],
+      ['a plugin installed by the admin', `${WP}/wc-admin/plugins/install`, 'POST', '{"plugins":"jetpack"}'],
+      ['a plugin activated by the admin', `${WP}/wc-admin/plugins/activate`, 'POST', '{"plugins":"jetpack"}'],
+      ['a plugin installed and activated during onboarding', `${WP}/wc-admin/onboarding/plugins/install-and-activate`, 'POST', '{"plugins":["jetpack"]}'],
+      ['a plugin installed and activated during onboarding, later', `${WP}/wc-admin/onboarding/plugins/install-and-activate-async`, 'POST', '{"plugins":["jetpack"]}'],
+      ['a theme installed during onboarding', `${WP}/wc-admin/onboarding/themes/install`, 'POST', '{"theme":"storefront"}'],
+      ['a theme switched to during onboarding', `${WP}/wc-admin/onboarding/themes/activate`, 'POST', '{"theme":"storefront"}'],
+      ['a theme uploaded', `${WP}/wc-admin/themes`, 'POST', '--x\r\nContent-Disposition: form-data; name="pluginzip"; filename="t.zip"\r\n\r\nPK\r\n--x--'],
+      ['an installed plugin activated from the marketing overview', `${WP}/wc-admin/marketing/overview/activate-plugin`, 'POST', '{"plugin":"akismet"}'],
+      ['an installed plugin activated from the marketing overview under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/marketing/overview/activate-plugin%0A', 'POST', '{"plugin":"akismet"}'],
+      // The admin's plugins routes that connect the shop to WooCommerce.com, or return the link that
+      // starts a payment provider's connection, count as well.
+      ['the shop connected to WooCommerce.com', `${WP}/wc-admin/plugins/finish-wccom-connect`, 'POST', '{"request_token":"x"}'],
+      ['a request for the link that starts a WooPayments connection', `${WP}/wc-admin/plugins/connect-wcpay`, 'POST', '{}'],
+      ['a plugin installed by the admin behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/plugins/install', 'POST', '{"plugins":"jetpack"}'],
+      ['a plugin installed by the admin under a renamed prefix, past a line break', 'https://shop.example.com/api/wc-admin/plugins/install%0A', 'POST', '{"plugins":"jetpack"}'],
       ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
       ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
       ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
@@ -1156,6 +1182,11 @@ describe('isOutboundEffectFieldWrite', () => {
       ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
       ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
+      // A route whose name only starts like the plugins or themes route keeps its flow.
+      ['a route whose name only starts like the plugins route', `${WP}/wp/v2/plugins-report`, 'POST', '{"slug":"x"}'],
+      ['a route under the admin whose name only starts like its plugins route', `${WP}/wc-admin/pluginsx/install`, 'POST', '{"plugins":"x"}'],
+      ['a route under the admin whose name only starts like its themes route', `${WP}/wc-admin/themes-report`, 'POST', '{}'],
+      ['a plugins route of another plugin\'s namespace', `${WP}/myplugin/v1/plugins/install`, 'POST', '{"plugins":"x"}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
@@ -1170,6 +1201,13 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the site settings', `${WP}/wp/v2/settings`],
       ['Stripe\'s account keys', `${WP}/wc/v3/wc_stripe/account_keys`],
       ['the test helper\'s options', `${WP}/wc-admin-test-helper/options`],
+      ['the list of plugins', `${WP}/wp/v2/plugins`],
+      ['a plugin', `${WP}/wp/v2/plugins/akismet/akismet`],
+      ['the admin\'s active plugins', `${WP}/wc-admin/plugins/active`],
+      ['the admin\'s installed plugins', `${WP}/wc-admin/plugins/installed`],
+      ['an install the admin runs', `${WP}/wc-admin/plugins/install/status/job_1`],
+      ['an install onboarding scheduled', `${WP}/wc-admin/onboarding/plugins/scheduled-installs/job_1`],
+      ['the plugins the marketing overview lists', `${WP}/wc-admin/marketing/overview/installed-plugins`],
     ] as const)('keeps the flow of a read of %s, as of every read', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'GET', undefined, {})).toBe(false);
     });
@@ -1190,6 +1228,12 @@ describe('isOutboundEffectFieldWrite', () => {
       // What the admin options route reaches depends on WooCommerce's version, and the reason says so.
       ['the admin\'s stored options', `${WP}/wc-admin/options`, { users_can_register: '1', default_role: 'administrator' }, null, 'money',
         'WooCommerce\'s stored options decide where the shop\'s payments go, and on older WooCommerce versions a write here can change any stored option, among them whether anyone may sign up and which role a new account gets, administrator included'],
+      ['a plugin installed and activated', `${WP}/wp/v2/plugins`, { slug: 'hello-dolly', status: 'active' }, null, 'credential',
+        'WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has'],
+      ['a plugin the admin installs', `${WP}/wc-admin/plugins/install`, { plugins: 'jetpack' }, null, 'credential',
+        'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
+      ['an installed plugin the marketing overview activates', `${WP}/wc-admin/marketing/overview/activate-plugin`, { plugin: 'akismet' }, null, 'credential',
+        'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
