@@ -10717,12 +10717,12 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(refused).not.toContain(STATUS_SAYS);
     });
 
-    it('names each reason a write meets once, and above three the general note', async () => {
+    it('names every entry a write meets, an entry two of its fields meet once, and above three the general note', async () => {
       vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok()));
       const { agent, prompt } = agent270();
       await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed","set_paid":true}' }, agent);
       expect(question(prompt, 0)).toContain(` Why: ${STATUS_SAYS}. Why: ${PAID_SAYS}. It is asked every time.`);
-      // Two stock fields share one reason: said once.
+      // Two stock fields of one entry: its reason once.
       await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock","manage_stock":true}' }, agent);
       expect(question(prompt, 1).split(STOCK_SAYS).length).toBe(2);
       // Four reasons: the general note, no list.

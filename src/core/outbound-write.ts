@@ -1266,14 +1266,33 @@ export function outboundEffectOfWrite(
 export const EFFECT_REASONS_MAX = 3;
 
 /**
+ * Paths WordPress serves no route of its own at, where a `rest_route` alone decides the route: the
+ * site's root, `/index.php` and the bare REST prefix, as {@link normalizeWritePath} gives them.
+ */
+const ROUTE_FREE_PATHS: ReadonlySet<string> = new Set(['/', '/index.php', '/wp-json']);
+
+/**
+ * Whether a reading may land on more than one route: its distinct routes, a `rest_route` that names
+ * the path's own route (under the default prefix) counted once, and without a path WordPress routes
+ * by `rest_route` alone ({@link ROUTE_FREE_PATHS}) where exactly one `rest_route` route remains
+ * beside it.
+ */
+function mayReachTwoRoutes(reading: WriteRequestReading): boolean {
+  const [path, ...named] = reading.routes;
+  const others = [...new Set(named)].filter((route) => route !== path && `/wp-json${route}` !== path);
+  return others.length > 1 || (others.length === 1 && !ROUTE_FREE_PATHS.has(path ?? ''));
+}
+
+/**
  * Why a write the field table holds is held, as the owner's question and the model are told: the
  * fixed reasons, each once, in table order; empty where it is not held by the table, or where
  * more than {@link EFFECT_REASONS_MAX} reasons would apply (the general note says it then). Never
- * a reason that could point away from where the write lands:
- * - a request that may reach more than one route (a `rest_route` beside its path) gets the reason
- *   that WordPress may route it elsewhere, never the reason of one of its routes;
- * - a body a part of which was not read gets the reason that what it sets is not known, never the
- *   reason of one field it may set.
+ * a reason that could point away from where the write lands, so one reason alone, in this order:
+ * - a request that may reach more than one route ({@link mayReachTwoRoutes}), or whose route is not
+ *   known (a `rest_route` not read, a name that may be one): that WordPress may route it elsewhere;
+ * - a request WooCommerce's legacy API may take: that;
+ * - a request a part of which was not read: that what it sets is not known.
+ * Otherwise every entry it meets, which all sit on the one route it reaches.
  * Display only: whether a write is held stays {@link outboundEffectOfWrite}'s.
  */
 export function outboundEffectReasons(
@@ -1282,7 +1301,8 @@ export function outboundEffectReasons(
   if (isReadMethod(method.toUpperCase())) return [];
   const reading = readWriteRequest(url, body, headers);
   if (effectOfReading(reading) === null) return [];
-  if (reading.routes.length > 1) return [UNCLEAR_SAYS.route];
+  if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
+  if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
   if (reading.everyField) return [UNCLEAR_SAYS.part_unread];
   const reasons: string[] = [];
   for (const entry of entriesOnPath(reading)) {
@@ -1548,7 +1568,7 @@ type UnclearWhy = 'route' | 'legacy_api' | 'part_unread';
 export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   route: 'WordPress may route this request to another resource than its address names',
   legacy_api: 'WooCommerce\'s legacy API may act on this request',
-  part_unread: 'a part of this body cannot be read here, so what it sets is not known',
+  part_unread: 'a part of this request cannot be read here, so what it sets is not known',
 };
 
 /**

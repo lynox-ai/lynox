@@ -508,8 +508,8 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'WordPress kann diese Anfrage an eine andere Ressource leiten, als ihre Adresse nennt',
   ['WooCommerce\'s legacy API may act on this request']:
     'Die alte WooCommerce-API kann diese Anfrage ausführen',
-  ['a part of this body cannot be read here, so what it sets is not known']:
-    'Ein Teil dieses Bodys lässt sich hier nicht lesen, darum ist nicht bekannt, was er setzt',
+  ['a part of this request cannot be read here, so what it sets is not known']:
+    'Ein Teil dieser Anfrage lässt sich hier nicht lesen, darum ist nicht bekannt, was sie setzt',
 };
 
 /** The reason a held write's field-table entry gives, in `language`: engine text, so frame. */

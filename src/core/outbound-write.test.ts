@@ -1338,10 +1338,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
       // A WooCommerce namespace of several hyphenated parts marks a path WordPress serves, without its prefix as well.
       ['a route WordPress may read another way under a namespace of three parts', 'https://shop.example.com/api/wc-admin-email/a+b', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
-      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this request cannot be read here, so what it sets is not known'],
       // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
       ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
-      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this request cannot be read here, so what it sets is not known'],
     ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
       expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
     });
@@ -2422,19 +2422,50 @@ describe('outboundEffectReasons', () => {
     expect(says(`${WC}/orders/1`, body)).toEqual([STATUS]);
   });
 
-  it('names a body a part of which was not read by the reason that what it sets is not known', () => {
+  it('names a request a part of which was not read by the reason that what it sets is not known', () => {
     // Larger than the gate reads: every field of the table counts, the first entry's among them.
-    const large = `status=completed&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    const large = `iban=CH00&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
     const headers = { 'content-type': 'application/x-www-form-urlencoded' };
-    expect(outboundEffectOfWrite(`${WC}/orders/1`, 'POST', large, headers)?.says, 'positive control: held by the first entry').toBe(STATUS);
-    expect(says(`${WC}/orders/1`, large, headers)).toEqual([UNCLEAR_SAYS.part_unread]);
-    expect(says(`${WC}/orders/1`, '{"status":"completed"}')).toEqual([STATUS]);
+    const employee = 'https://api.bexio.com/4.0/payroll/employees/5';
+    expect(outboundEffectOfWrite(employee, 'POST', large, headers), 'positive control: it is held').not.toBeNull();
+    expect(says(employee, large, headers)).toEqual([UNCLEAR_SAYS.part_unread]);
+    expect(says(employee, '{"iban":"CH00"}')).toEqual(['bexio payroll pays this employee\'s salary into this account']);
+    // On a path WordPress serves, a body not read may also carry a rest_route: the route reason.
+    const order = `status=completed&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    expect(outboundEffectOfWrite(`${WC}/orders/1`, 'POST', order, headers)?.says, 'positive control: held by the first entry').toBe(STATUS);
+    expect(says(`${WC}/orders/1`, order, headers)).toEqual([UNCLEAR_SAYS.route]);
   });
 
-  it('names every reason a write meets, each once, in table order', () => {
+  it('names every entry a write meets, in table order, and an entry two of its fields meet once', () => {
     expect(says(`${WC}/orders/7`, '{"set_paid":true,"status":"completed"}')).toEqual([STATUS, PAID]);
-    const stock = says(`${WC}/products/5`, '{"stock_status":"instock","manage_stock":true}');
-    expect(stock).toHaveLength(1);
+    // Two fields of one entry give its reason once.
+    expect(says(`${WC}/products/5`, '{"stock_status":"instock","manage_stock":true}')).toHaveLength(1);
+  });
+
+  it('names only the route reason where the route is not known, the decoy\'s entry never', () => {
+    const order = `${WC}/orders/1`;
+    // A part named rest_route, whose value is not read: no second route is known, and the path's entry is met.
+    const multipart = '--b\r\nContent-Disposition: form-data; name="rest_route"\r\n\r\n/wp/v2/users/1\r\n--b\r\nContent-Disposition: form-data; name="status"\r\n\r\npending\r\n--b--';
+    const parts = { 'content-type': 'multipart/form-data; boundary=b' };
+    expect(outboundEffectOfWrite(order, 'POST', multipart, parts)?.says, 'positive control: the path\'s entry is met first').toBe(STATUS);
+    expect(says(order, multipart, parts)).toEqual([UNCLEAR_SAYS.route]);
+    // A name PHP turns into rest_route.
+    expect(says(`${order}?rest.route=/wp/v2/users/1`, '{"status":"pending","roles":["administrator"]}')).toEqual([UNCLEAR_SAYS.route]);
+    // The legacy API, reached by its query variables on any path.
+    expect(says(`${order}?wc-api-route=/customers/1&wc-api-version=3`, '{"status":"pending"}')).toEqual([UNCLEAR_SAYS.legacy_api]);
+  });
+
+  it('names the entry\'s reason where WordPress routes by one rest_route alone; CONTROL: a second one gets the route reason', () => {
+    const status = '{"status":"completed"}';
+    expect(says('https://shop.example.com/?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    expect(says('https://shop.example.com/index.php?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    expect(says('https://shop.example.com/wp-json/?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    // The same route twice is one route.
+    expect(says(`${WC}/orders/1?rest_route=/wc/v3/orders/1`, status)).toEqual([STATUS]);
+    // A second, different rest_route beside the first: on the root too, the route reason.
+    const two = '{"status":"completed","rest_route":"/wp/v2/users/1"}';
+    expect(outboundEffectOfWrite('https://shop.example.com/?rest_route=/wc/v3/orders/1', 'POST', two, JSON_CT), 'positive control: it is held').not.toBeNull();
+    expect(says('https://shop.example.com/?rest_route=/wc/v3/orders/1', two)).toEqual([UNCLEAR_SAYS.route]);
   });
 
   it('gives no list above its limit, and nothing for a write the table does not hold', () => {
