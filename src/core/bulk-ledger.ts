@@ -2784,6 +2784,16 @@ export class BulkLedger {
   private readonly outlierCache = new Map<string, { key: string; result: Promise<OutlierResult>; done?: OutlierResult }>();
 
   /**
+   * Drop what {@link outlierCache} holds for these runs: their verdicts name hosts in clear. For a
+   * store connection's erasure, after its runs are deleted. Returns how many were held.
+   */
+  forgetOutliers(runIds: readonly string[]): number {
+    let n = 0;
+    for (const id of runIds) if (this.outlierCache.delete(id)) n++;
+    return n;
+  }
+
+  /**
    * The verdicts {@link judgeOutliersOf} marked, only where they are already computed for the run's
    * verdicts as they are: none for a run without a rule, undefined while they are not in. Starts
    * nothing and waits for nothing, for a caller that must answer at once (the page's seen report).

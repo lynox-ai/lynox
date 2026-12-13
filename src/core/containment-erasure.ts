@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import BetterSqlite3 from 'better-sqlite3';
 import type Database from 'better-sqlite3';
-import type { ApiStore } from './api-store.js';
+import { accessTokenKey, collectVaultKeys, purgeRecordedTokens, recordedWrites, refreshTokenKey, type ApiProfile, type ApiStore, type TokenPurge } from './api-store.js';
 import type { Containment } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
-import { ERASURE_DEADLINE_MS } from './connection-erasure.js';
+import { ERASURE_DEADLINE_MS, erasureOnDeleteEnabled } from './connection-erasure.js';
 import { presetStoreHost } from './oauth-presets.js';
 import { runOutsideGroup } from './run-group.js';
 import { isProvisionedInstance } from './wire-capture.js';
@@ -35,8 +35,15 @@ import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
  * the engine's sinks (`contained-sinks.ts`, `thread-erasure.ts`), from the ids the record holds:
  * the own stores, then one engine.db transaction, then one history.db transaction, then what
  * follows the commits. Each sink's state is in `sinks_json`; a sink that failed stays `pending`
- * and the run stops with its mark set. What follows (5: remove the profile and purge its tokens,
- * 6: release) is not built yet: the run stops at `history_done` with its mark set.
+ * and the run stops with its mark set. (5) Once every sink is done: the profile is removed with
+ * the record of its removal, as it was then (`profile_snapshot`), unless its delete would now have
+ * to leave a token behind (the run ends `failed`); then the tokens its exchanges wrote leave the
+ * vault, read from that snapshot. (6) The mark is released and the write-ahead logs folded in;
+ * the run is `done`.
+ *
+ * ATTEMPTS. A run that stops short of `done` counts an attempt; the sweep starts the next one.
+ * After {@link E6_MAX_ATTEMPTS} the row ends `failed`, naming the step (`failed_step`), and is
+ * left alone, its mark still set, until the owner retries it ({@link ContainmentErasure.retry}).
  *
  * ONE RUNNER PER ROW. `begin`, the boot's resume, the sweep and a retry all go through
  * {@link ContainmentErasure.runOnce}, which hands back the run already going. Every phase write
@@ -57,6 +64,9 @@ export function phaseNo(phase: ContainmentErasurePhase): number {
 
 /** How long the run waits on each thing it stops (a chat turn, a refresh, a connect). Proposed, not measured. */
 export const ERASURE_WAIT_BOUND_MS = 60_000;
+
+/** Attempts before a run ends `failed`: an hour of the 5-minute sweep. Proposed, not measured. */
+export const E6_MAX_ATTEMPTS = 12;
 
 /**
  * Whether removing a store connection erases what its containers hold. Off until the owner's
@@ -157,6 +167,34 @@ export type ErasureBegin =
   /** The mark is set and the run started. */
   | { readonly kind: 'started'; readonly id: string };
 
+/** What of the profile store the run reads and changes. */
+export type ErasureApiStore = Pick<ApiStore, 'storedProfile' | 'deleteRefusal' | 'unreadableSourceOf' | 'remove' | 'knownProfiles' | 'unreadableHolds'>;
+
+/** How one attempt of a run ended. */
+type AttemptEnd =
+  | { readonly kind: 'done' }
+  /** Stopped short at `step`; the next attempt goes on from there. */
+  | { readonly kind: 'pending'; readonly step: string }
+  /** Cannot go on without the owner: `failed` at once. */
+  | { readonly kind: 'failed'; readonly step: string };
+
+/** What the owner reads of a run: ids, counts and states, never content. */
+export interface ContainmentErasureView {
+  readonly id: string;
+  readonly connectionId: string;
+  readonly phase: ContainmentErasurePhase;
+  readonly state: 'running' | 'failed' | 'done';
+  readonly failedStep: string | null;
+  readonly attempts: number;
+  readonly markedAt: string;
+  readonly doneAt: string | null;
+  readonly containers: { readonly threads: number; readonly bulkRuns: number };
+  /** Per sink, and `vault`: how far it got and how many it erased. */
+  readonly steps: Readonly<Record<string, { readonly state: 'pending' | 'done'; readonly count: number }>>;
+  /** Credentials the owner stored for the connection, left in the vault: names only, theirs to remove. */
+  readonly keptInVault: readonly string[];
+}
+
 /** What the run stops: the engine's chat turns, and the server's own hold on a thread. */
 export interface ErasureRunStopper {
   abortThreads(threadIds: readonly string[], reason: PromptClosedReason): string[];
@@ -166,7 +204,9 @@ export interface ErasureRunStopper {
 export interface ContainmentErasureDeps {
   readonly db: Database.Database;
   readonly mirror: ContainmentMirror | null;
-  readonly apiStore: () => Pick<ApiStore, 'storedProfile' | 'deleteRefusal' | 'unreadableSourceOf'> | null;
+  readonly apiStore: () => ErasureApiStore | null;
+  /** Where a profile kept as a file is; engine.db's profiles need none. */
+  readonly apisDir?: (() => string | undefined) | undefined;
   readonly containment: () => Pick<Containment, 'namesConnection'> | null;
   readonly secretStore: () => SecretStoreLike | null;
   readonly runs?: (() => ErasureRunStopper | null) | undefined;
@@ -197,6 +237,8 @@ export interface ErasureSinkState {
   readonly count: number;
   /** The ids, by list, a `done` sink ran over; it runs again over ids it has not seen. */
   readonly covered?: SinkCoverage | undefined;
+  /** `vault` only: the owner's own credentials left in the vault, by name. */
+  readonly kept?: readonly string[] | undefined;
 }
 
 interface StoredRow {
@@ -273,10 +315,52 @@ export class ContainmentErasure {
     return run;
   }
 
-  /** Resume every running row (the boot and the sweep). Rows already going are not started twice. */
+  /**
+   * Resume every running row (the boot and the sweep). Rows already going are not started twice.
+   * A `failed` row is left alone. A `done` row whose logs a reader kept from folding is folded again.
+   */
   resumeOpen(): Promise<void> {
     const ids = (this.deps.db.prepare("SELECT id FROM containment_erasures WHERE state = 'running' ORDER BY marked_at").all() as Array<{ id: string }>).map((r) => r.id);
+    const unfolded = this.deps.db.prepare("SELECT id FROM containment_erasures WHERE state = 'done' AND wal_scrub_pending = 1").all() as Array<{ id: string }>;
+    if (unfolded.length > 0 && this.foldLogs()) {
+      const clear = this.deps.db.prepare('UPDATE containment_erasures SET wal_scrub_pending = 0 WHERE id = ?');
+      for (const r of unfolded) clear.run(r.id);
+    }
     return Promise.all(ids.map((id) => this.runOnce(id))).then(() => undefined);
+  }
+
+  /**
+   * The owner's retry of a `failed` run: running again from its phase, its attempts counted from
+   * zero. A run whose profile could not be read is not retried here: nothing was marked, and
+   * lynox support erases it.
+   */
+  retry(id: string): 'not_found' | 'not_failed' | 'unreadable' | 'started' {
+    const row = this.read(id);
+    if (row === undefined) return 'not_found';
+    if (row.failedStep === 'profile_unreadable') return 'unreadable';
+    if (row.state !== 'failed') return 'not_failed';
+    const moved = this.deps.db.prepare(
+      "UPDATE containment_erasures SET state = 'running', attempts = 0, failed_step = NULL WHERE id = ? AND state = 'failed'",
+    ).run(id).changes;
+    if (moved === 0) return 'not_failed';
+    void this.runOnce(id);
+    return 'started';
+  }
+
+  /** What the owner reads of a run, or `undefined`. */
+  view(id: string): ContainmentErasureView | undefined {
+    const row = this.read(id);
+    if (row === undefined) return undefined;
+    const extra = this.deps.db.prepare('SELECT attempts, done_at FROM containment_erasures WHERE id = ?').get(id) as { attempts: number; done_at: string | null };
+    const sinks = this.readSinks(id);
+    const steps: Record<string, { state: 'pending' | 'done'; count: number }> = {};
+    for (const [name, st] of Object.entries(sinks)) steps[name] = { state: st.state, count: st.count };
+    return {
+      id: row.id, connectionId: row.connectionId, phase: row.phase, state: row.state, failedStep: row.failedStep,
+      attempts: extra.attempts, markedAt: row.markedAt, doneAt: extra.done_at,
+      containers: { threads: row.containers.threads.length, bulkRuns: row.containers.bulkRuns.length },
+      steps, keptInVault: sinks['vault']?.kept ?? [],
+    };
   }
 
   /** A run's row, or `undefined`. */
@@ -366,7 +450,153 @@ export class ContainmentErasure {
     const row = this.read(id);
     if (row === undefined || row.state !== 'running') return;
     if (phaseNo(row.phase) < phaseNo('enumerated')) await this.enumerate(id, row);
-    await this.erase(id);
+    const erased = await this.erase(id);
+    this.settle(id, erased.kind === 'done' ? this.finish(id) : erased);
+  }
+
+  /** After an attempt: a `failed` end is written at once, a `pending` one counts an attempt. */
+  private settle(id: string, end: AttemptEnd): void {
+    if (end.kind === 'done') return;
+    const db = this.deps.db;
+    if (end.kind === 'failed') {
+      db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id);
+      process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step}; the mark stays until the owner retries it\n`);
+      return;
+    }
+    const r = db.prepare("UPDATE containment_erasures SET attempts = attempts + 1 WHERE id = ? AND state = 'running' RETURNING attempts").get(id) as { attempts: number } | undefined;
+    if (r !== undefined && r.attempts >= E6_MAX_ATTEMPTS) {
+      db.prepare("UPDATE containment_erasures SET state = 'failed', failed_step = ? WHERE id = ? AND state = 'running'").run(end.step, id);
+      process.stderr.write(`[lynox] containment erasure ${id}: ended failed at ${end.step} after ${String(r.attempts)} attempts; the mark stays until the owner retries it\n`);
+    }
+  }
+
+  /**
+   * Steps (5) and (6), each from the phase the row holds: a run resumed after the profile went
+   * purges from the snapshot it took then.
+   */
+  private finish(id: string): AttemptEnd {
+    const row = this.read(id);
+    if (row === undefined) return { kind: 'pending', step: 'profile' };
+    if (phaseNo(row.phase) < phaseNo('profile_removed')) {
+      const end = this.removeProfile(id, row.connectionId);
+      if (end !== null) return end;
+    }
+    if (phaseNo(this.read(id)?.phase ?? 'marked') < phaseNo('vault_purged')) {
+      const end = this.purgeVault(id, row.connectionId);
+      if (end !== null) return end;
+    }
+    this.release(id);
+    return { kind: 'done' };
+  }
+
+  /**
+   * (5) The profile, removed with its record. Its delete is asked again: an entry the boot could
+   * not read may have appeared since `begin`, and then its tokens cannot be told from that
+   * entry's; the run ends `failed` and nothing is removed. The snapshot and the removal are one
+   * synchronous block, so the snapshot is the profile that was removed.
+   */
+  private removeProfile(id: string, connectionId: string): AttemptEnd | null {
+    const store = this.deps.apiStore();
+    if (store === null) return { kind: 'pending', step: 'profile' };
+    const profile = store.storedProfile(connectionId);
+    if (profile === undefined) {
+      // Gone already (an attempt before removed it and stopped), unless its entry could not be read.
+      if (store.unreadableSourceOf(connectionId) !== null) return { kind: 'pending', step: 'profile' };
+      this.advance(id, 'profile_removed');
+      return null;
+    }
+    if (store.deleteRefusal(profile, this.deps.secretStore(), 'owner') !== null) return { kind: 'failed', step: 'profile' };
+    this.deps.db.prepare('UPDATE containment_erasures SET profile_snapshot = ? WHERE id = ?').run(JSON.stringify(profile), id);
+    try {
+      // The same record the owner's own delete writes (`api_setup`).
+      store.remove(connectionId, this.deps.apisDir?.(), { record: erasureOnDeleteEnabled() ? 'erasure' : 'closing' });
+    } catch {
+      return { kind: 'pending', step: 'profile' };
+    }
+    this.advance(id, 'profile_removed');
+    return null;
+  }
+
+  /**
+   * (5b) The tokens the profile's exchanges wrote, from the snapshot, once the profile is gone.
+   * Done only when none is left: one the vault could not delete, could not show, or that an
+   * unreadable entry names; or a recorded name or the connection's own token slots still holding
+   * a value nobody else's profile names. Credentials the owner stored stay and are named to them.
+   */
+  private purgeVault(id: string, connectionId: string): AttemptEnd | null {
+    const snapshot = this.readSnapshot(id);
+    if (snapshot === 'unreadable') return { kind: 'pending', step: 'vault' };
+    if (snapshot === null) {
+      // No profile was stored when the run removed it: no exchange of it recorded a token.
+      this.advance(id, 'vault_purged');
+      return null;
+    }
+    const store = this.deps.apiStore();
+    const secrets = this.deps.secretStore();
+    if (store === null || secrets === null) return { kind: 'pending', step: 'vault' };
+    let purge: TokenPurge;
+    try { purge = purgeRecordedTokens(store, snapshot, secrets); } catch { return { kind: 'pending', step: 'vault' }; }
+    const elsewhere = new Set<string>();
+    for (const other of store.knownProfiles()) if (other.id !== connectionId) for (const k of collectVaultKeys(other)) elsewhere.add(k);
+    const ours = new Set([...recordedWrites(snapshot).map((w) => w.name), accessTokenKey(connectionId), refreshTokenKey(connectionId)]);
+    const left = [
+      ...purge.notRemovable, ...purge.notVisible, ...purge.heldByUnreadable,
+      ...purge.kept.filter((k) => ours.has(k) && !elsewhere.has(k)),
+    ];
+    const keptByOwner = purge.kept.filter((k) => !ours.has(k));
+    const now = this.readSinks(id);
+    now['vault'] = { state: left.length === 0 ? 'done' : 'pending', count: purge.removed.length + (now['vault']?.count ?? 0), kept: keptByOwner };
+    this.deps.db.prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(now), id);
+    if (left.length > 0) return { kind: 'pending', step: 'vault' };
+    this.advance(id, 'vault_purged');
+    return null;
+  }
+
+  /** (6) The mark released, the snapshot dropped (it names the store), the logs folded in; `done`. */
+  private release(id: string): void {
+    const { at } = this.nowIso();
+    const db = this.deps.db;
+    db.transaction(() => {
+      db.prepare('UPDATE containment_erasures SET released_at = ?, profile_snapshot = NULL WHERE id = ? AND released_at IS NULL').run(at, id);
+      this.advance(id, 'released');
+    })();
+    db.prepare("UPDATE containment_erasures SET state = 'done', done_at = ? WHERE id = ?").run(at, id);
+    this.advance(id, 'done');
+    // Last, so the logs hold nothing written after it; a fold a reader kept from finishing is
+    // retried by the sweep.
+    if (!this.foldLogs()) db.prepare('UPDATE containment_erasures SET wal_scrub_pending = 1 WHERE id = ?').run(id);
+  }
+
+  /**
+   * Fold both write-ahead logs into their files and truncate them: the deleted rows' old page
+   * images are in the logs until then (the files' freed pages are zeroed, `secure_delete`).
+   * False when a reader kept either from finishing; the sweep tries again.
+   */
+  private foldLogs(): boolean {
+    const fold = (db: Database.Database | null): boolean => {
+      if (db === null) return true;
+      try {
+        const r = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
+        return (r[0]?.busy ?? 0) === 0;
+      } catch {
+        return false;
+      }
+    };
+    const engine = fold(this.deps.db);
+    const history = fold(this.deps.historyDb?.() ?? null);
+    return engine && history;
+  }
+
+  /** The profile as the run removed it; `null` when none was stored, `unreadable` when the snapshot does not parse. */
+  private readSnapshot(id: string): ApiProfile | null | 'unreadable' {
+    const r = this.deps.db.prepare('SELECT profile_snapshot FROM containment_erasures WHERE id = ?').get(id) as { profile_snapshot: string | null } | undefined;
+    if (r === undefined || r.profile_snapshot === null) return null;
+    try {
+      const parsed: unknown = JSON.parse(r.profile_snapshot);
+      return typeof parsed === 'object' && parsed !== null && typeof (parsed as { id?: unknown }).id === 'string' ? parsed as ApiProfile : 'unreadable';
+    } catch {
+      return 'unreadable';
+    }
   }
 
   /** Steps (2) and (3). */
@@ -401,11 +631,11 @@ export class ContainmentErasure {
    * that workflow added since, and nothing else. The run stops with its mark set while any sink
    * is `pending`.
    */
-  private async erase(id: string): Promise<void> {
+  private async erase(id: string): Promise<AttemptEnd> {
     const row = this.read(id);
     const registry = this.deps.sinks?.() ?? null;
     const historyDb = this.deps.historyDb?.() ?? null;
-    if (row === undefined || registry === null || historyDb === null) return;
+    if (row === undefined || registry === null || historyDb === null) return { kind: 'pending', step: 'reach' };
     const { eraseThreads, threadErasureIds, unionIds, covers } = await import('./thread-erasure.js');
     // Read, joined with what the record holds, and recorded as what is to be erased.
     const derive = (): ContainedSinkIds => {
@@ -418,13 +648,13 @@ export class ContainmentErasure {
     let first: ContainedSinkIds;
     try { first = derive(); } catch {
       process.stderr.write(`[lynox] containment erasure ${id}: the reach step stopped; the mark stays and the next attempt resumes it\n`);
-      return;
+      return { kind: 'pending', step: 'reach' };
     }
     const sinks = this.readSinks(id);
     const covered: Record<string, SinkCoverage> = {};
     for (const [name, st] of Object.entries(sinks)) if (st.state === 'done' && st.covered !== undefined) covered[name] = st.covered;
     const allCovered = registry.all().every((s) => covers(s, covered[s.name], first));
-    if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return;
+    if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return { kind: 'done' };
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
       for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count, ...(o.state === 'done' ? { covered: o.covered } : {}) };
@@ -444,11 +674,20 @@ export class ContainmentErasure {
     record(result.sinks);
     if (!result.ok) {
       process.stderr.write(`[lynox] containment erasure ${id}: the ${result.stage} step stopped; the mark stays and the next attempt resumes it\n`);
-      return;
+      const failedOwn = result.sinks.find((o) => o.state === 'failed');
+      return { kind: 'pending', step: failedOwn?.name ?? result.stage };
     }
     const pending = result.sinks.filter((o) => o.state === 'failed').map((o) => o.name);
-    if (pending.length > 0) process.stderr.write(`[lynox] containment erasure ${id}: ${pending.join(', ')} still pending; the mark stays\n`);
-    // The profile's removal, the vault and the release are not built yet: the mark stays.
+    if (pending.length > 0) {
+      process.stderr.write(`[lynox] containment erasure ${id}: ${pending.join(', ')} still pending; the mark stays\n`);
+      return { kind: 'pending', step: pending[0]! };
+    }
+    // Every sink is done only when each covers the ids as they are now: one a stage skipped
+    // because it had nothing due is covered already.
+    const done = this.readSinks(id);
+    const short = registry.all().find((s) => !covers(s, done[s.name]?.state === 'done' ? done[s.name]?.covered : undefined, result.ids));
+    if (short !== undefined) return { kind: 'pending', step: short.name };
+    return { kind: 'done' };
   }
 
   /** The record's sink states. A list that cannot be read reads as nothing done. */
@@ -456,10 +695,14 @@ export class ContainmentErasure {
     const r = this.deps.db.prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string } | undefined;
     const out: Record<string, ErasureSinkState> = {};
     try {
-      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown }>;
+      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown }>;
       for (const [k, v] of Object.entries(parsed)) {
         const covered = coverageFrom(v.covered);
-        out[k] = { state: v.state === 'done' ? 'done' : 'pending', count: typeof v.count === 'number' ? v.count : 0, ...(covered !== undefined ? { covered } : {}) };
+        const kept = Array.isArray(v.kept) ? v.kept.filter((x): x is string => typeof x === 'string') : undefined;
+        out[k] = {
+          state: v.state === 'done' ? 'done' : 'pending', count: typeof v.count === 'number' ? v.count : 0,
+          ...(covered !== undefined ? { covered } : {}), ...(kept !== undefined ? { kept } : {}),
+        };
       }
     } catch { /* nothing done */ }
     return out;

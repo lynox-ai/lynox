@@ -16449,6 +16449,32 @@ export class LynoxHTTPApi {
       }
     }, ownerOnly('erase a store connection')));
 
+    // A store connection's erasure as the owner reads it: phase, state, the step it failed at,
+    // and per step how far it got and how many it erased. Ids, counts and states; never content.
+    // Owner-only, like the erasure itself.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/connections/erasures/:id', async (_req, res, params) => {
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return;
+      const view = erasure.view(params['id']!);
+      if (view === undefined) { errorResponse(res, 404, 'Erasure not found'); return; }
+      jsonResponse(res, 200, view);
+    }, ownerOnly('read a store connection\'s erasure')));
+
+    // The owner's retry of an erasure that ended failed: it runs again from where it stopped.
+    // One whose profile could not be read is not retried here (lynox support erases it).
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/connections/erasures/:id/retry', async (_req, res, params) => {
+      const erasure = engine.getToolContext().containmentErasure;
+      if (!requireService(res, erasure, 'engine database')) return;
+      const { storeUnreadableText } = await import('../core/containment-erasure.js');
+      const id = params['id']!;
+      switch (erasure.retry(id)) {
+        case 'not_found': errorResponse(res, 404, 'Erasure not found'); return;
+        case 'not_failed': errorResponse(res, 409, 'Only an erasure that ended failed can be retried', 'erasure_not_failed'); return;
+        case 'unreadable': errorResponse(res, 409, storeUnreadableText(), 'store_unreadable', { erasureId: id }); return;
+        case 'started': jsonResponse(res, 202, { erasureId: id }); return;
+      }
+    }, ownerOnly('retry a store connection\'s erasure')));
+
     // The provider erasures the owner is told about on the profile they concern (an erasure a
     // provider's revocation started, still to run, before its deadline, of a grant of the profile
     // stored now). Owner-only: the records are the owner's, and a mandate's
