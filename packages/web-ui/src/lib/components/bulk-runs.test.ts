@@ -2371,7 +2371,34 @@ describe('the markup list of a target (1010)', () => {
 		expect(target).toBe('<a href="https://pay\u27E8U+00AD\u27E9pal.example/">');
 		expect(target).not.toBe(bulkMarkupItemText({ ...link, attributes: [['href', 'https://paypal.example/']] }));
 		// The element's own text is running text: a soft hyphen between its letters stays in place.
-		expect(bulkMarkupItemText({ ...script, text: `ste${shy}al()` })).toBe(`<script>ste${shy}al()</script>`);
+		expect(bulkMarkupItemText({ ...templated, text: `Was${shy}ser` })).toBe(`<p>Was${shy}ser</p>`);
+	});
+
+	it('marks a no-break space in an attribute name, so one name does not read as two attributes', () => {
+		const nbsp = String.fromCodePoint(0xa0);
+		const line = bulkMarkupItemText({ ...link, attributes: [[`a${nbsp}href`, 'https://good.example/'], ['href', 'https://evil.example/']] });
+		expect(line).toBe('<a a⟨U+00A0⟩href="https://good.example/" href="https://evil.example/">');
+		expect(line).not.toBe(bulkMarkupItemText({ ...link, attributes: [['a', ''], ['href', 'https://good.example/'], ['href', 'https://evil.example/']] }));
+		// Every space other than the plain one, in an element name too; a value keeps its spaces.
+		expect(bulkMarkupItemText({ ...link, element: `a${String.fromCodePoint(0x3000)}b`, attributes: [] })).toBe('<a⟨U+3000⟩b>');
+		expect(bulkMarkupItemText({ ...link, attributes: [['alt', `10${nbsp}cm`]] })).toBe(`<a alt="10${nbsp}cm">`);
+	});
+
+	it('marks a tab or line break in a name or value instead of showing it as layout', () => {
+		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://good.example\n\n.evil.example/']] }))
+			.toBe('<a href="https://good.example⟨U+000A⟩⟨U+000A⟩.evil.example/">');
+		expect(bulkMarkupItemText({ ...link, attributes: [['title', 'a\tb\rc']] })).toBe('<a title="a⟨U+0009⟩b⟨U+000D⟩c">');
+		expect(bulkMarkupItemText({ ...link, attributes: [['x\ny', '1']] })).toBe('<a x⟨U+000A⟩y="1">');
+	});
+
+	it('marks a joiner between letters in script and style text, where a name the code uses could hide it', () => {
+		const zwnj = String.fromCodePoint(0x200c);
+		const zwj = String.fromCodePoint(0x200d);
+		expect(bulkMarkupItemText({ ...script, text: `location=a${zwnj}b` })).toBe('<script>location=a⟨U+200C⟩b</script>');
+		expect(bulkMarkupItemText({ ...script, text: `location=a${zwnj}b` })).not.toBe(bulkMarkupItemText({ ...script, text: 'location=ab' }));
+		expect(bulkMarkupItemText({ ...script, element: 'style', text: `.a${zwj}b{}` })).toBe('<style>.a⟨U+200D⟩b{}</style>');
+		// A mark the value already carries is not marked a second time.
+		expect(bulkMarkupItemText({ ...link, attributes: [['href', 'https://a.example/\u200B\n']] })).toBe('<a href="https://a.example/⟨U+200B⟩⟨U+000A⟩">');
 	});
 
 	it('lists a write under a head naming the field, added and removed, and says plain formatting is left out', () => {
