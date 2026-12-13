@@ -3536,3 +3536,13 @@ describe('history.db v79 — which run with no chat saved an artifact version', 
     } finally { h.close(); }
   });
 });
+
+describe('RunHistory without its workflow store', () => {
+  it('reads every workflow as foreign when echoed into a chat, since it cannot tell', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-hist-'));
+    const h = new RunHistory(join(dir, 'test.db'));
+    try {
+      expect(h.workflowReadsForeign('wf-any')).toBe(true);
+    } finally { h.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});

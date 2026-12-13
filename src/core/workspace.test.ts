@@ -77,6 +77,13 @@ describe('workspace', () => {
       expect(() => validatePath('/etc/passwd', 'write')).toThrow(/outside allowed directories/);
     });
 
+    it('names the relative path as the way into the workspace when it refuses an outside path', () => {
+      for (const op of ['write', 'read'] as const) {
+        expect(() => validatePath('/workspace/prices.json', op))
+          .toThrow(/A relative path leads into the workspace: name a workspace file by its path in the workspace, e\.g\. 'data\/report\.csv'\./);
+      }
+    });
+
     it('rejects paths outside workspace for read', () => {
       expect(() => validatePath('/etc/passwd', 'read')).toThrow(/outside allowed directories/);
     });

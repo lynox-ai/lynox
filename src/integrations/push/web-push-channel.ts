@@ -312,9 +312,10 @@ export class WebPushNotificationChannel implements NotificationChannel {
     return row === undefined ? undefined : { created_by: row.created_by };
   }
 
-  /** Number of live subscriptions; for a mandate, of its own. */
-  subscriptionCount(of?: RequestPrincipal): number {
-    return this.liveSubscriptions(of).length;
+  /** Number of live subscriptions; for a mandate, of its own. With `msg`, only those its audience reaches. */
+  subscriptionCount(of?: RequestPrincipal, msg?: NotificationMessage): number {
+    const live = this.liveSubscriptions(of);
+    return msg === undefined ? live.length : forAudience(msg, live).length;
   }
 
   /**
@@ -342,17 +343,17 @@ export class WebPushNotificationChannel implements NotificationChannel {
   /**
    * `delivered` only when one of the owner's devices took the message. A send reaches the
    * devices of live mandates too, but a notice the owner did not get was not delivered to the
-   * person the router reports for: an escalation that reached only a mandate's phone must still
-   * fall back to mail, so that is `reached_others`. When nobody was reached: `failed` if a send
-   * to a device of the side the message is for was tried and did not get through (the push
-   * service refused or could not be reached), `no_recipient` if that side had no live
-   * subscription to try, counting one the push service answered as gone (404/410) — then
-   * setting up a device would help, after `failed` it would not. A mandate's device that failed
-   * does not make an owner's message `failed`. A message for the mandates' side
-   * (`audience: 'mandates'`) is meant for them, so reaching one of them is its delivery. A message
-   * for every grant (`audience: 'all_mandates'`) is the mandates' sentence of a notice the owner is
-   * told apart: with no mandate's device to try it is `skipped`, not `no_recipient`, because setting
-   * up a device of the owner's would not help it.
+   * person the router reports for, so a message for every device that reached only a mandate's
+   * phone is `reached_others` (an escalation is for the owner's devices alone, so it never is).
+   * When nobody was reached: `failed` if a send to a device of the side the message is for was
+   * tried and did not get through (the push service refused or could not be reached),
+   * `no_recipient` if that side had no live subscription to try, counting one the push service
+   * answered as gone (404/410) — then setting up a device would help, after `failed` it would
+   * not. A mandate's device that failed does not make an owner's message `failed`. A message for
+   * the mandates' side (`audience: 'mandates'`) is meant for them, so reaching one of them is
+   * its delivery. A message for every grant (`audience: 'all_mandates'`) is the mandates'
+   * sentence of a notice the owner is told apart: with no mandate's device to try it is
+   * `skipped`, not `no_recipient`, because setting up a device of the owner's would not help it.
    */
   async send(msg: NotificationMessage): Promise<ChannelOutcome> {
     const result = await this.sendDetailed(msg);

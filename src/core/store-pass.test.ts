@@ -159,7 +159,7 @@ describe('with a pass', () => {
   });
 
   it('refuses a header that re-targets the request, on a read as well', async () => {
-    for (const name of ['X-Original-URL', 'x-rewrite-url', 'X-Forwarded-Host', 'X-Forwarded-Prefix']) {
+    for (const name of ['X-Original-URL', 'x-rewrite-url', 'X-Forwarded-Host', 'X-Forwarded-Prefix', 'X.Forwarded.Host', 'XOriginalURL', 'x~rewrite~url']) {
       await expect(send(`${ORIGIN}/admin/x`, { [H]: TOKEN, [name]: '/apps/evil' }, pass()), name).rejects.toThrow(/re-targets/);
     }
     expect(sent).toHaveLength(0);

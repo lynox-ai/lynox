@@ -3,7 +3,7 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { BULK_RUNS_PLACE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
+import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -267,7 +267,7 @@ describe('bulk_plan over workspace files', () => {
   it('refuses a source outside the workspace, a doubled target, and too many targets', async () => {
     writeFileSync(join(dir, 'plan.json'), '[]');
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: '../plan.json' }, agent()))
-      .toBe('Error: The source file must be inside the workspace.');
+      .toBe('Error: The source file must be inside the workspace. Write it there by a relative path and give that same path here, e.g. \'data/prices.json\'.');
 
     writeFileSync(join(ws, 'dup.json'), JSON.stringify([{ target: 'a.txt', after: '1' }, { target: './a.txt', after: '2' }]));
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: 'dup.json' }, agent()))
@@ -459,6 +459,35 @@ describe('bulk_plan over data-store rows', () => {
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'loose', source_file: 'l.json' }, agent()))
       .toBe('Error: The target collection needs a single-column unique key to address its rows.');
   });
+
+  // The approving step and "waits for approval" belong to a run the owner approves next: not to a
+  // judged run, whose first step is starting the judging, and not to a run that changes nothing.
+  // Every recorded run asks for a reply without internals.
+  it('names the approving button and the wait for approval only for a run that writes and has no judge', async () => {
+    seed();
+    writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
+    const writes = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent());
+    expect(writes).toContain(APPROVE_LABEL_NOTE);
+    expect(writes).toContain(REPLY_FOR_USER_NOTE);
+    expect(writes).toContain(WAITS_FOR_APPROVAL_NOTE);
+
+    writeFileSync(join(ws, 'same.json'), JSON.stringify([{ target: 'S2', after: { price: 10 } }]));
+    const same = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'same.json' }, agent());
+    expect(same).toContain('unchanged 1');
+    expect(same).not.toContain(APPROVE_LABEL_NOTE);
+    expect(same).not.toContain(WAITS_FOR_APPROVAL_NOTE);
+    expect(same).toContain(REPLY_FOR_USER_NOTE);
+
+    writeFileSync(join(ws, 'judged.json'), JSON.stringify([{ target: 'S3' }, { target: 'S4' }]));
+    const judged = await bulkPlanAnswer({
+      target_system: 'data_store', target_collection: 'products', source_file: 'judged.json',
+      judge: { rule: 'raise the price by one', schema: { price: { type: 'number' } } },
+    } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
+    expect(judged).toMatch(/^Dry run recorded/);
+    expect(judged).not.toContain(APPROVE_LABEL_NOTE);
+    expect(judged).not.toContain(WAITS_FOR_APPROVAL_NOTE);
+    expect(judged).toContain(REPLY_FOR_USER_NOTE);
+  });
 });
 
 // A walk found the model sending the user to the run under a label and a menu the interface does
@@ -473,6 +502,20 @@ describe('where the user finds a planned run', () => {
     if (!m) throw new Error(`no ${lang} label for ${key}`);
     return m[1]!;
   };
+
+  it('names the approving button exactly as the web UI labels it, in each language', () => {
+    for (const lang of ['de', 'en'] as const) {
+      expect(BULK_APPROVE_LABEL[lang]).toBe(label('bulk.approve.approve', lang));
+    }
+    expect(APPROVE_LABEL_NOTE).toContain(`labelled ${BULK_APPROVE_LABEL.en} (in a German interface: ${BULK_APPROVE_LABEL.de})`);
+    expect(APPROVE_LABEL_NOTE).toContain('Call that step by this word and no other.');
+  });
+
+  it('asks for a reply in plain words, without the run id, phase, undo value or tool names', () => {
+    expect(REPLY_FOR_USER_NOTE).toContain('give no run id, no phase, no undo value and no tool or field name as they appear here.');
+    expect(REPLY_FOR_USER_NOTE).not.toContain('approval');
+    expect(WAITS_FOR_APPROVAL_NOTE).toContain('nothing is written yet, that the run waits for approval, and whether it can be undone.');
+  });
 
   it('names the menu and the tab exactly as the web UI shows them, in each language', () => {
     for (const lang of ['de', 'en'] as const) {
@@ -517,6 +560,14 @@ describe('where the user finds a planned run', () => {
     expect(bulkPlanTool.definition.description).toContain('you cannot apply it.');
   });
 
+  it('says when an ordinary request is a run, how a collection becomes a source, and that nothing is promised without a run', () => {
+    const text = bulkPlanTool.definition.description;
+    expect(text).toContain('Use it when the user asks for one change to many rows, files or records (lower every price of a category, set a field on all products), whether or not they mention a preview: plan the run, do not write the rows yourself.');
+    expect(text).toContain('a JSON or CSV file in the workspace, named by its relative path');
+    expect(text).toContain('The collection that changes is not its own source: its rows have no "target" field.');
+    expect(text).toContain('A preview, an approval in lynox, "atomic" and an undo exist only for a run this tool recorded: without one, promise none of them.');
+  });
+
   it('is named in a local plan the user approves, and not mentioned where there is nothing to approve', async () => {
     writeFileSync(join(ws, 'plan.json'), JSON.stringify([{ target: 'inside.txt', after: 'y' }]));
     expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: 'plan.json' }, agent())).toContain(RUN_PLACE_NOTE);
@@ -531,6 +582,10 @@ describe('where the user finds a planned run', () => {
     expect(started).toContain('External dry run recorded');
     expect(started).toContain('Only the owner can start and approve it, outside this chat.');
     expect(started).toContain(RUN_PLACE_NOTE);
+    // A shop run's first button writes one target, so the approving label is not named here.
+    expect(started).not.toContain(APPROVE_LABEL_NOTE);
+    expect(started).not.toContain(REPLY_FOR_USER_NOTE);
+    expect(started).not.toContain(WAITS_FOR_APPROVAL_NOTE);
     writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'not a url', after: { price: '1' } }]));
     expect(await bulkPlanAnswer({ target_system: 'http', target_host: 'shop.example.com', source_file: 'bad.json' }, agent())).not.toContain(RUN_PLACE_NOTE);
   });
@@ -575,7 +630,7 @@ describe('the id the chat gets for the button that opens a planned run', () => {
 // 1223 (ux, 1130 eval run 4): with every target refused, the model told the owner that approving
 // would write. The status says in one line that there is nothing to approve, and only then.
 describe('a previewed run in which nothing can be written', () => {
-  const APPROVE = 'Only the owner can approve and apply it';
+  const APPROVE = 'Only the owner can approve it, outside this chat. Once approved, lynox writes it.';
   const plan = async (entries: { target: string; after: string }[]): Promise<{ result: string; runId: string }> => {
     writeFileSync(join(ws, 'plan.json'), JSON.stringify(entries));
     const result = await bulkPlanAnswer({ target_system: 'workspace', source_file: 'plan.json' }, agent());
@@ -588,6 +643,9 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).toContain('invalid 1 (path_outside_workspace 1)');
     expect(result).toContain(NOTHING_TO_APPROVE_NOTE);
     expect(result).not.toContain(APPROVE);
+    expect(result).not.toContain(APPROVE_LABEL_NOTE);
+    expect(result).not.toContain(REPLY_FOR_USER_NOTE);
+    expect(result).not.toContain(WAITS_FOR_APPROVAL_NOTE);
     expect(await bulkStatusTool.handler({ run_id: runId }, agent())).toContain(NOTHING_TO_APPROVE_NOTE);
     // The line states what the ledger does: such a run cannot be approved.
     expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: false, reason: 'nothing_to_apply' });
@@ -607,6 +665,10 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).toContain('create 1');
     expect(result).not.toContain(NOTHING_TO_APPROVE_NOTE);
     expect(result).toContain(APPROVE);
+    expect(result).not.toMatch(/approve and apply/);
+    expect(result).toContain(APPROVE_LABEL_NOTE);
+    expect(result).toContain(REPLY_FOR_USER_NOTE);
+    expect(result).toContain(WAITS_FOR_APPROVAL_NOTE);
     expect(await bulkStatusTool.handler({ run_id: runId }, agent())).not.toContain(NOTHING_TO_APPROVE_NOTE);
   });
 
@@ -737,5 +799,15 @@ describe('a plan bulk_plan refuses is a failed call', () => {
       .toBe('Error: Give exactly one of source_file, source_collection or source_list.');
     const broken = { get toolContext(): never { throw new TypeError('no context'); } } as unknown as IAgent;
     await expect(bulkPlanAnswer({ target_system: 'workspace' }, broken)).rejects.toThrow(TypeError);
+  });
+});
+
+// A local engine run: models wrote the source file under /tmp first and were refused once.
+describe('bulk_plan source_file description', () => {
+  it('names a relative workspace path and says that /tmp is refused', () => {
+    const props = bulkPlanTool.definition.input_schema.properties as Record<string, { description?: string }>;
+    const text = props['source_file']?.description ?? '';
+    expect(text).toContain('relative, e.g. data/prices.json');
+    expect(text).toContain('not under /tmp, which is refused');
   });
 });

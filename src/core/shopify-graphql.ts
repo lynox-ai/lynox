@@ -380,6 +380,53 @@ export const SHOPIFY_METAFIELD_TYPES: readonly string[] = Object.freeze([
   'date', 'dimension', 'weight', 'volume',
 ]);
 
+/** A measure as a metafield holds it: exactly a finite `value` and a `unit` that is one word. The
+ *  unit is not held against Shopify's list: its spelling is not measured on a store, and a wrong list
+ *  would mark every measure again. A word without blanks or signs states no claim. */
+function isMeasureValue(v: string): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(v); } catch { return false; }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const o = parsed as Record<string, unknown>;
+  return Object.keys(o).sort().join(',') === 'unit,value' && typeof o['value'] === 'number' && Number.isFinite(o['value'])
+    && typeof o['unit'] === 'string' && /^[A-Za-z_]{1,24}$/.test(o['unit']);
+}
+
+/** The metafield types whose value is a setting the owner wrote into the run, not a text that states a
+ *  claim, each with the shape its value must have to count as one: a number, a yes or no, a date, a
+ *  measure. A value of another shape is checked like any text. */
+const SHOPIFY_METAFIELD_SETTING_SHAPES: Readonly<Record<string, (v: string) => boolean>> = Object.freeze({
+  number_integer: (v: string) => /^-?[0-9]{1,16}$/.test(v),
+  number_decimal: (v: string) => /^-?[0-9]{1,13}(\.[0-9]{1,9})?$/.test(v),
+  boolean: (v: string) => v === 'true' || v === 'false',
+  date: (v: string) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v),
+  dimension: isMeasureValue,
+  weight: isMeasureValue,
+  volume: isMeasureValue,
+});
+
+/**
+ * The metafield types whose fields are not checked for claims without a source, as a value without a
+ * letter is not ({@link SHOPIFY_METAFIELD_SETTING_SHAPES}). A list of what is left out, never "all but
+ * text": a type added above with free text in it is checked until it is named here.
+ */
+export const SHOPIFY_METAFIELD_TYPES_SETTING: readonly string[] = Object.freeze(Object.keys(SHOPIFY_METAFIELD_SETTING_SHAPES));
+
+/** A metafield run's after-state without the fields whose bound type is a setting and whose value has
+ *  that setting's shape: what is checked for claims without a source. Any other field, one whose type
+ *  is not bound, or any other after-state, is left as it is. */
+export function shopifyClaimAfter(after: unknown, types: Readonly<Record<string, string>> | null): unknown {
+  if (types === null || after === null || typeof after !== 'object' || Array.isArray(after)) return after;
+  const kept: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(after as Record<string, unknown>)) {
+    const type = field.startsWith(SHOPIFY_METAFIELD_FIELD_PREFIX) && Object.hasOwn(types, field.slice(SHOPIFY_METAFIELD_FIELD_PREFIX.length))
+      ? types[field.slice(SHOPIFY_METAFIELD_FIELD_PREFIX.length)] : undefined;
+    const shape = type !== undefined && Object.hasOwn(SHOPIFY_METAFIELD_SETTING_SHAPES, type) ? SHOPIFY_METAFIELD_SETTING_SHAPES[type] : undefined;
+    if (shape === undefined || typeof value !== 'string' || !shape(value)) kept[field] = value;
+  }
+  return kept;
+}
+
 /** A metafield key the engine writes: lower-case letters, digits and `_`, 2 to 64 of them. Narrower than Shopify's own. */
 const METAFIELD_KEY = /^[a-z0-9_]{2,64}$/;
 

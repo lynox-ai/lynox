@@ -209,8 +209,8 @@ describe('WebPushNotificationChannel — a mandate\'s subscriptions', () => {
 		send.mockImplementation(async (sub: { endpoint: string }) => { if (sub.endpoint === 'https://push.example/abc') throw Object.assign(new Error('gone'), { statusCode: 410 }); });
 		const router = new NotificationRouter();
 		router.register(ch);
-		// An escalation's summary: not delivered, which is what sends the owner the fallback mail
-		// (`managed-hook.ts` reportEscalation reports every summary but `delivered`).
+		// A push for every device: not delivered, as the owner's device did not take it. (An
+		// escalation is the owner's alone; its own case is the test after the next.)
 		expect(summarizeDelivery(await router.notify({ title: 'Needs you', body: 'b', priority: 'high' }))).toBe('not_delivered');
 		// The owner's subscription is gone now; only the mandate's device is left. The inbox push
 		// carries the owner's mail and goes to the owner's devices only, so it reaches nobody.
@@ -232,8 +232,8 @@ describe('WebPushNotificationChannel — a mandate\'s subscriptions', () => {
 		send.mockImplementation(async () => undefined);
 	});
 
-	// The typical case behind it: the owner set up no device, a helper did. The trigger must not
-	// say the owner's settings are not the cause, so it names no case at all.
+	// A push for every device where the owner set up none and a helper did: it names no case, so
+	// nothing says the owner's settings are not the cause.
 	it('through the router: no device of the owner\'s and a helper\'s that took it reads not_delivered with no case', async () => {
 		const { NotificationRouter, summarizeDelivery, deliveryCase } = await import('../../core/notification-router.js');
 		ch.unsubscribe('https://push.example/abc');
@@ -244,6 +244,21 @@ describe('WebPushNotificationChannel — a mandate\'s subscriptions', () => {
 		expect(report).toEqual([{ channel: ch.name, outcome: 'reached_others' }]);
 		expect(summarizeDelivery(report)).toBe('not_delivered');
 		expect(deliveryCase(report)).toBeUndefined();
+	});
+
+	// An escalation goes to the owner's devices alone: with only a helper's device, it reached
+	// nobody it was for, and the reason is the owner's missing setup.
+	it('through the router: an escalation where only a helper set up a device reaches nobody and names the owner\'s missing setup', async () => {
+		const { NotificationRouter, summarizeDelivery, deliveryCase } = await import('../../core/notification-router.js');
+		ch.unsubscribe('https://push.example/abc');
+		expect(ch.subscribe('https://push.example/eva', 'k', 'a', EVA)).toBe('ok');
+		const router = new NotificationRouter();
+		router.register(ch);
+		const report = await router.notify({ title: 'Needs you', body: 'b', priority: 'high', audience: 'owner' });
+		expect(report).toEqual([{ channel: ch.name, outcome: 'no_recipient' }]);
+		expect(summarizeDelivery(report)).toBe('not_delivered');
+		expect(deliveryCase(report)).toBe('no_subscription');
+		expect(sendCalls()).toEqual([]);
 	});
 
 	it('through the router: with no subscription the inbox notifier is told false, and the throttle counts nothing', async () => {
@@ -455,6 +470,19 @@ describe('WebPushNotificationChannel — a mandate\'s subscriptions', () => {
 		expect(ch.subscriptionCount(EVA)).toBe(1);
 		await ch.sendDetailed({ title: 't', body: 'b', priority: 'normal' }, EVA);
 		expect(sendCalls()).toEqual(['https://push.example/eva']);
+	});
+
+	it('counts for the owner\'s test only the owner\'s devices, and sends it there only', async () => {
+		ch.subscribe('https://push.example/eva', 'k', 'a', EVA);
+		const test = { title: 'lynox', body: 'b', priority: 'normal' as const, audience: 'owner' as const };
+		expect(ch.subscriptionCount(OWNER_PRINCIPAL)).toBe(2);
+		expect(ch.subscriptionCount(OWNER_PRINCIPAL, test)).toBe(1);
+		const r = await ch.sendDetailed(test, OWNER_PRINCIPAL);
+		expect(sendCalls()).toEqual(['https://push.example/abc']);
+		expect(r.sent).toBe(1);
+		// A helper's device alone: nothing for the owner's test to count.
+		ch.unsubscribe('https://push.example/abc');
+		expect(ch.subscriptionCount(OWNER_PRINCIPAL, test)).toBe(0);
 	});
 
 	it(`keeps at most ${MAX_MANDATE_SUBSCRIPTIONS} per mandate, making room among its own only`, () => {
