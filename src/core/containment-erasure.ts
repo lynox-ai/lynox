@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import BetterSqlite3 from 'better-sqlite3';
 import type Database from 'better-sqlite3';
-import { accessTokenKey, collectVaultKeys, purgeRecordedTokens, recordedWrites, refreshTokenKey, type ApiAuth, type ApiProfile, type ApiStore, type TokenPurge } from './api-store.js';
+import { accessTokenKey, collectVaultKeys, purgeRecordedTokens, recordedWrites, refreshTokenKey, type ApiAuth, type ApiProfile, type ApiStore, type OAuthGrantRecord, type TokenPurge } from './api-store.js';
 import type { Containment } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { ERASURE_DEADLINE_MS, erasureOnDeleteEnabled } from './connection-erasure.js';
@@ -62,21 +62,40 @@ export function phaseNo(phase: ContainmentErasurePhase): number {
   return CONTAINMENT_ERASURE_PHASES.indexOf(phase);
 }
 
-/** Of a profile's auth, only the type and the vault names a purge reads (`collectVaultKeys`). */
-function vaultNamesOf(auth: ApiAuth): ApiAuth {
-  const o = auth.oauth;
-  const oauth = o === undefined ? undefined : {
-    ...(o.client_id_key !== undefined ? { client_id_key: o.client_id_key } : {}),
-    ...(o.client_secret_key !== undefined ? { client_secret_key: o.client_secret_key } : {}),
-    ...(o.refresh_token_key !== undefined ? { refresh_token_key: o.refresh_token_key } : {}),
-  };
+/** A JSON object, not `null`, not an array: a stored profile is not checked against its type. */
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === 'object' && x !== null && !Array.isArray(x);
+}
+
+/** The fields of `from` named in `keys` that hold a value (`null` counts as none). */
+function picked(from: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of keys) if (from[k] !== undefined && from[k] !== null) out[k] = from[k];
+  return out;
+}
+
+/**
+ * Of a profile's auth, only the type and the vault names a purge reads (`collectVaultKeys`):
+ * `vault_keys`, `username_key`, `password_key` and the oauth block's three key names. An auth or
+ * oauth block that is `null` or not an object is left out, as the purge reads it (`?.`).
+ */
+function vaultNamesOf(auth: unknown): ApiAuth | undefined {
+  if (!isRecord(auth)) return undefined;
+  const oauth = isRecord(auth['oauth']) ? picked(auth['oauth'], ['client_id_key', 'client_secret_key', 'refresh_token_key']) : undefined;
   return {
-    type: auth.type,
-    ...(auth.vault_keys !== undefined ? { vault_keys: auth.vault_keys } : {}),
-    ...(auth.username_key !== undefined ? { username_key: auth.username_key } : {}),
-    ...(auth.password_key !== undefined ? { password_key: auth.password_key } : {}),
+    ...picked(auth, ['type', 'vault_keys', 'username_key', 'password_key']),
     ...(oauth !== undefined ? { oauth } : {}),
-  };
+  } as unknown as ApiAuth;
+}
+
+/**
+ * Of a profile's grant record, only what a purge reads: `written`, the names and fingerprints its
+ * exchanges wrote (`recordedWrites`, `writtenNames`), and `connected_by` (`isMandateConnection`).
+ * Not the store it was bound to (`bound_shop_host`, `store_binding`, `account`).
+ */
+function grantWritesOf(grant: unknown): OAuthGrantRecord | undefined {
+  if (!isRecord(grant)) return undefined;
+  return picked(grant, ['written', 'connected_by']) as unknown as OAuthGrantRecord;
 }
 
 /** The step a run standing at `phase` takes next, by the name a `failed` row gives it. */
@@ -552,13 +571,16 @@ export class ContainmentErasure {
       return null;
     }
     if (store.deleteRefusal(profile, this.deps.secretStore(), 'owner') !== null) return { kind: 'failed', step: 'profile' };
-    // Only what the vault step reads (`purgeRecordedTokens`, `collectVaultKeys`): the id, the
-    // auth's type and vault names, and the grant's record of what it wrote. Not the profile's
-    // address, endpoints or notes, nor the token endpoint and preset parameters that name the store.
+    // Only what the vault step reads (`purgeRecordedTokens`): the id, the auth's type and vault
+    // key names, and of the grant the tokens its exchanges wrote and who connected it. Nothing
+    // else of the profile: not its address, endpoints, notes, token endpoint or preset parameters,
+    // nor the store its grant was bound to. The connection's id stays, as everywhere in this row.
+    const auth = vaultNamesOf(profile.auth);
+    const grant = grantWritesOf(profile.oauth_grant);
     const snapshot: Pick<ApiProfile, 'id' | 'auth' | 'oauth_grant'> = {
       id: profile.id,
-      ...(profile.auth !== undefined ? { auth: vaultNamesOf(profile.auth) } : {}),
-      ...(profile.oauth_grant !== undefined ? { oauth_grant: profile.oauth_grant } : {}),
+      ...(auth !== undefined ? { auth } : {}),
+      ...(grant !== undefined ? { oauth_grant: grant } : {}),
     };
     this.deps.db.prepare('UPDATE containment_erasures SET profile_snapshot = ? WHERE id = ?').run(JSON.stringify(snapshot), id);
     try {

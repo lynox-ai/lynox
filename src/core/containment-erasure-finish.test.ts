@@ -124,6 +124,22 @@ const openMarks = (): number => count('SELECT COUNT(*) AS n FROM containment_era
 const row = (id: string): { phase: string; state: string; failed_step: string | null; attempts: number; profile_snapshot: string | null; released_at: string | null } =>
   engine.getDb().prepare('SELECT phase, state, failed_step, attempts, profile_snapshot, released_at FROM containment_erasures WHERE id = ?').get(id) as never;
 
+/** The store, with X's profile read back as `reshape` makes it: a stored row is not checked against its type. */
+function storeReading(reshape: (p: ApiProfile) => unknown): ErasureApiStore {
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === 'storedProfile') {
+        return (cid: string) => {
+          const p = target.storedProfile(cid);
+          return p !== undefined && cid === X ? reshape(p) as ApiProfile : p;
+        };
+      }
+      const v: unknown = Reflect.get(target, prop, receiver);
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+}
+
 async function begin(e: ContainmentErasure): Promise<string> {
   const begun = e.begin(X);
   if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
@@ -225,6 +241,21 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(openMarks()).toBe(1);
   });
 
+  for (const [label, reshape] of [
+    ['an auth that is null', (p: ApiProfile) => ({ ...p, auth: null })],
+    ['an oauth block that is null', (p: ApiProfile) => ({ ...p, auth: { ...p.auth, oauth: null } })],
+  ] as const) {
+    it(`a stored profile with ${label} is erased all the same: profile removed, its recorded token purged, done`, async () => {
+      containedWork('t-x', X, 'bulk-x');
+      const e = erasureWith(registry(), () => storeReading(reshape));
+      const id = await begin(e);
+      expect(row(id)).toMatchObject({ state: 'done', failed_step: null, profile_snapshot: null });
+      expect(store.storedProfile(X)).toBeUndefined();
+      expect(vault.has(xAccess)).toBe(false);
+      expect(openMarks()).toBe(0);
+    });
+  }
+
   it('names the client credentials only this connection used as the owner\'s to remove, and keeps them', async () => {
     expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }], ['X_CID', 'X_CSECRET']))).toMatchObject({ ok: true });
     vault.set('X_CID', 'xcid');
@@ -252,7 +283,14 @@ describe('a store connection\'s erasure runs to the end', () => {
 
   it('a run resumed after the profile went purges its tokens from the snapshot it took', async () => {
     containedWork('t-x', X, 'bulk-x');
-    const e = erasureWith();
+    // The grant names the store it was bound to; the snapshot must not keep that.
+    const e = erasureWith(registry(), () => storeReading((p) => ({
+      ...p,
+      oauth_grant: {
+        ...p.oauth_grant, bound_shop_host: 'acme.myshopify.com', store_binding: 'shopify:acme.myshopify.com',
+        account: { label: 'Acme Store Owner', source: 'store-origin' },
+      },
+    })));
     let crashed = false;
     e.seams.onPhase = (_id, phase) => {
       if (phase === 'profile_removed' && !crashed) { crashed = true; throw new Error('process ended'); }
@@ -262,7 +300,8 @@ describe('a store connection\'s erasure runs to the end', () => {
     // Only what the vault step reads: no address, no endpoints, no description, and not the
     // preset parameters that name the store.
     expect(Object.keys(JSON.parse(row(id).profile_snapshot!) as object).sort()).toEqual(['auth', 'id', 'oauth_grant']);
-    expect(row(id).profile_snapshot).not.toMatch(/preset_params|token_url|myshopify|"shop"/);
+    expect(row(id).profile_snapshot).not.toMatch(/preset_params|token_url|myshopify|"shop"|bound_shop_host|store_binding|"account"|Acme Store Owner/);
+    expect((JSON.parse(row(id).profile_snapshot!) as { oauth_grant: object }).oauth_grant).toEqual({ written: [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }] });
     expect(store.storedProfile(X)).toBeUndefined();
     expect(vault.get(xAccess)).toBe(X_TOKEN);
     await e.resumeOpen();
