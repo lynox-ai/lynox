@@ -5,7 +5,8 @@ import { join, relative } from 'node:path';
 
 /**
  * The source guard of PRD-SOURCE-CONNECTION R8-3: the erasure record is written only by the
- * `api_setup` delete, which asked the person. It counts HOW `erasure` reaches `ApiStore.remove`,
+ * `api_setup` delete, which asked the person, and by the owner's erasure of a store connection,
+ * which the owner started (`containment-erasure.ts`), each once. It counts HOW `erasure` reaches `ApiStore.remove`,
  * not where the literal sits: every call of a `.remove(` with a third argument must pass an object
  * literal naming its record kind, so a wrapper that hands its own caller's options on, or a
  * computed value, fails here as surely as a second caller of `erasure`.
@@ -68,7 +69,7 @@ function spreadsIntoRemove(text: string): boolean {
 const files = sourceFiles(SRC).map((path) => ({ path: relative(SRC, path), text: readFileSync(path, 'utf8') }));
 
 describe('only the api_setup delete writes an erasure record', () => {
-  it('every .remove( with a third argument passes a literal record kind, and `erasure` only from api_setup, once', () => {
+  it('every .remove( with a third argument passes a literal record kind, and `erasure` only from api_setup and the store erasure, once each', () => {
     const found: string[] = [];
     for (const { path, text } of files) {
       for (const args of callsOf(text, '.remove')) {
@@ -77,6 +78,8 @@ describe('only the api_setup delete writes an erasure record', () => {
       }
     }
     expect(found.sort()).toEqual([
+      "core/containment-erasure.ts: { record: 'closing' }",
+      "core/containment-erasure.ts: { record: 'erasure' }",
       "server/http-api.ts: { record: 'closing' }",
       "tools/builtin/api-setup.ts: { record: 'closing' }",
       "tools/builtin/api-setup.ts: { record: 'erasure' }",

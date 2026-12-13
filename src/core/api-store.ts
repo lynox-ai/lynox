@@ -1262,7 +1262,7 @@ export interface TokenPurge {
  * infrastructure secret, or the slot holding the tenant's own provider key, is
  * not this profile's to hand over for removal.
  */
-export function purgeRecordedTokens(store: ApiStore, profile: ApiProfile, secretStore: SecretStoreLike | null | undefined): TokenPurge {
+export function purgeRecordedTokens(store: Pick<ApiStore, 'knownProfiles' | 'unreadableHolds'>, profile: ApiProfile, secretStore: SecretStoreLike | null | undefined): TokenPurge {
   const inUseElsewhere = new Set<string>();
   for (const other of store.knownProfiles()) {
     if (other.id === profile.id) continue;

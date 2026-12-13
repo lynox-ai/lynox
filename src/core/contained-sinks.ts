@@ -52,6 +52,12 @@ interface SinkBase {
    * the sink ran runs it again; a list left out here would be skipped when it grows.
    */
   readonly reads: readonly (keyof ContainedSinkIds)[];
+  /**
+   * Runs only in a connection's erasure, never for one chat its user deletes (`connectionId`
+   * `null`): what it erases belongs to the connection's containers (its bulk runs), or is a record
+   * a user's delete of a chat leaves as it was.
+   */
+  readonly connectionOnly?: true | undefined;
   /** Called once before anything is erased; may load what `afterCommit` needs without awaiting later. */
   prepare?(): Promise<void>;
 }

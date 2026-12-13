@@ -8829,6 +8829,37 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('reads a store connection\'s erasure, and retries only one that ended failed', async () => {
+      const eng = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const orig = eng['getToolContext'] as () => Record<string, unknown>;
+      const view = { id: 'run-1', connectionId: 'shop-acme', phase: 'profile_removed', state: 'failed', failedStep: 'vault', attempts: 12, markedAt: 't0', doneAt: null, containers: { threads: 1, bulkRuns: 0 }, steps: { vault: { state: 'pending', count: 0 } }, keptInVault: [] };
+      const retried: string[] = [];
+      const containmentErasure = {
+        view: (id: string) => (id === 'run-1' ? view : undefined),
+        retry: (id: string) => { retried.push(id); return id === 'run-1' ? 'started' : id === 'run-2' ? 'not_failed' : id === 'run-3' ? 'unreadable' : 'not_found'; },
+      };
+      eng['getToolContext'] = () => ({ ...orig(), containmentErasure });
+      try {
+        const got = await jsonFetch('/api/connections/erasures/run-1');
+        expect(got.status).toBe(200);
+        expect(await got.json()).toEqual(view);
+        expect((await jsonFetch('/api/connections/erasures/nope')).status).toBe(404);
+        const ok = await jsonFetch('/api/connections/erasures/run-1/retry', { method: 'POST' });
+        expect(ok.status).toBe(202);
+        expect(await ok.json()).toEqual({ erasureId: 'run-1' });
+        const running = await jsonFetch('/api/connections/erasures/run-2/retry', { method: 'POST' });
+        expect(running.status).toBe(409);
+        expect(await running.json()).toMatchObject({ code: 'erasure_not_failed' });
+        const unreadable = await jsonFetch('/api/connections/erasures/run-3/retry', { method: 'POST' });
+        expect(unreadable.status).toBe(409);
+        expect(await unreadable.json()).toMatchObject({ code: 'store_unreadable', erasureId: 'run-3' });
+        expect((await jsonFetch('/api/connections/erasures/nope/retry', { method: 'POST' })).status).toBe(404);
+        expect(retried).toEqual(['run-1', 'run-2', 'run-3', 'nope']);
+      } finally {
+        eng['getToolContext'] = orig;
+      }
+    });
+
     // The same refusal `api_setup delete` gives: a recorded token that a stored entry the boot
     // could not read names too is not taken, and nothing is removed. The way out depends on
     // whether the entry's id is one a delete takes.
@@ -29323,7 +29354,7 @@ describe('mandate stance of every user route', () => {
 
     it('refuses a mandate at an owner-only GET when it comes as HEAD, which runs the GET handler', async () => {
       const closed = users().filter(r => r.method === 'GET' && r.stance?.kind === 'owner-only');
-      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
+      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
       api.setPrincipalResolverForTesting(() => MANDATE);
       for (const r of closed) {
         const res = await jsonFetch(concrete(r.path), { method: 'HEAD' });

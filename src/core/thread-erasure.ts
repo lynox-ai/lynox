@@ -335,7 +335,8 @@ export async function eraseThreads(
   const read = (): ContainedSinkIds => unionIds(NO_CONTAINED_IDS, typeof input.containerIds === 'function' ? input.containerIds() : input.containerIds);
   const all = registry.all();
   const outcomes: ContainedSinkOutcome[] = [];
-  const due = (s: ContainedSink, ids: ContainedSinkIds): boolean => !covers(s, options.covered?.[s.name], ids);
+  const due = (s: ContainedSink, ids: ContainedSinkIds): boolean =>
+    (s.connectionOnly !== true || input.connectionId !== null) && !covers(s, options.covered?.[s.name], ids);
   let ctx: ContainedSinkCtx;
   try {
     ctx = { kind: input.kind, connectionId: input.connectionId, containerIds: read() };

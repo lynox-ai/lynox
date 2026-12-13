@@ -37,6 +37,8 @@ import { Containment } from './containment.js';
 import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
+import { registerStoreErasureSinks } from './store-erasure-sinks.js';
+import { TriggerStore } from './trigger-store.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -1552,6 +1554,8 @@ export class Engine {
         db: db.getDb(),
         mirror: containmentMirror,
         apiStore: () => this._apiStore,
+        // An entry the import could not read is still a file there; the profiles are in engine.db.
+        apisDir: () => join(getLynoxDir(), 'apis'),
         containment: () => containment,
         secretStore: () => this.secretStore,
         runs: () => this._runExecutor,
@@ -3301,6 +3305,11 @@ export class Engine {
         durableStore: () => this.durableStoreForRemoval(),
         threadStore: () => this._threadStore,
         promptStore: () => this._promptStore,
+      });
+      // Only a store connection's erasure runs these: its bulk runs and what hangs on them.
+      registerStoreErasureSinks(this._containedSinks, {
+        triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
+        bulkLedger: () => this._bulkLedgerIfOn,
       });
     }
     return this._containedSinks;
