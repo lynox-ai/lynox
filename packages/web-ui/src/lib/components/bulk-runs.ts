@@ -1301,13 +1301,15 @@ export interface BulkFieldMarkupChange {
  *  BULK_MARKUP_PROSE_ATTRIBUTES): a list attribute (`rel`, `class`, `sandbox`) splits only at
  *  ASCII whitespace, so `nofollow` + U+00A0 + `noopener` is one token that would read as two, and
  *  an attribute not in that set is read as such a value.
- *  An element's text is running text only in `title` and `textarea` (BULK_MARKUP_PROSE_TEXT);
- *  in every other element (`script`, `style`, `noscript`, `iframe`, and any the engine adds later)
+ *  An element's text is running text only in an HTML `title` and `textarea` (BULK_MARKUP_PROSE_TEXT);
+ *  in an SVG or MathML one and in every other element (`script`, `style`, `noscript`, `iframe`, and any the engine adds later)
  *  it is code or markup some reader renders, read as a value is: a joiner between letters is part
  *  of a name it uses, so it is marked as well, and in `style` so is any space other than the plain
  *  one, which CSS reads as part of a name (`.a` + U+00A0 + `b` is one class).
  *  A tab or line break shows as its mark in every text but script and style, whose layout is the
- *  code's: as layout it could make the text's end read as a second line of the list.
+ *  code's: as layout it could make the text's end read as a second line of the list. The page
+ *  draws every line of an item after its first one indented, so a line break kept in script or
+ *  style and a long value the page wraps do not start where an item starts.
  *  The result is the line as the page shows it: it must not be passed through
  *  `bulkVisibleText` again, which would mark the marks. */
 export function bulkMarkupItemText(item: BulkMarkupItem): string {
@@ -1321,8 +1323,8 @@ const BULK_MARKUP_PROSE_ATTRIBUTES = new Set([
 	'aria-label', 'aria-description', 'aria-roledescription', 'aria-placeholder', 'aria-valuetext',
 ]);
 
-/** Elements whose text is running text. Every other element's text reads as code (see
- *  {@link bulkMarkupItemText}). */
+/** HTML elements whose text is running text; the same names in SVG or MathML, and every other
+ *  element, read as code (see {@link bulkMarkupItemText}). Only for an item in the HTML namespace. */
 const BULK_MARKUP_PROSE_TEXT = new Set(['title', 'textarea']);
 
 /** A piece of a markup line: the line's own syntax, or a name, a value or a text the item carries. */
@@ -1369,7 +1371,9 @@ export function bulkMarkupItemParts(item: BulkMarkupItem): BulkMarkupPart[] {
 	parts.push(syntax('>'));
 	if (item.text === null) return parts.filter((p) => p.text !== '');
 	const tag = item.element.toLowerCase();
-	const prose = BULK_MARKUP_PROSE_TEXT.has(tag);
+	// Only in HTML: an SVG or MathML title or textarea can hold HTML through an integration point,
+	// and the engine gives it the text of all it holds, a link included.
+	const prose = item.namespace === 'html' && BULK_MARKUP_PROSE_TEXT.has(tag);
 	const text = visibleText(item.text, { inPlace: prose });
 	const shown = prose ? own(layoutMarked(text, false), 'auto')
 		: own(tag === 'style' ? markedWhere(text, space) : tag === 'script' ? text : layoutMarked(text, false), 'ltr');
