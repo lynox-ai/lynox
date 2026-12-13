@@ -276,6 +276,36 @@ describe('the bulk runs, stopped before they are deleted', () => {
     expect(e.view(id)?.steps[BULK_STOP]).toEqual({ state: 'done', count: 4 });
   });
 
+  it('does not count a run whose rollback took back all it wrote, though one target was found already holding its value', async () => {
+    bulkRun('bulk-x', X, 'writing', 'local');
+    hold('bulk-x', T0 + 2 * 60_000);
+    const e = erasureWith();
+    const id = await begin(e);
+    const db = engine.getDb();
+    db.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, before) VALUES ('bulk-x', 2, 'products/2', 'update', 'before')").run();
+    // Target 1 written and rolled back; target 2 found as planned, never sent to: nothing to take back.
+    wrote('bulk-x', 'applied', true);
+    db.prepare("UPDATE bulk_targets SET applied_at = '2026-12-13T07:00:00.000Z', found_unsent = 1, write_sent = 0 WHERE run_id = 'bulk-x' AND seq = 2").run();
+    ended('bulk-x', 'aborted');
+    letGo('bulk-x');
+    await e.runOnce(id);
+    expect(row(id).state).toBe('done');
+    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(0);
+  });
+
+  it('still counts a target found holding its value when a send of the run may have landed on it after', async () => {
+    bulkRun('bulk-x', X, 'writing', 'local');
+    hold('bulk-x', T0 + 2 * 60_000);
+    const e = erasureWith();
+    const id = await begin(e);
+    engine.getDb().prepare("UPDATE bulk_targets SET applied_at = '2026-12-13T07:00:00.000Z', found_unsent = 1, write_sent = 1 WHERE run_id = 'bulk-x' AND seq = 1").run();
+    ended('bulk-x', 'aborted');
+    letGo('bulk-x');
+    await e.runOnce(id);
+    expect(row(id).state).toBe('done');
+    expect(e.view(id)?.bulkRunsNotRolledBack).toBe(1);
+  });
+
   it('does not count a run that finished, nor one that wrote nothing', async () => {
     bulkRun('bulk-done', X, 'writing');
     bulkRun('bulk-nothing', X, 'writing');
