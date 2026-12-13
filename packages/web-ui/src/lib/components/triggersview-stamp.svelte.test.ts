@@ -333,6 +333,13 @@ describe('a workflow schedule', () => {
 		expect(confirmButton()).not.toBeNull();
 	});
 
+	it('shows a run of spaces in its workflow name as written, not folded into one', async () => {
+		rows = [WF_ROW];
+		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: 'Monthly  mail', confirmed: true } }];
+		await render();
+		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly ⟨U+0020⟩mail');
+	});
+
 	it('on an unconfirmed workflow: says where to review its steps, and offers no confirm', async () => {
 		rows = [WF_ROW];
 		previewAnswers = [{ ...WF_PREVIEW, workflow: { name: 'Monthly mail', confirmed: false } }];
