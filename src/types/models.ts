@@ -248,7 +248,7 @@ export function getActiveOpenAIModelMap(): Record<ModelTier, string> | null {
 // === Config-aware balanced-model resolver (Sonnet variant selection) ===
 // The `balanced` tier resolves to `claude-sonnet-4-6` by default (MODEL_MAP),
 // but a per-instance config field (`balanced_model`) can opt-in to a different
-// served Sonnet — currently `claude-sonnet-5`. This mirrors the openai resolver
+// served Sonnet — currently `claude-sonnet-5` or `claude-sonnet-5-5`. This mirrors the openai resolver
 // pattern above: a pure `resolveBalancedModel(config)` computes the value, the
 // engine pushes it to the process-global at bootstrap + reload, and the
 // Anthropic/custom descriptors consult the global at CALL time. The raw
@@ -261,6 +261,7 @@ export function getActiveOpenAIModelMap(): Record<ModelTier, string> | null {
 export const SERVED_BALANCED_SONNET_IDS: ReadonlySet<string> = new Set([
   'claude-sonnet-4-6',
   'claude-sonnet-5',
+  'claude-sonnet-5-5',
 ]);
 
 /**
@@ -882,7 +883,8 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     pricing: { input: 3, output: 15, cacheWrite: 6, cacheRead: 0.30 },
     uiLabel: 'Claude Sonnet 4.6',
   },
-  // Claude Sonnet 5.5 — candidate for the balanced slot (entry only, not wired).
+  // Claude Sonnet 5.5 — opt-in for the balanced slot via `balanced_model`
+  // (SERVED_BALANCED_SONNET_IDS); MODEL_MAP.balanced does not point here.
   // Anthropic pricing page (read 2026-10-10): $2 input, $4 1h cache write, "$0.10 / MTok"
   // cache hits, $10 output, footnote 2: "Cache hits and refreshes on Claude Opus 5.5 and
   // Claude Sonnet 5.5 are priced at 0.05x the base input price." The migration guide's

@@ -177,6 +177,18 @@ describe('resolveCrossProviderSlotCreds — the shared FRESH-Agent wire seam (#6
     expect(creds.apiKey).toBeUndefined();
   });
 
+  it('a hybrid anthropic deep slot naming Opus 5.5 routes deep to Opus 5.5 and leaves balanced on the base model', () => {
+    // The per-tier editor offers every Anthropic catalog model for a slot; this is the
+    // one path that puts Opus 5.5 on the deep tier (MODEL_MAP.deep stays Opus 4.6).
+    setTierSetResolver({ routingMode: 'hybrid', tierSet: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } });
+    const deep = resolveCrossProviderSlotCreds('deep', 'anthropic', resolveKey);
+    expect(deep.crossProviderSlot).toBe(false);
+    expect(deep.provider).toBe('anthropic');
+    expect(deep.model).toBe('claude-opus-5-5');
+    const balanced = resolveCrossProviderSlotCreds('balanced', 'anthropic', resolveKey);
+    expect(balanced.model).toBe(getModelId('balanced', 'anthropic'));
+  });
+
   it('CROSS openai/Mistral slot from an anthropic base → openai wire + slot model + slot key', () => {
     setTierSetResolver({
       routingMode: 'hybrid',
