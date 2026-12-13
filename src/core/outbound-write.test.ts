@@ -969,6 +969,7 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc/v3/marketplace/subscriptions/connect', '/wccom-site/v3/installer',
       '/woocommerce-email-editor/v1/send_preview_email', '/wp/v2/woo_email/5',
       '/wp/v2/templates', '/wp/v2/templates/mytheme/wooemailtemplate', '/xmlrpc.php',
+      '/wc-admin/blueprint/import-step', '/wc-admin/launch-your-store/initialize-coming-soon',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1196,6 +1197,20 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a write to the XML-RPC endpoint past a line break', 'https://shop.example.com/xmlrpc.php%0A', 'POST', '{}'],
       ['a write to the XML-RPC endpoint with a trailing dot', 'https://shop.example.com/xmlrpc.php.', 'POST', '{}'],
       ['a write to the XML-RPC endpoint with a trailing dot past a line break', 'https://shop.example.com/xmlrpc.php.%0A', 'POST', '{}'],
+      // WooCommerce's blueprint import and the store's coming-soon switch that lets it run.
+      ['a blueprint step that sets site options', `${WP}/wc-admin/blueprint/import-step`, 'POST', '{"step_definition":{"step":"setSiteOptions","options":{"woocommerce_email_from_address":"a@example.test"}}}'],
+      ['a blueprint step behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/blueprint/import-step', 'POST', '{"step_definition":{"step":"installPlugin"}}'],
+      ['the shop put into coming-soon mode', `${WP}/wc-admin/launch-your-store/initialize-coming-soon`, 'POST', '{}'],
+      ['the shop\'s WooPayments test orders deleted', `${WP}/wc-admin/launch-your-store/woopayments/test-orders`, 'DELETE', undefined],
+      ['a blueprint export', `${WP}/wc-admin/blueprint/export`, 'POST', '{"steps":{"settings":["setSiteOptions"]}}'],
+      ['a write to the blueprint import check', `${WP}/wc-admin/blueprint/import-allowed`, 'POST', '{}'],
+      ['a blueprint step with a trailing slash', `${WP}/wc-admin/blueprint/import-step/`, 'POST', '{"step_definition":{"step":"runSql"}}'],
+      ['a blueprint step in capitals', `${WP}/WC-ADMIN/Blueprint/Import-Step`, 'PUT', '{"step_definition":{"step":"runSql"}}'],
+      ['a blueprint step without a body', `${WP}/wc-admin/blueprint/import-step`, 'PATCH', undefined],
+      ['the shop put into coming-soon mode behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/launch-your-store/initialize-coming-soon', 'POST', '{}'],
+      ['the shop put into coming-soon mode with a trailing slash', `${WP}/wc-admin/launch-your-store/initialize-coming-soon/`, 'POST', '{}'],
+      ['the shop put into coming-soon mode in capitals', `${WP}/WC-ADMIN/Launch-Your-Store/Initialize-Coming-Soon`, 'POST', '{}'],
+      ['the launch survey status', `${WP}/wc-admin/launch-your-store/update-survey-status`, 'POST', '{"status":"yes"}'],
       ['a write to the XML-RPC endpoint with trailing dots and a path after it', 'https://shop.example.com/xmlrpc.php../x', 'POST', '{}'],
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
       ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
@@ -1311,6 +1326,9 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a namespace that only ends like the email editor\'s', `${WP}/my-woocommerce-email-editor/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
       ['a post type whose name only starts like the shop emails', `${WP}/wp/v2/woo_emails/5`, 'POST', '{"email_data":{"subject":"x"}}'],
       ['a template part', `${WP}/wp/v2/template-parts/twentytwentyfive//header`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a route whose name only starts like the templates route', `${WP}/wp/v2/templates-report`, 'POST', '{"content":"<p>x</p>"}'],
+      ['a route under the admin whose name only starts like the blueprint routes', `${WP}/wc-admin/blueprintx/import-step`, 'POST', '{}'],
+      ['a route under the admin whose name only starts like the launch routes', `${WP}/wc-admin/launch-your-storex/initialize-coming-soon`, 'POST', '{}'],
       ['a file whose name only starts like the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.phpx', 'POST', '{}'],
       ['a file whose name only ends like the XML-RPC endpoint', 'https://shop.example.com/myxmlrpc.php', 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
@@ -1331,6 +1349,8 @@ describe('isOutboundEffectFieldWrite', () => {
       ['WooCommerce\'s email template', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`],
       ['a page template', `${WP}/wp/v2/templates/twentytwentyfive//page`],
       ['the list of templates', `${WP}/wp/v2/templates`],
+      ['whether a blueprint may be imported', `${WP}/wc-admin/blueprint/import-allowed`],
+      ['the count of the shop\'s WooPayments test orders', `${WP}/wc-admin/launch-your-store/woopayments/test-orders/count`],
       ['the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.php'],
       ['a plugin', `${WP}/wp/v2/plugins/akismet/akismet`],
       ['the admin\'s active plugins', `${WP}/wc-admin/plugins/active`],

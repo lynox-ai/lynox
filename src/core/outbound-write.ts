@@ -1224,6 +1224,12 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // counts, its content and its autosave included: an autosave can write a draft's content and
   // status onto the email itself, and publishing it makes it the email its type sends.
   { path: WOO('onboarding/profile/update-store-currency-and-measurement-units', ''), fields: 'any', effect: 'money', says: 'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals' },
+  // WooCommerce's blueprint import runs a step the request names: it sets site options (all but a
+  // short list, the sender of the shop's emails among them), installs and activates plugins and
+  // runs SQL. It accepts a step while the shop is in coming-soon mode, which a route of the store's
+  // launch setup switches on. Every write under either counts.
+  { path: WOO('blueprint(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce imports a blueprint step, which can set the site\'s options, the sender of every shop email included, install and activate plugins whose code then runs with every right the site has, or change the site\'s database' },
+  { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce puts the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or deletes the shop\'s WooPayments test orders' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
@@ -1237,7 +1243,7 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // a new one replaces a registered template with the same slug. So every write under the route
   // counts, a page or theme template's included; a read keeps its flow.
   { path: WP_TEMPLATES, fields: ['woocommerce_data'], effect: 'data_to_third_party', says: 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address' },
-  { path: WP_TEMPLATES, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes, creates or deletes a block template, which sets the text and links around what is rendered in it, the site\'s pages or the shop\'s emails' },
+  { path: WP_TEMPLATES, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes, creates or deletes a block template, which sets the text and links around the site\'s pages or the shop\'s emails rendered in it' },
   // WordPress signs in an application password on its XML-RPC endpoint as on the REST API, and XML-RPC
   // is on by default. Its post methods write and publish a post of any type, a shop email included,
   // which this reading does not follow into the XML body: every write there counts. A read, by GET,
