@@ -496,10 +496,8 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'WooCommerce ändert, was diese Shop-E-Mail sagt, wer sie oder eine Kopie davon bekommt oder ob sie überhaupt gesendet wird, und eine Bestellmail enthält die Daten der Bestellung und des Kunden',
   ['WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address']:
     'WooCommerce ändert Absendername und Absenderadresse jeder Shop-E-Mail, und Kunden, die auf eine Bestellmail antworten, schreiben dann an die neue Adresse',
-  ['WordPress changes a template shop emails are rendered in, with the text and links around each email rendered in it']:
-    'WordPress ändert eine Vorlage, in der Shop-E-Mails dargestellt werden, mit dem Text und den Links rund um jede E-Mail darin',
-  ['WordPress creates a block template, which replaces a template shop emails are rendered in if it carries that template\'s name']:
-    'WordPress legt eine Blockvorlage an, die eine Vorlage ersetzt, in der Shop-E-Mails dargestellt werden, wenn sie deren Namen trägt',
+  ['WordPress changes, creates or deletes a block template, which sets the text and links around what is rendered in it, the site\'s pages or the shop\'s emails']:
+    'WordPress ändert, erstellt oder löscht eine Blockvorlage, die den Text und die Links rund um das bestimmt, was in ihr dargestellt wird, die Seiten der Website oder die E-Mails des Shops',
   ['WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written']:
     'Die XML-RPC-Schnittstelle von WordPress schreibt und veröffentlicht mit der Anmeldung der Website Beiträge jeder Art, auch eine Shop-E-Mail, die WooCommerce dann so versendet, wie sie geschrieben ist',
   ['the legacy WooCommerce API sets order status and payment, customer sign-in, webhooks and stock from fields nested in the body']:

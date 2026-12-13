@@ -1104,15 +1104,6 @@ const WP_WOO_EMAIL = /\/wp\/v2\/woo_email(?:\/.*)?$/;
 /** WordPress's block templates, every route under them (`wp/v2/templates`). */
 const WP_TEMPLATES = /\/wp\/v2\/templates(?:\/.*)?$/;
 /**
- * A block template a shop email is rendered in, by its id (`<theme>//<slug>`, which
- * {@link normalizeWritePath} reads with one slash) or its slug alone, with its autosaves and
- * revisions: WooCommerce's own (`wooemailtemplate`) and the email editor's (`email-general`, and
- * every slug that starts the same way). A theme may sit in a subfolder of the themes directory,
- * and WordPress serves a registered template by its slug under any theme part of the id, so any
- * number of segments may come before the slug.
- */
-const WP_EMAIL_TEMPLATE = /\/wp\/v2\/templates\/(?:[^/]+\/)*(?:wooemailtemplate|email-[^/]*)(?:\/[^/]+){0,2}$/;
-/**
  * WordPress's XML-RPC endpoint, in any directory, with a path after it, which PHP still serves it
  * with, and with trailing dots, which IIS drops.
  */
@@ -1239,15 +1230,14 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WP_WOO_EMAIL, fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data' },
   // With the block email editor on, WooCommerce adds a `woocommerce_data` field to WordPress's
   // templates, and a write of it to its email template sets the sender name and address of every
-  // shop email (src/Internal/EmailEditor/TemplateApiController.php). The template itself holds the
-  // text and links around every shop email rendered in it, and a new template with its slug
-  // replaces the registered one: every write to an email template counts, and every new template,
-  // since its slug is a value of the body. A template that is not an email template keeps its flow.
-  // A template the owner created and gave a shop email by hand is not named by its id and is not
-  // held; the email's own route that chooses it is.
+  // shop email (src/Internal/EmailEditor/TemplateApiController.php). A template holds the text and
+  // links around what is rendered in it, a shop email included. Which template that is cannot be
+  // told from the request: WordPress finds a template by a slug it cleans up first and under any
+  // theme part of its id, the owner and extensions can give shop emails a template of any name, and
+  // a new one replaces a registered template with the same slug. So every write under the route
+  // counts, a page or theme template's included; a read keeps its flow.
   { path: WP_TEMPLATES, fields: ['woocommerce_data'], effect: 'data_to_third_party', says: 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address' },
-  { path: WP_EMAIL_TEMPLATE, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes a template shop emails are rendered in, with the text and links around each email rendered in it' },
-  { path: /\/wp\/v2\/templates$/, fields: ['slug'], effect: 'third_party_mail', says: 'WordPress creates a block template, which replaces a template shop emails are rendered in if it carries that template\'s name' },
+  { path: WP_TEMPLATES, fields: 'any', effect: 'third_party_mail', says: 'WordPress changes, creates or deletes a block template, which sets the text and links around what is rendered in it, the site\'s pages or the shop\'s emails' },
   // WordPress signs in an application password on its XML-RPC endpoint as on the REST API, and XML-RPC
   // is on by default. Its post methods write and publish a post of any type, a shop email included,
   // which this reading does not follow into the XML body: every write there counts. A read, by GET,
