@@ -212,7 +212,7 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect(boxOf()).toBe('lena⟨U+27E8⟩U+202E⟩@kanzlei.example');
 	});
 
-	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
+	it.each([['200D'], ['200E'], ['FE0F'], ['034F'], ['115F'], ['2800'], ['FFFE'], ['000D']])('marks U+%s in the name, a character that draws nothing or turns how it reads', async (hex) => {
 		watchUrl = 'https://shop.example/preise';
 		asks = `lena${String.fromCodePoint(parseInt(hex, 16))}@kanzlei.example`;
 		await open();
