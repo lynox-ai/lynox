@@ -498,10 +498,10 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'WooCommerce ändert Absendername und Absenderadresse jeder Shop-E-Mail, und Kunden, die auf eine Bestellmail antworten, schreiben dann an die neue Adresse',
   ['WordPress changes, creates or deletes a block template, which sets the text and links around the site\'s pages or the shop\'s emails rendered in it']:
     'WordPress ändert, erstellt oder löscht eine Blockvorlage, die den Text und die Links rund um die Seiten der Website oder die E-Mails des Shops bestimmt, die in ihr dargestellt werden',
-  ['WooCommerce imports a blueprint step, which can set the site\'s options, the sender of every shop email included, install and activate plugins whose code then runs with every right the site has, or change the site\'s database']:
-    'WooCommerce importiert einen Blueprint-Schritt, der die Optionen der Website setzen kann, auch den Absender jeder Shop-E-Mail, Plugins installieren und aktivieren kann, deren Code dann mit allen Rechten der Website läuft, oder die Datenbank der Website ändern kann',
-  ['WooCommerce puts the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or deletes the shop\'s WooPayments test orders']:
-    'WooCommerce versetzt den Shop in den Coming-soon-Modus, der ihn vor seinen Kunden verbirgt und den Import eines Blueprints zulässt, oder löscht die WooPayments-Testbestellungen des Shops',
+  ['WooCommerce\'s blueprint route can import a step that sets the site\'s options, the sender of every shop email included, installs and activates plugins and themes whose code then runs with every right the site has, or changes the site\'s database']:
+    'Über die Blueprint-Route kann WooCommerce einen Schritt importieren, der die Optionen der Website setzt, auch den Absender jeder Shop-E-Mail, Plugins und Themes installiert und aktiviert, deren Code dann mit allen Rechten der Website läuft, oder die Datenbank der Website ändert',
+  ['WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders']:
+    'Über die Route zum Shop-Start kann WooCommerce den Shop in den Coming-soon-Modus versetzen, der ihn vor seinen Kunden verbirgt und den Import eines Blueprints zulässt, oder die WooPayments-Testbestellungen des Shops löschen',
   ['WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written']:
     'Die XML-RPC-Schnittstelle von WordPress schreibt und veröffentlicht mit der Anmeldung der Website Beiträge jeder Art, auch eine Shop-E-Mail, die WooCommerce dann so versendet, wie sie geschrieben ist',
   ['the legacy WooCommerce API sets order status and payment, customer sign-in, webhooks and stock from fields nested in the body']:

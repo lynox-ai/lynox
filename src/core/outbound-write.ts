@@ -1224,12 +1224,12 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // counts, its content and its autosave included: an autosave can write a draft's content and
   // status onto the email itself, and publishing it makes it the email its type sends.
   { path: WOO('onboarding/profile/update-store-currency-and-measurement-units', ''), fields: 'any', effect: 'money', says: 'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals' },
-  // WooCommerce's blueprint import runs a step the request names: it sets site options (all but a
-  // short list, the sender of the shop's emails among them), installs and activates plugins and
-  // runs SQL. It accepts a step while the shop is in coming-soon mode, which a route of the store's
+  // WooCommerce's blueprint import runs a step the request names: it sets site options (any but a
+  // short list; the sender of the shop's emails can be set), installs and activates plugins and
+  // themes and runs SQL. It accepts a step while the shop is in coming-soon mode, which a route of the store's
   // launch setup switches on. Every write under either counts.
-  { path: WOO('blueprint(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce imports a blueprint step, which can set the site\'s options, the sender of every shop email included, install and activate plugins whose code then runs with every right the site has, or change the site\'s database' },
-  { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce puts the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or deletes the shop\'s WooPayments test orders' },
+  { path: WOO('blueprint(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s blueprint route can import a step that sets the site\'s options, the sender of every shop email included, installs and activates plugins and themes whose code then runs with every right the site has, or changes the site\'s database' },
+  { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
