@@ -156,13 +156,17 @@ export function buildFollowUpRequest(
   };
 }
 
-/** Read as the Web UI shows it: the chip row strips format and control characters before it
- *  renders a chip (`stripInvisible`), so a soft hyphen, a zero-width space or a control character
- *  inside "Massenläufe" must not hide the word here. A line break or a tab separates words, in an
- *  answer as in a chip, so it reads as a space: deleted, it would glue "Status" to "Massenläufe"
- *  on the next line and hide the word as well. */
+/** Format and control characters hide a word from a match without showing in the text, so they
+ *  are taken out before it. A line break or a tab separates words, so it reads as a space: deleted,
+ *  it would glue "Status" to "Massenläufe" on the next line of an answer and hide the word. */
 function withoutInvisibleChars(text: string): string {
   return text.replace(/[\t\n\v\f\r\u0085]/g, ' ').replace(/[\p{Cf}\p{Cc}]/gu, '');
+}
+
+/** A chip as the Web UI shows and sends it: the chip row deletes every format and control
+ *  character, line breaks included (`stripInvisible`), so "Mas\nsenläufe" is shown as one word. */
+function asTheChipRowShowsIt(text: string): string {
+  return text.replace(/[\p{Cf}\p{Cc}]/gu, '');
 }
 
 /** A chip that names bulk runs. While they are off, no chip may: it offers one, asks how to switch
@@ -194,10 +198,12 @@ const BULK_OFF_DETOURS: readonly RegExp[] = [
 export function dropBulkOffFollowUps<T extends { label: string; task: string }>(suggestions: readonly T[], answer: string): T[] {
   const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
   return suggestions.filter((s) => {
-    // Joined by a space: a line break between them is a control character and would be stripped.
-    const chip = `${withoutInvisibleChars(s.label)} ${withoutInvisibleChars(s.task)}`;
-    if (BULK_RUNS_NAMED.test(chip)) return false;
-    return !(answerNamesBulk && BULK_OFF_DETOURS.some((re) => re.test(chip)));
+    // Read both ways: a line break as a space between two words, and deleted as the chip row
+    // deletes it inside one. A chip goes when either reading matches. Label and task are joined
+    // by a space, so neither runs into the other.
+    const readings = [withoutInvisibleChars, asTheChipRowShowsIt].map((read) => `${read(s.label)} ${read(s.task)}`);
+    if (readings.some((chip) => BULK_RUNS_NAMED.test(chip))) return false;
+    return !(answerNamesBulk && readings.some((chip) => BULK_OFF_DETOURS.some((re) => re.test(chip))));
   });
 }
 

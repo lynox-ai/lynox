@@ -114,6 +114,11 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
     expect(dropBulkOffFollowUps([chip('Weiter', 'Plane einen\nMassenlauf.')], PLAIN_ANSWER)).toEqual([]);
   });
 
+  it('reads a line break inside a word in a chip as the chip row shows it: deleted, so the word is whole', () => {
+    expect(dropBulkOffFollowUps([chip('Mas\nsenläufe einschalten')], PLAIN_ANSWER)).toEqual([]);
+    expect(dropBulkOffFollowUps([chip('Work\tflow erstellen')], OFF_ANSWER_DE)).toEqual([]);
+  });
+
   it('does not read a word that only contains a list word as that word', () => {
     expect(dropBulkOffFollowUps([chip('Thomassen anrufen'), chip('Andersen kontaktieren'), chip('Transkript zusammenfassen'), chip('Manuskript prüfen')], OFF_ANSWER_DE)).toHaveLength(4);
   });
