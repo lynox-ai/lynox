@@ -306,6 +306,18 @@ describe('approving a preview', () => {
 			expect(head()).toBe(`lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt. ${replan}`);
 			// Whether all of them are loaded is bulkRowsAdvise's to say; its own test covers a run with more.
 		});
+		it('with a reason every product shares over the table, keeps the product sentence and lets that reason ask to plan again', async () => {
+			german();
+			// The shared reason is one a Shopify run records too, never a spelling of its own: the rows carry
+			// no advice, the reason over the table does, so the line above them asks nothing.
+			const big = (seq: number): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'target_too_large', deselected: false });
+			run = makeRun({ listFilters: { title: ['Gruntee', 'Bio Tee'] }, listTitlesNotFound: [], total: 2, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 2 } });
+			targets = [big(1), big(2)];
+			await render();
+			expect(target.querySelector('[data-testid="bulk-invalid-shared"]')?.textContent).toContain('bitte lynox im Chat, den Lauf neu zu planen');
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt.');
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);
+		});
 		it('names no missing title where every title was found', async () => {
 			german();
 			run = makeRun({ listFilters: { title: 'Bio Tee' }, listTitlesNotFound: [] });

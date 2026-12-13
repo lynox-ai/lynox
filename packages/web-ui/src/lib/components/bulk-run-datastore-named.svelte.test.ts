@@ -191,7 +191,7 @@ describe('a data-store run names its table', () => {
 
 	it('with the shared reason over the table, the approval neither sends the owner to each target nor repeats the call to plan again', async () => {
 		await detail(hopeless, KEYS.map(badValue));
-		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben.');
+		expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 3 Ziele aus.');
 		// The call to plan again stands once, in the shared reason over the table.
 		expect(target.textContent?.split('Bitte lynox im Chat').length).toBe(2);
 		expect(target.textContent).not.toContain('Die Gründe stehen bei jedem Ziel');
@@ -200,7 +200,7 @@ describe('a data-store run names its table', () => {
 		target.innerHTML = '';
 		setLocale('en');
 		await detail(hopeless, KEYS.map(badValue));
-		expect(target.textContent).toContain('lynox skips all 3 targets, so there is nothing to approve.');
+		expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox skips all 3 targets.');
 		expect(target.textContent?.split('Ask lynox in the chat').length).toBe(2);
 		expect(target.textContent).not.toContain('The reason is shown on each target');
 	});

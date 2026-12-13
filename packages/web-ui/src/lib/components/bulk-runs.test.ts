@@ -2317,6 +2317,9 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5 bulk.nothing.replan', nothing: true });
 		// A note on the cause that asks to plan again already: the line does not ask as well (U-685).
 		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo, true)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5', nothing: true });
+		// A reason every target shares, over the table: off Shopify, the line does not send the owner to each target.
+		expect(bulkSkippedHead(counts({ invalid: 5 }), false, echo, true, true)).toEqual({ text: 'bulk.nothing.all_skipped_targets_shared n=5', nothing: true });
+		expect(bulkSkippedHead(counts({ invalid: 5 }), false, echo, false, false)).toEqual({ text: 'bulk.nothing.all_skipped_targets n=5 bulk.nothing.replan', nothing: true });
 		expect(bulkSkippedHead(counts({ invalid: 5, unchanged: 1 }), true, echo)).toEqual({ text: 'bulk.nothing.products', nothing: true });
 		expect(bulkSkippedHead(counts({ unchanged: 2 }, 3), false, echo)).toEqual({ text: 'bulk.nothing.targets', nothing: true });
 		expect(bulkSkippedHead(counts({ delete: 1 }), false, echo).nothing).toBe(false);

@@ -992,8 +992,9 @@ export function bulkTargetTitleCell(title: string | null | undefined): string | 
 /** A title as two targets are compared by, close to what the owner reads as the same title: without
  *  the spaces around it, with a run of white space as one, regardless of letter case and of a letter
  *  written composed or decomposed ("Gift Card", "gift  card "). It folds a little more than the page
- *  does: a line or paragraph separator or a byte order mark counts as white space here, while the
- *  page marks it visibly. That errs only toward one handle too many, never toward a pair it hides. */
+ *  does: a vertical tab, a form feed, a line or paragraph separator or a byte order mark counts as
+ *  white space here, while the page marks it visibly. That errs only toward one handle too many,
+ *  never toward a pair it hides. */
 export function bulkSharedTitleForm(title: string): string {
   return title.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
 }

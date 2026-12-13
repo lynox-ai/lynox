@@ -1025,8 +1025,9 @@
 	// The owner took out one of the targets that get a value back: the undo's sentence says so once
 	// nothing but its deletes is left.
 	const undoTookOut = $derived(undoApproving && listed.some((x) => x.deselected));
-	// The note on titles no product holds, or each target left out, asks to plan again itself: the line above the targets does not as well (U-685).
-	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || bulkRowsAdvise(run, targets, shopify, titledRun), sharedInvalid !== null) : { text: null, nothing: false });
+	// The note on titles no product holds, the reason every target shares over the table, or each
+	// target left out, asks to plan again itself: the line above the targets does not as well (U-685).
+	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || sharedInvalid !== null || bulkRowsAdvise(run, targets, shopify, titledRun), sharedInvalid !== null) : { text: null, nothing: false });
 	// Counted over the loaded targets: a preview the owner approves is loaded whole.
 	const seoEntity = $derived(approving ? bulkSeoEntityCount(targets) : 0);
 	// Same: a preview the owner approves is loaded whole, so every target that shares a value is here.
