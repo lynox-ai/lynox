@@ -31,10 +31,10 @@ const X_TOKEN = 'at-acme-1';
 const CONTENT = 'store-content-77a1';
 const BULK_CONTENT = 'bulk-before-3c9e';
 
-function storeProfile(id: string, shop: string, written: readonly { name: string; fp: string }[] = []): ApiProfile {
+function storeProfile(id: string, shop: string, written: readonly { name: string; fp: string }[] = [], client: readonly [string, string] = ['S_CID', 'S_CSECRET']): ApiProfile {
   return {
     id, name: id, base_url: `https://${shop}.myshopify.com`, description: 'store',
-    auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+    auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop }, client_id_key: client[0], client_secret_key: client[1] } },
     custom_endpoint_ack: { accepted: true, hosts: [`${shop}.myshopify.com`], accepted_at: '2026-10-18T00:00:00.000Z' },
     ...(written.length > 0 ? { oauth_grant: { written: [...written] } } : {}),
   } as ApiProfile;
@@ -100,14 +100,14 @@ function erasureWith(reg: ContainedSinkRegistry = registry(), apiStore: () => Er
 function containedWork(t: string, connectionId: string, bulkRun: string): { run: string } {
   threads.createThread(t, { title: t });
   containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId });
-  const run = history.insertRun({ sessionId: t, taskText: CONTENT, modelTier: 'sonnet', modelId: 'm' });
+  const run = history.insertRun({ sessionId: t, taskText: `${CONTENT}-${t}`, modelTier: 'sonnet', modelId: 'm' });
   const db = engine.getDb();
   db.prepare("INSERT INTO bulk_runs (id, created_at, rule_hash, target_system, undo, phase) VALUES (?, '2026-12-01 00:00:00', 'h', 'external', 'restorable', 'previewed')").run(bulkRun);
   db.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, before) VALUES (?, 1, 'products/1', 'update', ?)").run(bulkRun, `${BULK_CONTENT}-${bulkRun}`);
   db.prepare("INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, 'PUT', 'products', ?, '2026-12-01')").run(`${bulkRun}.example`, bulkRun);
   for (const tid of bulkTriggerIds(bulkRun)) db.prepare('INSERT INTO triggers (id, title) VALUES (?, ?)').run(tid, tid);
   containment.contain({ kind: 'bulk_run', id: bulkRun }, { kind: 'api', connectionId });
-  db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'owner', 'http:get', 'GET https://acme.myshopify.com/x', 'done', 'c', ?)").run(run);
+  db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'owner', 'http:get', ?, 'done', 'c', ?)").run(`GET https://${t}.myshopify.com/x`, run);
   // The bulk path's own trail: recorded under the bulk run's id, not a chat run's.
   db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'mandate', 'bulk:read', ?, 'done', 'c', ?)").run(`GET https://${bulkRun}.example/products`, bulkRun);
   return { run };
@@ -189,11 +189,12 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(store.storedProfile(Y)).toBeDefined();
     expect(count("SELECT COUNT(*) AS n FROM connection_records WHERE connection_id = ?", X)).toBe(1);
     expect(vault.has(xAccess)).toBe(false);
-    // Y names the same client credentials: they stay, and are the owner's to name.
+    // Y names the same client credentials: they stay, and are not named as the owner's to remove.
     expect(vault.get('S_CSECRET')).toBe('csecret');
     const view = e.view(id)!;
     expect(view).toMatchObject({ state: 'done', failedStep: null, containers: { threads: 1, bulkRuns: 1 } });
-    expect(view.keptInVault).toEqual(expect.arrayContaining(['S_CID', 'S_CSECRET']));
+    expect(view.keptInVault).toEqual([]);
+    expect(view.blockingInVault).toEqual([]);
     expect(view.steps['vault']).toEqual({ state: 'done', count: 1 });
     for (const name of STORE_ERASURE_SINKS) expect(view.steps[name]?.state, name).toBe('done');
     // The owner's view carries ids, counts and states: no content, no store address.
@@ -218,6 +219,31 @@ describe('a store connection\'s erasure runs to the end', () => {
     expect(openMarks()).toBe(1);
   });
 
+  it('names the client credentials only this connection used as the owner\'s to remove, and keeps them', async () => {
+    expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }], ['X_CID', 'X_CSECRET']))).toMatchObject({ ok: true });
+    vault.set('X_CID', 'xcid');
+    vault.set('X_CSECRET', 'xsecret');
+    containedWork('t-x', X, 'bulk-x');
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id).state).toBe('done');
+    expect(e.view(id)!.keptInVault).toEqual(['X_CID', 'X_CSECRET']);
+    expect(vault.get('X_CSECRET')).toBe('xsecret');
+    expect(vault.has(xAccess)).toBe(false);
+  });
+
+  it('a bulk run of another store that a run of X superseded stays: the erasure follows no link out of X\'s runs', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    containedWork('t-y', Y, 'bulk-y');
+    // The instance holds one judged run at a time, across stores: starting X's ended Y's.
+    engine.getDb().prepare("UPDATE bulk_runs SET phase = 'aborted', superseded_by = 'bulk-x' WHERE id = 'bulk-y'").run();
+    const id = await begin(erasureWith());
+    expect(row(id).state).toBe('done');
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'bulk-x'")).toBe(0);
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'bulk-y' AND superseded_by IS NULL")).toBe(1);
+    expect(count("SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = 'bulk-y'")).toBe(1);
+  });
+
   it('a run resumed after the profile went purges its tokens from the snapshot it took', async () => {
     containedWork('t-x', X, 'bulk-x');
     const e = erasureWith();
@@ -227,7 +253,8 @@ describe('a store connection\'s erasure runs to the end', () => {
     };
     const id = await begin(e);
     expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed' });
-    expect(row(id).profile_snapshot).not.toBeNull();
+    // Only what the vault step reads: no address, no endpoints, no description.
+    expect(Object.keys(JSON.parse(row(id).profile_snapshot!) as object).sort()).toEqual(['auth', 'id', 'oauth_grant']);
     expect(store.storedProfile(X)).toBeUndefined();
     expect(vault.get(xAccess)).toBe(X_TOKEN);
     await e.resumeOpen();
@@ -246,7 +273,12 @@ describe('what was erased is gone from the files, not only from the queries', ()
     const engineFiles = bytes(join(dir, 'engine.db')) + bytes(join(dir, 'engine.db-wal'));
     expect(engineFiles).not.toContain(`${BULK_CONTENT}-bulk-x`);
     expect(engineFiles).not.toContain('bulk-x.example');
+    expect(engineFiles).not.toContain('t-x.myshopify.com');
     expect(engineFiles).toContain(`${BULK_CONTENT}-bulk-y`);
+    expect(engineFiles).toContain('t-y.myshopify.com');
+    const historyFiles = bytes(join(dir, 'history.db')) + bytes(join(dir, 'history.db-wal'));
+    expect(historyFiles).not.toContain(`${CONTENT}-t-x`);
+    expect(historyFiles).toContain(`${CONTENT}-t-y`);
     expect(bytes(join(dir, 'engine.db-wal'))).toBe('');
     expect(bytes(join(dir, 'history.db-wal'))).toBe('');
   });
@@ -284,6 +316,10 @@ describe('a run that keeps stopping short ends failed, and the owner retries it'
     expect(store.storedProfile(X)).toBeUndefined();
     expect(vault.get(xAccess)).toBe(X_TOKEN);
     expect(openMarks()).toBe(1);
+    // The contents are gone already, and so are their old pages in the logs: a run stopped short folds them.
+    const wal = (f: string): string => (existsSync(f) ? readFileSync(f).toString('latin1') : '');
+    expect(wal(join(dir, 'engine.db-wal'))).toBe('');
+    expect(wal(join(dir, 'history.db-wal'))).toBe('');
     vaultDeletes = true;
     expect(e.retry(id)).toBe('started');
     await e.runOnce(id);
@@ -302,6 +338,34 @@ describe('a run that keeps stopping short ends failed, and the owner retries it'
     expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'vault' });
     expect(vault.get(xAccess)).toBe('at-acme-late');
     expect(openMarks()).toBe(1);
+    // The owner reads which name holds it, to remove it before a retry.
+    expect(e.view(id)!.blockingInVault).toEqual([xAccess]);
+  });
+
+  it('a step that throws counts as an attempt of that step, and ends failed after the last one', async () => {
+    containedWork('t-x', X, 'bulk-x');
+    let throwing = true;
+    const throwingStore = new Proxy(store, {
+      get(target, prop, receiver) {
+        // `begin` reads the profile before the mark; the throw comes at step (5).
+        if (prop === 'storedProfile') return (cid: string) => { if (throwing && cid === X && row0 !== undefined) throw new Error('store gone'); return target.storedProfile(cid); };
+        const v: unknown = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    let row0: string | undefined;
+    const e = erasureWith(registry(), () => throwingStore);
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    row0 = begun.id;
+    await e.runOnce(row0);
+    expect(row(row0)).toMatchObject({ state: 'running', attempts: 1 });
+    for (let i = 1; i < E6_MAX_ATTEMPTS; i++) await e.resumeOpen();
+    expect(row(row0)).toMatchObject({ state: 'failed', failed_step: 'profile', attempts: E6_MAX_ATTEMPTS });
+    throwing = false;
+    expect(e.retry(row0)).toBe('started');
+    await e.runOnce(row0);
+    expect(row(row0).state).toBe('done');
   });
 
   it('retry answers for a run it cannot retry', async () => {
