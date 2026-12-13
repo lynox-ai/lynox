@@ -192,8 +192,8 @@ describe('planDataStore', () => {
     expect(reasons(planDataStore([{ target: 'abc', after: {} }], store, 'nums', noSecret))).toEqual(['bad_key']);
   });
 
-  // Rows whose JSON is large but under the per-target cap: 128 KB of control characters, about
-  // 0.77 MB serialized each; a valid target counts its row twice (before and after).
+  // Rows whose JSON is large but under the per-target cap: 128 KB of control characters, 786,432
+  // bytes serialized each; a valid target counts its row twice (before and after).
   function bigRows(n: number): void {
     store.createCollection({
       name: 'big', scope, uniqueKey: ['sku'],
@@ -234,6 +234,22 @@ describe('planDataStore', () => {
     expect(small).toMatchObject({ key: 'L1', before: { absent: false, value: { sku: 'L1', note: 'small', price: 1 } } });
     expect(value).toMatchObject({ key: 'L2', invalid: 'unknown_column' });
     expect((value as { rejected?: unknown }).rejected).toEqual({ field: 'rabatt' });
+  });
+
+  it('measures a refused value with its field, as stored, and keeps no field larger than one target may be', () => {
+    products(3);
+    // A column name from the source: together with a value under the cap alone, over it as stored.
+    const half = Math.floor(BULK_MAX_TARGET_BYTES / 2);
+    const [both, name, control] = planDataStore([
+      { target: 'S0', after: { ['f'.repeat(half)]: 'v'.repeat(half) } },
+      { target: 'S1', after: { ['g'.repeat(BULK_MAX_TARGET_BYTES)]: 1 } },
+      { target: 'S2', after: { ['h'.repeat(half - 64)]: 'w'.repeat(half - 64) } },
+    ], store, 'products', noSecret);
+    expect((both as { rejected?: unknown }).rejected).toEqual({ field: 'f'.repeat(half) });
+    expect(name).toMatchObject({ key: 'S1', invalid: 'unknown_column' });
+    expect(name).not.toHaveProperty('rejected');
+    // Control: a field and value that fit together are kept whole.
+    expect((control as { rejected?: unknown }).rejected).toEqual({ field: 'h'.repeat(half - 64), value: 'w'.repeat(half - 64) });
   });
 
   it('reads an empty cell in a typed column as no value', () => {

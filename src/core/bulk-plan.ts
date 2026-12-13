@@ -495,10 +495,12 @@ export function planDataStore(
       // with the value it planned unless that value holds a secret.
       // Stored like a valid target's images, so held to the same caps: each one to the per-target
       // cap (a larger one is left out, the field alone stays), all of them to the plan's total.
+      // Measured as stored, field and value together: an unknown column's name comes from the source.
       const value = mapped.value ?? null;
-      const rejected: BulkRejectedValue | undefined = mapped.field === undefined ? undefined
-        : scanSecret(JSON.stringify(value)) !== null || imageBytes(value) > BULK_MAX_TARGET_BYTES ? { field: mapped.field }
-          : { field: mapped.field, value };
+      const fieldOnly = mapped.field === undefined || imageBytes({ field: mapped.field }) > BULK_MAX_TARGET_BYTES ? undefined : { field: mapped.field };
+      const rejected: BulkRejectedValue | undefined = fieldOnly === undefined ? undefined
+        : scanSecret(JSON.stringify(value)) !== null || imageBytes({ ...fieldOnly, value }) > BULK_MAX_TARGET_BYTES ? fieldOnly
+          : { ...fieldOnly, value };
       const kept = existing !== undefined && imageBytes(existing) <= BULK_MAX_TARGET_BYTES ? existing : undefined;
       if (kept) budget.charge(imageBytes(kept));
       if (rejected !== undefined) budget.charge(imageBytes(rejected));
