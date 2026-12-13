@@ -203,9 +203,13 @@ describe('the trigger run lease across a restart', () => {
     expect(b.dispatches()).toBe(0);
     // Announced as what it is: high priority, because the run did not finish, but under its
     // own mark rather than the ✗ of a tool's or provider's failure.
-    await vi.waitFor(() => expect(b.router.notify).toHaveBeenCalledTimes(1));
+    // The owner, and every grant in the fixed sentence of an interrupted run.
+    await vi.waitFor(() => expect(b.router.notify).toHaveBeenCalledTimes(2));
     expect(b.router.notify).toHaveBeenCalledWith(expect.objectContaining({
-      title: expect.stringMatching(/^⚠ /) as unknown as string, priority: 'high',
+      title: expect.stringMatching(/^⚠ /) as unknown as string, priority: 'high', audience: 'owner',
+    }));
+    expect(b.router.notify).toHaveBeenCalledWith(expect.objectContaining({
+      body: 'The run was interrupted. Only the owner of this instance gets the result.', priority: 'high', audience: 'all_mandates',
     }));
     const settled = b.manager.getTrigger('trg-1')!;
     // Its own word, so the owner can tell it from a tool's or provider's failure — and the

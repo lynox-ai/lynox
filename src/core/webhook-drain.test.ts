@@ -106,6 +106,7 @@ describe('the webhook drain', () => {
       getBulkLedger: () => null,
       getUserConfig: () => ({}),
       getToolContext: () => ({ containment: null }),
+      getThreadStore: () => null,
       escalateToUser: vi.fn(),
     } as unknown as Engine;
     loop = new WorkerLoop(engine, router, 60_000, undefined, { heartbeatMs: 20, ttlMs: 60_000 });
@@ -242,26 +243,93 @@ describe('the webhook drain', () => {
     expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 
-  // A trigger whose workflow ran from a chat not every person with access may read: the owner
-  // reads the event's report under the trigger's title, every grant under the plan's name for
-  // them (planChatUnreadable); the report itself is the same.
-  it('tells every grant of a failed event of a workflow that ran from a contained chat without the trigger\'s title', async () => {
-    history.insertPipelineRun({ id: 'run-chat', manifestName: 'Orders', status: 'completed', manifestJson: '{}', workflowId: 'wf-orders', originThreadId: 'chat-closed' });
-    const containment = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === 'chat-closed')), isContained: () => false };
-    (engine as unknown as { getToolContext: () => unknown }).getToolContext = () => ({ containment });
+  // A mandate's trigger, stamped, its mandate live; `cols` writes its marks as a takeover or a
+  // later change would.
+  function mandateTrigger(cols: Readonly<Record<string, string | null>> = {}, mandateId: string | null = 'TEST-GRANT-EVA'): string {
+    (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = () => ({ endRow: () => null, isLive: () => true });
+    const t = tm.createWebhookTrigger({ title: 'Theirs', pipelineId: 'wf-orders', verifier: 'shared-token', createdBy: `${MANDATE_TAG_PREFIX}eva@kanzlei.example`, createdMandateId: mandateId ?? undefined, confirmedAt: '2026-10-01T00:00:00.000Z' }).trigger.id;
+    for (const [col, v] of Object.entries(cols)) {
+      // The owner's takeover copies the creator mark whole, as the takeover writes it.
+      if (col === 'takeover') engineDb.getDb().prepare('UPDATE triggers SET covered_created_by = created_by, covered_created_id = created_mandate_id, covered_created_at = created_at WHERE id = ?').run(t);
+      else engineDb.getDb().prepare(`UPDATE triggers SET ${col} = ? WHERE id = ?`).run(v, t);
+    }
+    return t;
+  }
+  const sentTo = (): Array<[string | undefined, string | undefined, string]> => notify.mock.calls.map((c) => {
+    const m = c[0] as { audience?: string; mandateId?: string; title: string };
+    return [m.audience, m.mandateId, m.title];
+  });
+  // The event ended and its report went out: failed or dropped, its lease given back, then the
+  // pass that tells it.
+  async function reported(t: string, id: string): Promise<void> {
+    await vi.waitFor(() => expect(['failed', 'dropped']).toContain(eventOf(t, id).state), { timeout: 5_000 });
+    await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
+    await loop.tick();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalled(), { timeout: 5_000 });
+  }
+
+  it('tells the owner alone of a failed event of the owner\'s trigger', async () => {
     runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
     const t = sharedTrigger();
     const id = deliver(t);
     await loop.tick();
-    await settled(t, id, 'failed');
+    await reported(t, id);
+    expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Tickets']]);
+  });
+
+  it('tells the owner, and the mandate that set the trigger up by its grant, of a failed event', async () => {
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+    const t = mandateTrigger();
+    const id = deliver(t);
     await loop.tick();
-    const sent = notify.mock.calls.map((c) => c[0] as { audience?: string; title: string; body: string });
-    expect(sent.map((m) => [m.audience, m.title])).toEqual([
-      ['owner', '\u26a0 Tickets'],
-      ['all_mandates', `\u26a0 ${WORKER_NOTICES.en.unsharedChatPlan}`],
-    ]);
-    expect(sent[1]!.body).toBe(sent[0]!.body);
+    await reported(t, id);
+    expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', '\u26a0 Theirs']]);
+    const bodies = notify.mock.calls.map((c) => (c[0] as { body: string }).body);
+    expect(bodies[1]).toBe(bodies[0]);
     expect(pushes(EVENT_RUN_FAILED)).toBe(2);
+    expect(pushes('boom')).toBe(0);
+  });
+
+  // That person reads the plan by the name it has for them: the workflow ran from a chat they may
+  // not read (planChatUnreadable).
+  it('names the plan for the mandate that set the trigger up as its unshared chat\'s, the owner by its title', async () => {
+    history.insertPipelineRun({ id: 'run-chat', manifestName: 'Orders', status: 'completed', manifestJson: '{}', workflowId: 'wf-orders', originThreadId: 'chat-closed' });
+    const containment = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === 'chat-closed')), isContained: () => false };
+    (engine as unknown as { getToolContext: () => unknown }).getToolContext = () => ({ containment });
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+    const t = mandateTrigger();
+    const id = deliver(t);
+    await loop.tick();
+    await reported(t, id);
+    expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', `\u26a0 ${WORKER_NOTICES.en.unsharedChatPlan}`]]);
+  });
+
+  it('tells the mandate that set the trigger up when its own later change is the last', async () => {
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+    const t = mandateTrigger({ mandate_editor: `${MANDATE_TAG_PREFIX}eva@kanzlei.example`, mandate_editor_id: 'TEST-GRANT-EVA', mandate_edited_at: '2026-10-02 10:00:00' });
+    const id = deliver(t);
+    await loop.tick();
+    await reported(t, id);
+    expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', '\u26a0 Theirs']]);
+  });
+
+  // Each case the report cannot name its setter whole, or the setter is no longer the one it is
+  // for: the owner alone hears it.
+  it.each([
+    ['the owner took the trigger over', { takeover: null }, 'TEST-GRANT-EVA'],
+    ['an owner\'s copy of its creator mark does not match it', { covered_created_by: `${MANDATE_TAG_PREFIX}eva@kanzlei.example`, covered_created_id: 'TEST-GRANT-OLD', covered_created_at: '2026-09-01 10:00:00' }, 'TEST-GRANT-EVA'],
+    ['another mandate changed it since, not taken over', { mandate_editor: `${MANDATE_TAG_PREFIX}max@kanzlei.example`, mandate_editor_id: 'TEST-GRANT-MAX', mandate_edited_at: '2026-10-02 10:00:00' }, 'TEST-GRANT-EVA'],
+    ['the same address under another grant changed it since', { mandate_editor: `${MANDATE_TAG_PREFIX}eva@kanzlei.example`, mandate_editor_id: 'TEST-GRANT-EVA-2', mandate_edited_at: '2026-10-02 10:00:00' }, 'TEST-GRANT-EVA'],
+    ['its last change names no grant', { mandate_editor: `${MANDATE_TAG_PREFIX}eva@kanzlei.example`, mandate_editor_id: null, mandate_edited_at: '2026-10-02 10:00:00' }, 'TEST-GRANT-EVA'],
+    ['its creator mark names no grant', {}, null],
+  ] as const)('tells the owner alone of an event when %s', async (_case, cols, mandateId) => {
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+    const t = mandateTrigger(cols, mandateId);
+    const id = deliver(t);
+    await loop.tick();
+    await reported(t, id);
+    expect(sentTo().length).toBeGreaterThan(0);
+    expect(sentTo().every(([audience]) => audience === 'owner')).toBe(true);
   });
 
   it('tells a German-speaking owner of a failed event in German, with the way on', async () => {
@@ -1178,7 +1246,7 @@ describe('the ledger\'s moves', () => {
   it('gets the index on a database that ran the drain columns before it existed', () => {
     const db = engineDb.getDb();
     // Every later version goes too: the migrations run from the highest one recorded.
-    db.exec('ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
+    db.exec('ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
     engineDb.close();
     engineDb = new EngineDb(join(dir, 'engine.db'));
     expect(engineDb.getDb().prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_inbound_events_state_received'`).get()).toBeDefined();

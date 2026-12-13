@@ -109,6 +109,8 @@ describe('bulkTargetName', () => {
 	it('names it in a sentence as „Produkt <Zahl>“, anything else by its key', () => {
 		expect(bulkTargetLabel(SHOP, { key: 'gid://shopify/Product/42' }, i18nStub)).toBe('bulk.target.product:42');
 		expect(bulkTargetLabel('local', { key: 'a/b.md' }, i18nStub)).toBe('a/b.md');
+		// A key is a name: a joiner between letters is marked too (U-610).
+		expect(bulkTargetLabel('local', { key: 'a\u200Cb.md' }, i18nStub)).toBe('a\u27E8U+200C\u27E9b.md');
 	});
 });
 
@@ -399,7 +401,7 @@ describe('a target key in the preview', () => {
 		expect(key?.classList.contains('break-all')).toBe(false);
 		// A part longer than the line breaks inside on a narrow screen (`anywhere`), and keeps its column wide
 		// on a wide one (`break-word`); never `break-all`.
-		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word] [unicode-bidi:isolate-override]');
 		// Each place it may break, and only those: the text before every <wbr> ends in „-“, „.“ or „_“.
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
@@ -436,7 +438,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement?.querySelector('[data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe('teeabendruhesommer2026');
 		expect(key?.querySelectorAll('wbr').length).toBe(0);
-		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word] [unicode-bidi:isolate-override]');
 	});
 
 	// A key wraps after its separators only where the page shows the key; a product with a title the
@@ -563,7 +565,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-target-row"] [data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe(handle);
 		expect(key?.classList.contains('break-all')).toBe(false);
-		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word] [unicode-bidi:isolate-override]');
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});

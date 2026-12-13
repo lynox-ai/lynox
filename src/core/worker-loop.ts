@@ -39,7 +39,7 @@ import { TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, parseWebhookSpec } from './webhook-verifiers.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateNeedsOwnerStamp, ownedBy, ownerInstructionCounts, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag, setUpByOther, shownMandate } from './request-principal.js';
+import { OWNER_PRINCIPAL, eventMandate, isMandateTag, isOwnerPrincipal, mandateNeedsOwnerStamp, ownedBy, ownerInstructionCounts, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag, setUpByOther, shownMandate } from './request-principal.js';
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
@@ -884,6 +884,22 @@ export class WorkerLoop {
   /** How long a run lease of this effect holds without a renewal. */
   #leaseTtl(effect: string | undefined): number {
     return effect !== undefined && SHORT_LEASE_EFFECTS.has(effect) ? (this.lease.bulkTtlMs ?? BULK_LEASE_TTL_MS) : this.lease.ttlMs;
+  }
+
+  /**
+   * The hosts the owner was shown when stamping this trigger, which its run may read from without
+   * asking: only while the trigger carries the very stamp this run was leased with. None for a
+   * trigger without a stamp, a stamp written without a preview, or one that cannot be read.
+   */
+  #confirmedReadHosts(task: TriggerRecord): readonly string[] {
+    if (!task.confirmed_at) return [];
+    try {
+      const row = this.engine.getRunHistory?.()?.getTriggerConfirmedHosts?.(task.id);
+      if (row === undefined || row.confirmedAt !== task.confirmed_at) return [];
+      return row.confirmedHosts ?? [];
+    } catch {
+      return [];
+    }
   }
 
   /** Where a target this trigger's run sends to comes from, when its instruction does not count. */
@@ -2335,24 +2351,19 @@ export class WorkerLoop {
 
   /**
    * One report of an event, outside any run: lynox's own sentence, never an error's text. The owner
-   * reads it under the trigger's title; every person with access reads it too, under the name
-   * {@link #planNameForGrants} gives the plan.
+   * reads it under the trigger's title. Beside the owner only the mandate that set the trigger up
+   * hears it (`eventMandate`), under the name the plan has for that person (`#planNameFor`); no
+   * trigger read, or a mark that does not name that person whole, and the owner alone hears it.
    */
   #sayEvent(triggerId: string, title: string, sentence: string, trigger: TriggerRecord | undefined): void {
     process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
     const message = { title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' as const };
-    if (trigger === undefined || !this.#planHiddenFrom(trigger, undefined)) {
-      void this.#notify(message);
-      return;
-    }
-    // Apart only where the people with access read the plan by another name.
     void this.#notify({ ...message, audience: 'owner' });
-    void this.#notify({
-      ...message,
-      title: `\u26a0 ${this.#planNameForGrants(trigger)}`,
-      audience: 'all_mandates',
-    });
+    const setter = trigger === undefined ? undefined : eventMandate(planAuthorshipOf(trigger));
+    const to = setter === undefined ? null : questionMandate(setter);
+    if (trigger === undefined || setter === undefined || to === null) return;
+    void this.#notify({ ...message, title: `\u26a0 ${this.#planNameFor(trigger, setter)}`, ...to });
   }
 
   /**
@@ -4127,12 +4138,14 @@ export class WorkerLoop {
     // not given comes from this trigger, by whom it was set up.
     const instructionCounts = ownerInstructionCounts(task);
     const runOrigin = this.#triggerSendOrigin(task, instructionCounts);
+    const confirmedReadHosts = this.#confirmedReadHosts(task);
     let result: string;
     try {
       result = await session.run(prompt, {
         triggerOrigin: task.source, triggerId: task.id, principal: runAs,
         ...(instructionCounts ? { ownerInstruction: `${task.title}\n${task.description}` } : {}),
         ...(runOrigin !== undefined ? { sendOrigin: runOrigin } : {}),
+        ...(confirmedReadHosts.length > 0 ? { confirmedReadHosts } : {}),
       });
     } catch (err: unknown) {
       // A run that fails, times out or is stopped after a send was refused still says so in its
@@ -4652,7 +4665,7 @@ export class WorkerLoop {
     const reportNamed = (name: string | null): { lines: string[]; report: string } => {
       const originNotice = this.#originRefusedNotice(task, result.originRefusals ?? [], name);
       const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantNote] : []), ...(result.writeNotes ?? [])];
-      return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `• ${l}`).join('\n')}` : '' };
+      return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `\u2022 ${l}`).join('\n')}` : '' };
     };
     const { lines: grantLines, report: grantReport } = reportNamed(task.title);
     const success = result.status === 'completed';
@@ -4664,6 +4677,9 @@ export class WorkerLoop {
       // (repeating its other effects) and flip the trigger's status, on every instance.
       this.recordAndNotify(task, `${this.#notices().workflowCompleted(result.runId)}${grantReport}`, true, undefined, {
         resultNamed: () => `${this.#notices().workflowCompleted(result.runId)}${reportNamed(null).report}`,
+        // Every grant reads the refused sends as it reads the plan: by its name with the target where
+        // it may read the plan's chats, with neither where it may not (`hidden`).
+        refusedForGrants: (hidden) => this.#originRefusedNotice(task, result.originRefusals ?? [], hidden ? null : task.title),
       });
       return;
     }
@@ -4870,7 +4886,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly toldOnLastAttempt?: true }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4934,28 +4950,24 @@ export class WorkerLoop {
       const readers = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, told.result, lang);
       const withLines = notes.length > 0;
       const message = { title, body: told.result, taskId: task.id, priority: toldLook.priority };
-      if (readers === null && withLines) {
-        // Not split by reader, but with the owner's member-connection lines: see #notifyMemberEnd.
+      if (readers === null) {
+        // Not split by reader: the owner reads the run's result; every grant reads how it ended in a
+        // fixed sentence (#notifyMemberEnd), since the model words the result after what the run
+        // read. With the owner's member-connection lines that sentence says so.
         // A grant reads why the run ended as its status tells it, as the trigger's readers do; a
         // real halt is no finish, so it reads neutrally here, where it is told apart.
         const memberEnd: MemberEnd = finishedWithNote ? 'finished' : told.status === 'halted' ? 'ended' : memberEndOfStatus(told.status);
-        void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates(memberEnd), grantsTitle);
-        return;
-      }
-      if (readers === null && !grantsHidden) {
-        // Not split by reader: every reader reads the same end.
-        void this.#notify(message);
+        const n = WORKER_NOTICES[lang];
+        // A send the run refused is part of how it ended: after the fixed sentence, in the lines the
+        // grants read for this plan (`refusedForGrants`), so the way out reaches them too.
+        const refused = opts?.refusedForGrants?.(grantsHidden) ?? null;
+        const ended = withLines ? n.memberEndForMandates(memberEnd) : n.runEndForMandates(memberEnd);
+        const forGrants = refused === null ? ended : `${ended}\n${refused.split('\n').map((l) => `\u2022 ${l}`).join('\n')}`;
+        void this.#notifyMemberEnd(message, forGrants, grantsTitle);
+        if (withLines) return;
       } else {
         // Only the owner can take the way a reader's sentence names: no other device reads it.
         void this.#notify({ ...message, audience: 'owner' });
-        // Not split by reader, but the people with access read the plan by another name.
-        if (readers === null) {
-          void this.#notify({
-            ...message,
-            ...grants,
-            audience: 'all_mandates',
-          });
-        }
       }
       // A test run by hand: the push above leaves nowhere (`#notify`), so its end goes to the
       // starter, as a run's end and failure do on the standard path.
@@ -4997,13 +5009,13 @@ export class WorkerLoop {
   }
 
   /**
-   * A run's end that carries the owner's member-connection lines, told by reader. The lines name
-   * another member's provider, profile and login and the owner's way to change it, so only the
-   * owner's devices read `message` as it is. Every live grant reads the same end in its own
-   * sentence (`forMandates`), a fixed one, not the run's result: the model words its reply after a
-   * refusal that names the other member, so the result without the lines can still carry them. A
-   * mandate gets the notices the owner gets, in the sentence that is true for it. A push without an
-   * audience would reach every live grant's devices with the lines.
+   * A run's end, told by reader. Only the owner's devices read `message` as it is: the model words
+   * the result after what the run read, and the owner's member-connection lines name another
+   * member's provider, profile and login and the owner's way to change it. Every live grant reads
+   * the same end in its own sentence (`forMandates`), a fixed one, not the run's result: the result
+   * without the lines can still carry them. A mandate gets the notices the owner gets, in the
+   * sentence that is true for it. A push without an audience would reach every live grant's devices
+   * with the result.
    */
   async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string, grantsTitle: string): Promise<void> {
     const owner = this.#notify({ ...message, audience: 'owner' });

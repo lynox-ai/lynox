@@ -783,3 +783,94 @@ describe('TriggerStore — getById prefers the exact row', () => {
     }
   });
 });
+
+describe('the hosts an owner\'s stamp showed (confirmed_hosts)', () => {
+  const STAMPED = '2026-11-01T00:00:00.000Z';
+  function withStore(fn: (store: TriggerStore, engine: EngineDb) => void): void {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trg-hosts-'));
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    try {
+      const store = new TriggerStore(engine);
+      store.insert({ id: 'h', title: 'Prices', description: 'read https://shop.example/prices', source: 'cron', effect: 'run_agent', createdUntrusted: 'conversation' });
+      fn(store, engine);
+    } finally {
+      engine.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const stamped = (store: TriggerStore): void => {
+    store.setConfirmedAt('h', STAMPED, 'owner', undefined, ['shop.example']);
+    expect(store.getConfirmedHosts('h'), 'positive control: the stamp carries the hosts').toEqual({ confirmedAt: STAMPED, confirmedHosts: ['shop.example'] });
+  };
+
+  it('a stamp written without hosts clears the hosts an earlier stamp carried', () => {
+    withStore((store) => {
+      stamped(store);
+      store.setConfirmedAt('h', '2026-11-02T00:00:00.000Z', 'owner');
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: '2026-11-02T00:00:00.000Z', confirmedHosts: null });
+    });
+  });
+
+  it('taking the stamp away takes the hosts with it, even when hosts are passed', () => {
+    withStore((store) => {
+      stamped(store);
+      store.setConfirmedAt('h', null, undefined, undefined, ['shop.example']);
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: null, confirmedHosts: null });
+    });
+  });
+
+  it.each([
+    ['title', { title: 'Prices again' }],
+    ['description', { description: 'read https://other.example/prices' }],
+  ] as const)('an edit of the %s clears the hosts with the stamp', (_field, edit) => {
+    withStore((store) => {
+      stamped(store);
+      expect(store.updateFields('h', edit)).toBe(true);
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: null, confirmedHosts: null });
+    });
+  });
+
+  it('a schedule-only edit keeps the stamp and its hosts', () => {
+    withStore((store) => {
+      stamped(store);
+      store.updateFields('h', { scheduleCron: '0 10 * * *' });
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: STAMPED, confirmedHosts: ['shop.example'] });
+    });
+  });
+
+  it('a change by someone other than the owner clears the hosts with the stamp', () => {
+    withStore((store) => {
+      stamped(store);
+      store.markEditedBy('h', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'grant-e' }, true);
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: null, confirmedHosts: null });
+    });
+  });
+
+  it('a re-write of the row clears the hosts, whatever stamp it writes', () => {
+    withStore((store) => {
+      stamped(store);
+      store.upsert(triggerRecordToRow({ ...store.getById('h')!, confirmed_at: STAMPED }));
+      expect(store.getConfirmedHosts('h')).toEqual({ confirmedAt: STAMPED, confirmedHosts: null });
+    });
+  });
+
+  it('no trigger read hands out the hosts', () => {
+    withStore((store) => {
+      stamped(store);
+      expect(store.getById('h')).not.toHaveProperty('confirmed_hosts');
+      expect(JSON.stringify(store.getById('h'))).not.toContain('confirmed_hosts');
+    });
+  });
+
+  it('no trigger list hands out the hosts, by field or by value', () => {
+    withStore((store) => {
+      stamped(store);
+      const listed = store.listFiltered();
+      expect(listed.map((t) => t.id), 'positive control: the stamped plan is listed').toEqual(['h']);
+      expect(listed[0]!.confirmed_at, 'positive control: the stamp itself is read').toBe(STAMPED);
+      expect(listed[0]).not.toHaveProperty('confirmed_hosts');
+      // The hosts as stored: their value nowhere in the record, under any name.
+      expect(Object.values(listed[0]!).filter((v) => typeof v === 'string' && v.includes('["shop.example"]'))).toEqual([]);
+    });
+  });
+});

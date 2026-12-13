@@ -1969,6 +1969,13 @@ const MIGRATIONS: string[] = [
   // (`WorkflowStore.readsForeign`), since nothing says where that text came from.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (95);
    ALTER TABLE workflows ADD COLUMN created_untrusted TEXT;`,
+  // v96: the hosts the owner was shown with a stamp of an agent's schedule, as a JSON array of
+  // host names. Written only by the owner's confirm from its preview, in the same statement as the
+  // stamp; every other write of the stamp, and every edit that takes the stamp off, clears it. A
+  // run of that schedule may read from these hosts without asking. NULL on every existing row: no
+  // stamp showed any.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (96);
+   ALTER TABLE triggers ADD COLUMN confirmed_hosts TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

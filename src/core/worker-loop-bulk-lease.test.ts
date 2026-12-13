@@ -270,7 +270,11 @@ describe('a bulk loop displaced at its end tells the owner nothing of the run', 
     const { loop, notify } = makeLoop();
     await loop.tick();
     await vi.waitFor(() => expect(trig(tid).last_run_status).toBe(end === 'throws' ? 'failed' : 'success'), { timeout: 10_000 });
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    // A finished run: the owner, and every grant in the fixed sentence. A run that threw is told
+    // as a failure by the dispatch, to the owner alone.
+    const audiences = end === 'throws' ? ['owner'] : ['owner', 'all_mandates'];
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(audiences.length));
+    expect(notify.mock.calls.map((c) => (c[0] as { audience?: string }).audience)).toEqual(audiences);
     if (end === 'throws') expect((notify.mock.calls[0] as unknown as [{ title: string }])[0].title.startsWith('\u2717')).toBe(true);
     expect(displacedLine(err)).toBe(0);
   });
@@ -286,7 +290,8 @@ describe('a bulk loop whose lease lapsed with nobody taking over: as before', ()
     await vi.waitFor(() => expect(trig(tid).last_run_status).toBe('success'), { timeout: 10_000 });
     expect(trig(tid).status).toBe('completed');
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', applied: 2 });
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(notify.mock.calls.map((c) => (c[0] as { audience?: string }).audience)).toEqual(['owner', 'all_mandates']);
   });
 });
 
