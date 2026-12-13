@@ -153,6 +153,9 @@ describe('readBulkImage', () => {
   });
 });
 
+/** No value holds a secret: the scanner a plan is given where a test is not about secrets. */
+const noSecret = (): null => null;
+
 describe('planDataStore', () => {
   let store: DataStore;
   beforeEach(() => { store = new DataStore(join(dir, 'ds.db')); });
@@ -175,7 +178,7 @@ describe('planDataStore', () => {
   it('finds before-images past the first lookup batch', () => {
     products(600);
     const source = Array.from({ length: 600 }, (_, i) => ({ target: `S${String(i)}`, after: { price: 2 } }));
-    const last = planDataStore(source, store, 'products')[599]!;
+    const last = planDataStore(source, store, 'products', noSecret)[599]!;
     expect(last).toMatchObject({ key: 'S599', before: { absent: false, value: { sku: 'S599', price: 1 } } });
   });
 
@@ -185,13 +188,13 @@ describe('planDataStore', () => {
     expect(reasons(planDataStore([
       { target: 'S0', after: { sku: null } },
       { target: 'S0x', after: { sku: 'other' } },
-    ], store, 'products'))).toEqual(['bad_key', 'bad_key']);
-    expect(reasons(planDataStore([{ target: 'abc', after: {} }], store, 'nums'))).toEqual(['bad_key']);
+    ], store, 'products', noSecret))).toEqual(['bad_key', 'bad_key']);
+    expect(reasons(planDataStore([{ target: 'abc', after: {} }], store, 'nums', noSecret))).toEqual(['bad_key']);
   });
 
   it('reads an empty cell in a typed column as no value', () => {
     products(1);
-    const [t] = planDataStore([{ target: 'S0', after: { price: '' } }], store, 'products');
+    const [t] = planDataStore([{ target: 'S0', after: { price: '' } }], store, 'products', noSecret);
     expect(t).toMatchObject({ after: { sku: 'S0', price: null } });
   });
 
@@ -203,7 +206,68 @@ describe('planDataStore', () => {
     // so keys alone cannot be isolated here.)
     store.createCollection({ name: 'nums', scope, uniqueKey: ['n'], columns: [{ name: 'n', type: 'number' }] });
     const source = Array.from({ length: 40 }, (_, i) => ({ target: `${'x'.repeat(1024 * 1024)}${String(i)}`, after: {} }));
-    expect(() => planDataStore(source, store, 'nums')).toThrow('in total');
+    expect(() => planDataStore(source, store, 'nums', noSecret)).toThrow('in total');
+  });
+
+  function sortiment(): void {
+    store.createCollection({
+      name: 'sortiment', scope, uniqueKey: ['sku'],
+      columns: [{ name: 'preis', type: 'number' }, { name: 'sku', type: 'string' }, { name: 'artikel', type: 'string' }],
+    });
+    store.insertRecords({ collection: 'sortiment', records: [{ sku: 'B01', artikel: 'Apéro-Brot', preis: 4.5 }], stamp: TEST_STAMP });
+  }
+
+  it('names a row by its first text column other than the key, read from the row it already has', () => {
+    sortiment();
+    const [kept, made, refused] = planDataStore([
+      { target: 'B01', after: { preis: 4.8 } },
+      { target: 'B02', after: { artikel: 'Zopf', preis: 7.2 } },
+      { target: 'B01x', after: { preis: 'plus 0.30' } },
+    ], store, 'sortiment', noSecret);
+    expect(kept).toMatchObject({ key: 'B01', title: 'Apéro-Brot' });
+    // A row the run would create has no name yet: only one it already holds is named.
+    expect(made).not.toHaveProperty('title');
+    expect(refused).not.toHaveProperty('title');
+  });
+
+  it('names a row by its first text column also where that holds an e-mail address, the same value its before-image shows', () => {
+    store.createCollection({
+      name: 'kunden', scope, uniqueKey: ['nr'],
+      columns: [{ name: 'nr', type: 'string' }, { name: 'email', type: 'string' }, { name: 'name', type: 'string' }],
+    });
+    store.insertRecords({ collection: 'kunden', records: [{ nr: 'K1', email: 'anna@example.com', name: 'Anna' }], stamp: TEST_STAMP });
+    const [t] = planDataStore([{ target: 'K1', after: { name: 'Anna B.' } }], store, 'kunden', noSecret);
+    expect(t).toMatchObject({ title: 'anna@example.com', before: { absent: false, value: { email: 'anna@example.com' } } });
+  });
+
+  it('keeps a refused row as it stands, with the field and the value the plan could not write', () => {
+    sortiment();
+    // One plan names a target once: each refusal is its own plan.
+    const [bad] = planDataStore([{ target: 'B01', after: { preis: 'plus 0.30' } }], store, 'sortiment', noSecret);
+    const [unknown] = planDataStore([{ target: 'B01', after: { rabatt: 5 } }], store, 'sortiment', noSecret);
+    expect(bad).toEqual({
+      key: 'B01', invalid: 'bad_value', title: 'Apéro-Brot',
+      before: { absent: false, value: { sku: 'B01', artikel: 'Apéro-Brot', preis: 4.5 } },
+      rejected: { field: 'preis', value: 'plus 0.30' },
+    });
+    expect(unknown).toMatchObject({ invalid: 'unknown_column', rejected: { field: 'rabatt', value: 5 } });
+  });
+
+  it('keeps only the field of a refused value that holds a secret, and a harmless one whole', () => {
+    sortiment();
+    const flagged = (text: string): string | null => (text.includes('ghp_') ? 'github_token' : null);
+    const [secret] = planDataStore([{ target: 'B01', after: { preis: 'ghp_0123456789abcdef' } }], store, 'sortiment', flagged);
+    const [harmless] = planDataStore([{ target: 'B01', after: { preis: 'plus 0.30' } }], store, 'sortiment', flagged);
+    expect(secret).toMatchObject({ invalid: 'bad_value', rejected: { field: 'preis' } });
+    expect((secret as { rejected: object }).rejected).not.toHaveProperty('value');
+    expect(harmless).toMatchObject({ rejected: { field: 'preis', value: 'plus 0.30' } });
+  });
+
+  it('keeps no field where the refusal has none: an after-state that is not an object', () => {
+    sortiment();
+    const [notObject] = planDataStore([{ target: 'B01', after: 'plus 0.30' }], store, 'sortiment', noSecret);
+    expect(notObject).toMatchObject({ invalid: 'bad_value' });
+    expect(notObject).not.toHaveProperty('rejected');
   });
 
   it('refuses a missing collection and a subject-keyed one', () => {
@@ -211,8 +275,8 @@ describe('planDataStore', () => {
       name: 'people', scope, uniqueKey: ['who'],
       columns: [{ name: 'who', type: 'subject', subjectKind: 'person' }],
     });
-    expect(() => planDataStore([{ target: 'a', after: {} }], store, 'nope')).toThrow('does not exist');
-    expect(() => planDataStore([{ target: 'a', after: {} }], store, 'people')).toThrow('subject column');
+    expect(() => planDataStore([{ target: 'a', after: {} }], store, 'nope', noSecret)).toThrow('does not exist');
+    expect(() => planDataStore([{ target: 'a', after: {} }], store, 'people', noSecret)).toThrow('subject column');
   });
 });
 

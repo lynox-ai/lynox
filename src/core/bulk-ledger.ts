@@ -103,6 +103,13 @@ export function canonicalMetafieldBindings(bindings: readonly BulkMetafieldBindi
   return JSON.stringify(sorted);
 }
 
+/** The field a data-store plan could not write on a row, with the value it planned for it: the
+ *  value is left out where it holds a secret. For the owner's page only, never the model's. */
+export interface BulkRejectedValue {
+  field: string;
+  value?: unknown;
+}
+
 /** One target as planned. `invalid` targets carry an `error` category and no after. */
 export type PlannedTarget =
   | {
@@ -110,8 +117,17 @@ export type PlannedTarget =
     /** A data-store target's `_source_grants` before the run writes it: what an undo writes back
      *  ({@link BulkLedger.planUndo}). Null or absent is unknown, and so is every absent row. */
     beforeGrants?: readonly string[] | null | undefined;
+    /** What a data-store row is known by on the owner's page: a cell of its before-image. */
+    title?: string | undefined;
   }
-  | { key: string; invalid: BulkInvalidReason };
+  | {
+    key: string; invalid: BulkInvalidReason;
+    /** A refused data-store row as it stands, and what the plan could not write on it, for the
+     *  owner's page ({@link BulkLedger.getPreview}). */
+    before?: BeforeImage | undefined;
+    rejected?: BulkRejectedValue | undefined;
+    title?: string | undefined;
+  };
 
 /**
  * Why a target could not be planned. A FIXED vocabulary on purpose: the count per
@@ -981,6 +997,14 @@ export type TargetDiff =
 /** The most code points a stored target title keeps: Shopify's own limit for a product title. */
 export const BULK_TARGET_TITLE_MAX = 255;
 
+/** A stored refused value as the page reads it; any other shape reads as none. */
+function rejectedShape(value: unknown): BulkRejectedValue | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v['field'] !== 'string') return null;
+  return 'value' in v ? { field: v['field'], value: v['value'] } : { field: v['field'] };
+}
+
 /** A read's title as stored: cut by code point, never inside a character, and NULL stays NULL
  *  (no empty string is stored for a title the read did not answer). */
 export function bulkTargetTitleCell(title: string | null | undefined): string | null {
@@ -1049,6 +1073,9 @@ export interface PreviewTarget {
    *  wrote it. Nothing is written for the target, so the owner copies these values into the shop
    *  themselves. Set only where one holds. */
   refusedValues?: { field: string; value: string; codePoints?: number[] | undefined }[] | undefined;
+  /** A data-store plan's refused target: the field it could not write and the value it planned
+   *  for it, without the value where that held a secret ({@link BulkRejectedValue}). */
+  rejected?: BulkRejectedValue | undefined;
   /** Written, and its read-back held markup the write never sent (PRD shopify-preset §21.2
    *  item 6): the target the halt `markupAddedByShop` is about. Set only where it holds. */
   shopAddedMarkup?: true | undefined;
@@ -1825,8 +1852,8 @@ export class BulkLedger {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertTarget = db.prepare(
-      `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants, target_title)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const dropped = db.transaction((): BulkDroppedRun[] => {
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
@@ -1848,15 +1875,24 @@ export class BulkLedger {
       );
       params.targets.forEach((t, seq) => {
         const key = this.engineDb.enc(t.key);
+        const title = bulkTargetTitleCell(t.title);
+        const titleCell = title === null ? null : this.engineDb.enc(title);
         if ('invalid' in t) {
-          insertTarget.run(id, seq, key, 'invalid', null, null, null, t.invalid, null);
+          // A refused data-store row keeps itself and the value refused on it for the page; nothing
+          // writes from them (an invalid target is never applied or undone).
+          insertTarget.run(
+            id, seq, key, 'invalid', null,
+            t.before === undefined ? null : this.engineDb.enc(JSON.stringify(t.before)),
+            t.rejected === undefined ? null : this.engineDb.enc(JSON.stringify(t.rejected)),
+            t.invalid, null, titleCell,
+          );
           return;
         }
         insertTarget.run(
           // Until its verdict, a judged target's change is not known: `update`, as an unread one.
           id, seq, key, judged ? 'update' : classifyChange(t.before, t.after), undoFor(t.before),
           this.engineDb.enc(JSON.stringify(t.before)), this.engineDb.enc(JSON.stringify(t.after ?? null)), null,
-          grantsCell(t.beforeGrants),
+          grantsCell(t.beforeGrants), titleCell,
         );
       });
       return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
@@ -2452,11 +2488,17 @@ export class BulkLedger {
     const seoNoted = run !== undefined && run.kind !== 'undo' && this.shopifyFormOfRun(run) === 'shopify_product';
     // An undo's targets that take back a write never confirmed: the page names each in its row.
     const undoOpen = run?.kind === 'undo' ? this.undoOpenSeqs(runId) : new Set<number>();
+    // A data-store plan's refused target keeps its row and the value refused on it (`recordDryRun`):
+    // the page shows them as what the plan could not write, never as a change. Only a planned run's:
+    // an undo's refused target holds the image it would have written back, and a judged run's its verdict.
+    const refusedRows = run?.target_system === 'data_store' && run.kind === 'apply' && !judged;
     return rows.map((r) => {
       const before = shownBefore(r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage);
+      const refusedRow = refusedRows && r.change === 'invalid';
+      const rejected = refusedRow && r.after_planned !== null ? rejectedShape(JSON.parse(this.engineDb.dec(r.after_planned)) as unknown) : null;
       // A judged target without its verdict holds the template (every field null), not a plan:
       // shown as no after-state, never as a write that empties every field.
-      const undecided = judged && r.judged_at === null && r.change !== 'invalid';
+      const undecided = (judged && r.judged_at === null && r.change !== 'invalid') || refusedRow;
       const after: unknown = undecided || r.after_planned === null ? null : JSON.parse(this.engineDb.dec(r.after_planned));
       const prior = before !== null && !before.absent ? before.value : null;
       const sentUnchanged = external && prior !== null && typeof prior === 'object' && after !== null && typeof after === 'object'
@@ -2523,6 +2565,7 @@ export class BulkLedger {
           ? { contextField: contextNames[r.context_secret_field]! } : {}),
         ...(r.error === 'new_link_domain' && r.link_domain !== null ? { linkDomain: this.engineDb.dec(r.link_domain) } : {}),
         ...(r.target_title !== null ? { title: this.engineDb.dec(r.target_title) } : {}),
+        ...(rejected !== null ? { rejected } : {}),
         ...(r.error === 'verdict_invalid' && r.refusal_detail !== null ? this.refusalDetailOf(r.refusal_detail) : {}),
         ...(sentUnchanged !== undefined ? { sentUnchanged } : {}),
         ...(markupChanges.length > 0 ? { markupChanges } : {}),

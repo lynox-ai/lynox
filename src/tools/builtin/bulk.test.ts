@@ -344,6 +344,31 @@ describe('bulk_plan over data-store rows', () => {
     expect(n0.undo).toBe('compensatable');
   });
 
+  it('keeps a refused row, its name and the refused value for the owner\'s page, a secret only by its field, and tells the model none of them', async () => {
+    seed();
+    // Put together here, so no scanner of this repository reads a token in the file.
+    const token = ['ghp', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'].join('_');
+    writeFileSync(join(ws, 'prices.csv'), ['target,price', 'S0,abc', `S1,${token}`, 'S2,12'].join('\n'));
+
+    const result = await bulkPlanAnswer(
+      { target_system: 'data_store', target_collection: 'products', source_file: 'prices.csv' }, agent(),
+    );
+
+    expect(result).toContain('invalid 2');
+    for (const shown of [MARK, 'abc', token]) expect(result).not.toContain(shown);
+    const preview = ledger.getPreview(runIdOf(result));
+    const s0 = preview.find((t) => t.key === 'S0')!;
+    expect(s0).toMatchObject({ change: 'invalid', error: 'bad_value', title: `${MARK}-0`, rejected: { field: 'price', value: 'abc' } });
+    expect(s0.before).toEqual({ absent: false, value: { sku: 'S0', price: 10, note: `${MARK}-0` } });
+    // Refused, so no change: no after-state and no diff.
+    expect(s0.after).toBeNull();
+    expect(s0.diff).toEqual({ kind: 'none' });
+    const s1 = preview.find((t) => t.key === 'S1')!;
+    expect(s1.rejected).toEqual({ field: 'price' });
+    expect(JSON.stringify(s1)).not.toContain(token);
+    expect(preview.find((t) => t.key === 'S2')).toMatchObject({ change: 'update', title: `${MARK}-2` });
+  });
+
   it('reads the source from a staging collection', async () => {
     seed();
     store.createCollection({

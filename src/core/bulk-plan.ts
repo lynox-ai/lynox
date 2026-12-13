@@ -16,7 +16,7 @@ import { getFileAreaDir, isPathWithin, resolveFileAreaPath } from './workspace.j
 import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { namesSidecarLabel } from './workspace-root.js';
 import { openRead, statEntry, WorkspaceAccessError } from './workspace-fd.js';
-import type { BeforeImage, PlannedTarget } from './bulk-ledger.js';
+import type { BeforeImage, BulkRejectedValue, PlannedTarget } from './bulk-ledger.js';
 
 /** Most targets one plan may carry. */
 export const BULK_MAX_TARGETS = 5000;
@@ -385,6 +385,15 @@ export function dataStoreColumns(store: DataStore, collection: string): {
   return { info, keyCol, colDefs };
 }
 
+/** Why {@link mapToColumns} refuses an after-state, and the field and value it refused where
+ *  there is one: a value for a column the collection lacks, a subject column, or one the column's
+ *  type does not take. */
+export type ColumnRefusal = {
+  invalid: 'unknown_column' | 'subject_column' | 'bad_value' | 'bad_key';
+  field?: string | undefined;
+  value?: unknown;
+};
+
 /**
  * The named fields of an after-state as the collection stores them, or why they cannot be:
  * `unknown_column`, `subject_column`, `bad_value`, or `bad_key` for a key that would be nulled
@@ -396,13 +405,13 @@ export function mapToColumns(
   colDefs: ReturnType<typeof dataStoreColumns>['colDefs'],
   keyCol: string,
   key: string,
-): { planned: Record<string, unknown> } | { invalid: 'unknown_column' | 'subject_column' | 'bad_value' | 'bad_key' } {
+): { planned: Record<string, unknown> } | ColumnRefusal {
   if (after === null || typeof after !== 'object' || Array.isArray(after)) return { invalid: 'bad_value' };
   const planned: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(after as Record<string, unknown>)) {
     const col = colDefs.get(field);
-    if (!col) return { invalid: 'unknown_column' };
-    if (col.type === 'subject') return { invalid: 'subject_column' };
+    if (!col) return { invalid: 'unknown_column', field, value };
+    if (col.type === 'subject') return { invalid: 'subject_column', field, value };
     // An empty CSV cell means "no value" for a typed column; only text keeps ''.
     const absent = value === null || value === undefined || (value === '' && col.type !== 'string');
     if (absent) {
@@ -414,7 +423,7 @@ export function mapToColumns(
     try {
       planned[field] = coercePlainColumnValue(value, col);
     } catch {
-      return { invalid: 'bad_value' };
+      return { invalid: 'bad_value', field, value };
     }
     if (field === keyCol && String(planned[field]) !== key) return { invalid: 'bad_key' };
   }
@@ -428,9 +437,22 @@ export function mapToColumns(
  * writes every column — a partial after-state would plan a different row than the
  * one an apply writes.
  */
-export function planDataStore(source: readonly SourceRow[], store: DataStore, collection: string): PlannedTarget[] {
+export function planDataStore(
+  source: readonly SourceRow[], store: DataStore, collection: string,
+  /** The secret check a refused value passes before it is kept for the owner's page: the one a
+   *  judged plan's after-state passes (`detectSecretInContent`). */
+  scanSecret: (text: string) => string | null,
+): PlannedTarget[] {
   const { info, keyCol, colDefs } = dataStoreColumns(store, collection);
   const keyDef = colDefs.get(keyCol)!;
+  // What a row is known by on the owner's page: its first text column other than the key, in the
+  // schema's order. Read only from the row a target already has, which its before-image keeps and
+  // the page shows anyway; a row the run would create has no name yet.
+  const nameCol = info.columns.find((c) => c.type === 'string' && c.name !== keyCol)?.name;
+  const nameOf = (row: Record<string, unknown> | undefined): { title: string } | Record<string, never> => {
+    const value = row !== undefined && nameCol !== undefined ? row[nameCol] : undefined;
+    return typeof value === 'string' && value.trim() !== '' ? { title: value } : {};
+  };
 
   // The key as the column stores it, so "12" and "12.0" on a number key are one
   // target, not two plans for the same row.
@@ -467,9 +489,21 @@ export function planDataStore(source: readonly SourceRow[], store: DataStore, co
   return chargeKeys(budget, keyed.map(({ row, stored, key }): PlannedTarget => {
     if (key === null) return { key: row.target, invalid: 'bad_key' };
     const mapped = mapToColumns(row.after, colDefs, keyCol, key);
-    if ('invalid' in mapped) return { key, invalid: mapped.invalid };
-    const planned = mapped.planned;
     const existing = beforeByKey.get(key);
+    if ('invalid' in mapped) {
+      // Kept for the owner's page: the row as it stands and the field the plan could not write,
+      // with the value it planned unless that value holds a secret.
+      const rejected: BulkRejectedValue | undefined = mapped.field === undefined ? undefined
+        : scanSecret(JSON.stringify(mapped.value ?? null)) !== null ? { field: mapped.field }
+          : { field: mapped.field, value: mapped.value ?? null };
+      return {
+        key, invalid: mapped.invalid,
+        ...(existing ? { before: { absent: false, value: existing } as BeforeImage } : {}),
+        ...(rejected !== undefined ? { rejected } : {}),
+        ...nameOf(existing),
+      };
+    }
+    const planned = mapped.planned;
     const before: BeforeImage = existing ? { absent: false, value: existing } : { absent: true };
     const full: Record<string, unknown> = existing
       ? { ...existing, ...planned }
@@ -479,6 +513,6 @@ export function planDataStore(source: readonly SourceRow[], store: DataStore, co
     budget.charge(fullBytes);
     if (existing) budget.charge(imageBytes(existing));
     // An absent row has no stamp to restore: its undo deletes it.
-    return existing ? { key, before, after: full, beforeGrants: grantsByKey.get(key) ?? null } : { key, before, after: full };
+    return existing ? { key, before, after: full, beforeGrants: grantsByKey.get(key) ?? null, ...nameOf(existing) } : { key, before, after: full };
   }));
 }
