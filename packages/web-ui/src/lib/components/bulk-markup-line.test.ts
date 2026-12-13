@@ -36,7 +36,7 @@ describe('spaces in the text of a style element', () => {
 
 	it('leaves a no-break space in script and running text as it is', () => {
 		expect(bulkMarkupItemText({ ...style, element: 'script', text: `a${ch(NBSP)}=1` })).toBe(`<script>a${ch(NBSP)}=1</script>`);
-		expect(bulkMarkupItemText({ ...style, element: 'p', text: `10${ch(NBSP)}cm` })).toBe(`<p>10${ch(NBSP)}cm</p>`);
+		expect(bulkMarkupItemText({ ...style, element: 'title', text: `10${ch(NBSP)}cm` })).toBe(`<title>10${ch(NBSP)}cm</title>`);
 	});
 });
 
@@ -67,7 +67,7 @@ describe('the parts of a markup line', () => {
 		const dirs = (item: BulkMarkupItem): [string, string | null][] => bulkMarkupItemParts(item).filter((p) => p.own).map((p) => [p.text, p.dir]);
 		expect(dirs({ ...link, attributes: [['href', 'https://a.example/'], ['rel', 'x'], ['alt', 'Rot'], ['Title', 'T']], text: 'hi' }))
 			.toEqual([['a', 'ltr'], ['href', 'ltr'], ['https://a.example/', 'ltr'], ['rel', 'ltr'], ['x', 'ltr'], ['alt', 'ltr'], ['Rot', 'auto'],
-				['Title', 'ltr'], ['T', 'auto'], ['hi', 'auto'], ['a', 'ltr']]);
+				['Title', 'ltr'], ['T', 'auto'], ['hi', 'ltr'], ['a', 'ltr']]);
 		expect(dirs({ ...style, text: '.a{}' })).toEqual([['style', 'ltr'], ['.a{}', 'ltr'], ['style', 'ltr']]);
 		expect(dirs({ ...style, element: 'script', text: 'x()' })).toEqual([['script', 'ltr'], ['x()', 'ltr'], ['script', 'ltr']]);
 		expect(dirs({ ...comment, text: 'c' })).toEqual([['c', 'auto']]);
@@ -77,6 +77,30 @@ describe('the parts of a markup line', () => {
 		const href = `//${ch(0x5d0)}.evil.example/${ch(0x5d1)}/bank.example`;
 		const value = bulkMarkupItemParts({ ...link, attributes: [['href', href]] }).find((p) => p.text === href);
 		expect(value).toEqual({ text: href, own: true, dir: 'ltr' });
+	});
+});
+
+describe('the text of an element that is not running text', () => {
+	const dir = (element: string, text: string): [string, string | null][] =>
+		bulkMarkupItemParts({ ...style, element, text }).filter((p) => p.own && p.text !== element).map((p) => [p.text, p.dir]);
+	const href = `${ch(0x5d0)}<a href="//${ch(0x5d0)}.evil.example/${ch(0x5d1)}/bank.example">`;
+
+	it('isolates it left to right in every element but title and textarea, also one the engine adds later', () => {
+		for (const element of ['script', 'style', 'noscript', 'noembed', 'noframes', 'iframe', 'xmp', 'plaintext', 'some-new-carrier']) {
+			expect(dir(element, href), element).toEqual([[href, 'ltr']]);
+		}
+		for (const element of ['title', 'textarea', 'TITLE']) expect(dir(element, href), element).toEqual([[href, 'auto']]);
+	});
+
+	it('marks a soft hyphen between letters in it, where a nested link target could hide it', () => {
+		const shy = ch(0xad);
+		expect(bulkMarkupItemText({ ...style, element: 'noscript', text: `pay${shy}pal` })).toBe(`<noscript>pay${mark(0xad)}pal</noscript>`);
+		expect(bulkMarkupItemText({ ...style, element: 'title', text: `pay${shy}pal` })).toBe(`<title>pay${shy}pal</title>`);
+	});
+
+	it('marks a line break in it, except in script and style, whose layout is the code', () => {
+		expect(bulkMarkupItemText({ ...style, element: 'noscript', text: 'a\nb' })).toBe(`<noscript>a${mark(0x0a)}b</noscript>`);
+		expect(bulkMarkupItemText({ ...style, element: 'script', text: 'a\nb' })).toBe('<script>a\nb</script>');
 	});
 });
 

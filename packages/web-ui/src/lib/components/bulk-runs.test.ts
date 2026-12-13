@@ -2423,8 +2423,8 @@ describe('the markup list of a target (1010)', () => {
 		const target = bulkMarkupItemText({ ...link, attributes: [['href', `https://pay${shy}pal.example/`]] });
 		expect(target).toBe('<a href="https://pay\u27E8U+00AD\u27E9pal.example/">');
 		expect(target).not.toBe(bulkMarkupItemText({ ...link, attributes: [['href', 'https://paypal.example/']] }));
-		// The element's own text is running text: a soft hyphen between its letters stays in place.
-		expect(bulkMarkupItemText({ ...templated, text: `Was${shy}ser` })).toBe(`<p>Was${shy}ser</p>`);
+		// A title's text is running text: a soft hyphen between its letters stays in place.
+		expect(bulkMarkupItemText({ ...templated, element: 'title', text: `Was${shy}ser` })).toBe(`<title>Was${shy}ser</title>`);
 	});
 
 	it('marks a no-break space in an attribute name, so one name does not read as two attributes', () => {
