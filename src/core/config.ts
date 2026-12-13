@@ -10,7 +10,7 @@ import { ensureDirSync, writeFileAtomicSync } from './atomic-write.js';
 import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { getErrorMessage } from './utils.js';
 import { jsonFault } from './json-fault.js';
-import { pinnedVaultSlotForEndpoint, HELD_BACK_MODEL_IDS } from './llm/catalog.js';
+import { pinnedVaultSlotForEndpoint, heldBackModelOf } from './llm/catalog.js';
 import { TIER_PRESETS, expandTierPreset, FIREWORKS_API_BASE, managedFireworksEnabled } from './tier-presets.js';
 import { providerListApplies, refusedProfileClass } from './contained-providers.js';
 
@@ -1055,6 +1055,22 @@ function buildConfig(userConfig: LynoxUserConfig | null, projectConfig: LynoxUse
       throw unregisteredSlotError(merged.tier_preset, slot.model_id);
     }
   }
+  // A model the catalog holds back (heldBackModelOf) can still sit in a file saved before it was
+  // held back. Its Anthropic tier slot runs that band's default Anthropic model instead, noted as
+  // a replaced slot so the settings page says which model runs. This reads the file's slots only,
+  // before the environment's tier_set below: an operator's slot is not the user's to change, and
+  // reporting it would make PUT /api/config refuse every save. A held-back background model is
+  // dropped further down. PUT /api/config refuses to store either anew.
+  if (merged.tier_set) {
+    for (const band of ['fast', 'balanced', 'deep'] as const) {
+      const slot: TierSlot | undefined = merged.tier_set[band];
+      const held = slot?.provider === 'anthropic' ? heldBackModelOf(slot.model_id) : undefined;
+      if (slot === undefined || held === undefined) continue;
+      notes.replacedSlots.push({ tier: band, model_id: slot.model_id, runs: MODEL_MAP[band] });
+      merged.tier_set = { ...merged.tier_set, [band]: { ...slot, model_id: MODEL_MAP[band] } };
+      notes.warn(`[lynox] tier_set slot "${band}" names "${held}", which this version does not offer; that band runs "${MODEL_MAP[band]}".`);
+    }
+  }
   // Hybrid Tier-Set delivered as JSON by the CP / op-provisioning
   // (LYNOX_TIER_SET_JSON) → deserialized into `tier_set` (+ routing_mode hybrid).
   // Each slot is validated; a malformed slot is dropped (never reaches client
@@ -1089,21 +1105,8 @@ function buildConfig(userConfig: LynoxUserConfig | null, projectConfig: LynoxUse
   if (merged.background_model?.api_base_url) {
     merged.background_model = { ...merged.background_model, api_base_url: toMistralEuBase(merged.background_model.api_base_url) };
   }
-  // A model the catalog holds back (HELD_BACK_MODEL_IDS) can still sit in a file saved before it
-  // was held back. Its Anthropic tier slot runs that band's default Anthropic model instead, noted
-  // as a replaced slot so the settings page says which model runs; a held-back background model
-  // is dropped, as a refused one is below. PUT /api/config refuses to store either anew.
-  if (merged.tier_set) {
-    for (const band of ['fast', 'balanced', 'deep'] as const) {
-      const slot = merged.tier_set[band];
-      if (slot === undefined || slot.provider !== 'anthropic' || !HELD_BACK_MODEL_IDS.has(slot.model_id)) continue;
-      notes.replacedSlots.push({ tier: band, model_id: slot.model_id, runs: MODEL_MAP[band] });
-      merged.tier_set[band] = { ...slot, model_id: MODEL_MAP[band] };
-      notes.warn(`[lynox] tier_set slot "${band}" names "${slot.model_id}", which this version does not offer; that band runs "${MODEL_MAP[band]}".`);
-    }
-  }
-  if (merged.background_model && HELD_BACK_MODEL_IDS.has(merged.background_model.model_id)) {
-    notes.warn(`[lynox] background_model "${merged.background_model.model_id}" is not offered on this version; background tasks use the default model.`);
+  if (merged.background_model && heldBackModelOf(merged.background_model.model_id) !== undefined) {
+    notes.warn(`[lynox] background_model "${heldBackModelOf(merged.background_model.model_id)}" is not offered on this version; background tasks use the default model.`);
     merged.background_model = undefined;
   }
   // The user's background-task model, held to the user bounds (admitBackgroundModel).

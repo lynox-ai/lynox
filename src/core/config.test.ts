@@ -1878,8 +1878,6 @@ describe('Config', () => {
     expect(loadConfig().model_profiles).toBeUndefined();
   });
 
-  // On a pool tier the CP's key is the only LLM credential. A profile in config.json carries
-  // the user's own `api_key`, and spawn(profile) would send it in the pool's place.
   describe('a held-back model stored before it was held back', () => {
     it('runs the band\'s default Anthropic model for a held-back Anthropic tier slot, and reports the replacement', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -1917,6 +1915,70 @@ describe('Config', () => {
       }
     });
 
+    it.each(['claude-opus-5-5[1m]', 'claude-opus-5-5@20261201', 'claude-opus-5-5-20261201'])('reads %s, a spelling the registry resolves to a held-back model, as that model', async (spelling) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'anthropic', model_id: spelling } } });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-4-6');
+        expect(replacedTierSlots()).toEqual([{ tier: 'deep', model_id: spelling, runs: 'claude-opus-4-6' }]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('leaves a held-back slot from the environment as the operator set it, and reports nothing', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env['LYNOX_TIER_SET_JSON'] = JSON.stringify({ deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } });
+      try {
+        writeUserConfig({});
+        const { loadConfig, replacedTierSlots, checkCandidateConfig } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-5-5');
+        expect(replacedTierSlots()).toEqual([]);
+        expect(checkCandidateConfig({ thinking_mode: 'disabled' })).toEqual({ replacedSlots: [] });
+      } finally {
+        delete process.env['LYNOX_TIER_SET_JSON'];
+        warn.mockRestore();
+      }
+    });
+
+    it('reports a held-back file slot the environment overrides as nothing, since that band runs the environment\'s model', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env['LYNOX_TIER_SET_JSON'] = JSON.stringify({ deep: { provider: 'anthropic', model_id: 'claude-opus-5' } });
+      try {
+        writeUserConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-5');
+        expect(replacedTierSlots()).toEqual([]);
+      } finally {
+        delete process.env['LYNOX_TIER_SET_JSON'];
+        warn.mockRestore();
+      }
+    });
+
+    it('replaces a held-back Anthropic slot under a strategy with the band\'s default Anthropic model', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ tier_preset: 'max-quality', tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } });
+        const { loadConfig, replacedTierSlots } = await import('./config.js');
+        expect(loadConfig().tier_set?.deep?.model_id).toBe('claude-opus-4-6');
+        expect(replacedTierSlots()).toEqual([{ tier: 'deep', model_id: 'claude-opus-5-5', runs: 'claude-opus-4-6' }]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('drops a held-back background model in a resolved spelling too', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        writeUserConfig({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5[1m]' } });
+        const { loadConfig } = await import('./config.js');
+        expect(loadConfig().background_model).toBeUndefined();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('checkCandidateConfig reports a held-back slot as replaced, and writes nothing', async () => {
       writeUserConfig({});
       const { checkCandidateConfig } = await import('./config.js');
@@ -1927,6 +1989,8 @@ describe('Config', () => {
     });
   });
 
+  // On a pool tier the CP's key is the only LLM credential. A profile in config.json carries
+  // the user's own `api_key`, and spawn(profile) would send it in the pool's place.
   describe('a model profile from config.json on a pool tier', () => {
     const fileProfile = { provider: 'openai', api_base_url: 'https://api.eu.mistral.ai/v1', api_key: 'sk-own', model_id: 'mistral-large-2512' };
     const envProfile = { provider: 'openai', api_base_url: 'https://api.eu.mistral.ai/v1', api_key: 'sk-pool', model_id: 'mistral-large-2512' };
