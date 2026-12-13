@@ -19,8 +19,8 @@ export interface StepWord {
 	readonly key: string;
 	/** The count of recipients, for an approved mail. */
 	readonly n?: string;
-	/** Who approved an approved mail, by kind: the owner, or a person with access. */
-	readonly by?: 'owner' | 'mandate';
+	/** Who approved an approved mail, by kind: the owner, a person with access, or not recorded. */
+	readonly by?: 'owner' | 'mandate' | 'unknown';
 }
 
 /** A: writes outside the instance, by `<tool>:<action>`. */
@@ -138,7 +138,13 @@ const ROUTES: Readonly<Record<string, string>> = {
 const VERBS: ReadonlySet<string> = new Set(['create', 'change', 'delete', 'save', 'move']);
 
 /** `approval <id>: <kind>, <n> recipient(s), approved by <owner|mandate>` (approval-executor.ts). */
-const APPROVED_SEND = /^approval [^:]+: [a-z_]+, (\d+) recipients?, approved by (owner|mandate)$/;
+const APPROVED_SEND = /^approval [^:]+: [a-z_]+, (\d+) recipients?, approved by (owner|mandate|unknown)$/;
+
+/**
+ * The notes only a step that filed its mail for approval carries (`filedStepStatus`,
+ * audit-trail-view.ts): the row knows the mail was held, whatever came of it.
+ */
+const FILED_NOTES: ReadonlySet<string> = new Set(['awaits-approval', 'approval-expired', 'approval-rejected', 'send-unknown']);
 
 const ROUTE = /^(GET|HEAD|POST|PUT|PATCH|DELETE) \//;
 
@@ -146,8 +152,8 @@ const ROUTE = /^(GET|HEAD|POST|PUT|PATCH|DELETE) \//;
 export const STEP_WORD_TABLES = { outward: OUTWARD, instance: INSTANCE, fixed: FIXED, routes: ROUTES } as const;
 
 /**
- * The word of a step. `note` is the step's note from the engine: `awaits-approval` says that the
- * mail was held for approval, so the word names that alone.
+ * The word of a step. `note` is the step's note from the engine: a note only a filed step carries
+ * says that the mail was held for approval, so the word names that alone.
  */
 export function stepWord(action: string, target: string | null, note?: string): StepWord {
 	if (action === 'mail_send:send' || action === 'mail_reply:reply') {
@@ -155,9 +161,9 @@ export function stepWord(action: string, target: string | null, note?: string): 
 		if (approved !== null) {
 			const reply = action === 'mail_reply:reply';
 			const n = approved[1]!;
-			return { key: `${reply ? 'approved_reply_sent' : 'approved_mail_sent'}_${n === '1' ? 'one' : 'many'}`, n, by: approved[2] as 'owner' | 'mandate' };
+			return { key: `${reply ? 'approved_reply_sent' : 'approved_mail_sent'}_${n === '1' ? 'one' : 'many'}`, n, by: approved[2] as 'owner' | 'mandate' | 'unknown' };
 		}
-		if (note === 'awaits-approval') return { key: action === 'mail_reply:reply' ? 'reply_held' : 'mail_held' };
+		if (note !== undefined && FILED_NOTES.has(note)) return { key: action === 'mail_reply:reply' ? 'reply_held' : 'mail_held' };
 	}
 	const outward = OUTWARD[action];
 	if (outward !== undefined) return { key: outward };

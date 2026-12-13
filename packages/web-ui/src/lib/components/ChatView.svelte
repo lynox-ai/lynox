@@ -1132,6 +1132,8 @@
 		// The keyboard shortcut reaches here too: where the mic is hidden (ux U-074) a recording
 		// would run with no visible indicator and could only fail.
 		if (micHidden) return;
+		// After an ended access the shortcut must not start what the button no longer offers.
+		if (accessEnded) return;
 		isStartingRecording = true;
 		try {
 			if (!navigator.mediaDevices?.getUserMedia) {
@@ -1923,7 +1925,8 @@
 	/** An engine confirmation is open that only its buttons answer: the send arrow has nothing to send. */
 	const consentTakesNoText = $derived(pendingPermission?.consent !== undefined && !consentTakesText(pendingPermission.consent));
 	// A delegated access that has ended: the banner says so, and nothing here may look
-	// usable — not the input, not the attachment, not the microphone. Every write would be refused.
+	// usable — not the input, not the attachment, not the microphone (button and shortcut; a
+	// recording already running can still be stopped). Every write would be refused.
 	const accessEnded = $derived(isAccessEnded());
 	const inputGateDisabled = $derived(accessEnded || !!pendingSecret || tabsPromptActive || (!ready && !pendingPermission));
 	const placeholderText = $derived(
@@ -2504,7 +2507,7 @@
 			primeIosTts();
 			if (recording) { stopRecording(); } else { void startRecording(); }
 		}}
-		disabled={!ready || isStartingRecording || accessEnded}
+		disabled={!ready || isStartingRecording || (accessEnded && !recording)}
 		class="relative shrink-0 h-11 w-11 flex items-center justify-center rounded-full transition-all select-none disabled:opacity-30 {recording ? 'bg-danger text-white shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-danger)_20%,transparent)] mic-recording-pulse' : 'text-text-subtle hover:text-text active:bg-accent/20 active:text-accent'}"
 		aria-label={recording ? t('chat.voice_stop') : t('chat.voice_input')}
 		title={recording ? t('chat.voice_stop') : t('chat.voice_input')}

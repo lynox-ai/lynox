@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { stepWord, STEP_WORD_TABLES } from './access-trail-step-words.js';
 import { t, setLocale, getLocale } from './i18n.svelte.js';
 import { INSTANCE_WRITE_SITES, MANDATE_INSIDE_NON_WRITERS } from '../../../../src/core/mandate-tool-lock.js';
 
-// Every step identifier the engine can write has a word; a new one without
-// a word gets its group's fallback, never the raw identifier alone.
+// The step identifiers the engine writes have a word: every instance site, every write action of a
+// tool on the outward trail, and the approval form, each read from the engine's own code. A route
+// has no central list, so a route without a word gets its group's fallback; no identifier is ever
+// shown as its raw form alone.
 
 const FALLBACKS = ['fallback', 'fallback_outward', 'fallback_route', 'fallback_instance_create', 'fallback_instance_change',
 	'fallback_instance_delete', 'fallback_instance_save', 'fallback_instance_move'];
@@ -18,7 +22,17 @@ function unworded(sites: readonly string[]): string[] {
 /** The tools that write outside and record it on the outward trail, by their own declaration. */
 const OUTWARD_TOOLS = Object.entries(MANDATE_INSIDE_NON_WRITERS).filter(([, why]) => why.includes('recorded by the outward trail')).map(([tool]) => tool);
 
-describe('every step the engine can write has a word', () => {
+/** An engine source file, as text. */
+const source = (path: string): string => readFileSync(join(__dirname, '../../../../', path), 'utf8');
+
+/** The actions a Google tool writes outside, from the `Set` its `outwardWrite` reads. */
+function googleWrites(file: string, set: string): string[] {
+	const text = source(`src/integrations/google/${file}`);
+	const body = new RegExp(`const ${set} = new Set<[^>]+>\\(\\[([^\\]]*)\\]\\)`).exec(text)?.[1] ?? '';
+	return [...body.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!);
+}
+
+describe('the step identifiers the engine writes have a word', () => {
 	it('has a word for every instance write site, and names no site the engine does not have', () => {
 		expect(unworded(INSTANCE_WRITE_SITES)).toEqual([]);
 		const named = Object.keys(STEP_WORD_TABLES.instance).map((k) => k.split(':')[0]!);
@@ -27,6 +41,30 @@ describe('every step the engine can write has a word', () => {
 
 	it('finds a site without a word (control)', () => {
 		expect(unworded([...INSTANCE_WRITE_SITES, 'calendar_sync#create'])).toEqual(['calendar_sync#create']);
+	});
+
+	it('has a word for every write action a Google tool records on the outward trail', () => {
+		const writes = [
+			...googleWrites('google-calendar.ts', 'CALENDAR_WRITE_ACTIONS').map((a) => `google_calendar:${a}`),
+			...googleWrites('google-docs.ts', 'DOCS_WRITE_ACTIONS').map((a) => `google_docs:${a}`),
+			...googleWrites('google-drive.ts', 'DRIVE_WRITE_ACTIONS').map((a) => `google_drive:${a}`),
+			...googleWrites('google-sheets.ts', 'SHEETS_WRITE_ACTIONS').map((a) => `google_sheets:${a}`),
+			'google_sheets:create',
+		];
+		expect(writes.length).toBe(14);
+		expect(writes.filter((a) => stepWord(a, null).key.startsWith('fallback'))).toEqual([]);
+		// `create` is added to the sheets set on its own line; the test names it, so a rename there shows.
+		expect(source('src/integrations/google/google-sheets.ts')).toContain("new Set<string>([...SHEETS_WRITE_ACTIONS, 'create'])");
+	});
+
+	it('reads the approval form the send row is written in, for each kind of approver', () => {
+		const text = source('src/core/approval-executor.ts');
+		expect(text).toContain("target: `approval ${entry.id}: ${entry.kind}, ${String(recipients)} recipient${recipients === 1 ? '' : 's'}, approved by ${deciderKind(entry.decidedBy)}`,");
+		expect(text).toContain("export function deciderKind(decidedBy: string | null): 'owner' | 'mandate' | 'unknown' {");
+		for (const [recipients, by] of [[1, 'owner'], [2, 'mandate'], [5, 'unknown']] as const) {
+			const target = `approval ap-1: mail_send, ${String(recipients)} recipient${recipients === 1 ? '' : 's'}, approved by ${by}`;
+			expect(stepWord('mail_send:send', target)).toEqual({ key: recipients === 1 ? 'approved_mail_sent_one' : 'approved_mail_sent_many', n: String(recipients), by });
+		}
 	});
 
 	it('has a word for every tool that writes outside', () => {
@@ -41,7 +79,7 @@ describe('every step the engine can write has a word', () => {
 		try {
 			const keys = [...new Set([...Object.values(STEP_WORD_TABLES).flatMap((table) => Object.values(table)), ...FALLBACKS,
 				'mail_held', 'reply_held', 'http_write', 'approved_mail_sent_one', 'approved_mail_sent_many', 'approved_reply_sent_one',
-				'approved_reply_sent_many', 'by_owner', 'by_mandate'])];
+				'approved_reply_sent_many', 'by_owner', 'by_mandate', 'by_unknown'])];
 			for (const lang of ['de', 'en'] as const) {
 				setLocale(lang);
 				expect(keys.filter((k) => t(`access_trail.step.${k}`) === `access_trail.step.${k}`), lang).toEqual([]);
@@ -70,6 +108,10 @@ describe('the word of a step', () => {
 
 	it('says a mail held for approval as held, and one it cannot tell as either', () => {
 		expect(stepWord('mail_send:send', 'mail_send to=<address>', 'awaits-approval').key).toBe('mail_held');
+		for (const note of ['approval-expired', 'approval-rejected', 'send-unknown']) {
+			expect(stepWord('mail_send:send', 'mail_send to=<address>', note).key, note).toBe('mail_held');
+		}
+		expect(stepWord('mail_send:send', 'mail_send to=<address>', 'no-result').key).toBe('mail_sent_or_held');
 		expect(stepWord('mail_send:send', 'mail_send to=<address>').key).toBe('mail_sent_or_held');
 		expect(stepWord('mail_reply:reply', 'mail_reply', 'awaits-approval').key).toBe('reply_held');
 	});

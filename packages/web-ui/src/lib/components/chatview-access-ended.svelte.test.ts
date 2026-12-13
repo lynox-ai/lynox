@@ -28,8 +28,11 @@ let component: Record<string, unknown> | undefined;
 let i18n: typeof import('../i18n.svelte.js');
 let session: typeof import('../stores/session.svelte.js');
 
+let getUserMedia: ReturnType<typeof vi.fn>;
+
 beforeEach(async () => {
-	vi.stubGlobal('navigator', { onLine: true });
+	getUserMedia = vi.fn(async () => { throw new DOMException('no device', 'NotFoundError'); });
+	vi.stubGlobal('navigator', { onLine: true, mediaDevices: { getUserMedia } });
 	vi.resetModules();
 	svelte = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 	i18n = await import('../i18n.svelte.js');
@@ -78,6 +81,60 @@ describe('after an ended access the chat input cannot be used', () => {
 			expect(button(i18n.t('chat.voice_input')).disabled).toBe(true);
 		});
 	}
+
+	/** Two bare taps of Control, the microphone's keyboard shortcut. */
+	const tapTwice = async (): Promise<void> => {
+		for (let i = 0; i < 2; i++) {
+			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control' }));
+			window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }));
+		}
+		await settle();
+	};
+	/** A drag event that carries files, as the browser sends it. */
+	const drag = (type: string, files: File[] = []): Event => {
+		const ev = new Event(type, { bubbles: true, cancelable: true });
+		Object.defineProperty(ev, 'dataTransfer', { value: { types: ['Files'], dropEffect: 'none', files } });
+		return ev;
+	};
+	const overlay = (): Element | null => target.querySelector('div[role="presentation"][class*="inset-0"]');
+
+	it('does not start a recording from the keyboard shortcut', async () => {
+		await mount('en', true);
+		await tapTwice();
+		expect(getUserMedia).not.toHaveBeenCalled();
+	});
+
+	it('takes no dragged file: no drop target, and a drop already under way adds nothing', async () => {
+		await mount('en', true);
+		target.querySelector('[data-owns-scroll]')!.dispatchEvent(drag('dragover'));
+		svelte.flushSync();
+		expect(overlay()).toBeNull();
+	});
+
+	it('drops nothing when the access ends while a file is being dragged', async () => {
+		await mount('en', false);
+		target.querySelector('[data-owns-scroll]')!.dispatchEvent(drag('dragover'));
+		svelte.flushSync();
+		expect(overlay()).not.toBeNull();
+		session.markAccessEnded();
+		svelte.flushSync();
+		overlay()!.dispatchEvent(drag('drop', [new File(['x'], 'plan.txt', { type: 'text/plain' })]));
+		await settle();
+		svelte.flushSync();
+		expect(target.textContent).not.toContain('plan.txt');
+	});
+
+	it('leaves the shortcut, the drop and all three controls usable while the access holds (control)', async () => {
+		await mount('en', false);
+		await tapTwice();
+		expect(getUserMedia).toHaveBeenCalled();
+		target.querySelector('[data-owns-scroll]')!.dispatchEvent(drag('dragover'));
+		svelte.flushSync();
+		overlay()!.dispatchEvent(drag('drop', [new File(['x'], 'plan.txt', { type: 'text/plain' })]));
+		await settle();
+		svelte.flushSync();
+		expect(target.textContent).toContain('plan.txt');
+	});
 
 	it('leaves all three usable while the access holds (control)', async () => {
 		await mount('en', false);

@@ -170,7 +170,7 @@
 	function stepText(s: Step): string {
 		const w = stepWord(s.action, s.target, s.note);
 		const key = `access_trail.step.${w.key}`;
-		return w.n === undefined ? t(key) : tf(key, { n: w.n, by: t(`access_trail.step.by_${w.by ?? 'mandate'}`) });
+		return w.n === undefined ? t(key) : tf(key, { n: w.n, by: t(`access_trail.step.by_${w.by ?? 'unknown'}`) });
 	}
 	/** The word after the kind: a read's or a step's; a refusal carries its word in its kind already. */
 	function eventWord(e: Step | Event): string | null {
