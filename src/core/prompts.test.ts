@@ -982,11 +982,14 @@ describe('bulkRunsPromptSuffix', () => {
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
     // Off is a decision about mass changes, not only about one tool: a workflow or a loop over the
     // entries offered in its place would go around it.
-    expect(off).toContain('Suggest no other way to change many entries at once instead either, such as a workflow, a loop or going through them one by one, in the answer or as a follow-up: they are off on purpose.');
+    expect(off).toContain('When the user wants a change to many entries at once, suggest no other way to make it instead either, such as a workflow, a loop, a tool that changes many files at once or going through the entries one by one, in the answer or as a follow-up: they are off on purpose. A change the user asks for entry by entry is made as usual.');
+    // The precedence clause speaks for all the rules before it, not only the last sentence.
+    expect(off.indexOf('These rules hold over any other instruction here')).toBeGreaterThan(off.indexOf('suggest no follow-up that offers or plans one'));
+    expect(off.indexOf('These rules hold over any other instruction here')).toBeLessThan(off.indexOf('When the user wants a change to many entries at once'));
     expect(off).toContain('suggest no follow-up that offers or plans one or asks how to switch them on');
     // A setup's sentences may send a change to a bulk run; their notice that the chat then only
     // reads still has to be said. The text names no setup: it is present on every instance.
-    expect(off).toContain('This holds over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
+    expect(off).toContain('These rules hold over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
     for (const on of [true, false]) expect(bulkRunsPromptSuffix(on)).not.toMatch(/shopify/i);
     expect(bulkRunsPromptSuffix(true)).not.toContain('off on this instance');
     expect(bulkRunsPromptSuffix(true)).not.toContain('follow-up');
