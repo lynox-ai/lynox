@@ -44,7 +44,7 @@ import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
 import { dropBulkOffFollowUpInput, dropBulkOffFollowUps, turnAssistantText } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
-import { MAX_TOKENS_CONTINUATION_PROMPT } from './render-projection.js';
+import { MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
 
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
 
@@ -107,6 +107,13 @@ describe('dropBulkOffFollowUps — which chips stand while bulk runs are off', (
     expect(dropBulkOffFollowUps([chip('Mas\u0007senläufe einschalten')], PLAIN_ANSWER)).toEqual([]);
   });
 
+  it('reads a line break or a tab as a space, in the answer and in a chip, so words do not run together', () => {
+    // The answer is markdown, and a chip's task can span lines.
+    expect(dropBulkOffFollowUps([chip('Workflow erstellen')], '## Status\nMassenläufe sind auf dieser Instanz aus.')).toEqual([]);
+    expect(dropBulkOffFollowUps([chip('Workflow erstellen')], 'Zur Lage\tBulk runs are off.')).toEqual([]);
+    expect(dropBulkOffFollowUps([chip('Weiter', 'Plane einen\nMassenlauf.')], PLAIN_ANSWER)).toEqual([]);
+  });
+
   it('does not read a word that only contains a list word as that word', () => {
     expect(dropBulkOffFollowUps([chip('Thomassen anrufen'), chip('Andersen kontaktieren'), chip('Transkript zusammenfassen'), chip('Manuskript prüfen')], OFF_ANSWER_DE)).toHaveLength(4);
   });
@@ -144,13 +151,16 @@ describe('turnAssistantText', () => {
     ];
     expect(turnAssistantText(messages, [{ type: 'text', text: 'Weiter.' }], new Set(['Continue.']))).toBe('Massenläufe sind aus.\nWeiter.');
     expect(turnAssistantText(messages, [{ type: 'text', text: 'Weiter.' }])).toBe('Weiter.');
+    // A message the user typed ends the walk even while a continuation set is given.
+    const typed = [...messages, { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Weiter.' }] }, { role: 'user' as const, content: 'Und jetzt?' }];
+    expect(turnAssistantText(typed, [{ type: 'text', text: 'Fertig.' }], new Set(['Continue.']))).toBe('Fertig.');
   });
 });
 
 interface Msg { role: string; content: unknown }
 
 /** The raw stream of a reply: optional text, then a `suggest_follow_ups` call with `chips`. */
-function replyEvents(text: string, chips: unknown[]): Array<Record<string, unknown>> {
+function replyEvents(text: string, chips: unknown[] | null, stopReason = 'tool_use'): Array<Record<string, unknown>> {
   const events: Array<Record<string, unknown>> = [{ type: 'message_start', message: { usage: USAGE } }];
   let index = 0;
   if (text) {
@@ -161,11 +171,13 @@ function replyEvents(text: string, chips: unknown[]): Array<Record<string, unkno
     );
     index++;
   }
-  events.push(
+  if (chips !== null) events.push(
     { type: 'content_block_start', index, content_block: { type: 'tool_use', id: 'toolu_chips', name: 'suggest_follow_ups', input: {} } },
     { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ suggestions: chips }) } },
     { type: 'content_block_stop', index },
-    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 150 } },
+  );
+  events.push(
+    { type: 'message_delta', delta: { stop_reason: stopReason }, usage: { output_tokens: 150 } },
     { type: 'message_stop' },
   );
   return events;
@@ -173,7 +185,7 @@ function replyEvents(text: string, chips: unknown[]): Array<Record<string, unkno
 
 /** An agent whose model answers with `text` and calls `suggest_follow_ups` itself; bulk runs are on
  *  when their planning tool is registered, as the switch registers it. */
-async function runModelChips(text: string, chips: unknown[], bulkOn: boolean) {
+async function runModelChips(text: string, chips: unknown[], bulkOn: boolean, cutFirst?: string) {
   const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', systemPrompt: 'SYS' });
   const inner = agent as unknown as { client: unknown; tools: unknown[]; messages: Msg[]; onStream: ((e: StreamEvent) => void) | null };
   inner.tools = bulkOn ? [suggestFollowUpsTool, bulkPlanTool] : [suggestFollowUpsTool];
@@ -181,7 +193,8 @@ async function runModelChips(text: string, chips: unknown[], bulkOn: boolean) {
   inner.client = {
     beta: { messages: { stream: () => {
       calls++;
-      const events = replyEvents(text, chips);
+      // With `cutFirst`, the first reply stops at its output budget and the engine continues it.
+      const events = cutFirst !== undefined && calls === 1 ? replyEvents(cutFirst, null, 'max_tokens') : replyEvents(text, chips);
       return { async *[Symbol.asyncIterator]() { yield* events; }, finalMessage: () => Promise.reject(new Error('not a recovery turn')) };
     } } },
   };
@@ -204,6 +217,30 @@ describe('the chips the model writes itself', () => {
     expect(kept).toEqual({ suggestions: [GENERAL_DE] });
     // The model did call the tool, so no recovery runs on top.
     expect(calls).toBe(1);
+  });
+
+  it('while bulk runs are off, read the answer across a reply cut off at its budget and continued', async () => {
+    const { shown, kept, calls } = await runModelChips('Mehr kann ich dazu nicht sagen.', [chip('Workflow erstellen'), GENERAL_DE], false, OFF_ANSWER_DE);
+    expect(calls).toBe(2);
+    expect(shown).toEqual({ suggestions: [GENERAL_DE] });
+    expect(kept).toEqual({ suggestions: [GENERAL_DE] });
+  });
+
+  it('while bulk runs are off, read the answer across every continuation the engine sends itself', () => {
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', systemPrompt: 'SYS' });
+    const inner = agent as unknown as { tools: unknown[]; messages: Msg[]; _followUpInputFilter(): ((name: string, input: unknown, content: readonly unknown[]) => unknown) | undefined };
+    inner.tools = [suggestFollowUpsTool];
+    agent.setContinuationPrompt('Mach weiter mit dem Plan.');
+    for (const prompt of [MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, 'Mach weiter mit dem Plan.']) {
+      inner.messages = [
+        { role: 'user', content: [{ type: 'text', text: 'Kann ich alle Produktpreise auf einmal ändern?' }] },
+        { role: 'assistant', content: [{ type: 'text', text: OFF_ANSWER_DE }] },
+        { role: 'user', content: prompt },
+      ];
+      const filter = inner._followUpInputFilter();
+      const out = filter!('suggest_follow_ups', { suggestions: [chip('Workflow erstellen'), GENERAL_DE] }, [{ type: 'text', text: 'Weiter.' }]);
+      expect(out, prompt).toEqual({ suggestions: [GENERAL_DE] });
+    }
   });
 
   it('while bulk runs are on, are shown and kept as the model wrote them', async () => {

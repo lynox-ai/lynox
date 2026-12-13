@@ -158,9 +158,11 @@ export function buildFollowUpRequest(
 
 /** Read as the Web UI shows it: the chip row strips format and control characters before it
  *  renders a chip (`stripInvisible`), so a soft hyphen, a zero-width space or a control character
- *  inside "Massenläufe" must not hide the word here. */
+ *  inside "Massenläufe" must not hide the word here. A line break or a tab separates words, in an
+ *  answer as in a chip, so it reads as a space: deleted, it would glue "Status" to "Massenläufe"
+ *  on the next line and hide the word as well. */
 function withoutInvisibleChars(text: string): string {
-  return text.replace(/[\p{Cf}\p{Cc}]/gu, '');
+  return text.replace(/[\t\n\v\f\r\u0085]/g, ' ').replace(/[\p{Cf}\p{Cc}]/gu, '');
 }
 
 /** A chip that names bulk runs. While they are off, no chip may: it offers one, asks how to switch
