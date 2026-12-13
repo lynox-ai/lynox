@@ -195,6 +195,37 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect([...target.querySelector('[data-stamp-asks]')!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual([asks]);
 	});
 
+	it('marks a hidden character in the name as the other boxes do, tells a typed mark from it, and still offers the confirm', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		asks = 'lena\u202E@kanzlei.example';
+		await open();
+		expect(boxOf()).toBe('lena⟨U+202E⟩@kanzlei.example');
+		// The person's own account name: marked, but it neither stops the confirm nor needs the note.
+		expect(target.querySelector('[data-stamp-confirm-button]')).not.toBeNull();
+		expect(target.querySelector('[data-stamp-hidden-text]')).toBeNull();
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = 'lena⟨U+202E⟩@kanzlei.example';
+		await open();
+		expect(boxOf()).toBe('lena⟨U+27E8⟩U+202E⟩@kanzlei.example');
+	});
+
+	it('shows whitespace in the name as written: a run of spaces or a no-break space does not read as one space', async () => {
+		watchUrl = 'https://shop.example/preise';
+		const boxOf = (): string | null | undefined => target.querySelector('[data-stamp-asks]')?.querySelector('[data-foreign-value]')?.textContent;
+		asks = 'Lena  Meier';
+		await open();
+		expect(boxOf()).toBe('Lena ⟨U+0020⟩Meier');
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		asks = 'Lena\u00A0Meier';
+		await open();
+		expect(boxOf()).toBe('Lena⟨U+00A0⟩Meier');
+	});
+
 	it('says nothing for a plan that asks only the owner, and the preview stands', async () => {
 		watchUrl = 'https://shop.example/preise';
 		for (const value of [undefined, null]) {

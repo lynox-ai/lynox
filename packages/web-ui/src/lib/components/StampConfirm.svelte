@@ -14,8 +14,8 @@
 	import { isCustomSchedule } from '../utils/cron-human.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import WholeValue from './WholeValue.svelte';
-	import { personName, setApartMarked, shownWhole } from '../utils/plan-takeover.js';
-	import { backupDoesKey, confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
+	import { personName } from '../utils/plan-takeover.js';
+	import { backupDoesKey, confirmable, connectionsParts, foreignValue, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
 	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 	import { planTextHeading } from '../utils/text-heading.js';
 
@@ -142,7 +142,7 @@
 		{#if as === 'workflow'}
 			<div data-stamp-workflow>
 				<!-- The workflow's name is someone else's value: set apart, marked as `hiddenIn` checks it. -->
-				<span class="font-medium">{t('stamp.workflow')}:</span> <MarkedLine text={setApartMarked(markHidden(preview.workflow?.name ?? s.pipeline_id ?? ''))} />
+				<span class="font-medium">{t('stamp.workflow')}:</span> <MarkedLine text={foreignValue(preview.workflow?.name ?? s.pipeline_id ?? '')} />
 				{#if paramsOf(s.pipeline_params).length > 0}
 					<p class="mt-0.5"><span class="font-medium">{t('stamp.params')}:</span> {paramsOf(s.pipeline_params).join(' · ')}</p>
 				{/if}
@@ -210,7 +210,7 @@
 		{/if}
 		{#if preview.asks !== null && preview.asks !== undefined}
 			<!-- Whom the plan's questions reach besides the owner once stamped, as the run reads it. -->
-			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: shownWhole(personName(preview.asks)) })} /></p>
+			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: foreignValue(personName(preview.asks)) })} /></p>
 		{/if}
 		{#if sentence}
 			<!-- One connection per line: in a run of boxes, where one ends and the next begins is lost. -->

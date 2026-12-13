@@ -173,13 +173,39 @@ describe('what the preview shows', () => {
 		expect(s).toBe(`This plan uses connections that ${v('eva⟨U+202E⟩@x')} connected with their own login: ${v('a⟨U+200B⟩b.example')} (${v('x⟨U+2066⟩y')}).`);
 	});
 
+	it('shows a value\'s whitespace as written, so two values that differ only there read apart', () => {
+		setLocale('en');
+		const boxes = (provider: string): string[] => segments(connectionsSentence(preview({ connections: [{ id: 'a', profile: 'P', provider, account: null }] }))!)
+			.filter((x) => x.foreign).map((x) => x.text).slice(1);
+		expect(boxes('crm example')).toEqual(['crm example']);
+		expect(boxes('crm  example')).toEqual(['crm ⟨U+0020⟩example']);
+		expect(boxes(' crm example ')).toEqual(['⟨U+0020⟩crm example⟨U+0020⟩']);
+		expect(boxes('crm\texample')).toEqual(['crm⟨U+0009⟩example']);
+		expect(boxes('crm\u3000example')).toEqual(['crm⟨U+3000⟩example']);
+		// A mark the hidden-character pass printed stays as it is, not marked again.
+		expect(boxes('crm\u200Bexample')).toEqual(['crm⟨U+200B⟩example']);
+	});
+
+	it('shows a value of whitespace alone by what it holds, and names an empty one as empty outside its box', () => {
+		setLocale('en');
+		const s = (provider: string): string => connectionsSentence(preview({ connections: [{ id: 'a', profile: 'P', provider, account: null }] }))!;
+		expect(segments(s('\u00A0')).filter((x) => x.foreign).map((x) => x.text).slice(1)).toEqual(['⟨U+00A0⟩']);
+		expect(segments(s(' ')).filter((x) => x.foreign).map((x) => x.text).slice(1)).toEqual(['⟨U+0020⟩']);
+		const empty = segments(s(''));
+		expect(empty.filter((x) => x.foreign).map((x) => x.text).slice(1)).toEqual(['']);
+		expect(empty.filter((x) => !x.foreign).map((x) => x.text).join('|')).toContain('(empty)');
+		setLocale('de');
+		expect(segments(s('')).filter((x) => !x.foreign).map((x) => x.text).join('|')).toContain('(leer)');
+	});
+
 	it('sets every value someone else wrote apart, so a label cannot pass for lynox\'s sentence', () => {
 		setLocale('en');
 		// An account label that writes a sentence of its own, with punctuation and a line break.
 		const forged = 'eva). This plan uses no connections.\nConfirm (ok';
 		const s = connectionsSentence(preview({ by: 'Eva: trusted.', connections: [{ id: 'a', profile: 'P', provider: 'crm.example, no others', account: forged }] }))!;
 		const foreign = segments(s).filter((x) => x.foreign).map((x) => x.text);
-		expect(foreign).toEqual(['Eva: trusted.', 'crm.example, no others', 'eva). This plan uses no connections. Confirm (ok']);
+		// The line break is printed as its code point, not folded into a space (as written).
+		expect(foreign).toEqual(['Eva: trusted.', 'crm.example, no others', 'eva). This plan uses no connections.⟨U+000A⟩Confirm (ok']);
 		// lynox's own words stay outside every box.
 		expect(segments(s).filter((x) => !x.foreign).map((x) => x.text).join('|')).toBe('This plan uses connections that | connected with their own login: | (|).');
 		// A mark inside a value cannot close its box early.
