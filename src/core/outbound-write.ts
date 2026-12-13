@@ -1116,7 +1116,9 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders', WOO_OR_NEW), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  // `payment_complete` is the v4 order route's action for the same (WooCommerce's `rest-api-v4`
+  // feature, src/Internal/RestApi/Routes/V4/Orders/ActionController.php).
+  { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid', 'payment_complete'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
   { path: WOO('orders', WOO_OR_NEW), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
   { path: WOO('customers', WOO_OR_NEW), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
   // The order store keeps the order's customer, key and payment date under `_` keys of its own,
@@ -1143,6 +1145,11 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders/\\d+/refunds', WOO_OR_NEW), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
   { path: WOO('orders/\\d+/actions/[a-z_]+', WOO_OR_NEW), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order, or a message about it, to the customer' },
   { path: WOO('orders/\\d+/notes', WOO_OR_NEW), fields: ['customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
+  // The same two on the v4 routes, which name the order in the body: `refunds` creates a refund
+  // and pays it back (its `refunds/preview` only computes one), and `order-notes` emails a note
+  // marked `is_customer_note` to the customer.
+  { path: WOO('refunds', ''), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
+  { path: WOO('order-notes', ''), fields: ['is_customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
   // The shop's settings decide where its order mail goes (an email group's recipient), and a
   // payment gateway's settings decide where its payments go. Every settings group counts, not
   // only the email groups: an extension registers groups of its own, and a list of named ones
