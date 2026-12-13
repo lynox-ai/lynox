@@ -463,6 +463,38 @@ const ACCEPTS_SQL = `${UNHELD_SQL}
 const ARMED_SQL = `next_run_at IS NOT NULL
          AND ${ACCEPTS_SQL}`;
 
+/**
+ * A parked trigger whose run still holds the lease it asked under and has recorded no end since
+ * that lease was taken: the run that asked is the only holder a waiting row can have (the due
+ * query leaves a waiting row out, "Run now" refuses it, a takeover clears the lease with the
+ * wait). A recorded end at the very moment the lease was taken counts as no end. Binds one
+ * parameter: {@link WAITING}.
+ */
+const HELD_BY_ASKING_RUN_SQL = `status = ?
+         AND lease_holder IS NOT NULL
+         AND (last_run_at IS NULL OR last_run_at <= lease_since)`;
+
+/**
+ * {@link HELD_BY_ASKING_RUN_SQL} whose lease ran out without a renewal: the run that asked is
+ * taken for lost, as any run whose lease lapsed unrecorded. Left out: triggers whose runs come
+ * from events (`webhook`, `inbox_event`), and a plan that waits for the owner's stamp (the same
+ * term as in {@link ACCEPTS_SQL}). Binds three parameters, in this order: {@link WAITING}, now,
+ * {@link MANDATE_TAG_LIKE}.
+ */
+const LOST_WAIT_SQL = `${HELD_BY_ASKING_RUN_SQL}
+         AND lease_until IS NOT NULL
+         AND lease_until <= ?
+         AND source NOT IN ('webhook', 'inbox_event')
+         AND NOT (COALESCE(confirmed_at, '') = '' AND COALESCE(edited_by, created_by, '') LIKE ?)`;
+
+/** What a lost wait looked like when it was settled: read before anything in the row is written. */
+export interface LostWait {
+  /** When the lost run took its lease: the start of the run that asked. */
+  readonly leaseSince: string;
+  /** The row's next run as it stood. */
+  readonly nextRunAt: string | null;
+}
+
 /** What the webhook receiver needs of the trigger a route token names. */
 export interface WebhookReceiverRow {
   id: string;
@@ -1438,6 +1470,45 @@ export class TriggerStore {
   releaseLease(id: string, holder: string): void {
     this.db.prepare('UPDATE triggers SET lease_holder = NULL, lease_until = NULL, lease_since = NULL WHERE id = ? AND lease_holder = ?')
       .run(id, holder);
+  }
+
+  /** Whether the trigger is parked under the lease of the run that asked, live or lapsed ({@link HELD_BY_ASKING_RUN_SQL}). */
+  heldByAskingRun(id: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${HELD_BY_ASKING_RUN_SQL}`).get(id, WAITING) !== undefined;
+  }
+
+  /** Every parked trigger whose asking run's lease ran out unrecorded by `now` ({@link LOST_WAIT_SQL}). */
+  getLostWaiting(now: string = new Date().toISOString()): TriggerRecord[] {
+    const rows = this.db.prepare(
+      `SELECT ${TRIGGER_READ_COLS} FROM triggers WHERE ${LOST_WAIT_SQL} ORDER BY lease_until ASC`,
+    ).all(WAITING, now, MANDATE_TAG_LIKE) as TriggerFullDbRow[];
+    return rows.map(triggerDbRowToRecord);
+  }
+
+  /** Whether one trigger is such a lost wait now ({@link getLostWaiting}). */
+  isLostWait(id: string, now: string = new Date().toISOString()): boolean {
+    return this.db.prepare(`SELECT 1 FROM triggers WHERE id = ? AND ${LOST_WAIT_SQL}`).get(id, WAITING, now, MANDATE_TAG_LIKE) !== undefined;
+  }
+
+  /**
+   * Settle a lost wait ({@link getLostWaiting}) in one immediate transaction, without taking the
+   * lease: the conditions are read again inside it, and when one no longer holds (another process
+   * settled it, or the holder renewed) nothing is written. Otherwise, in this order: the lost
+   * run's start and the row's next run are read before any write, the wait ends `open`, `book`
+   * records the run's end with them, and the lease is cleared. A throw anywhere rolls all of it
+   * back, so the row stays as it was and is found again. `book` must write engine.db only.
+   */
+  settleLostWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this.db.transaction((): { settled: true; value: T } | { settled: false } => {
+      const row = this.db.prepare(`SELECT lease_since, next_run_at FROM triggers WHERE id = ? AND ${LOST_WAIT_SQL}`)
+        .get(id, WAITING, now, MANDATE_TAG_LIKE) as { lease_since: string | null; next_run_at: string | null } | undefined;
+      if (row === undefined || row.lease_since === null) return { settled: false };
+      const lost: LostWait = { leaseSince: row.lease_since, nextRunAt: row.next_run_at };
+      if (!this.endWait(id, 'open')) return { settled: false };
+      const value = book(lost);
+      this.db.prepare('UPDATE triggers SET lease_holder = NULL, lease_until = NULL, lease_since = NULL WHERE id = ?').run(id);
+      return { settled: true, value };
+    }).immediate();
   }
 
   /**

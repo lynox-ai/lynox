@@ -501,6 +501,8 @@ describe('why a question was closed, and the lost answer as a draft (UX-064, UX-
 		['plan_paused', 'chat.prompt_closed.plan_paused.owner', false],
 		['plan_taken_over', 'chat.prompt_closed.plan_taken_over.owner', true],
 		['plan_ended', 'chat.prompt_closed.plan_ended', true],
+		['run_lost_scheduled', 'chat.prompt_closed.run_lost_scheduled.owner', false],
+		['run_lost_one_shot', 'chat.prompt_closed.run_lost_one_shot.owner', false],
 		['superseded', 'chat.prompt_closed.superseded', false],
 	];
 	for (const [code, key, draft] of owner) {
@@ -524,6 +526,14 @@ describe('why a question was closed, and the lost answer as a draft (UX-064, UX-
 		expect(store.getChatError()).toBe(await say('chat.prompt_closed.plan_paused.mandate'));
 		expect(field).toBe('');
 	});
+
+	for (const code of ['run_lost_scheduled', 'run_lost_one_shot']) {
+		it(`${code}: a helper is sent to the owner, without a draft`, async () => {
+			const { field } = await closedWith(code, { viewer: 'mandate' });
+			expect(store.getChatError()).toBe(await say(`chat.prompt_closed.${code}.mandate`));
+			expect(field).toBe('');
+		});
+	}
 
 	it('a helper whose plan the owner took over is told so and sent to the owner, without a draft', async () => {
 		const { field, asked } = await closedWith('plan_taken_over', { viewer: 'mandate' });

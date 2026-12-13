@@ -23,7 +23,7 @@ import * as persistence from './run-history-persistence.js';
 import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
-import { TriggerStore } from './trigger-store.js';
+import { TriggerStore, type LostWait } from './trigger-store.js';
 import type { ContentChatKind } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
@@ -4168,6 +4168,26 @@ export class RunHistory {
 
   releaseTriggerLease(id: string, holder: string): void {
     this._requireTriggerStore().releaseLease(id, holder);
+  }
+
+  /** See {@link TriggerStore.heldByAskingRun}. False without a trigger store. */
+  triggerHeldByAskingRun(id: string): boolean {
+    return this._triggerStore?.heldByAskingRun(id) ?? false;
+  }
+
+  /** See {@link TriggerStore.getLostWaiting}. Empty without a trigger store. */
+  getLostWaitingTriggers(now?: string): TriggerRecord[] {
+    return this._triggerStore?.getLostWaiting(now) ?? [];
+  }
+
+  /** See {@link TriggerStore.isLostWait}. False without a trigger store. */
+  isLostTriggerWait(id: string, now?: string): boolean {
+    return this._triggerStore?.isLostWait(id, now) ?? false;
+  }
+
+  /** See {@link TriggerStore.settleLostWait}. */
+  settleLostTriggerWait<T>(id: string, now: string, book: (lost: LostWait) => T): { settled: true; value: T } | { settled: false } {
+    return this._requireTriggerStore().settleLostWait(id, now, book);
   }
 
   /** Unconfirmed `run_agent` triggers that came due and whose owner was not told yet —
