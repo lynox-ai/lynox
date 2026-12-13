@@ -16515,6 +16515,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('names a title run\'s titles no product holds only once it is previewed, and nothing for a run not named by title', async () => {
+      repayRateWindow();
       const host = 'acme.myshopify.com';
       const plan = (filters?: Record<string, unknown>): string => {
         const source = parseListSource(host, { form: 'shopify', ...(filters ? { filters } : {}), after: { seo_title: 'x' } }, 'PATCH', () => null);
