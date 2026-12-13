@@ -1222,12 +1222,14 @@ interface WriteRequestReading {
 }
 
 /**
- * WordPress's own path segments, its core namespace (`wp/v2`) or a WooCommerce namespace: a path a
- * WordPress site serves, under its own REST prefix or a renamed one. A path of another API that
- * holds `wp/v1` is read as WordPress's too; that costs at most a question, where its path does not
- * normalize cleanly.
+ * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`) or a
+ * WooCommerce namespace: a path a WordPress site serves, under its own REST prefix or a renamed
+ * one. Each namespace the field table names is here, so a path of it that does not normalize
+ * cleanly is held wherever it is served, a line break right after the namespace included. A path of another API that holds `wp/v1` or `batch/v1`
+ * is read as WordPress's too; that costs at most a question, where its path does not
+ * normalize cleanly or holds a character a query parser splits on (`&`, `=`, `+`, `;`, a line break).
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/wp\/v\d+(?:\/|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch)\/v\d+(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every
@@ -1417,7 +1419,7 @@ function fieldNameRead(key: string): 'plain' | 'none' | 'unread' | 'unread_route
 
 /** Why a reading is unclear ({@link WriteRequestReading}). */
 type UnclearWhy = 'route' | 'legacy_api' | 'part_unread';
-/** The text a request that is unclear gets, by its reason: fixed, it reaches the model. */
+/** The fixed text a request that is unclear gets, by its reason; as with the table's, only the tests read it today. */
 const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   route: 'WordPress may route this request to another resource than its address names',
   legacy_api: 'WooCommerce\'s legacy API may act on this request',

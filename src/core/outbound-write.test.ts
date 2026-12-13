@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -927,6 +927,30 @@ describe('outboundEffectField', () => {
 });
 
 describe('isOutboundEffectFieldWrite', () => {
+  // Every route of the table that runs on the shop's own host, sent under a renamed REST prefix
+  // past a line break: WordPress may still route it, so each is held. Each such entry of the
+  // table holds at least one of these routes as written, so an entry added without a sample, or
+  // under a namespace a WordPress path is not read by, turns this red.
+  describe('a route of the table under a renamed prefix', () => {
+    const ROUTES = [
+      '/wc/v3/orders/5', '/wc/v3/customers/5', '/wc/v3/orders/batch', '/wc/v3/webhooks/5',
+      '/wc/v3/products/5', '/wc/v3/products/5/variations/7', '/wc/v3/orders/5/refunds',
+      '/wc/v3/orders/5/actions/send_email', '/wc/v3/orders/5/notes', '/wc/v3/settings/general/x',
+      '/wc-admin/settings/payments/providers/order', '/wc/v3/payment_gateways/bacs',
+      '/wc-admin-test-helper/options', '/wc-admin/options', '/wp/v2/settings',
+      '/wc/v3/wc_stripe/account_keys', '/wp/v2/users/7', '/wp/v2/users/7/application-passwords',
+      '/wc-api/v3/orders/5', '/batch/v1', '/wc-push-notifications/orders/5',
+    ];
+    it('has a route for every entry that runs on the shop\'s own host', () => {
+      const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
+      expect(local.length).toBeGreaterThan(10);
+      for (const entry of local) expect(ROUTES.some((route) => entry.path.test(route)), entry.path.source).toBe(true);
+    });
+    it.each(ROUTES)('holds %s past a line break', (route) => {
+      expect(isOutboundEffectFieldWrite(`https://shop.example.com/api${route}%0A`, 'POST', '{}', { 'Content-Type': 'application/json' })).toBe(true);
+    });
+  });
+
   const ORDER = 'https://shop.example.com/wp-json/wc/v3/orders/5';
   it.each([
     ['a JSON body', ORDER, '{"status":"completed"}'],
@@ -1074,8 +1098,9 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the site\'s admin address under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/settings%0A', 'POST', '{"email":"a@example.test"}'],
       ['a user\'s email under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/users/7%0A', 'POST', '{"email":"a@example.test"}'],
       ['an application password under a renamed prefix, past a line break', 'https://shop.example.com/api/wp/v2/users/7/application-passwords%0A', 'POST', '{"name":"x"}'],
-      // A path of another API that holds `wp/v1` and does not normalize cleanly counts as well: from
-      // its address alone it cannot be told from WordPress under a renamed prefix.
+      // A path of another API that holds `wp/v1` and does not normalize cleanly, or holds a
+      // character a query parser splits on, counts as well: from its address alone it cannot be
+      // told from WordPress under a renamed prefix.
       ['a path of another API that holds wp/v1, past a line break', 'https://api.example.com/x/wp/v1/items/5%0A', 'PUT', '{"status":"x"}'],
       // A WooCommerce namespace with more than one hyphenated part.
       ['an email settings route under a namespace of three parts', `${WP}/wc-admin-email/settings/email/send-preview`, 'POST', '{"email":"a@example.test"}'],
@@ -1125,6 +1150,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a route under WooCommerce whose name only starts like a payment plugin', `${WP}/wc/v3/payments_report`, 'POST', '{}'],
       // Another API whose path holds `wp/v1` keeps its flow where its path is clean.
       ['a path of another API that holds wp/v1', 'https://api.example.com/x/wp/v1/items/5', 'PUT', '{"status":"x"}'],
+      ['a path of another API that holds batch/v1', 'https://api.example.com/x/batch/v1/items/5', 'PUT', '{"status":"x"}'],
       // A namespace only starts like WooCommerce's when a hyphen follows `wc`.
       ['an order status under a namespace that only starts with wc', `${WP}/wcx-push/orders/5`, 'PUT', '{"status":"completed"}'],
       ['an order status under a namespace with an empty hyphenated part', `${WP}/wc--x/orders/5`, 'PUT', '{"status":"completed"}'],
