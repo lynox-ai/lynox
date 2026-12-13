@@ -234,6 +234,24 @@ describe('a run that asked and lost its process', () => {
     expect(told(b), 'and was told no second time').toHaveLength(1);
   });
 
+  it('a lost run tells its owner it was interrupted and every mandate only that it ended, nothing else', async () => {
+    const dir = newDir();
+    const a = boot(dir);
+    const b = boot(dir);
+    b.script = plain(b);
+    plan(a, { once: true });
+    await askAndPark(a);
+    lapse(a);
+    await tick(b);
+    expect(row(b).last_run_status).toBe('interrupted');
+    const sent = b.notify.mock.calls.map(([m]) => m as NotificationMessage);
+    expect(sent.map((m) => [m.audience, m.body]), 'one push each, by audience, and no other').toEqual([
+      ['owner', INTERRUPTED],
+      ['all_mandates', WORKER_NOTICES.en.runEndForMandates('interrupted')],
+    ]);
+    expect(sent.every((m) => m.taskId === 'p'), 'both of this run').toBe(true);
+  });
+
   it('a cron without an answer: its question is closed as a lost run of a schedule', async () => {
     const dir = newDir();
     const a = boot(dir);
