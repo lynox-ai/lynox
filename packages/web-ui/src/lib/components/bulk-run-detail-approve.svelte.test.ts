@@ -267,6 +267,11 @@ describe('approving a preview', () => {
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).toContain('Gibt es nicht');
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).not.toContain('Gruntee');
 			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toContain(t('bulk.invalid.not_in_filter_title'));
+			// The titles the sentences speak of stand first, so the owner can compare the spelling (U-676).
+			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+			const lines = [...block.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? '');
+			expect(lines[0]).toBe('Gelesen werden nur die Produkte mit einem dieser Titel: „Gruntee“ oder „Gibt es nicht“.');
+			expect(block.querySelector('p')?.nextElementSibling?.id).toBe('bulk-approve-nothing');
 		});
 		it('names no missing title where every title was found', async () => {
 			german();
