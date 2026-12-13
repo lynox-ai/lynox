@@ -108,6 +108,7 @@ import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { resolveToolPath } from './workspace.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
 import { openResolvedRead, oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
+import { insertDefinitionFor } from '../tools/builtin/data-store.js';
 import type {
   BetaMessageParam,
   BetaTool,
@@ -1460,9 +1461,10 @@ export class Agent implements IAgent {
     // `task_update` returns the same stored row `task_list` does (title, last run's result,
     // parameters), so it is in the same class.
     'task_update',
-    // `update_workflow_steps` returns the stored workflow name and every step's stored task text,
-    // the same content `export_workflow` reads back.
-    'update_workflow_steps',
+    // `update_workflow_steps` is not here: whether the stored text it echoes is foreign depends on
+    // the workflow it edits, so its handler marks the chat from that workflow's own mark
+    // (`WorkflowStore.readsForeign`). Listed by name, every edit would mark the chat, and with it
+    // every workflow the chat saves afterwards.
     // `export_workflow` reads back a stored workflow definition that could itself have been
     // `import_workflow`'d from attacker content — the same stored-read-back class as
     // `data_store_query`/`artifact_restore`.
@@ -4002,6 +4004,8 @@ export class Agent implements IAgent {
     // reorder-proof. Flag OFF stays byte-identical to today's registration order —
     // Slice 1 is a true no-op for every tenant not using the feature (no
     // fleet-wide re-write on the release that carries this dormant slice).
+    // data_store_insert names bulk_plan only in a request that offers it.
+    const offersBulkPlan = this.tools.some(t => t.definition.name === 'bulk_plan' && !this._withheldEntry(t));
     const mappedTenantTools: BetaTool[] = this._suppressTools
       ? []
       : this.tools
@@ -4009,6 +4013,7 @@ export class Agent implements IAgent {
           // A locked turn sends a tool's locked definition where it has one: its owner text
           // sends the model to collect a key there, where none is entered (U-185).
           .map(t => (this._toolLock !== null && t.lockedDefinition !== undefined ? t.lockedDefinition : t.definition))
+          .map(d => insertDefinitionFor(d, offersBulkPlan))
           .map(d => (lazyToolsActive && LAZY_DEFERRED_TOOLS.has(d.name)
             ? { ...d, defer_loading: true }
             : d));

@@ -134,7 +134,7 @@ describe('a halted undo continues in its own words', () => {
 	it('names the failures that halted it as targets not undone, and the step before as continuing the undo', async () => {
 		const once = await render({ haltKey: 'failureRate', failureLimit: 0 });
 		expect(once).toContain(t('bulk.halt.failureRate_undo0'));
-		expect(once).toContain(t('bulk.halt.failures_before_undo'));
+		expect(once).toContain(t('bulk.halt.failures_before_undo_one'));
 		expect(once).not.toContain(t('bulk.halt.failureRate_write0'));
 		expect(once).not.toContain(t('bulk.halt.failures_before_write'));
 		unmount(component!);
@@ -155,7 +155,7 @@ describe('a halted undo continues in its own words', () => {
 	});
 
 	it('control: a halted write keeps the words of its halt and of nothing left', async () => {
-		expect(await render({ kind: 'apply', sourceRunId: null, haltKey: 'failureRate', failureLimit: 0 })).toContain(t('bulk.halt.failures_before_write'));
+		expect(await render({ kind: 'apply', sourceRunId: null, haltKey: 'failureRate', failureLimit: 0 })).toContain(t('bulk.halt.failures_before_write_one'));
 		unmount(component!);
 		component = undefined;
 		expect(await render({ kind: 'apply', sourceRunId: null, haltKey: 'unavailable', conflicts: 2 })).toContain(tf('bulk.resume.nothing_left', { provider: 'demo.myshopify.com' }));
