@@ -1279,15 +1279,15 @@ describe('isOutboundEffectFieldWrite', () => {
       ['an installed plugin the marketing overview activates', `${WP}/wc-admin/marketing/overview/activate-plugin`, { plugin: 'akismet' }, null, 'credential',
         'WooCommerce connects the shop to a WooCommerce.com account, or installs or activates a plugin or a theme, whose code then runs on the shop with every right the site has'],
       ['the store currency', `${WP}/wc-admin/onboarding/profile/update-store-currency-and-measurement-units`, { country_code: 'US' }, null, 'money',
-        'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows in that currency'],
+        'WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows in that currency with its amount unchanged'],
       ['a WooCommerce.com subscription', `${WP}/wc/v3/marketplace/subscriptions/connect`, { product_key: 'x' }, null, 'credential',
-        'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has, or switches its automatic updates'],
+        'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has'],
       ['an install by WooCommerce.com', `${WP}/wccom-site/v3/installer`, { 'product-id': 1 }, null, 'credential',
-        'WooCommerce.com\'s routes on the shop install a product, whose code then runs on the shop with every right the site has, reset its installer or disconnect the shop from WooCommerce.com'],
+        'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has'],
       ['a preview of a shop email', `${WP}/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, null, 'third_party_mail',
         'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content'],
       ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, { woocommerce_data: { subject: 'x', recipient: 'a@example.test' } }, null, 'data_to_third_party',
-        'WooCommerce changes this shop email: its content, who receives it, its copies included, or whether it is sent at all; an order email carries the order\'s and the customer\'s data'],
+        'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
       expect(outboundEffectField(url, body)).toEqual({ field, effect, says });
     });
