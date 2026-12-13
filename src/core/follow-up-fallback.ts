@@ -156,6 +156,76 @@ export function buildFollowUpRequest(
   };
 }
 
+/** Format and control characters hide a word from a match without showing in the text, so they
+ *  are taken out before it. A line break or a tab separates words, so it reads as a space: deleted,
+ *  it would glue "Status" to "Massenläufe" on the next line of an answer and hide the word. */
+function withoutInvisibleChars(text: string): string {
+  return text.replace(/[\t\n\v\f\r\u0085]/g, ' ').replace(/[\p{Cf}\p{Cc}]/gu, '');
+}
+
+/** A chip as the Web UI shows and sends it: the chip row deletes every format and control
+ *  character, line breaks included (`stripInvisible`), so "Mas\nsenläufe" is shown as one word. */
+function asTheChipRowShowsIt(text: string): string {
+  return text.replace(/[\p{Cf}\p{Cc}]/gu, '');
+}
+
+/** A chip that names bulk runs. While they are off, no chip may: it offers one, asks how to switch
+ *  them on, or opens their page. Matched at a word's start, so "Massenlauf", "Massenläufe" and
+ *  "Massen-" all count. */
+const BULK_RUNS_NAMED = /(?<!\p{L})massen|(?<![\p{L}\d])bulk(?![\p{L}\d])/iu;
+/** Chips that, after an answer about bulk runs being off, ask how to switch them on, ask what to do
+ *  instead, or offer another way to change many entries at once. Each alone is an ordinary chip;
+ *  only next to that answer do they go around the switch. */
+const BULK_OFF_DETOURS: readonly RegExp[] = [
+  // The German verbs also split: "Wie schalte ich sie ein?"
+  /aktivier|einschalt|anschalt|freischalt|(?<!\p{L})schalt\p{L}*(\s+\S+){0,3}?\s+(ein|an|frei)(?!\p{L})|einstellung|tool-berechtigung|\benabl|\b(switch|turn)\w*(\s+\w+)?\s+on\b|\bactivat|\bsetting|\bpermission/iu,
+  /stattdessen|alternativ|(?<!\p{L})anders(?!\p{L})|(?<!\p{L})andere[nmrs]?\s+(weg|wege|möglichkeit)|möglichkeit|\binstead\b|\b(an)?other ways?\b|\bwhat else\b/iu,
+  /workflow|schleife|(?<!\p{L})skript|\bscript|nacheinander|einzeln|\bloops?\b|\bone by one\b|(?<!\p{L})(viele[nmr]?|mehrere[nmr]?)\s+(einträgen?|datensätzen?|produkten?)(?!\p{L})|\bmany\s+(entries|records|products)\b/iu,
+];
+
+/**
+ * The follow-up chips that may stand while bulk runs are off, from the chips the model or the
+ * recovery wrote and the turn's answer. The prompt forbids the others, and measured, the model
+ * wrote them anyway: "What can I do instead?", "What else can I automate?", "Switch on bulk runs",
+ * "Create a workflow". A chip is a one-click turn, so the rule is held here, where it is certain.
+ *
+ * Dropped: a chip that names bulk runs; and, when the answer names them, a chip that asks how to
+ * switch them on, asks what to do instead, or offers another way to change many entries (a
+ * workflow, a loop, a script, one by one). A chip in an answer that does not name bulk runs is
+ * left as it is. A chip is read by its label and its task, since the task is what a click sends.
+ * Call it only while bulk runs are off.
+ */
+export function dropBulkOffFollowUps<T extends { label: string; task: string }>(suggestions: readonly T[], answer: string): T[] {
+  const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
+  return suggestions.filter((s) => {
+    // Read both ways: a line break as a space between two words, and deleted as the chip row
+    // deletes it inside one. A chip goes when either reading matches. Label and task are joined
+    // by a space, so neither runs into the other.
+    const readings = [withoutInvisibleChars, asTheChipRowShowsIt].map((read) => `${read(s.label)} ${read(s.task)}`);
+    if (readings.some((chip) => BULK_RUNS_NAMED.test(chip))) return false;
+    return !(answerNamesBulk && readings.some((chip) => BULK_OFF_DETOURS.some((re) => re.test(chip))));
+  });
+}
+
+/**
+ * {@link dropBulkOffFollowUps} on a `suggest_follow_ups` input as the model wrote it, before it is
+ * shown or kept: the Web UI renders the chips from this input, live and on reload. An item that is
+ * not a label and a task is left in place; the UI drops it as before. Any other input is returned
+ * as it is.
+ */
+export function dropBulkOffFollowUpInput(input: unknown, answer: string): unknown {
+  if (typeof input !== 'object' || input === null) return input;
+  const raw = (input as { suggestions?: unknown }).suggestions;
+  if (!Array.isArray(raw)) return input;
+  const kept = raw.filter((item: unknown) => {
+    if (typeof item !== 'object' || item === null) return true;
+    const { label, task } = item as { label?: unknown; task?: unknown };
+    if (typeof label !== 'string' || typeof task !== 'string') return true;
+    return dropBulkOffFollowUps([{ label, task }], answer).length === 1;
+  });
+  return { ...(input as Record<string, unknown>), suggestions: kept };
+}
+
 /**
  * Validate the forced call's input into the shape the UI renders.
  *
@@ -212,4 +282,38 @@ export function lastUserText(messages: readonly BetaMessageParam[]): string {
     if (text.length > 0) return text;
   }
   return '';
+}
+
+/**
+ * The assistant's text in the current turn: every text block since the last message the user
+ * typed, with `extra` (blocks of a reply still streaming) after it. A user message whose text is
+ * one of `continuations` was written by the engine and does not end the turn. A turn can answer in one
+ * reply, call a tool, and close with a short line and the chips in the next, so the reply that
+ * carries the chips alone may not say what the answer was about.
+ */
+export function turnAssistantText(
+  messages: readonly BetaMessageParam[],
+  extra: ReadonlyArray<{ type: string; text?: unknown }> = [],
+  continuations: ReadonlySet<string> = new Set(),
+): string {
+  const parts: string[] = [];
+  const textOf = (blocks: ReadonlyArray<{ type: string; text?: unknown }>): string =>
+    blocks.filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('\n');
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === 'user') {
+      // A continuation the engine sent itself (a reply cut off at its budget, a run that goes on)
+      // is not a message the user typed: the turn's answer goes on across it.
+      if (typeof msg.content === 'string') {
+        if (continuations.has(msg.content)) continue;
+        break;
+      }
+      if (!Array.isArray(msg.content) || !msg.content.some((b) => b.type === 'tool_result')) break;
+      continue;
+    }
+    parts.unshift(typeof msg.content === 'string' ? msg.content : textOf(msg.content));
+  }
+  parts.push(textOf(extra));
+  return parts.filter((p) => p.length > 0).join('\n');
 }
