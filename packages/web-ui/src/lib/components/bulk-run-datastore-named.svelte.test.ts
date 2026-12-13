@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
-import { getLocale, setLocale } from '../i18n.svelte.js';
+import { getLocale, setLocale, t, tf } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkStep, bulkTableOf, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkStep, bulkTableOf, bulkUndoDroppedNote, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // A run on a data-store table names the table, in the list and in its head, and the head names the
 // columns its targets change. A preview with nothing to approve reads so in the list and marks no
@@ -103,14 +103,16 @@ describe('a data-store run names its table', () => {
 		listRuns = [
 			makeRun({ ...hopeless, id: 'c8', createdAt: '2026-11-18T01:00:00Z' }),
 			makeRun({ ...valid, id: '11', createdAt: '2026-11-18T02:00:00Z' }),
+			// Every target taken out by the owner: it can be taken back in, so it is still a preview to approve.
+			makeRun({ ...valid, id: 'd3', createdAt: '2026-11-18T03:00:00Z', changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 0 }, deselected: 3 }),
 		];
 		const { default: BulkRunsView } = await import('./BulkRunsView.svelte');
 		component = mount(BulkRunsView, { target });
 		await settle();
 		const rows = [...target.querySelectorAll('tbody tr')];
-		expect(rows).toHaveLength(2);
+		expect(rows).toHaveLength(3);
 		const chips = rows.map((tr) => tr.querySelector('[data-testid="bulk-run-phase"]')?.textContent?.trim());
-		expect(chips).toEqual(expect.arrayContaining(['Nichts freizugeben', 'Vorschau bereit']));
+		expect(chips).toEqual(['Nichts freizugeben', 'Vorschau bereit', 'Vorschau bereit']);
 		for (const tr of rows) {
 			expect(tr.querySelector('[data-testid="bulk-run-host"]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Tabelle sortiment');
 			expect(tr.querySelector('[data-testid="bulk-run-host"] [data-testid="bulk-run-table"]')?.textContent).toBe('sortiment');
@@ -134,13 +136,37 @@ describe('a data-store run names its table', () => {
 		expect(target.querySelector('[data-testid="bulk-table"]')).toBeNull();
 	});
 
-	it('a run with nothing to approve marks no step after its preview, and says the shared reason once over the table', async () => {
+	it('a run with nothing to approve marks no step after its preview, and says the shared reason once over the table, for all its rows', async () => {
 		await detail(hopeless, KEYS.map(badValue));
 		expect(marked()).toBe('Vorschau');
 		const shared = target.querySelectorAll('[data-testid="bulk-invalid-shared"]');
 		expect(shared).toHaveLength(1);
-		expect(shared[0]?.textContent).toContain('Der neue Wert passt nicht zum Typ der Spalte');
+		expect(shared[0]?.textContent).toBe('Der neue Wert passt in allen 3 Zeilen nicht zum Typ der Spalte, etwa Text in einer Zahlenspalte. lynox ändert keine der Zeilen. Bitte lynox im Chat, den Lauf neu zu planen.');
 		expect(target.querySelectorAll('[data-testid="bulk-invalid-text"]')).toHaveLength(0);
+	});
+
+	it('says the shared reason for all rows in English too', async () => {
+		setLocale('en');
+		await detail(hopeless, KEYS.map(badValue));
+		expect(text('[data-testid="bulk-invalid-shared"]')).toBe('In all 3 rows the new value does not fit the column\'s type, such as text in a number column. lynox changes none of the rows. Ask lynox in the chat to plan the run again.');
+	});
+
+	it('a run whose targets are all taken out by the owner still stands at its approval', async () => {
+		await detail({ ...valid, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 0 }, deselected: 3 }, KEYS.map((k, i) => ({ ...price(k, i), deselected: true })));
+		expect(marked()).toBe('Freigabe');
+	});
+
+	it('names no column a left-out target names, and none from a first page alone', async () => {
+		const ghost: BulkTarget = { ...badValue('B03', 2), change: 'invalid', error: 'unknown_column', diff: { kind: 'fields', fields: [{ field: 'preis_eur', before: null, after: 4.8 }] } };
+		await detail({ ...valid, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 1 } }, [price('B01', 0), price('B02', 1), ghost]);
+		expect(text('[data-testid="bulk-columns"]')).toBe('preis_chf');
+		if (component) unmount(component);
+		component = undefined;
+		target.innerHTML = '';
+		const eight = Array.from({ length: 8 }, (_, i) => price(`B0${String(i)}`, i));
+		await detail({ ...valid, phase: 'done', total: 8, applied: 8, changes: { update: 8, create: 0, delete: 0, unchanged: 0, invalid: 0 } }, eight);
+		expect(target.querySelectorAll('[data-testid="bulk-target-key"], tbody tr').length, 'the done run shows only its first page').toBeLessThan(8 * 2);
+		expect(target.querySelector('[data-testid="bulk-columns"]')).toBeNull();
 	});
 
 	it('reasons that differ stay in their rows', async () => {
@@ -161,8 +187,10 @@ describe('the helpers', () => {
 		expect(bulkTableOf({ targetSystem: 'workspace', targetCollection: 'sortiment' })).toBeNull();
 	});
 
-	it('nothing to approve holds for a preview with no write, not for one that writes or a run past its preview', () => {
+	it('nothing to approve holds for a preview with no write, not for one that writes, one the owner took targets out of, or a run past its preview', () => {
 		expect(bulkNothingToApprove({ phase: 'previewed', changes: changes({ invalid: 3 }) })).toBe(true);
+		expect(bulkNothingToApprove({ phase: 'previewed', changes: changes({ invalid: 2 }), deselected: 1 })).toBe(false);
+		expect(bulkStep(makeRun({ phase: 'previewed', changes: changes({ invalid: 2 }), deselected: 1 }))).toBe('approval');
 		expect(bulkNothingToApprove({ phase: 'previewed', changes: changes({ update: 1, invalid: 2 }) })).toBe(false);
 		expect(bulkNothingToApprove({ phase: 'done', changes: changes({ invalid: 3 }) })).toBe(false);
 		expect(bulkStep(makeRun({ phase: 'previewed', changes: changes({ invalid: 3 }) }))).toBe('preview');
@@ -178,8 +206,20 @@ describe('the helpers', () => {
 		expect(bulkSharedInvalid(all, KEYS.map((k, i) => ({ ...badValue(k, i), error: 'new_link_domain' })))).toBeNull();
 	});
 
-	it('the changed columns come once each, in the order they first come', () => {
+	it('the changed columns come once each, in the order they first come, only of targets the run writes', () => {
 		const two: BulkTarget = { ...price('B02', 1), diff: { kind: 'fields', fields: [{ field: 'artikel', before: 'a', after: 'b' }, { field: 'preis_chf', before: 1, after: 2 }] } };
-		expect(bulkChangedColumns([price('B01', 0), two, badValue('B03', 2)])).toEqual(['preis_chf', 'artikel']);
+		const left: BulkTarget = { ...badValue('B03', 2), diff: { kind: 'fields', fields: [{ field: 'preis_eur', before: null, after: 1 }] } };
+		const out: BulkTarget = { ...price('B04', 3), deselected: true, diff: { kind: 'fields', fields: [{ field: 'menge', before: 1, after: 2 }] } };
+		expect(bulkChangedColumns([price('B01', 0), two, left, out])).toEqual(['preis_chf', 'artikel']);
+	});
+
+	it('a deleted data-store plan is named by its table in the note over an undo', () => {
+		const i18n = { t, tf };
+		const note = bulkUndoDroppedNote([{ targetSystem: 'data_store', targetCollection: 'sortiment', createdAt: '2026-11-18 01:00:00', targets: 3, listUnread: false, replaced: false }], 10, 'de', i18n);
+		const parts = note !== null && 'one' in note ? note.one : [];
+		const hosts = parts.filter((x) => 'host' in x);
+		expect(hosts).toEqual([expect.objectContaining({ host: 'sortiment' })]);
+		const before = parts.slice(0, parts.indexOf(hosts[0]!)).map((x) => ('text' in x ? x.text : '')).join('');
+		expect(before.endsWith('Tabelle ')).toBe(true);
 	});
 });

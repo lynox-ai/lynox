@@ -772,6 +772,8 @@ export const BULK_MAX_PREVIEWED_RUNS = 10;
  *  `bulk_status` shows of it, so the planner can say which plan is gone. */
 export interface BulkDroppedRun {
   id: string; targetSystem: string;
+  /** The table a data-store plan changed, as the run's status names it; null for any other system. */
+  targetCollection: string | null;
   /** `bulk_runs.created_at`: UTC, in `datetime('now')`'s form. */
   createdAt: string;
   /** Its targets: for a list plan whose list was not read to the end, the ones read so far. */
@@ -1919,23 +1921,23 @@ export class BulkLedger {
   private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null, unattended = true): BulkDroppedRun[] {
     const db = this.engineDb.getDb();
     const [tag, mandateId] = planner(principal);
-    type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
+    type Doomed = { id: string; target_system: string; target_collection: string | null; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
     const doomed = isOwnerPrincipal(principal) && unattended
       // The owner's planning the owner does not watch: the given-up runs {@link capRoomFor} counted.
       ? own <= 0 ? [] : db.prepare(
-        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS} AND id IS NOT ?
+        `SELECT id, target_system, target_collection, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND ${GIVEN_UP_RUNS} AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
       ).all(newRun, own) as Doomed[]
       : isOwnerPrincipal(principal)
       ? db.prepare(
-        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
+        `SELECT id, target_system, target_collection, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
            SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS}
            ORDER BY created_at DESC, rowid DESC LIMIT ?)
          ORDER BY created_at ASC, rowid ASC`,
       ).all(BULK_MAX_PREVIEWED_RUNS) as Doomed[]
       : own <= 0 ? []
       : db.prepare(
-        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
+        `SELECT id, target_system, target_collection, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
       ).all(tag, mandateId, newRun, own) as Doomed[];
     const triggers = new TriggerStore(this.engineDb);
@@ -1948,7 +1950,8 @@ export class BulkLedger {
     // discarded. A discarded run is deleted like the others but not named: the user threw it away,
     // and an answer that called it gone and offered to plan it again would say the opposite.
     return doomed.filter((d) => !(d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.discarded)).map((d) => ({
-      id: d.id, targetSystem: d.target_system, createdAt: d.created_at, targets: d.targets_total,
+      id: d.id, targetSystem: d.target_system, targetCollection: d.target_system === 'data_store' ? d.target_collection : null,
+      createdAt: d.created_at, targets: d.targets_total,
       listUnread: d.list_state === 'pending', replaced: d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.superseded,
     }));
   }

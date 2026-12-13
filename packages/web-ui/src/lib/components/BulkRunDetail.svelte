@@ -25,7 +25,7 @@
 		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
-	import { bulkTableOf, bulkSharedInvalid, bulkChangedColumns } from './bulk-runs.js';
+	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkWooProductId, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
@@ -919,11 +919,10 @@
 	// Between two sentences of the probe's confirmation.
 	const SENTENCE_GAP = ' ';
 	const host = $derived(run ? bulkHostOf(run.targetSystem) || null : null);
-	// A data-store run's table, and the columns its loaded targets change: the head names both.
+	// A data-store run's table, and the columns its targets change: the head names both. The columns
+	// only once every target is loaded, so a first page never reads as the whole run.
 	const table = $derived(run ? bulkTableOf(run) : null);
-	const columns = $derived(table !== null ? bulkChangedColumns(targets) : []);
-	// An expression keeps its space on the client and in server output alike.
-	const COLUMN_SEP = ', ';
+	const columns = $derived(table !== null && run !== null && targets.length === run.total ? bulkChangedColumns(targets) : []);
 	// A reason every target shares stands once over the table, not in each row.
 	const sharedInvalid = $derived(run ? bulkSharedInvalid(run, targets) : null);
 	const atProbe = $derived(run !== null && bulkAtProbe(run));
@@ -1389,7 +1388,7 @@
 				<dd>{#if host !== null}{@render hostBox()}{:else if table !== null}{@render tableBox()}{:else}{provider}{/if}{run.writeMethod ? ` · ${run.writeMethod}` : ''}</dd>
 				{#if columns.length > 0}
 				<dt class="text-text-subtle">{t(columns.length === 1 ? 'bulk.head.columns_one' : 'bulk.head.columns')}</dt>
-				<dd data-testid="bulk-columns">{#each columns as column, i (column)}{#if i > 0}{COLUMN_SEP}{/if}<BulkHost value={column} testid="bulk-column" />{/each}</dd>
+				<dd data-testid="bulk-columns">{@render fieldNames(columns, false)}</dd>
 				{/if}
 				{#if listUnread === null}
 				<dt class="text-text-subtle">{t('bulk.head.status')}</dt>
@@ -1462,7 +1461,7 @@
 						<p class="text-sm mb-2">{skipped.text}</p>
 					{/if}
 					{#if sharedInvalid !== null}
-						<p class="text-sm mb-2" data-testid="bulk-invalid-shared">{bulkInvalidText(sharedInvalid, shopify, managed, view, { field: undefined, host, dataStore: run.targetSystem === 'data_store' })}</p>
+						<p class="text-sm mb-2" data-testid="bulk-invalid-shared">{bulkSharedInvalidText(sharedInvalid, run.total, view)}</p>
 					{/if}
 					{#if sameValue.size > 0}
 						<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-same-value-count">{tf(shopify ? 'bulk.preview.same_value' : 'bulk.preview.same_value_targets', { n: String(sameValue.size) })}</p>

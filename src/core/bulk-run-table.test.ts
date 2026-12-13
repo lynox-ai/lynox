@@ -32,6 +32,14 @@ describe('a run names its table', () => {
     expect(ledger.listRuns(50).find((r) => r.id === id)?.targetCollection).toBe('sortiment');
   });
 
+  it('a data-store plan a new planning drops is named by its table', () => {
+    const plan = () => ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, ownerWatching: true, targetSystem: 'data_store', scope: 'data_store:sortiment', targetCollection: 'sortiment', targets: [row] });
+    const first = plan().id;
+    let dropped: { id: string; targetCollection: string | null }[] = [];
+    for (let i = 0; i < 12 && dropped.length === 0; i++) dropped = plan().dropped;
+    expect(dropped.find((d) => d.id === first)?.targetCollection).toBe('sortiment');
+  });
+
   it('a workspace run has none, even with a collection passed', () => {
     const id = ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'workspace', targetCollection: 'sortiment',
       targets: [{ key: 'a.txt', before: { absent: false, value: 'x' }, after: 'y' }] }).id;
