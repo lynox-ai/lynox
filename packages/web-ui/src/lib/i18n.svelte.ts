@@ -475,6 +475,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.preview.title': { de: 'Vorschau je Ziel ({k} von {n})', en: 'Preview per target ({k} of {n})' },
 	'bulk.preview.before_after': { de: 'Vorher → Nachher', en: 'Before → After' },
 	'bulk.preview.empty_value': { de: '(leer)', en: '(empty)' },
+	'bulk.rejected.not_written': { de: 'nicht geschrieben', en: 'not written' },
+	'bulk.rejected.withheld': { de: 'Den geplanten Wert zeigt lynox nicht: er sieht aus wie ein Passwort oder Schlüssel.', en: 'lynox does not show the planned value: it looks like a password or key.' },
 	'bulk.preview.sent_unchanged': { de: 'wird unverändert mitgesendet: {fields}', en: 'sent unchanged: {fields}' },
 	'bulk.preview.show_all': { de: 'Alle {n} anzeigen', en: 'Show all {n}' },
 	'bulk.preview.show_unchanged': { de: '{n} unveränderte Produkte anzeigen', en: 'Show {n} unchanged products' },

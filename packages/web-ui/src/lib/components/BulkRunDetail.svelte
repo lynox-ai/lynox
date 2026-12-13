@@ -25,7 +25,7 @@
 		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
-	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns } from './bulk-runs.js';
+	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkWooProductId, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
@@ -922,7 +922,13 @@
 	// A data-store run's table, and the columns its targets change: the head names both. The columns
 	// only once every target is loaded, so a first page never reads as the whole run.
 	const table = $derived(run ? bulkTableOf(run) : null);
-	const columns = $derived(table !== null && run !== null && targets.length === run.total ? bulkChangedColumns(targets) : []);
+	// The columns the run writes; where it writes none, the ones its plan could not write, so a run whose
+	// every target is refused still says what it was about.
+	const columns = $derived.by(() => {
+		if (table === null || run === null || targets.length !== run.total) return [];
+		const written = bulkChangedColumns(targets);
+		return written.length > 0 ? written : bulkRejectedColumns(targets);
+	});
 	// A reason every target shares stands once over the table, not in each row.
 	const sharedInvalid = $derived(run ? bulkSharedInvalid(run, targets) : null);
 	const atProbe = $derived(run !== null && bulkAtProbe(run));
@@ -1303,6 +1309,11 @@
 	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title)}
 		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
+	{:else if name.adminUrl === null && run?.targetSystem === 'data_store' && target.title !== undefined && target.title.trim() !== ''}
+		<!-- A data-store row by its name, a cell of the row its before-image shows; the key it is found by
+		     stays below, small, as the engine compares it. -->
+		{@render targetTitle(target.title)}
+		<code dir="ltr" class="block max-w-full text-xs text-text-muted [overflow-wrap:anywhere] [unicode-bidi:isolate-override]" data-testid="bulk-target-key">{bulkVisibleName(target.key)}</code>
 	{:else if name.adminUrl === null}
 		<!-- A key breaks after a hyphen, a dot or an underscore (U-341); a part longer than the line breaks
 		     inside it, and from `sm` a part longer than the name column's cap (BULK_NAME_FIT, U-387). A key
@@ -1618,6 +1629,17 @@
 												<pre class="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{#each target.diff.removed as line, i (i)}{#if bulkAfterTakenBack(run, target)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}<span class="text-text" data-testid="bulk-before">{bulkVisibleText(line)}</span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before">- {bulkVisibleText(line)}</del>{/if}
 {/each}{#each target.diff.added as line, i (i)}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after">{#if !bulkAfterTakenBack(run, target)}+ {/if}{@render claimedValue(line, bulkLineSpans(shownUnsourcedOf(target, ''), target.diff.added, i), bulkHiddenAddsOf(target, ''), false, bulkAfterTakenBack(run, target), bulkLineSpans(shownUnsourcedWordsOf(target, ''), target.diff.added, i))}</svelte:element>
 {/each}</pre>
+											{/if}
+											{#if target.change === 'invalid' && target.rejected !== undefined}
+												<!-- What a data-store plan could not write on this row: the column, the value it holds now and
+												     the value the plan had for it, struck, as it is not written. A value that looked like a secret
+												     is not kept: the line says so instead. -->
+												{@const now = bulkRejectedNow(target)}
+												<div class="[overflow-wrap:anywhere]" data-testid="bulk-rejected">
+													<span class="text-text-subtle">{@render fieldName(target.rejected.field, ':', false)}</span>
+													{#if now !== null}<span class="text-text" data-testid="bulk-rejected-now"><bdi>{bulkValueText(now.value) === '' ? t('bulk.preview.empty_value') : bulkValueText(now.value)}</bdi></span> →{/if}
+													{#if Object.hasOwn(target.rejected, 'value')}<s class="text-text-subtle" data-testid="bulk-rejected-value"><bdi>{bulkValueText(target.rejected.value) === '' ? t('bulk.preview.empty_value') : bulkValueText(target.rejected.value)}</bdi></s> <span class="text-xs text-text-subtle">{t('bulk.rejected.not_written')}</span>{:else}<span class="text-xs text-text-subtle" data-testid="bulk-rejected-withheld">{t('bulk.rejected.withheld')}</span>{/if}
+												</div>
 											{/if}
 											{#if bulkShowsTargetError(target)}
 												<div class="text-text-subtle" data-testid="bulk-target-error">{bulkTargetErrorText(target, host === null, view)}</div>
