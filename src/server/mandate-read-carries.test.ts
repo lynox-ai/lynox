@@ -17,13 +17,16 @@ import { CARRIES, type Carry } from '../../packages/web-ui/src/lib/access-trail-
  * and the word must name every kind of content the route returned (`CARRIES`, held to the words by
  * `access-trail-words-routes.svelte.test.ts`). This file holds the declarations themselves to the
  * routes: it reads the real answer of every worded GET route, as a mandate, on a real engine with
- * seeded data, collects every field name in it, and gives each name a kind. A name it does not know
- * fails, so a new field cannot arrive unplaced; a kind the route's declaration does not hold fails,
- * so a declaration cannot say less than the route gives.
+ * seeded data, collects every field name in it (in a stream, every field of every event), and gives
+ * each name a kind, by its path where one name means two things. A name it does not know fails, so a
+ * new field cannot arrive unplaced; a kind the route's declaration does not hold fails, so a
+ * declaration cannot say less than the route gives; and a declared kind must be measured from a
+ * field that held a value, so an empty answer does not pass for a measured one.
  *
  * What it does not see: a field a route only sends in a state the seed does not reach. The seed
  * aims at the fullest answer each route gives a mandate; a route it cannot fill is listed with
- * its reason (`NOT_MEASURED`), and a route a mandate is refused at is listed apart (`REFUSED`).
+ * its reason (`NOT_MEASURED`), a declared kind it cannot fill likewise (`DECLARED_UNREACHED`), and
+ * a route a mandate is refused at is listed apart (`REFUSED`).
  */
 
 /** A field's kind: content the word must name, or `state` (a status, a count, a setting, an id). */
@@ -43,13 +46,13 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     conflict conflicts connectedBy connection_created_at connection_id consentFields contained context_id
     contract_grant_id contract_state count counts create createdAt _created_at created_at created_by daily databases
     dataStoreRows date day decidedAt degraded delete deselected draft_ready duration_ms durableMemory effect enabled end
-    end_iso entityCount entityType entries error error_text executable executedAt expiresAt expiresInMs fail_count
+    end_iso entityCount entityType entries executable executedAt expiresAt expiresInMs fail_count
     failed failedCount failedOnce failureLimit firstSeenAt firstSessionAt foundAsPlanned grantEnabled grant_id haltKey
     haltReason hard_limits hasChanges hasConfig heads held hiddenAddsTargets hiddenUncheckedTargets hostRewrote
     importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
     is_error is_favorite is_unread item itemCount itemId items judge judgeModel judgeOwnKey judgeRule judgeRuleHash
     judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
-    lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFilters listFirstPage listForm
+    lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm
     listNote listStartChecksum managed managed_broker massSend matcherKind maxTargets max_per_spawn_cents max_retries
     memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier
     model_tier_source multiSelect notifyOnUnsnooze occurredAt open openai_model_id origin outcome owner_switches_on
@@ -75,6 +78,9 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     workflow_awaits_stamp workflow_id writeForm writeFormConfirmation writeFormNote writeMethod written
     api_key api_base_url bugsink google api_cost_source avg_duration_ms default_context_window_tokens
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt
+    preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method
+    oauth_grant connected_by connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
+    subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes
   `],
   // What it cost: money, tokens, budgets.
   ['cost', `
@@ -87,7 +93,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
   ['io', 'input_json output_json filing'],
   ['result', 'result last_run_result'],
   ['mail', 'snippet fromAddress fromName bodyText to cc bcc from reasonDe md body mail payloadJson'],
-  ['values', 'before after judgeOutliers probe'],
+  ['values', 'before after judgeOutliers probe listFilters'],
   ['memory', 'playbook subjectHint subjectName subjectTarget memories'],
   ['contact', 'email phone company notes language channel_id contact'],
   ['deals', 'deals stage currency next_action pipeline total_value'],
@@ -111,54 +117,92 @@ const FIELDS: Readonly<Record<string, Place>> = Object.fromEntries(
   FIELD_GROUPS.flatMap(([kind, names]) => names.trim().split(/\s+/).map((n) => [n, kind] as const)),
 );
 
-const mailOf = (kind: Kind): Record<string, Kind> => ({ subject: kind, address: kind, name: kind });
+const mailOf = (kind: Kind): Record<string, Kind> => ({ subject: kind, address: kind });
 /** Field names placed per route, for names whose kind depends on the route. */
 const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = {
   'GET /api/threads': { title: 'title', summary: 'summary' },
+  // A failed run's error stands where its answer would; it is kept encrypted because it can echo the request.
+  'GET /api/history/runs': { error_text: 'answer' },
+  'GET /api/history/runs/:id': { error_text: 'answer' },
+  // A workflow's or a step's error is how it ended.
+  'GET /api/workflows': { 'runs.error': 'result' },
+  'GET /api/workflows/:id/steps': { 'steps.error': 'result' },
+  // A target's error is the shop's answer to writing its values.
+  'GET /api/bulk/runs/:id/targets': { diff: 'values', 'targets.error': 'values' },
+  // A mailbox's address and display name, and the tone instruction its owner wrote for it.
+  'GET /api/mail/accounts': { 'accounts.displayName': 'names', 'accounts.address': 'names', 'accounts.persona': 'task' },
+  'GET /api/inbox/notification-prefs': { 'accounts.displayName': 'names', 'accounts.address': 'names' },
+  // What the owner wrote for the agent about an API, and the account a connection signed in as.
+  'GET /api/api-profiles': {
+    name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', 'profiles.oauth_grant.account': 'names',
+    'profiles.oauth_grant.state': 'state',
+  },
+  'GET /api/api-profiles/:id': {
+    name: 'state', description: 'task', endpoints: 'task', guidelines: 'task', avoid: 'task', notes: 'task', profile: 'state', 'profile.oauth_grant.account': 'names',
+    'profile.oauth_grant.state': 'state',
+  },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
   'GET /api/thread-insights': { title: 'title' },
-  'GET /api/subjects/:id/footprint': { title: 'title', summary: 'summary', subject: 'state', name: 'state', records: 'rows' },
+  // `subject.name` is the entry itself, a person or a company, as on the subject list.
+  'GET /api/subjects/:id/footprint': {
+    title: 'title', summary: 'summary', subject: 'state', 'subject.name': 'names', 'timeline.row': 'rows',
+    'truncated.records': 'state', 'timeline.collection': 'state', 'timeline.matchedColumns': 'state', 'timeline.occurredAtIsEventTime': 'state', 'memories.text': 'memory', 'tasks.title': 'tasks', 'tasks.description': 'tasks', 'tasks.tags': 'tasks', 'tasks.due_date': 'tasks',
+  },
   'GET /api/threads/:id/messages': { content: 'messages', text: 'messages', messages: 'state', allowedTargets: 'messages' },
-  'GET /api/inbox/items/:id/thread': { messages: 'interaction' },
+  // A failed mailbox import's reason is the engine's.
+  'GET /api/inbox/cold-start': { 'recent.error': 'state' },
+  // The bundle a bug report carries: the chat, its runs with their tool calls and prompts, and the
+  // memory of every chat. A prompt as sent holds the instructions and what memory put in.
+  'GET /api/threads/:id/debug-export': {
+    exported_by: 'export', exported_at: 'state', schema: 'state', engine: 'state', build_sha: 'state', sharing_notice: 'state',
+    'thread.title': 'title', 'thread.summary': 'summary', debug_summary: 'state', total_cache_read: 'cost', total_cache_write: 'cost',
+    overall_cache_hit_rate: 'cost', compaction_count: 'state', peak_composition: 'state', wire_capture_summary: 'state',
+    messages_projection: 'state', rendered: 'state', stored_rows: 'state', truncated_at_limit: 'state', 'messages_projection.note': 'state',
+    messages: 'messages', 'runs.error_text': 'answer', 'runs.composition': 'state', 'runs.cache_hit_rate': 'cost', 'runs.tool_calls': 'io',
+    'runs.prompt_snapshot': ['task', 'memory'], 'runs.wire_snapshots': ['task', 'memory'], compaction_events: 'state',
+    memory: 'state', 'memory.kg_stats': 'state', active_memories_substrate: 'state', active_memories_shown: 'state',
+    active_memories_may_be_incomplete: 'state', legacy_available: 'state', legacy_error: 'state', 'memory.active_memories': 'memory',
+    durable_knowledge: 'state', substrate: 'state', entries_shown: 'state', pending_shown: 'state', may_be_incomplete: 'state',
+    'memory.durable_knowledge.entries': 'memory', 'memory.durable_knowledge.pending_entries': 'memory', status_counts: 'state',
+  },
+  'GET /api/inbox/items/:id/thread': { messages: 'interaction', ...mailOf('mail'), bodyMd: 'mail', toJson: 'mail', ccJson: 'mail' },
   'GET /api/inbox/contacts/:email': { name: 'contact' },
   'GET /api/tasks': { title: 'tasks', description: 'tasks', tags: 'tasks', due_date: 'tasks' },
   'GET /api/triggers': { title: 'task', description: 'task' },
   'GET /api/artifacts': { title: 'artifact', description: 'artifact', artifacts: 'state' },
   'GET /api/artifacts/:id': { title: 'artifact', description: 'artifact', content: 'artifact' },
   'GET /api/crm/deals': { title: 'deals', contact_name: 'deals', due_date: 'deals', value: 'deals' },
-  'GET /api/crm/contacts/:name/deals': { title: 'deals', contact_name: 'deals', due_date: 'deals', value: 'deals' },
+  'GET /api/crm/contacts/:name/deals': { title: 'deals', contact_name: 'contact', due_date: 'deals', value: 'deals' },
   'GET /api/crm/contacts': { name: 'contact', tags: 'contact', contacts: 'state' },
   'GET /api/crm/contacts/:name/interactions': { contact_name: 'contact', summary: 'interaction' },
   'GET /api/crm/stats': { contacts: 'state' },
-  'GET /api/api-profiles': { name: 'state', description: 'state' },
-  'GET /api/api-profiles/:id': { name: 'state', description: 'state', profile: 'state' },
   'GET /api/kg/entities': { canonicalName: 'graph', description: 'graph' },
   'GET /api/kg/entities/:id': { canonicalName: 'graph', description: 'graph' },
   'GET /api/kg/graph': { canonicalName: 'graph', description: 'graph' },
   'GET /api/merges': { canonicalName: 'names' },
   'GET /api/workflows/library': { name: 'workflow', description: 'workflow' },
-  'GET /api/workflows/:id': { manifest_json: ['workflow', 'steps', 'task'] },
-  // `setup.name`: who set the entry up, the reader's own display name.
-  'GET /api/approvals': { ...mailOf('mail'), name: 'state' },
+  'GET /api/workflows/:id': { manifest_json: ['workflow', 'steps', 'task'], error: 'result' },
+  // `setup.name` is who set the entry up, the reader's own display name; a recipient's name is the mail's.
+  'GET /api/approvals': { ...mailOf('mail'), 'entries.setup.name': 'state', 'entries.mail.to.name': 'mail', 'entries.mail.cc.name': 'mail', 'entries.mail.bcc.name': 'mail' },
   'GET /api/inbox/items': mailOf('mail'),
   'GET /api/inbox/items/:id': mailOf('mail'),
   'GET /api/inbox/items/:id/full': mailOf('mail'),
   // The sender's other mails: each of their fields is one of those mails, not the mail asked for.
   'GET /api/inbox/items/:id/context': {
-    ...mailOf('other_mails'), snippet: 'other_mails', fromAddress: 'other_mails', fromName: 'other_mails', reasonDe: 'other_mails',
+    ...mailOf('other_mails'), snippet: 'other_mails', fromAddress: 'other_mails', fromName: 'other_mails', reasonDe: 'other_mails', 'sender.name': 'other_mails',
   },
   'GET /api/files': { name: 'file' },
   'GET /api/datastore/collections': { name: 'state' },
-  'GET /api/datastore/:collection': { rows: 'rows' },
+  // A table's rows are its content.
+  'GET /api/datastore/:collection': { rows: ['rows', 'content'] },
   'GET /api/subjects': { name: 'names' },
-  'GET /api/memory/:ns': { content: 'memory' },
-  'GET /api/files/read': { content: 'content' },
+  'GET /api/memory/:ns': { content: ['memory', 'content'] },
+  'GET /api/files/read': { content: ['file', 'content'] },
   'GET /api/knowledge/entries': { text: 'memory' },
   'GET /api/knowledge/queue': { text: 'memory' },
   'GET /api/knowledge/blocks': { profile: 'memory' },
   'GET /api/inbox/rules': { name: 'rules' },
   'GET /api/metrics': { value: 'state' },
-  'GET /api/bulk/runs/:id/targets': { diff: 'values' },
   'GET /api/sessions/:id/changeset': { diff: 'changes', files: 'state' },
   'GET /api/migration/preview': { artifacts: 'state' },
   'GET /api/providers/status': { description: 'state' },
@@ -170,7 +214,17 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
  * or account, a record's values before and after): the container has a kind, and nothing inside
  * it is read as a field name.
  */
-const OPAQUE: ReadonlySet<string> = new Set(['rows', 'toolCounts', 'rulesPendingByAccount', 'invalidReasons', 'before', 'after', 'listFilters']);
+const OPAQUE: ReadonlySet<string> = new Set(['rows', 'toolCounts', 'rulesPendingByAccount', 'invalidReasons', 'before', 'after']);
+
+/** The same per route, by path: a container `ROUTE_FIELDS` places, whose keys are data. */
+const ROUTE_OPAQUE: Readonly<Record<string, readonly string[]>> = {
+  'GET /api/subjects/:id/footprint': ['timeline.row'],
+  'GET /api/threads/:id/debug-export': [
+    'engine', 'peak_composition', 'wire_capture_summary', 'messages', 'runs.composition', 'runs.tool_calls', 'runs.prompt_snapshot',
+    'runs.wire_snapshots', 'compaction_events', 'memory.kg_stats', 'memory.active_memories', 'memory.durable_knowledge.entries',
+    'memory.durable_knowledge.pending_entries', 'memory.durable_knowledge.status_counts',
+  ],
+};
 
 /**
  * Routes whose answer is taken whole as one kind, each with why. Kept small and named: a field
@@ -182,72 +236,92 @@ const WHOLE: Readonly<Record<string, { readonly kind: Kind; readonly why: string
   'GET /api/mail/presets': { kind: 'state', why: 'the mail providers the build knows, with their server addresses' },
   'GET /api/voice/info': { kind: 'state', why: 'which speech services are available and set, with the voices the build ships' },
   'GET /api/tools/available': { kind: 'state', why: 'the names and descriptions of the tools the build ships' },
-  'GET /api/threads/:id/debug-export': { kind: 'export', why: 'the whole chat for a bug report by definition: messages, runs, costs and memory, said by the word as an export' },
 };
 
 /**
- * What each event of a run's live stream carries, by its type. Typed against the engine's event
- * union: a new event type does not compile until it is placed here and sampled in `STREAM_SAMPLE`.
+ * What each field of each event of a run's live stream carries, by the event's type and the
+ * field's path. Typed against the engine's event union: a new event type does not compile until it
+ * is placed here and sampled in `STREAM_SAMPLE`, and a new field of an event is unplaced.
  */
-const STREAM_EVENTS: Readonly<Record<EmittedStreamEvent['type'], Kind>> = {
-  text: 'answer',
-  thinking: 'thinking',
-  thinking_done: 'state',
-  tool_call: 'io',
-  tool_progress: 'state',
-  api_cost: 'cost',
-  tool_result: 'io',
-  spawn: 'cost',
-  spawn_progress: 'state',
-  spawn_child_done: 'cost',
-  turn_end: 'cost',
-  error: 'state',
-  warning: 'state',
-  retry: 'state',
-  cost_warning: 'cost',
-  continuation: 'state',
-  pipeline_start: 'steps',
-  pipeline_progress: 'result',
-  context_pressure: 'state',
-  context_budget: 'state',
-  changeset_ready: 'state',
-  context_compacted: 'summary',
-  compaction_offer: 'state',
-  knowledge_write: 'memory',
-  bulk_run_planned: 'state',
-  allowed_target: 'answer',
+const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Record<string, Place>> } = {
+  text: { text: 'answer' },
+  thinking: { thinking: 'thinking' },
+  thinking_done: {},
+  tool_call: { name: 'state', input: 'io', toolUseId: 'state' },
+  tool_progress: { tool: 'state', phase: 'state' },
+  // `endpoint` is the path the call asked the connection for: part of the tool's input.
+  api_cost: { tool: 'state', profileId: 'state', profileName: 'state', endpoint: 'io', costUsd: 'cost', source: 'state' },
+  tool_result: {
+    name: 'state', result: 'io', toolUseId: 'state', isError: 'state', grant: 'state', connection: 'state', contract: 'state',
+    filed: 'state', apiCost: 'cost', softFailure: 'state', contained: 'state',
+  },
+  // A sub-agent's name is the label the model chose for its job: it says what the child is asked to do.
+  spawn: {
+    spawnId: 'state', subAgents: 'state', 'subAgents.id': 'state', 'subAgents.name': 'task', 'subAgents.role': 'state',
+    'subAgents.model': 'state', 'subAgents.tier': 'state', 'subAgents.downgraded': 'state', estimatedCostUSD: 'cost',
+  },
+  spawn_progress: { spawnId: 'state', elapsedS: 'state', running: 'state', lastToolBySub: 'state' },
+  spawn_child_done: { spawnId: 'state', subAgent: 'task', subAgentId: 'state', ok: 'state', elapsedS: 'state', costUsd: 'cost' },
+  turn_end: { stop_reason: 'state', usage: 'cost', model: 'state', contextWindow: 'state' },
+  // An error's message can quote what a tool gave back or the provider answered.
+  error: { message: 'io', fatal: 'state' },
+  // A warning's detail and reason are the engine's own: a blocked run's reason, a broken prompt cache.
+  warning: { code: 'state', detail: 'state', reason: 'state' },
+  // A retry's reason is the provider's error class and status, not a reply.
+  retry: { attempt: 'state', maxAttempts: 'state', delayMs: 'state', reason: 'state', afterTurnEnd: 'state' },
+  cost_warning: { snapshot: 'cost' },
+  continuation: { iteration: 'state', max: 'state' },
+  pipeline_start: { pipelineId: 'state', name: 'workflow', steps: 'steps', 'steps.id': 'state', 'steps.task': 'task', 'steps.inputFrom': 'steps' },
+  // A step's detail is what ended it: the error of a failed step, the reason a step was skipped.
+  pipeline_progress: { stepId: 'state', status: 'state', detail: 'result', durationMs: 'state', elapsed: 'state', summary: 'result' },
+  context_pressure: { droppedMessages: 'state', usagePercent: 'state' },
+  context_budget: {
+    systemTokens: 'state', toolTokens: 'state', messageTokens: 'state', totalTokens: 'state', maxTokens: 'state',
+    usagePercent: 'state', budgetPercent: 'state',
+  },
+  changeset_ready: { fileCount: 'state' },
+  context_compacted: { summary: 'summary', previousUsagePercent: 'state', occupancyBefore: 'state', occupancyAfter: 'state' },
+  compaction_offer: { usagePercent: 'state' },
+  knowledge_write: { id: 'state', subject: 'memory', kind: 'state', status: 'state', text: 'memory', cause: 'state' },
+  bulk_run_planned: { runId: 'state' },
+  // An address an answer of the chat may show as a link.
+  allowed_target: { address: 'answer', source: 'state' },
 };
-/** Kinds an event carries beside its main one: a workflow's start names the workflow and each step's instruction. */
-const STREAM_EVENTS_ALSO: Readonly<Partial<Record<EmittedStreamEvent['type'], readonly Kind[]>>> = {
-  pipeline_start: ['workflow', 'task'],
-};
+/** Fields every event may carry: its type, and the agent and sub-agent it came from (the sub-agent by its name). */
+const STREAM_COMMON: Readonly<Record<string, Place>> = { type: 'state', agent: 'state', subAgent: 'task', subAgentId: 'state' };
+/** Event fields whose keys are data: a tool's input, a usage or cost record, a map keyed by sub-agent, and the call stamps. */
+const STREAM_STOP: ReadonlySet<string> = new Set(['input', 'usage', 'snapshot', 'lastToolBySub', 'grant', 'connection', 'contract', 'filed', 'apiCost']);
 
 /** One event of every type, as a run's buffer holds them; the stream route replays them all. */
 const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<EmittedStreamEvent, { type: K }> } = {
-  text: { type: 'text', text: 'Hier der Entwurf', agent: 'lynox' },
-  thinking: { type: 'thinking', thinking: 'Der Kunde will den Preis', agent: 'lynox' },
-  thinking_done: { type: 'thinking_done', agent: 'lynox' },
-  tool_call: { type: 'tool_call', name: 'read_file', input: { path: 'offerte.txt' }, agent: 'lynox' },
-  tool_progress: { type: 'tool_progress', tool: 'read_file', phase: 'reading', agent: 'lynox' },
-  api_cost: { type: 'api_cost', tool: 'http_request', profileId: 'p1', profileName: 'Wetter', endpoint: '/v1', costUsd: 0.001, source: 'profile', agent: 'lynox' },
-  tool_result: { type: 'tool_result', name: 'read_file', result: 'Preis 100', agent: 'lynox' },
-  spawn: { type: 'spawn', spawnId: 's1', subAgents: [{ id: 'a1', name: 'Recherche' }], estimatedCostUSD: 0.01, agent: 'lynox' },
-  spawn_progress: { type: 'spawn_progress', spawnId: 's1', elapsedS: 1, running: ['a1'], lastToolBySub: { a1: 'web_research' }, agent: 'lynox' },
-  spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 'a1', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox' },
-  turn_end: { type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } as unknown as BetaUsage, agent: 'lynox' },
-  error: { type: 'error', message: 'Zeitüberschreitung', fatal: false, agent: 'lynox' },
-  warning: { type: 'warning', code: 'slow', agent: 'lynox' },
-  retry: { type: 'retry', attempt: 1, maxAttempts: 3, delayMs: 10, reason: 'overloaded', agent: 'lynox' },
+  text: { type: 'text', text: 'Hier der Entwurf', agent: 'lynox', subAgent: 'Recherche' },
+  thinking: { type: 'thinking', thinking: 'Der Kunde will den Preis', agent: 'lynox', subAgent: 'Recherche' },
+  thinking_done: { type: 'thinking_done', agent: 'lynox', subAgent: 'Recherche' },
+  tool_call: { type: 'tool_call', name: 'read_file', input: { path: 'offerte.txt' }, agent: 'lynox', toolUseId: 'tu1', subAgent: 'Recherche', subAgentId: 's1:0' },
+  tool_progress: { type: 'tool_progress', tool: 'read_file', phase: 'reading', agent: 'lynox', subAgent: 'Recherche' },
+  api_cost: { type: 'api_cost', tool: 'http_request', profileId: 'p1', profileName: 'Wetter', endpoint: '/v1', costUsd: 0.001, source: 'profile', agent: 'lynox', subAgent: 'Recherche' },
+  tool_result: {
+    type: 'tool_result', name: 'read_file', result: 'Preis 100', agent: 'lynox', toolUseId: 'tu1', isError: false, subAgent: 'Recherche', subAgentId: 's1:0',
+    grant: { grantId: 'g1', entry: 'v1' }, connection: { id: 'c1', createdAt: null, grantId: null }, contract: { state: 'none' },
+    filed: { outcome: 'not-queued' }, apiCost: { usd: 0.001, source: 'profile' }, softFailure: true, contained: 'contained_call',
+  },
+  spawn: { type: 'spawn', spawnId: 's1', subAgents: [{ id: 's1:0', name: 'Recherche', role: 'researcher', model: 'test-model', tier: 'balanced', downgraded: true }], estimatedCostUSD: 0.01, agent: 'lynox' },
+  spawn_progress: { type: 'spawn_progress', spawnId: 's1', elapsedS: 1, running: ['s1:0'], lastToolBySub: { 's1:0': 'web_research' }, agent: 'lynox' },
+  spawn_child_done: { type: 'spawn_child_done', spawnId: 's1', subAgent: 'Recherche', subAgentId: 's1:0', ok: true, elapsedS: 2, costUsd: 0.01, agent: 'lynox' },
+  turn_end: { type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } as unknown as BetaUsage, model: 'test-model', contextWindow: 1000, agent: 'lynox' },
+  error: { type: 'error', message: 'Zeitüberschreitung', fatal: false, agent: 'lynox', subAgent: 'Recherche', subAgentId: 's1:0' },
+  warning: { type: 'warning', code: 'run_blocked', detail: 'Guthaben aufgebraucht', agent: 'lynox', reason: 'credit' },
+  retry: { type: 'retry', attempt: 1, maxAttempts: 3, delayMs: 10, reason: 'overloaded', agent: 'lynox', afterTurnEnd: false },
   cost_warning: { type: 'cost_warning', snapshot: { inputTokens: 10, outputTokens: 5, estimatedCostUSD: 0.01, iterationsUsed: 1, budgetPercent: 50 } as unknown as CostSnapshot, agent: 'lynox' },
   continuation: { type: 'continuation', iteration: 1, max: 3, agent: 'lynox' },
-  pipeline_start: { type: 'pipeline_start', pipelineId: 'p1', name: 'Wochenbericht', steps: [{ id: 's1', task: 'Zahlen holen' }], agent: 'lynox' },
-  pipeline_progress: { type: 'pipeline_progress', stepId: 's1', status: 'completed', summary: 'Zahlen geholt', agent: 'lynox' },
+  pipeline_start: { type: 'pipeline_start', pipelineId: 'p1', name: 'Wochenbericht', steps: [{ id: 's1', task: 'Zahlen holen', inputFrom: ['s0'] }], agent: 'lynox' },
+  pipeline_progress: { type: 'pipeline_progress', stepId: 's1', status: 'failed', detail: 'Datei fehlt', durationMs: 5, elapsed: 5, summary: 'Zahlen geholt', agent: 'lynox' },
   context_pressure: { type: 'context_pressure', droppedMessages: 1, usagePercent: 80, agent: 'lynox' },
-  context_budget: { type: 'context_budget', totalTokens: 10, maxTokens: 100, usagePercent: 10, agent: 'lynox' },
+  context_budget: { type: 'context_budget', systemTokens: 1, toolTokens: 1, messageTokens: 8, totalTokens: 10, maxTokens: 100, usagePercent: 10, budgetPercent: 10, agent: 'lynox' },
   changeset_ready: { type: 'changeset_ready', fileCount: 1, agent: 'lynox' },
-  context_compacted: { type: 'context_compacted', summary: 'Bisher: Offerte für Brunner', previousUsagePercent: 90, agent: 'lynox' },
+  context_compacted: { type: 'context_compacted', summary: 'Bisher: Offerte für Brunner', previousUsagePercent: 90, occupancyBefore: 90, occupancyAfter: 20, agent: 'lynox' },
   compaction_offer: { type: 'compaction_offer', usagePercent: 90, agent: 'lynox' },
-  knowledge_write: { type: 'knowledge_write', id: 'k1', status: 'active', text: 'Brunner zahlt spät', agent: 'lynox' },
+  knowledge_write: { type: 'knowledge_write', id: 'k1', subject: 'Brunner AG', kind: 'fact', status: 'pending_review', text: 'Brunner zahlt spät', agent: 'lynox', cause: 'marker' },
   bulk_run_planned: { type: 'bulk_run_planned', runId: 'b1' },
   allowed_target: { type: 'allowed_target', address: 'https://example.invalid/offerte', source: 'read' },
 };
@@ -259,6 +333,17 @@ const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<Emitt
 const NOT_MEASURED: Readonly<Record<string, string>> = {
   'GET /api/bulk/runs/:id/spread-hosts': 'pages the hosts of a judged run awaiting approval, which only a judge model\'s verdicts on its targets give it',
   'GET /api/oauth/connect/:id': 'answers with a redirect to the provider\'s sign-in page, or with a page saying why not; it sends nothing of the instance back',
+};
+
+/**
+ * Declared kinds the seed cannot give a value, per route, each with why. The route is measured
+ * all the same; only these kinds are not asked to be reached. Kept small and named.
+ */
+const DECLARED_UNREACHED: Readonly<Record<string, { readonly kinds: readonly Carry[]; readonly why: string }>> = {
+  'GET /api/bulk/runs/:id': {
+    kinds: ['values'],
+    why: 'its values are a judged run\'s outliers, a shop list\'s filters or a probe\'s write: each needs a judge model, a shop or a write the seed does not run',
+  },
 };
 
 /** Worded routes a mandate is refused at (403): the trail writes a refused row, never an answer. */
@@ -276,57 +361,110 @@ const REFUSED: readonly string[] = [
   'GET /api/google/oauth-url',
 ];
 
-/** A field as the walk found it: its path (`runs.task_text`) and its own name (`task_text`). */
-interface Found { readonly path: string; readonly name: string }
+/** A field as the walk found it: its path (`runs.task_text`), its own name (`task_text`) and its value. */
+interface Found { readonly path: string; readonly name: string; readonly value: unknown }
 
-/** Every field name in a JSON answer, with its path; an array's items share their parent's path. */
-function walk(value: unknown, prefix: string, out: Found[]): void {
-  if (Array.isArray(value)) { for (const v of value) walk(v, prefix, out); return; }
+/**
+ * Every field name in a JSON answer, with its path; an array's items share their parent's path.
+ * It does not descend into an `OPAQUE` name or a path `stop` names.
+ */
+function walk(value: unknown, prefix: string, out: Found[], stop: ReadonlySet<string> = new Set()): void {
+  if (Array.isArray(value)) { for (const v of value) walk(v, prefix, out, stop); return; }
   if (value === null || typeof value !== 'object') return;
   for (const [name, v] of Object.entries(value)) {
     const path = prefix === '' ? name : `${prefix}.${name}`;
-    out.push({ path, name });
-    if (!OPAQUE.has(name)) walk(v, path, out);
+    out.push({ path, name, value: v });
+    if (!OPAQUE.has(name) && !stop.has(path)) walk(v, path, out, stop);
   }
 }
 
-/** What an answer was measured to carry, and the field names nothing placed. */
-interface Measured { readonly kinds: ReadonlyMap<Kind, string>; readonly unknown: readonly string[] }
+/**
+ * Whether a field held something: a text, a number, a list or an object with an entry. A flag,
+ * an empty text or list, and null hold no content, so a kind measured only from them is not reached.
+ */
+function holds(v: unknown): boolean {
+  if (typeof v === 'string') return v.length > 0;
+  if (typeof v === 'number') return true;
+  if (Array.isArray(v)) return v.length > 0;
+  if (v !== null && typeof v === 'object') return Object.keys(v).length > 0;
+  return false;
+}
 
-/** The kinds a route's answer carries: a JSON body by its fields, a stream by its events, any other body as a file. */
+/**
+ * What an answer was measured to carry: every kind a field was placed as (`kinds`), the kinds a
+ * field with a value was placed as (`reached`), and the field names nothing placed.
+ */
+interface Measured {
+  readonly kinds: ReadonlyMap<Kind, string>;
+  readonly reached: ReadonlyMap<Kind, string>;
+  readonly unknown: readonly string[];
+  /** Whether any field held a flag (true or false): a state answer of flags only is not empty. */
+  readonly flags: boolean;
+  /** The paths of lists that were empty wherever they stood in the answer. */
+  readonly emptyLists: readonly string[];
+}
+
+const asKinds = (place: Place): readonly Kind[] => (typeof place === 'string' ? [place] : place);
+
+/** The kinds a route's answer carries: a JSON body by its fields, a stream by its events' fields, any other body as a file. */
 function measure(action: string, contentType: string, body: string): Measured {
   const kinds = new Map<Kind, string>();
+  const reached = new Map<Kind, string>();
   const unknown: string[] = [];
-  const add = (k: Kind, why: string): void => { if (!kinds.has(k)) kinds.set(k, why); };
-  if (contentType.startsWith('text/event-stream')) {
-    for (const m of body.matchAll(/^event: (.+)$/gm)) {
-      const type = m[1]!;
-      // The route's own frames: the end of the tail and the keep-alive, no content.
-      if (type === 'done' || type === 'heartbeat') continue;
-      const kind = (STREAM_EVENTS as Readonly<Record<string, Kind>>)[type];
-      if (kind === undefined) { unknown.push(`event:${type}`); continue; }
-      add(kind, `event:${type}`);
-      for (const also of (STREAM_EVENTS_ALSO as Readonly<Record<string, readonly Kind[]>>)[type] ?? []) add(also, `event:${type}`);
+  let flags = false;
+  const lists = new Map<string, boolean>();
+  const add = (place: Place, why: string, value: unknown): void => {
+    if (typeof value === 'boolean') flags = true;
+    if (Array.isArray(value)) lists.set(why, (lists.get(why) ?? false) || value.length > 0);
+    for (const k of asKinds(place)) {
+      if (!kinds.has(k)) kinds.set(k, why);
+      if (holds(value) && !reached.has(k)) reached.set(k, why);
     }
-    return { kinds, unknown };
+  };
+  const done = (): Measured => ({
+    kinds, reached, unknown: [...new Set(unknown)], flags, emptyLists: [...lists].filter(([, any]) => !any).map(([path]) => path),
+  });
+  if (contentType.startsWith('text/event-stream')) {
+    for (const block of body.split('\n\n')) {
+      const type = /^event: (.+)$/m.exec(block)?.[1];
+      // The route's own frames: the end of the tail and the keep-alive, no content.
+      if (type === undefined || type === 'done' || type === 'heartbeat') continue;
+      const own = (STREAM_FIELDS as Readonly<Record<string, Readonly<Record<string, Place>> | undefined>>)[type];
+      if (own === undefined) { unknown.push(`event:${type}`); continue; }
+      const data = /^data: (.*)$/m.exec(block)?.[1] ?? '{}';
+      const found: Found[] = [];
+      walk(JSON.parse(data) as unknown, '', found, STREAM_STOP);
+      for (const f of found) {
+        const place = own[f.path] ?? STREAM_COMMON[f.path];
+        if (place === undefined) unknown.push(`event:${type}.${f.path}`);
+        else add(place, `event:${type}.${f.path}`, f.value);
+      }
+    }
+    return done();
   }
-  if (!contentType.startsWith('application/json')) { add('file', '(body)'); return { kinds, unknown }; }
+  if (!contentType.startsWith('application/json')) { add('file', '(body)', body); return done(); }
   const found: Found[] = [];
-  walk(JSON.parse(body) as unknown, '', found);
+  const parsed = JSON.parse(body) as unknown;
   const whole = WHOLE[action];
-  if (whole !== undefined) { if (found.length > 0) add(whole.kind, '(whole)'); return { kinds, unknown }; }
+  if (whole !== undefined) { add(whole.kind, '(whole)', parsed); return done(); }
   const own = ROUTE_FIELDS[action] ?? {};
+  walk(parsed, '', found, new Set(ROUTE_OPAQUE[action] ?? []));
   for (const f of found) {
-    const place = own[f.name] ?? FIELDS[f.name];
+    const place = own[f.path] ?? own[f.name] ?? FIELDS[f.name];
     if (place === undefined) unknown.push(f.path);
-    else for (const k of typeof place === 'string' ? [place] : place) add(k, f.path);
+    else add(place, f.path, f.value);
   }
-  return { kinds, unknown: [...new Set(unknown)] };
+  return done();
 }
 
 /** The content kinds measured that the declaration does not hold, as `kind (field)`. */
 function undeclared(declared: readonly Carry[], m: Measured): string[] {
   return [...m.kinds].filter(([k]) => k !== 'state' && !declared.includes(k)).map(([k, why]) => `${k} (${why})`);
+}
+
+/** The content kinds the declaration holds that no field with a value was measured as. */
+function unreached(declared: readonly Carry[], m: Measured): Carry[] {
+  return declared.filter((k) => k !== 'state' && !m.reached.has(k));
 }
 
 describe('what a mandate\'s worded reads return, held to their declarations (real engine)', () => {
@@ -338,9 +476,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
   let outside: string;
   let base: string;
   let mandateCookie: string;
+  let ownerCookie: string;
   const saved: Record<string, string | undefined> = {};
   const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE',
-    'LYNOX_DURABLE_MEMORY_ENABLED', 'LYNOX_FEATURE_UNIFIED_INBOX', 'LYNOX_FEATURE_APPROVAL_QUEUE'];
+    'LYNOX_DURABLE_MEMORY_ENABLED', 'LYNOX_FEATURE_UNIFIED_INBOX', 'LYNOX_FEATURE_APPROVAL_QUEUE', 'LYNOX_WORKSPACE', 'LYNOX_WORKSPACE_ROOT'];
   type Inner = {
     engine: Engine;
     rateCounts: Map<string, unknown>;
@@ -365,6 +504,7 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     const e = inner().engine;
     const threads = need(e.getThreadStore(), 'thread store');
     threads.createThread(THREAD, { title: 'Offerte Brunner' });
+    threads.updateThread(THREAD, { summary: 'Offerte für Brunner, Preis 100' });
     threads.appendMessages(THREAD, [
       { role: 'user', content: 'Bitte eine Offerte für Brunner' },
       { role: 'assistant', content: [{ type: 'text', text: 'Hier der Entwurf' }] },
@@ -373,11 +513,11 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     const history = need(e.getRunHistory(), 'run history');
     const run = history.insertRun({ sessionId: THREAD, taskText: 'Offerte vorbereiten', modelTier: 'sonnet', modelId: 'test-model' });
     history.updateRun(run, { responseText: 'Entwurf mit Preisen', costUsd: 0.01, status: 'completed' });
-    history.insertToolCall({ runId: run, toolName: 'read_file', inputJson: '{"path":"offerte.txt"}', outputJson: '"Preis 100"', durationMs: 1, sequenceOrder: 0 });
+    history.insertToolCall({ runId: run, toolName: 'read_file', inputJson: '{"path":"offerte.txt"}', outputJson: '"Preis 100"', durationMs: 1, sequenceOrder: 0, apiCost: { usd: 0.001, source: 'profile' } });
     history.upsertMetric({ metricName: 'antwortzeit', value: 3 });
-    // A workflow run started from the chat, with one step that ran and its result.
+    // A workflow run started from the chat, with one step that ran and its result, ended by an error.
     history.insertPipelineRun({
-      id: 'p-carries', manifestName: 'Wochenbericht', status: 'completed', originThreadId: THREAD, totalCostUsd: 0.02, stepCount: 1,
+      id: 'p-carries', manifestName: 'Wochenbericht', status: 'failed', error: 'Datei fehlt', originThreadId: THREAD, totalCostUsd: 0.02, stepCount: 1,
       manifestJson: JSON.stringify({ name: 'Wochenbericht', steps: [{ id: 's1', task: 'Zahlen holen' }] }),
     });
     history.insertPipelineStepResult({ pipelineRunId: 'p-carries', stepId: 's1', status: 'completed', result: 'Zahlen geholt', costUsd: 0.02, modelTier: 'sonnet' });
@@ -394,6 +534,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     knowledge.write({ text: 'Brunner zahlt spät', subjectName: 'Brunner AG', sourceChannel: 'agent', sourceUntrusted: false });
     knowledge.write({ text: 'Brunner will Rabatt', sourceChannel: 'agent', sourceUntrusted: true, sourceThreadId: THREAD });
     await need(e.getMemory(), 'memory').save('knowledge', 'Brunner AG, Zürich');
+    knowledge.setBlockContent('profile', 'Treuhandbüro in Zürich');
+    knowledge.setBlockContent('playbook', 'Offerten immer mit Frist');
 
     const crm = need(e.getCRM(), 'crm');
     crm.upsertContact({ name: 'Anna Brunner', email: 'anna@example.invalid', company: 'Brunner AG', notes: 'Rückruf', tags: ['vip'] }, stamp);
@@ -421,6 +563,17 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     if (!runMerge(subjects, null, threads, dir, dup, kept).ok) throw new Error('fixture: merge');
     threads.updateThread(THREAD, { primary_subject_id: kept });
     paths['GET /api/subjects/:id/footprint'] = `/api/subjects/${kept}/footprint`;
+    // The footprint's other sections: a table row naming the entry, a memory about it, a task assigned to it.
+    data.createCollection({ name: 'auftraege', scope: { type: 'global', id: 'global' }, columns: [{ name: 'kunde', type: 'subject', subjectKind: 'organization' }, { name: 'betrag', type: 'number' }] });
+    data.insertRecords({ collection: 'auftraege', records: [{ kunde: 'Acme', betrag: 100 }], stamp });
+    const engineDb = need((e as unknown as { engineDb: import('../core/engine-db.js').EngineDb | null }).engineDb, 'engine db');
+    const { MemoryGraphStore } = await import('../core/memory-graph-store.js');
+    const graph = new MemoryGraphStore(engineDb);
+    graph.upsertStub({ id: 'm-acme', text: 'Acme bestellt quartalsweise', namespace: 'knowledge', scopeType: 'global', scopeId: 'global' });
+    graph.linkSubjects('m-acme', [kept]);
+    const due = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+    const call = tasks.create({ title: 'Acme anrufen', description: 'Wegen der Bestellung', dueDate: due, tags: ['acme'] });
+    engineDb.getDb().prepare('UPDATE tasks SET assignee_subject_id = ? WHERE id = ?').run(kept, call.id);
     paths['GET /api/kg/entities/:id'] = `/api/kg/entities/${kept}`;
 
     const { getFileAreaDir } = await import('../core/workspace.js');
@@ -440,9 +593,17 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       classifiedAt: new Date(), classifierVersion: 'v1', fromAddress: 'anna@example.invalid', subject: 'Nachtrag', mailDate: new Date(),
       snippet: 'Noch etwas', messageId: '<m2@example.invalid>',
     });
+    // The mail's thread as the inbox keeps it: the message it holds, with the text it kept.
+    inbox.state.insertThreadMessage({
+      accountId: 'acc-1', threadKey: 'th-1', messageId: '<m1@example.invalid>', fromAddress: 'anna@example.invalid', fromName: 'Anna Brunner',
+      toJson: '["owner@example.invalid"]', subject: 'Offerte', bodyMd: 'Guten Tag, wie hoch ist der Preis?', mailDate: new Date(),
+      snippet: 'Guten Tag', direction: 'inbound', inboxItemId: item,
+    });
     inbox.state.insertRule({ accountId: 'acc-1', matcherKind: 'from', matcherValue: 'anna@example.invalid', bucket: 'requires_user', action: 'show', source: 'on_demand', name: 'Anna' });
     inbox.state.insertBulkActionLog({ bulkId: 'bulk-1', itemId: item, priorUserAction: null, priorUserActionAt: null, action: 'archived' });
     inbox.coldStartTracker.start('acc-1');
+    inbox.coldStartTracker.start('acc-2');
+    inbox.coldStartTracker.fail('acc-2', 'Anmeldung abgelehnt');
     // The contact lookup the inbox builds when the contacts are up at its start; here they came up after it.
     const { InboxContactResolver } = await import('../integrations/inbox/contact-resolver.js');
     (inbox as { contactResolver: unknown }).contactResolver = new InboxContactResolver(crm);
@@ -468,8 +629,18 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${planned.status.id}`;
     paths['GET /api/bulk/runs/:id/targets'] = `/api/bulk/runs/${planned.status.id}/targets`;
 
-    need(e.getApiStore(), 'api store').register({ id: 'wetter', name: 'Wetter', base_url: 'https://api.example.invalid/v1', description: 'Wetterdaten', auth: { type: 'bearer' } }, 'load');
-    paths['GET /api/api-profiles/:id'] = '/api/api-profiles/wetter';
+    // A connection with everything the owner can write into one, and one this mandate connected with its own login.
+    const apis = need(e.getApiStore(), 'api store');
+    const written = {
+      endpoints: [{ method: 'GET', path: '/forecast', description: 'Vorhersage für einen Ort' }],
+      guidelines: ['Immer den Ort angeben'], avoid: ['Keine Stundenwerte abfragen'], notes: ['Antwort in Celsius'],
+    };
+    apis.register({ id: 'wetter', name: 'Wetter', base_url: 'https://api.example.invalid/v1', description: 'Wetterdaten', auth: { type: 'bearer' }, ...written }, 'load');
+    apis.register({
+      id: 'crm-api', name: 'CRM', base_url: 'https://crm.example.invalid/api', description: 'Kundendaten', auth: { type: 'bearer' }, ...written,
+      oauth_grant: { connected_by: `mandate:${MANDATE_EMAIL}`, connected_mandate_id: MANDATE_ID, state: 'connected', account: { label: 'ida@crm.example.invalid', source: 'id-token' } },
+    }, 'load');
+    paths['GET /api/api-profiles/:id'] = '/api/api-profiles/crm-api';
 
     // A live run of the chat whose buffer holds one event of every type, ended so the tail closes.
     need(e.getRunRegistry(), 'run registry').start(THREAD, 'run-carries');
@@ -491,6 +662,14 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     writeFileSync(file, 'Preis 120');
     changes.recordWritten(file);
     if (!changes.hasChanges()) throw new Error('fixture: changeset');
+    await need(e.getBackupManager(), 'backup manager').createBackup();
+
+    // A mailbox, as the mail accounts and the inbox's notification settings list it.
+    need(e.getMailContext(), 'mail context').stateDb.upsertAccount({
+      id: 'acc-1', displayName: 'Büro', address: 'owner@example.invalid', preset: 'custom',
+      imap: { host: 'imap.example.invalid', port: 993, secure: true }, smtp: { host: 'smtp.example.invalid', port: 465, secure: true },
+      authType: 'imap', type: 'business', personaPrompt: 'Freundlich und knapp',
+    });
     inner().sessionStore.sessions.set(THREAD, { getChangesetManager: () => changes });
   }
 
@@ -508,6 +687,9 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     process.env['LYNOX_FEATURE_UNIFIED_INBOX'] = '1';
     process.env['LYNOX_FEATURE_APPROVAL_QUEUE'] = '1';
     delete process.env['LYNOX_BILLING_TIER'];
+    // The file area and the context workspace inside the temp dirs, whatever the runner's environment sets.
+    delete process.env['LYNOX_WORKSPACE'];
+    process.env['LYNOX_WORKSPACE_ROOT'] = outside;
     delete process.env['LYNOX_MANAGED_MODE'];
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ bulk_runs_enabled: true, subject_graph_enabled: true }));
     reloadConfig();
@@ -522,8 +704,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       kind: 'mandate', email: MANDATE_EMAIL, display: 'IDA', mandate_id: MANDATE_ID,
       mandate_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
     })?.token;
-    if (m === undefined) throw new Error('fixture: no cookie');
+    const o = loginSession(SECRET, null)?.token;
+    if (m === undefined || o === undefined) throw new Error('fixture: no cookie');
     mandateCookie = m;
+    ownerCookie = o;
     await seed();
   }, 120_000);
 
@@ -541,10 +725,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     }
   });
 
-  const ask = async (path: string): Promise<Response> => {
+  const ask = async (path: string, cookie: string = mandateCookie): Promise<Response> => {
     // One ask per route; the per-client window must not answer for the measurement.
     inner().rateCounts.clear();
-    return fetch(`${base}${path}`, { headers: { cookie: `lynox_session=${mandateCookie}` } });
+    return fetch(`${base}${path}`, { headers: { cookie: `lynox_session=${cookie}` } });
   };
   /** The path a route is asked at: its seeded one, or its template with a placeholder id. */
   const pathOf = (action: string): string => paths[action] ?? action.slice('GET '.length).replace(/:[^/]+/g, (p) => ({
@@ -561,17 +745,28 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     for (const [a, why] of Object.entries(NOT_MEASURED)) expect(why.length, a).toBeGreaterThan(30);
     // The routes left unmeasured stay few and named: a new one is a decision, not a gap.
     expect(Object.keys(NOT_MEASURED).sort()).toEqual(['GET /api/bulk/runs/:id/spread-hosts', 'GET /api/oauth/connect/:id']);
+    // The declared kinds the seed cannot fill stay few and named, each with why.
+    for (const [a, u] of Object.entries(DECLARED_UNREACHED)) {
+      expect(worded, a).toContain(a);
+      expect(u.why.length, a).toBeGreaterThan(30);
+      for (const k of u.kinds) expect(CARRIES[a], a).toContain(k);
+    }
+    expect(Object.keys(DECLARED_UNREACHED).length).toBeLessThanOrEqual(3);
     expect(MEASURED().length).toBeGreaterThan(70);
   });
 
-  it('is refused to a mandate where it says so', async () => {
-    const answered: string[] = [];
+  it('is refused to a mandate where it says so, as owner-only, and not to the owner', async () => {
+    const wrong: string[] = [];
     for (const action of REFUSED) {
       const res = await ask(pathOf(action));
-      await res.arrayBuffer();
-      if (res.status !== 403) answered.push(`${action} → ${String(res.status)}`);
+      const body = await res.text();
+      // The owner-only refusal by its own wording, so a 403 from another guard does not pass for it.
+      if (res.status !== 403 || !body.includes('Only the owner of this instance can')) wrong.push(`${action} → ${String(res.status)} ${body.slice(0, 80)}`);
+      const owner = await ask(pathOf(action), ownerCookie);
+      await owner.arrayBuffer();
+      if (owner.status === 403) wrong.push(`${action} → 403 to the owner too`);
     }
-    expect(answered).toEqual([]);
+    expect(wrong).toEqual([]);
   });
 
   it('measures every other worded route: each field is placed and each kind is declared', async () => {
@@ -583,8 +778,15 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       const m = measure(action, res.headers.get('content-type') ?? '', body);
       for (const f of m.unknown) problems.push(`${action}: unplaced field ${f}`);
       for (const k of undeclared(CARRIES[action]!, m)) problems.push(`${action}: undeclared ${k}`);
-      // A route whose answer carried nothing measured nothing: the seed did not reach it.
-      if (m.kinds.size === 0) problems.push(`${action}: empty answer`);
+      // A declared kind counts only from a field that held a value; an empty list is not a measurement.
+      const missed = unreached(CARRIES[action]!, m).filter((k) => !(DECLARED_UNREACHED[action]?.kinds ?? []).includes(k));
+      for (const k of missed) problems.push(`${action}: declared ${k}, not reached`);
+      // A route declared as state only must still have answered with something; a flag counts here.
+      if (m.kinds.size === 0 || (m.reached.size === 0 && !m.flags)) problems.push(`${action}: empty answer`);
+      // A list a state-only route sends empty hides what its items would carry.
+      if (CARRIES[action]!.length === 1 && CARRIES[action]![0] === 'state') for (const l of m.emptyLists) problems.push(`${action}: list ${l} only empty, its items are not seen`);
+      // A listed kind the seed now reaches leaves the list.
+      for (const k of DECLARED_UNREACHED[action]?.kinds ?? []) if (m.reached.has(k)) problems.push(`${action}: ${k} is reached, take it off DECLARED_UNREACHED`);
     }
     expect(problems).toEqual([]);
   }, 60_000);
@@ -603,13 +805,27 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(undeclared(CARRIES['GET /api/workflows/:id']!.filter((k) => k !== 'cost'), m)).toEqual([expect.stringMatching(/^cost \(/)]);
     });
 
-    it('a stream: an event type its declaration leaves out is red, and an unknown one is unplaced', async () => {
+    it('a stream: a kind its declaration leaves out is red, and an unknown event or field is unplaced', async () => {
       const res = await ask(pathOf('GET /api/runs/:runId/stream'));
       const body = await res.text();
       const m = measure('GET /api/runs/:runId/stream', res.headers.get('content-type') ?? '', body);
-      expect(m.kinds.get('thinking')).toBe('event:thinking');
-      expect(undeclared(CARRIES['GET /api/runs/:runId/stream']!.filter((k) => k !== 'thinking'), m)).toEqual(['thinking (event:thinking)']);
-      expect(measure('GET /api/runs/:runId/stream', 'text/event-stream', 'event: brand_new\ndata: {}\n\n').unknown).toEqual(['event:brand_new']);
+      expect(m.reached.get('thinking')).toBe('event:thinking.thinking');
+      expect(undeclared(CARRIES['GET /api/runs/:runId/stream']!.filter((k) => k !== 'thinking'), m)).toEqual(['thinking (event:thinking.thinking)']);
+      const stream = (text: string): Measured => measure('GET /api/runs/:runId/stream', 'text/event-stream', text);
+      expect(stream('event: brand_new\ndata: {}\n\n').unknown).toEqual(['event:brand_new']);
+      expect(stream('event: error\ndata: {"type":"error","message":"x","brand_new":1}\n\n').unknown).toEqual(['event:error.brand_new']);
+      expect(stream('event: spawn\ndata: {"subAgents":[{"name":"x","brand_new":1}]}\n\n').unknown).toEqual(['event:spawn.subAgents.brand_new']);
+    });
+
+    it('an answer that holds a declared kind only as an empty field does not reach it', () => {
+      const empty = measure('GET /api/threads', 'application/json', '{"threads":[]}');
+      expect(unreached(CARRIES['GET /api/threads']!, empty)).toEqual(CARRIES['GET /api/threads']!.filter((k) => k !== 'state'));
+      expect(empty.reached.size).toBe(0);
+      // A field present but null, empty or a flag is placed, and still reaches nothing.
+      const blank = measure('GET /api/threads', 'application/json', '{"threads":[{"title":"","summary":null,"total_tokens":0}]}');
+      expect([...blank.kinds.keys()].sort()).toEqual(['cost', 'state', 'summary', 'title']);
+      expect([...blank.reached.keys()].sort()).toEqual(['cost', 'state']);
+      expect(unreached(CARRIES['GET /api/threads']!, blank)).toEqual(['title', 'summary']);
     });
 
     it('a settings page and any route: a field nothing placed is unplaced, also one a known name holds', () => {
@@ -617,6 +833,11 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect(measure('GET /api/threads', 'application/json', '{"threads":[{"brand_new":1}]}').unknown).toEqual(['threads.brand_new']);
       // A name placed on one route only is unplaced on another: `title` means a chat's title here.
       expect(measure('GET /api/backups', 'application/json', '{"title":"x"}').unknown).toEqual(['title']);
+      // The path decides where one name means two things: a recipient's name is the mail's, the setter's is not.
+      const approvals = (text: string): Measured => measure('GET /api/approvals', 'application/json', text);
+      expect(approvals('{"entries":[{"setup":[{"name":"IDA"}],"mail":{"to":[{"name":"Anna"}]}}]}').unknown).toEqual([]);
+      expect(approvals('{"entries":[{"setup":[{"name":"IDA"}]}]}').reached.has('mail')).toBe(false);
+      expect(approvals('{"entries":[{"name":"IDA"}]}').unknown).toEqual(['entries.name']);
     });
 
     it('keeps every name in one group, and a per-route name out of the groups', () => {
@@ -627,11 +848,21 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
       expect([...perRoute].filter((n) => FIELDS[n] !== undefined && Object.values(ROUTE_FIELDS).every((r) => r[n] === undefined || r[n] === FIELDS[n]))).toEqual([]);
       // The routes taken whole are worded routes that declare that one kind.
       for (const [action, w] of Object.entries(WHOLE)) expect(CARRIES[action], action).toEqual([w.kind]);
+      // Every per-route table names worded routes only.
+      for (const action of [...Object.keys(ROUTE_FIELDS), ...Object.keys(ROUTE_OPAQUE)]) expect(CARRIES[action], action).toBeDefined();
     });
 
-    it('every stream event type is sampled, so the stream measurement sees each one', () => {
-      expect(Object.keys(STREAM_SAMPLE).sort()).toEqual(Object.keys(STREAM_EVENTS).sort());
-      for (const [type, e] of Object.entries(STREAM_SAMPLE)) expect(e.type).toBe(type);
+    it('every stream event type is sampled with every field placed for it, so the measurement sees each one', () => {
+      expect(Object.keys(STREAM_SAMPLE).sort()).toEqual(Object.keys(STREAM_FIELDS).sort());
+      const missing: string[] = [];
+      for (const [type, e] of Object.entries(STREAM_SAMPLE)) {
+        expect(e.type).toBe(type);
+        const found: Found[] = [];
+        walk(e, '', found, STREAM_STOP);
+        const held = new Set(found.filter((f) => holds(f.value) || typeof f.value === 'boolean').map((f) => f.path));
+        for (const path of Object.keys(STREAM_FIELDS[type as EmittedStreamEvent['type']])) if (!held.has(path)) missing.push(`${type}.${path}`);
+      }
+      expect(missing).toEqual([]);
     });
   });
 });
