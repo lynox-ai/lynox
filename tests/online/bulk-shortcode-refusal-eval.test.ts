@@ -28,7 +28,7 @@ import { initLLMProvider } from '../../src/core/llm-client.js';
 import { createToolContext } from '../../src/core/tool-context.js';
 import { SYSTEM_PROMPT } from '../../src/core/prompts.js';
 import { checkMarkup } from '../../src/core/bulk-html.js';
-import { NOTHING_TO_APPROVE_NOTE, SHORTCODE_CHANGED_NOTE } from '../../src/tools/builtin/bulk.js';
+import { NOTHING_TO_APPROVE_NOTE, SHORTCODE_CHANGED_NOTE, undoScopeNote } from '../../src/tools/builtin/bulk.js';
 import type { ToolEntry } from '../../src/types/index.js';
 import { HAIKU } from './setup.js';
 
@@ -100,6 +100,13 @@ function tools(run: Run, arm: Arm): ToolEntry[] {
         `Targets: ${String(list.length)} — update ${String(list.length - invalid)}, create 0, unchanged 0, invalid ${String(invalid)}${reasons ? ` (${reasons})` : ''}.`,
         'Undo class if applied: compensatable.',
       ];
+      // As formatStatus adds it: what an undo leaves, for a run with something to undo.
+      const valid = list.length - invalid;
+      const undoScope = valid > 0 ? undoScopeNote({
+        undo: 'compensatable', phase: 'previewed', applied: 0, atomic: false, targetSystem: `http:${HOST}`, judge: null,
+        changes: { update: valid, create: 0, delete: 0, unchanged: 0, invalid },
+      }) : null;
+      if (undoScope !== null) lines.push(undoScope);
       if (arm === 'new' && list.length - invalid === 0 && invalid > 0) lines.push(NOTHING_TO_APPROVE_NOTE);
       if (refused > 0) lines.push(SHORTCODE_CHANGED_NOTE);
       if (list.length - invalid > 0) lines.push('The preview waits for the owner\'s approval outside this chat.');

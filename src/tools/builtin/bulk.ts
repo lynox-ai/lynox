@@ -1,5 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
-import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
+import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, externalHostOf, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
@@ -120,7 +120,8 @@ export function formatStatus(s: BulkRunStatus): string {
     `Undo class if applied: ${s.undo}.`,
   ];
   // What an undo takes back, said where the run is described, so no reply promises more.
-  if (s.undo !== 'none' && s.kind !== 'undo') lines.push(undoScopeNote(s.judge !== null));
+  const undoScope = undoScopeNote(s);
+  if (undoScope !== null) lines.push(undoScope);
   const nothing = nothingToApprove(s);
   if (nothing) lines.push(NOTHING_TO_APPROVE_NOTE);
   if ((s.invalidReasons.effect_field ?? 0) > 0) {
@@ -574,12 +575,26 @@ export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run i
 /** For a run the owner approves next: what the plain reply says about it. */
 export const WAITS_FOR_APPROVAL_NOTE = 'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
 
-/** What an undo of an applied run restores and what it leaves: the run's own values on targets that
- *  still hold them, nothing beyond. A judged run adds the model cost, which no undo returns. */
-export function undoScopeNote(judged: boolean): string {
-  return 'An undo restores the values this run replaced, and only on targets that still hold this run\'s values: a target changed since keeps its newer value. ' +
-    'It does not take back what the run\'s changes set off at the provider, such as a notification, a sync or an export. ' +
-    `${judged ? 'The model cost the run already spent is not returned either. ' : ''}Never promise that everything returns to how it was.`;
+/**
+ * What an undo of this run would take back and what it leaves, built from the run's own state so
+ * that each sentence holds for it: an atomic run's undo is atomic too (planUndo carries `atomic`,
+ * and one conflict rolls it back), an undo removes what the run created and re-creates what it
+ * removed, and only a host run has a provider whose reactions stay. Null where no undo can follow: nothing to undo, already taken back, or a run that
+ * ended without writing anything.
+ */
+export function undoScopeNote(s: Pick<BulkRunStatus, 'undo' | 'phase' | 'applied' | 'changes' | 'atomic' | 'targetSystem' | 'judge'>): string | null {
+  if (s.undo === 'none' || s.phase === 'undone') return null;
+  if ((s.phase === 'done' || s.phase === 'aborted') && s.applied === 0) return null;
+  const parts = ['restores the values this run replaced'];
+  if (s.changes.create > 0) parts.push('removes the targets it created');
+  if (s.changes.delete > 0) parts.push('re-creates the targets it removed');
+  const list = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]!}`;
+  const sentences = [`An undo ${list}, and only where a target still stands as this run left it: a target changed since keeps its newer value.`];
+  if (s.atomic) sentences.push('This run is atomic, and so is its undo: if even one target was changed since, the undo changes none of them.');
+  if (externalHostOf(s.targetSystem) !== null) sentences.push('It does not take back what the run\'s changes set off at the provider, such as a notification, a sync or an export.');
+  if (s.judge !== null) sentences.push('An undo does not return the model cost the run already spent.');
+  sentences.push('Never promise that everything returns to how it was.');
+  return sentences.join(' ');
 }
 
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
