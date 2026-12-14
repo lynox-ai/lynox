@@ -248,7 +248,7 @@ export function getActiveOpenAIModelMap(): Record<ModelTier, string> | null {
 // === Config-aware balanced-model resolver (Sonnet variant selection) ===
 // The `balanced` tier resolves to `claude-sonnet-4-6` by default (MODEL_MAP),
 // but a per-instance config field (`balanced_model`) can opt-in to a different
-// served Sonnet — currently `claude-sonnet-5`. This mirrors the openai resolver
+// served Sonnet — currently `claude-sonnet-5` or `claude-sonnet-5-5`. This mirrors the openai resolver
 // pattern above: a pure `resolveBalancedModel(config)` computes the value, the
 // engine pushes it to the process-global at bootstrap + reload, and the
 // Anthropic/custom descriptors consult the global at CALL time. The raw
@@ -261,8 +261,7 @@ export function getActiveOpenAIModelMap(): Record<ModelTier, string> | null {
 export const SERVED_BALANCED_SONNET_IDS: ReadonlySet<string> = new Set([
   'claude-sonnet-4-6',
   'claude-sonnet-5',
-  // `claude-sonnet-5-5` is held back (catalog HELD_BACK_ANTHROPIC_MODELS): a stored value
-  // resolves to Sonnet 4.6 until it is offered again.
+  'claude-sonnet-5-5',
 ]);
 
 /**
@@ -749,8 +748,8 @@ export function mistralEuPricing(list: ModelPricing): ModelPricing {
 }
 
 export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
-  // Claude Opus 5.5 — known and priced, but held back from the catalog
-  // (HELD_BACK_ANTHROPIC_MODELS); no preset or MODEL_MAP tier points here.
+  // Claude Opus 5.5 — opt-in and selectable in the catalog (e.g. as a hybrid deep
+  // slot); no preset points here and MODEL_MAP.deep does not point here.
   // Anthropic pricing page (read 2026-10-10): $4 input, $8 1h cache write,
   // "$0.20 / MTok" cache hits at "0.05x the base input price", $20 output — hence
   // cacheWrite = 4×2 = 8 under the 1h TTL and the 0.05 read multiplier.
@@ -884,8 +883,8 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapability> = {
     pricing: { input: 3, output: 15, cacheWrite: 6, cacheRead: 0.30 },
     uiLabel: 'Claude Sonnet 4.6',
   },
-  // Claude Sonnet 5.5 — known and priced, but held back from the catalog
-  // (HELD_BACK_ANTHROPIC_MODELS) and from SERVED_BALANCED_SONNET_IDS.
+  // Claude Sonnet 5.5 — opt-in for the balanced slot via `balanced_model`
+  // (SERVED_BALANCED_SONNET_IDS); MODEL_MAP.balanced does not point here.
   // Anthropic pricing page (read 2026-10-10): $2 input, $4 1h cache write, "$0.10 / MTok"
   // cache hits, $10 output, footnote 2: "Cache hits and refreshes on Claude Opus 5.5 and
   // Claude Sonnet 5.5 are priced at 0.05x the base input price." The migration guide's

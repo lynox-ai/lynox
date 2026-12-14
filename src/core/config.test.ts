@@ -22,6 +22,14 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...orig, homedir: () => fakeHome };
 });
 
+// The catalog's held-back list is empty; the hold-back tests below inject their own ids
+// through this mutable set, so every other test sees the real (empty) list.
+const heldIds = vi.hoisted(() => ({ ids: new Set<string>() as ReadonlySet<string> }));
+vi.mock(import('./llm/catalog.js'), async (importOriginal) => {
+  const orig = await importOriginal();
+  return { ...orig, heldBackModelOf: (id: string) => orig.heldBackModelOf(id, heldIds.ids) };
+});
+
 const originalCwd = process.cwd;
 
 describe('Config', () => {
@@ -1878,7 +1886,23 @@ describe('Config', () => {
     expect(loadConfig().model_profiles).toBeUndefined();
   });
 
+  it('runs a stored 5.5 tier slot and background model as stored, since nothing is held back', async () => {
+    writeUserConfig({
+      routing_mode: 'hybrid',
+      tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } },
+      background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' },
+    });
+    const { loadConfig, replacedTierSlots } = await import('./config.js');
+    const loaded = loadConfig();
+    expect(loaded.tier_set?.deep?.model_id).toBe('claude-opus-5-5');
+    expect(loaded.background_model?.model_id).toBe('claude-sonnet-5-5');
+    expect(replacedTierSlots()).toEqual([]);
+  });
+
   describe('a held-back model stored before it was held back', () => {
+    beforeEach(() => { heldIds.ids = new Set(['claude-sonnet-5-5', 'claude-opus-5-5']); });
+    afterEach(() => { heldIds.ids = new Set(); });
+
     it('runs the band\'s default Anthropic model for a held-back Anthropic tier slot, and reports the replacement', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
