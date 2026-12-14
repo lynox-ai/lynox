@@ -448,11 +448,12 @@ function planWordsHiddenFrom(agent: IAgent, t: { id: string; title: string }): b
  * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
  * Within the run of a plan, a plan given whole is noted (`notePlanWordsRead`), so what the run
- * writes after that records the chats that decide whether its words show.
+ * writes after that records the chats that decide whether its words show. `noted`: the caller
+ * noted it already, before a write ({@link notePlanBeforeWrite}).
  */
-export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
+export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T, noted = false): T {
   if (!planWordsHiddenFrom(agent, t)) {
-    if ('effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect);
+    if (!noted && 'effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect);
     return t;
   }
   // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run
@@ -476,10 +477,20 @@ function formatTaskLineFor(
   t: Parameters<typeof formatTaskLine>[0] & { title: string },
   suffix = '',
   workflowReader?: PausedDoneWorkflowReader | null,
+  noted = false,
 ): string {
   // The completed paused plan's hint is read with the same reader for a hidden plan: it gives the
   // case, so the model offers the right way out, and never the workflow's name.
-  return formatTaskLine(forChatReader(agent, t), taskReaderOf(agent), suffix, workflowReader);
+  return formatTaskLine(forChatReader(agent, t, noted), taskReaderOf(agent), suffix, workflowReader);
+}
+
+/**
+ * Within the run of a plan, notes plan `t` before a write that answers with it whole
+ * ({@link forChatReader}): a note that fails refuses the write, rather than failing after it.
+ * A plan this reader may not read is answered without its words and needs no note.
+ */
+function notePlanBeforeWrite(agent: IAgent, t: TriggerRecord | undefined): void {
+  if (t !== undefined && !planWordsHiddenFrom(agent, t)) notePlanWordsRead(agent, t);
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
@@ -1076,6 +1087,8 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
       if (wordsHidden) {
         return "Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; they can ask the owner of this instance.";
       }
+      // The answer gives the plan whole: noted before the write, so a note that fails changes nothing.
+      notePlanBeforeWrite(agent, pausedTarget);
       return withInstanceWrite(agent, {
         site: 'task_update#change', kind: 'change', store: 'tasks',
         // A trigger's id as stored; a to-do is named by nothing here.
@@ -1096,7 +1109,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         if (input.status === 'completed') {
           const task = w.run('apply', () => managerRef.complete(input.task_id, scopeFilter, agent.principal, mark), ifNonNull);
           if (!task) return `Task not found: ${input.task_id}`;
-          return `Task completed: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), '', doneReader(agent))}`;
+          return `Task completed: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), '', doneReader(agent), true)}`;
         }
 
         const task = w.run('apply', () => managerRef.update(input.task_id, {
@@ -1139,7 +1152,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // (`trigger-store.ts`), so the row just edited may be held back again — and
         // this report is the only place that says so.
         // A mandate may change another mandate's schedule; the report reads it as the trigger list does.
-        return `Task updated: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
+        return `Task updated: ${formatTaskLineFor(agent, withoutForeignMarks(task, agent.principal), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`, undefined, true)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_update', e);

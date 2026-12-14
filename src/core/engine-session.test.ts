@@ -517,6 +517,7 @@ import { tmpdir as tmpdirForWorkspace } from 'node:os';
 import { join as joinForWorkspace } from 'node:path';
 import { _resetVaultKeySource } from './vault-key-source.js';
 import { WORKER_NOTICES } from './worker-notices.js';
+import { runAsRunOfPlan, runReadChats } from './plan-run-context.js';
 // === Helper ===
 
 async function createEngineAndSession(config: Record<string, unknown> = {}): Promise<{ engine: Engine; session: Session }> {
@@ -810,7 +811,7 @@ describe('Engine + Session (Orchestrator)', () => {
       const spy = vi.spyOn(engine, 'getTaskBriefing').mockReturnValue(undefined);
       const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
       engine.createSession({ principal: EVA });
-      expect(spy).toHaveBeenCalledWith(undefined, EVA);
+      expect(spy).toHaveBeenCalledWith(undefined, EVA, expect.any(Function));
     });
 
     it('names the overview\'s plans for the reader it is asked for: another reader gets the notice where the chats cannot be read, the owner every title', async () => {
@@ -839,6 +840,49 @@ describe('Engine + Session (Orchestrator)', () => {
       });
       expect(engine.getTaskBriefing(undefined, EVA)).toBeUndefined();
       expect(engine.getTaskBriefing()).toBe('OVERVIEW');
+    });
+
+    // Within the run of a plan, the overview gives the run the plans it names whole: the session
+    // notes them for the run it delivers the overview to, not when it is built, since a session is
+    // built outside a run and reused across runs (`Session._turnBriefing`).
+    describe('the plans the task overview names, in the run of a plan', () => {
+      const named = { id: 't-named', effect: 'run_agent', title: 'Named plan' };
+      const reads = {
+        getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-named' ? ['c-named'] : []),
+        getWorkflowExact: (): undefined => undefined,
+        getWorkflowOriginChats: (): string[] => [],
+      };
+      const overviewOf = (engine: Engine, history: unknown): void => {
+        vi.spyOn(engine, 'getTaskBriefing').mockImplementation((_s, _r, note) => { note?.(named as never); return 'OVERVIEW'; });
+        vi.spyOn(engine, 'getRunHistory').mockReturnValue(history as never);
+        // A short base, so the cut of a long one does not take the overview with it.
+        vi.spyOn(engine, 'getBriefing').mockReturnValue('BASE');
+      };
+      const briefingsOf = (session: Session): unknown[] => (session as unknown as { agent: { setBriefing: ReturnType<typeof vi.fn> } }).agent.setBriefing.mock.calls.map((c) => c[0]);
+      afterEach(() => { mockSend.mockResolvedValue('response'); });
+
+      it('notes them for the run it is delivered to, and a later run of the same session notes nothing', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, reads);
+        const session = engine.createSession();
+        const seen: string[][] = [];
+        mockSend.mockImplementation(async () => { seen.push(runReadChats()); return 'response'; });
+        await runAsRunOfPlan('t-run', () => session.run('first'));
+        await runAsRunOfPlan('t-later', () => session.run('second'));
+        expect(seen).toEqual([['c-named'], []]);
+      });
+
+      it('leaves the overview out of a plan run\'s turn when the plans it names cannot be judged; outside a plan\'s run it is given', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, null);
+        const inRun = engine.createSession();
+        await runAsRunOfPlan('t-run', () => inRun.run('first'));
+        expect(briefingsOf(inRun).some((b) => typeof b === 'string' && b.includes('OVERVIEW'))).toBe(false);
+        expect(briefingsOf(inRun)).toContain('BASE');
+        const inChat = engine.createSession();
+        await inChat.run('first');
+        expect(briefingsOf(inChat).some((b) => typeof b === 'string' && b.includes('OVERVIEW'))).toBe(true);
+      });
     });
 
     it('recomputes the task overview per Session (B2) — not frozen at engine boot', async () => {

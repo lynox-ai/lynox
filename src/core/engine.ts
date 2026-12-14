@@ -3276,18 +3276,23 @@ export class Engine {
    *  Built for `reader`, the principal the session is built for: a plan whose words come from a
    *  chat that reader may not read, or from a chat that is gone (`planChatUnreadable`, the rule of
    *  GET /api/triggers and the task tools), is named by `unsharedChatPlan` instead of its title.
-   *  The owner reads every title. A read that fails leaves the overview out (fail-closed). */
-  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
+   *  The owner reads every title. A read that fails leaves the overview out (fail-closed).
+   *  `named` is called with every plan the overview names whole, so a plan's run the overview is
+   *  delivered to can note them (`Session`, `noteRunReadChats`). */
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL, named?: (t: TriggerRecord) => void): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      if (isOwnerPrincipal(reader)) return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      if (isOwnerPrincipal(reader)) {
+        const whole = named !== undefined ? (t: TriggerRecord): string => { named(t); return t.title; } : undefined;
+        return tm.getBriefingSummary(scopes ?? this.activeScopes, whole) || undefined;
+      }
       const ctx = this._toolContext;
       const notice = WORKER_NOTICES[noticeLanguage(this.config.language)].unsharedChatPlan;
       const titleOf = (t: TriggerRecord): string => planChatUnreadable(t, ctx.runHistory, {
         unreadable: (chats) => chatsReaderCannotRead(reader, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
         gone: (chats) => chatsGone(ctx.threadStore, chats),
-      }) ? notice : t.title;
+      }) ? notice : (named?.(t), t.title);
       return tm.getBriefingSummary(scopes ?? this.activeScopes, titleOf) || undefined;
     } catch {
       return undefined;

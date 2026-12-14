@@ -41,6 +41,7 @@ const RUN_OF_PLAN_PINNED: Readonly<Record<string, string>> = {
   'tools/builtin/private-thread.ts|const plan = currentRunOfPlan();': 'sourceChatsOf: the one reader',
   'tools/builtin/private-thread.ts|return [...new Set([...chats, ...planReaderChats(trigger, history), ...runReadChats()])];': 'sourceChatsOf: the one reader of what the run was given',
   'tools/builtin/private-thread.ts|noteRunReadChats(() => {': 'notePlanWordsRead: the one place that notes what the run was given',
+  'core/session.ts|noteRunReadChats(this.briefingPlanChats);': 'Session._turnBriefing: the task overview, noted for the run it is delivered to',
 };
 
 describe('the plan context has one reader and one writer', () => {

@@ -152,6 +152,31 @@ describe('what the run of a plan writes records the chats of that plan', () => {
     expect(() => runAsRunOfPlan('t-open', () => forChatReader(blind, t))).toThrow(/cannot be judged/);
   });
 
+  it('notes a plan task_update answers with whole, and one task_complete answers with, so what the run writes after carries their chats', async () => {
+    const after = (title: string): Promise<string> => taskCreateTool.handler({ title, description: 'copied', schedule: '0 9 * * 2' }, agent(OWNER_PRINCIPAL, 'c-run'));
+    const updated = await runAsRunOfPlan('t-open', async () => {
+      expect(await taskUpdateTool.handler({ task_id: 't-closed', schedule: '0 10 * * 1' }, agent(OWNER_PRINCIPAL, 'c-run'))).toContain('Words of t-closed');
+      return createdId(await after('After an update'), 'After an update');
+    });
+    expect([...history.getContentChats('trigger', updated)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+    const completed = await runAsRunOfPlan('t-open', async () => {
+      expect(await taskUpdateTool.handler({ task_id: 't-closed', status: 'completed' }, agent(OWNER_PRINCIPAL, 'c-run'))).toContain('Words of t-closed');
+      return createdId(await after('After a completion'), 'After a completion');
+    });
+    expect([...history.getContentChats('trigger', completed)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+  });
+
+  it('refuses a change in a run whose plans cannot be judged before it writes, so the plan stays as it was', async () => {
+    const blind = agent(OWNER_PRINCIPAL, 'c-run');
+    blind.toolContext.runHistory = null;
+    const out = await runAsRunOfPlan('t-open', () => taskUpdateTool.handler({ task_id: 't-closed', schedule: '0 10 * * 1' }, blind));
+    expect(out).toMatch(/cannot be judged/);
+    expect(history.getTrigger('t-closed')?.schedule_cron).toBe('0 9 * * 1');
+    const done = await runAsRunOfPlan('t-open', () => taskUpdateTool.handler({ task_id: 't-closed', status: 'completed' }, blind));
+    expect(done).toMatch(/cannot be judged/);
+    expect(history.getTrigger('t-closed')?.status).not.toBe('completed');
+  });
+
   it('records the chat alone for a write outside a plan\'s run', async () => {
     const id = createdId(await writeIn(undefined, 'Written in a chat', 'c-run'), 'Written in a chat');
     expect(history.getContentChats('trigger', id)).toEqual(['c-run']);
