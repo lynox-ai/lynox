@@ -3466,16 +3466,17 @@ export class ApiStore {
    * which removes `apis/` and empties engine.db itself: without this the erased profiles
    * kept listing in the API and went on reaching the model's system prompt.
    */
-  forgetAll(): void {
-    // Every profile goes, and each one is reported as removed like a single removal is.
-    const gone = this.onProfileRemoved === null ? [] : this.knownProfiles();
+  forgetAll(): ApiProfile[] {
+    // Every profile goes. They are returned, not reported here: only the caller knows whether the
+    // stores they were read from were emptied too ({@link onProfileRemoved}).
+    const gone = this.knownProfiles();
     for (const id of [...this.profiles.keys()]) this.unregister(id);
     this.heldBack.clear();
     this.unreadable.clear();
     this.importWaits.clear();
     this.importWaiting.clear();
     this.importMarkerUnwritten = null;
-    for (const p of gone) this.onProfileRemoved?.(p);
+    return gone;
   }
 
   /** Get all registered profiles. */

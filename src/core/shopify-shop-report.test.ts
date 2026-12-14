@@ -194,13 +194,14 @@ describe('ApiStore.onProfileRemoved', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it('forgetAll (the data-dir erasure) tells it of every profile that goes', () => {
+  it('forgetAll (the data-dir erasure) returns every profile that goes and reports none itself', () => {
     const s = storeWithConnections();
     const seen: string[] = [];
     for (const id of ['one', 'two']) expect(s.save({ id, name: id, base_url: `https://${id}.example.invalid`, description: 'x' } as ApiProfile).ok).toBe(true);
     s.onProfileRemoved = (p) => { seen.push(p.id); };
-    s.forgetAll();
-    expect(seen.sort()).toEqual(['one', 'two']);
+    expect(s.forgetAll().map((p) => p.id).sort()).toEqual(['one', 'two']);
+    // The erasure route reports them, and only once it knows the stores were emptied.
+    expect(seen).toEqual([]);
     expect(s.getAll()).toHaveLength(0);
   });
 });

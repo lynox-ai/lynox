@@ -25347,6 +25347,56 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       });
     });
 
+    // The control plane is told a connection is gone only when the erasure is complete: after a
+    // partial one the shop's data may still be here, and a released shop's uninstall would be
+    // routed to no instance.
+    function reportingApiStore() {
+      const gone = { id: 'acme-shop' } as ApiProfile;
+      const onProfileRemoved = vi.fn();
+      return { store: { forgetAll: () => [gone], onProfileRemoved }, onProfileRemoved, gone };
+    }
+
+    it('DELETE /api/data reports the forgotten connections as removed when nothing failed', async () => {
+      await withDataDir(async () => {
+        const r = reportingApiStore();
+        await swapEngine({ ...reachableExceptEngineDb, getApiStore: () => r.store }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect(res.status).toBe(200);
+          expect(r.onProfileRemoved).toHaveBeenCalledTimes(1);
+          expect(r.onProfileRemoved).toHaveBeenCalledWith(r.gone);
+        });
+      });
+    });
+
+    it('DELETE /api/data reports no removal when a store failed', async () => {
+      await withDataDir(async (dir) => {
+        writeFileSync(join(dir, 'engine.db'), 'stands in for a file a migration failed on');
+        const r = reportingApiStore();
+        await swapEngine({ ...reachableExceptEngineDb, getApiStore: () => r.store }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect((await res.json() as { failed: string[] }).failed).toContain('engine_db');
+          expect(r.onProfileRemoved).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    it('DELETE /api/data reports no removal when a store could not be reached', async () => {
+      await withDataDir(async () => {
+        const r = reportingApiStore();
+        await swapEngine({
+          getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+          getKnowledgeLayer: () => ({ getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }) }),
+          getDataStore: () => ({ scrubFreedPages: () => undefined, listCollections: () => [], dropCollection: () => undefined }),
+          getMemory: () => null,
+          getApiStore: () => r.store,
+        }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect((await res.json() as { skipped?: string[] }).skipped).toEqual(['memory']);
+          expect(r.onProfileRemoved).not.toHaveBeenCalled();
+        });
+      });
+    });
+
     // The threads live in history.db, and the run-history wipe empties every table of
     // that file; a ThreadStore that failed to start over a working RunHistory loses
     // nothing, so it must not turn the answer into a failure.

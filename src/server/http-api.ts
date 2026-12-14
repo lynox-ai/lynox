@@ -17848,7 +17848,8 @@ export class LynoxHTTPApi {
         // What the engine still holds in memory of the files just removed: the artifact
         // index, the API profiles (listed by the API and sent to the model), the batch index.
         engine.getArtifactStore()?.forgetAll();
-        engine.getApiStore()?.forgetAll();
+        const apiStore = engine.getApiStore();
+        const forgotten = apiStore?.forgetAll() ?? [];
         engine.getBatchIndex().forgetAll();
         // A `backup_dir` outside the data dir holds full copies too. BOTH the directory the
         // backup manager writes to — fixed when it was built — and the configured one, which
@@ -17885,6 +17886,12 @@ export class LynoxHTTPApi {
         // collection or secret names (`note` above already writes those per failure,
         // masked for credential shapes only), and this line adds none of them.
         process.stderr.write(`[http-api] data erasure ran at ${new Date().toISOString()}: failed=${String(failed.length)} degraded=${String(degraded.length)} skipped=${String(skipped.length)}\n`);
+        // The connections are reported as removed only when nothing failed and every store was
+        // reached: a removal tells the control plane this instance no longer holds a shop's data,
+        // and after a partial erasure it may still. Fail-closed: no list of which failures matter.
+        if (failed.length === 0 && skipped.length === 0) {
+          for (const profile of forgotten) apiStore?.onProfileRemoved?.(profile);
+        }
         if (failed.length > 0) {
           // 500, not a 200 with `deleted: false`: a client that reads the status code
           // alone must not conclude the erasure succeeded, and an Art. 17 answer is
