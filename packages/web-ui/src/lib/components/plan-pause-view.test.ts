@@ -31,12 +31,13 @@ describe('a paused plan in the Triggers view', () => {
     expect(CORE).toMatch(/export function pausedDoneModelText\(c: PausedDoneWorkflow\): string \{[\s\S]{0,700}?\$\{pausedDoneWorkflowText\(c\)\}/);
     expect(CORE).toMatch(/export function pausedDoneUpdateRefusal\(c: PausedDoneWorkflow\): string \{[\s\S]{0,700}?\$\{pausedDoneWorkflowText\(c\)\}/);
     expect(TOOL).toContain('pausedDoneUpdateRefusal(pausedDoneWorkflow(pausedTarget, doneReader(agent)))');
-    expect(TOOL).toContain('(id) => (owner ? null : foreignWorkflowScheduleRefusalKind(principal, id, history)),');
+    expect(TOOL).toContain('(id) => (owner ? null\n');
+    expect(TOOL).toContain(': foreignWorkflowScheduleRefusalKind(principal, id, history)),');
     // What the workflow is, by the rule task_create refuses by, the chat refusing a missing review to anyone (U-522).
     expect(TOOL).toContain('newPlanRefusalKind(planned, () => history.workflowStampState(planned), true)');
     expect(ROUTE).toContain('Create a new plan to run it again.${pausedDoneWorkflowText(c)}');
     expect(ROUTE).toContain('...pausedDoneWorkflowField(trigger, doneReader),');
-    expect(ROUTE).toContain('const doneReader = pausedDoneReaderFor(history, engine.getMandateEnds(), principal);');
+    expect(ROUTE).toContain('const doneReader = pausedDoneReaderFor(history, engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id));');
     // The view, one line per case, both languages.
     expect(VIEW).toContain('data-trigger-paused-done-hint={pausedDoneCase(trigger)}><MarkedLine text={pausedDoneHint(trigger)} mono={false} />');
     for (const key of ['triggers.paused_done_hint', 'triggers.paused_done_hint_helper', 'triggers.paused_done_hint_workflow', 'triggers.paused_done_hint_workflow_helper',
@@ -50,8 +51,8 @@ describe('a paused plan in the Triggers view', () => {
   });
 
   it('Run now: the engine sends `paused`, the view switches on it, and both languages have the line', () => {
-    expect(ROUTE).toContain("errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal)), 'paused');");
-    expect(ROUTE).toContain("errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req))), 'paused');");
+    expect(ROUTE).toContain("errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id))), 'paused');");
+    expect(ROUTE).toContain("errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req), (id) => this._runWorkflowUnreadable(this._principalOf(req), id))), 'paused');");
     expect(UTIL).toMatch(/case 'paused': \{\s*const who = pausedWhoText\(row\.pausedWho\);\s*return who !== '' \? tf\('triggers\.run_paused', \{ who \}\) : t\('triggers\.run_paused_anon'\);/);
     expect(VIEW).toMatch(/addToast\(runNowRefusalText\(body, \{ pausedWho: trigger\.paused_who, /);
     both('triggers.run_paused_anon');

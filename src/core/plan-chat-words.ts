@@ -51,7 +51,9 @@ export interface PlanKnown {
  * or a chat that wrote the words is gone (`reader.gone`), the words stay from that reader. A saved
  * workflow is judged by the chats that wrote it, as a plan is, not by the chats its runs started
  * from: those are anyone's who may run it. Every plan is judged, whatever it does. Fail-closed: no history, or a read that fails, hides the words.
- * A plan from before the chats that wrote it were recorded is judged by its workflow's runs alone.
+ * A plan from before the chats that wrote it were recorded is judged by its workflow alone: by the
+ * chats that wrote that and, for one that is not saved, by those it ran from. A saved workflow with
+ * no writing chat recorded hides from no one.
  * `known` is what the caller already read (`PlanKnown`).
  *
  * The one rule for every place that hands a plan's words to someone other than the owner: the

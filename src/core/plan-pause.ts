@@ -339,8 +339,9 @@ export type PausedDoneWorkflow =
   | { readonly kind: 'none' }
   | { readonly kind: 'unknown' }
   // Read only for a person with access, whose new plan on it would be refused (`scheduleRefusal`):
-  // its mark is another live person's, or its marks cannot be read (U-489).
-  | { readonly kind: 'foreign' | 'unreadable'; readonly workflowId: string; readonly name: string | null }
+  // its mark is another live person's, or its marks cannot be read (U-489), or it was written in a
+  // chat they may not read (`chat_unreadable`, named by no name: its name is that chat's words).
+  | { readonly kind: 'foreign' | 'unreadable' | 'chat_unreadable'; readonly workflowId: string; readonly name: string | null }
   // A new plan on it would be refused for what the workflow is (`newPlanRefusalKind`), for whoever
   // reads: not saved in the library, asks for more than an answer, or waits for the owner's review
   // of its steps (where the reader's create path refuses that). `owner`: the reader is the owner.
@@ -354,9 +355,11 @@ export interface PausedDoneWorkflowReader {
   /**
    * For a reader who is a person with access: why a new plan of theirs on this workflow would be
    * refused (`foreignWorkflowScheduleRefusalKind`, the rule `task_create` and the routes refuse by),
-   * or null. Absent for the owner, who may plan on any workflow.
+   * or null; `chat_unreadable` where it was written in a chat they may not read, as `task_create`
+   * and `POST /api/tasks` refuse it (`workflowHiddenFromReader`). Absent for the owner, who may plan
+   * on any workflow.
    */
-  scheduleRefusal?: ((workflowId: string) => 'foreign' | 'unreadable' | null) | undefined;
+  scheduleRefusal?: ((workflowId: string) => 'foreign' | 'unreadable' | 'chat_unreadable' | null) | undefined;
   /**
    * Why a new plan on this workflow would be refused for what it is (`newPlanRefusalKind`, the rule
    * `task_create` and `POST /api/tasks` refuse by), as this reader's create path asks it, or null.
@@ -405,12 +408,13 @@ export function pausedDoneWorkflow(
   // "create a new one" (U-489). An ended mark keeps its own case: the owner takes the workflow
   // over first, and after that the person may plan on it.
   const refusedOr = (other: PausedDoneWorkflow): PausedDoneWorkflow => {
-    let kind: 'foreign' | 'unreadable' | null;
+    let kind: 'foreign' | 'unreadable' | 'chat_unreadable' | null;
     try {
       kind = reader.scheduleRefusal?.(id) ?? null;
     } catch {
       kind = 'unreadable';
     }
+    if (kind === 'chat_unreadable') return { kind, workflowId: id, name: null };
     if (kind !== null) return { kind, workflowId: id, name: nameOf() };
     // Then what the workflow is: a new plan on it would be refused for that, whoever sets it up (U-522).
     // A definition that cannot be read leaves the case as it was: the create path decides then.
@@ -446,10 +450,12 @@ export function pausedDoneWorkflow(
 
 /** The end of the sentence for a person with access whose new plan on the workflow would be refused (U-489). */
 const PAUSED_DONE_FOREIGN_WAY = 'Its workflow was set up or last changed by another person with delegated access, so a new plan on it cannot be scheduled for this user; if it should run again, tell them to ask the owner to set up a new plan, or offer to write a new workflow of their own for this task.';
+const PAUSED_DONE_CHAT_UNREADABLE_WAY = 'Its workflow comes from a chat that is not shared with this user, so only the owner may schedule a new plan on it; if it should run again, tell them to ask the owner, or offer to write a new workflow of their own for this task.';
 const PAUSED_DONE_UNREADABLE_WAY = 'lynox could not read who set up its workflow, so only the owner may schedule a new plan on it; if it should run again, tell them to ask the owner, or offer to write a new workflow of their own for this task.';
 
 /** The API's refusal for those cases: the person reads it themselves (U-489 N). */
 export const PAUSED_DONE_FOREIGN_API = 'completed and paused because an access ended; it cannot be taken over or run again. Its workflow was set up or last changed by another person with access, so you cannot create a new plan on it; to run it again, ask the owner to create one, or have lynox write a workflow of your own for this task in chat.';
+export const PAUSED_DONE_CHAT_UNREADABLE_API = 'completed and paused because an access ended; it cannot be taken over or run again. Its workflow comes from a chat that is not shared with you, so only the owner may create a new plan on it; to run it again, ask them to, or have lynox write a workflow of your own for this task in chat.';
 export const PAUSED_DONE_UNREADABLE_API = 'completed and paused because an access ended; it cannot be taken over or run again. lynox cannot read who set up its workflow, so only the owner may create a new plan on it; to run it again, ask them to, or have lynox write a workflow of your own for this task in chat.';
 
 /**
@@ -476,6 +482,7 @@ export function pausedDoneRefusedWay(c: PausedDoneWorkflow): string | null {
   switch (c.kind) {
     case 'foreign': return PAUSED_DONE_FOREIGN_WAY;
     case 'unreadable': return PAUSED_DONE_UNREADABLE_WAY;
+    case 'chat_unreadable': return PAUSED_DONE_CHAT_UNREADABLE_WAY;
     case 'not_saved': return PAUSED_DONE_NOT_SAVED_WAY;
     case 'asks_more': return c.owner ? PAUSED_DONE_ASKS_MORE_WAY : PAUSED_DONE_ASKS_MORE_HELPER_WAY;
     case 'awaits_stamp': return c.owner ? PAUSED_DONE_AWAITS_STAMP_WAY : PAUSED_DONE_AWAITS_STAMP_HELPER_WAY;
@@ -492,6 +499,7 @@ export function pausedDoneRefusedApi(c: PausedDoneWorkflow): string | null {
   switch (c.kind) {
     case 'foreign': return PAUSED_DONE_FOREIGN_API;
     case 'unreadable': return PAUSED_DONE_UNREADABLE_API;
+    case 'chat_unreadable': return PAUSED_DONE_CHAT_UNREADABLE_API;
     case 'not_saved': return PAUSED_DONE_NOT_SAVED_API;
     case 'asks_more': return c.owner ? PAUSED_DONE_ASKS_MORE_API : PAUSED_DONE_ASKS_MORE_HELPER_API;
     case 'awaits_stamp': return PAUSED_DONE_AWAITS_STAMP_API;

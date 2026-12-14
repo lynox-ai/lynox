@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
-import { LynoxHTTPApi } from './http-api.js';
+import { LynoxHTTPApi, pausedDoneReaderFor, pausedDoneWorkflowField } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
 import type { IAgent } from '../types/index.js';
@@ -15,6 +15,9 @@ import { saveWorkflowTool } from '../tools/builtin/process.js';
 import { exportWorkflowTool } from '../tools/builtin/export-workflow.js';
 import { updateWorkflowTool } from '../tools/builtin/update-workflow.js';
 import { _resetPipelineStore } from '../tools/builtin/pipeline.js';
+import { taskCreateTool } from '../tools/builtin/task.js';
+import { runAsRunOfPlan, runReadChats } from '../core/plan-run-context.js';
+import { PAUSED_DONE_CHAT_UNREADABLE_API, pausedDoneModelText, pausedDoneRefusedApi, pausedDoneWorkflow, setPlanPauseForTests } from '../core/plan-pause.js';
 
 /**
  * A saved workflow is judged by the chats that wrote it, as a plan is: a person with access who may
@@ -74,6 +77,7 @@ describe('a saved workflow and a person with access who may not read the chat th
     threads.createThread('c-ida-closed', { title: 'b', created_by: IDA });
     threads.createThread('c-open', { title: 'c', created_by: 'owner' });
     threads.createThread('c-gone', { title: 'd', created_by: 'owner' });
+    threads.createThread('c-ida-gone', { title: 'e', created_by: IDA });
     // Open chats the owner's chats become contained in after a workflow from them was saved.
     for (const id of ['c-later-wrote', 'c-later-ran', 'c-later-from']) threads.createThread(id, { title: id, created_by: 'owner' });
     containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
@@ -98,6 +102,9 @@ describe('a saved workflow and a person with access who may not read the chat th
     // Saved, written in a chat that is gone.
     workflow('wf-wrote-gone', true, 'c-gone');
     threads.deleteThread('c-gone');
+    // Saved, written in the mandate's own chat, which the mandate deleted since.
+    workflow('wf-own-gone', true, 'c-ida-gone');
+    threads.deleteThread('c-ida-gone');
     // Saved from no chat.
     workflow('wf-plain', true);
 
@@ -168,9 +175,13 @@ describe('a saved workflow and a person with access who may not read the chat th
       whole(rows.get('wf-plain')!);
     });
 
+    it('lists without its words a saved workflow written in their own chat that they deleted since: a chat that is gone hides from everyone but the owner', async () => {
+      wordless((await library(asMandate())).get('wf-own-gone')!);
+    });
+
     it('control: the owner reads every saved workflow whole', async () => {
       const rows = await library(asOwner());
-      for (const id of ['wf-wrote-closed', 'wf-wrote-gone', 'wf-ran-closed', 'wf-wrote-own', 'wf-plain']) whole(rows.get(id)!);
+      for (const id of ['wf-wrote-closed', 'wf-wrote-gone', 'wf-own-gone', 'wf-ran-closed', 'wf-wrote-own', 'wf-plain']) whole(rows.get(id)!);
     });
   });
 
@@ -183,6 +194,38 @@ describe('a saved workflow and a person with access who may not read the chat th
       expect(preview.status).toBe(403);
       expect(preview.body).toEqual({ error: WORKFLOW_WORDS_NOT_SHARED_REFUSAL, code: 'chat_unreadable_workflow' });
       expect(engine.getRunHistory()!.getTriggersByPipelineId('wf-wrote-closed')).toEqual([]);
+    });
+
+    it('refuses a person with access a plan on it from chat too (task_create), before the plan is created', async () => {
+      const out = await taskCreateTool.handler({ title: 'Monthly', workflow_id: 'wf-wrote-closed', schedule: '0 9 1 * *' } as never, agentOf(IDA_PRINCIPAL, 'c-open'));
+      expect(out).toBe(`Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`);
+      expect(engine.getRunHistory()!.getTriggersByPipelineId('wf-wrote-closed')).toEqual([]);
+    });
+
+    it('control: task_create does not refuse it so for a workflow that only ran from such a chat', async () => {
+      const out = await taskCreateTool.handler({ title: 'Monthly', workflow_id: 'wf-ran-closed', schedule: '0 9 1 * *' } as never, agentOf(IDA_PRINCIPAL, 'c-open'));
+      expect(out).not.toContain(WORKFLOW_WORDS_NOT_SHARED_REFUSAL);
+    });
+
+    it('a completed paused plan on it does not send them to a new plan, and names no workflow', () => {
+      const restore = setPlanPauseForTests(true);
+      try {
+        const reader = pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), IDA_PRINCIPAL,
+          (id) => (api as unknown as { _runWorkflowUnreadable(p: RequestPrincipal, id: string): boolean })._runWorkflowUnreadable(IDA_PRINCIPAL, id));
+        const plan = { effect: 'run_workflow', pipeline_id: 'wf-wrote-closed' } as const;
+        const c = pausedDoneWorkflow(plan, reader);
+        expect(c).toEqual({ kind: 'chat_unreadable', workflowId: 'wf-wrote-closed', name: null });
+        expect(pausedDoneRefusedApi(c)).toBe(PAUSED_DONE_CHAT_UNREADABLE_API);
+        expect(pausedDoneModelText(c)).not.toContain('offer to set up a new plan');
+        expect(pausedDoneModelText(c)).toContain('only the owner may schedule a new plan');
+        // The list's case, as the view knows it: only the owner may plan on it, and no name.
+        const row = { ...plan, id: 'p-paused', status: 'completed', paused_at: 1 } as never;
+        expect(pausedDoneWorkflowField(row, reader)).toEqual({ paused_done_workflow: { name: null, refused: 'unreadable' } });
+        // Control: a workflow that only ran from such a chat keeps its own case.
+        expect(pausedDoneWorkflow({ effect: 'run_workflow', pipeline_id: 'wf-ran-closed' }, reader).kind).not.toBe('chat_unreadable');
+      } finally {
+        restore();
+      }
     });
 
     it('control: does not refuse it so for a workflow that only ran from such a chat, nor for the owner', async () => {
@@ -215,6 +258,29 @@ describe('a saved workflow and a person with access who may not read the chat th
         const loaded = resolveChatContext(engine.getRunHistory(), { kind: 'workflow', id }, null, { threadId: 'c-open', containment: tc.containment, threadStore: tc.threadStore ?? null, principal });
         expect(loaded).toContain(`Task of ${id}`);
       }
+    });
+  });
+
+  describe('within the run of a plan', () => {
+    it('notes the chats that wrote a saved workflow whose words the run is given, so what it writes after carries them', async () => {
+      const history = engine.getRunHistory()!;
+      const read = await runAsRunOfPlan('p-reads', async () => {
+        const out = await exportWorkflowTool.handler({ workflow_id: 'wf-ran-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'));
+        expect(out).toContain('Task of wf-ran-closed');
+        return runReadChats();
+      });
+      // Its writing chat; not the chat it ran from, which does not decide for a saved workflow.
+      expect(read).toEqual(['c-open']);
+      const edited = await runAsRunOfPlan('p-edits', async () => {
+        await updateWorkflowTool.handler({ workflow_id: 'wf-wrote-own', goal: 'Goal of wf-wrote-own' }, agentOf(IDA_PRINCIPAL, 'c-open'));
+        return runReadChats();
+      });
+      expect(edited).toEqual(['c-ida-closed']);
+    });
+
+    it('control: outside the run of a plan nothing is noted', async () => {
+      await exportWorkflowTool.handler({ workflow_id: 'wf-ran-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'));
+      expect(runReadChats()).toEqual([]);
     });
   });
 

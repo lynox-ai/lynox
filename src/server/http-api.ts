@@ -620,6 +620,9 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   const c = pausedDoneWorkflow(trigger, reader);
   // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489);
   // for anyone, a new plan on it would be refused for what the workflow is (U-522).
+  // A workflow from a chat the reader may not read reads as `unreadable` in the view, the case whose
+  // way is the same (only the owner may plan on it), and with no name.
+  if (c.kind === 'chat_unreadable') return { paused_done_workflow: { name: null, refused: 'unreadable' } };
   if (c.kind === 'foreign' || c.kind === 'unreadable' || c.kind === 'not_saved' || c.kind === 'asks_more' || c.kind === 'awaits_stamp') {
     return { paused_done_workflow: { name: c.name, refused: c.kind } };
   }
@@ -678,11 +681,14 @@ export function pausedDoneReaderFor(
   history: RunHistory | null | undefined,
   ends: { isLive(mandateId: string): boolean } | null | undefined,
   principal: RequestPrincipal,
+  // Whether the workflow was written in a chat `principal` may not read: `POST /api/tasks` refuses a
+  // new plan on it then (`chat_unreadable_workflow`), before it asks who set it up.
+  chatUnreadable: (workflowId: string) => boolean,
 ): PausedDoneWorkflowReader | null {
   const owner = isOwnerPrincipal(principal);
   return pausedDoneReaderOf(
     history, ends,
-    owner ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history),
+    owner ? undefined : (id) => (chatUnreadable(id) ? 'chat_unreadable' : foreignWorkflowScheduleRefusalKind(principal, id, history)),
     (id) => {
       if (!history) return null;
       const planned = history.getWorkflowExact(id);
@@ -4145,7 +4151,7 @@ export class LynoxHTTPApi {
     if (trigger === undefined || !isPaused(trigger)) return false;
     const ownerMay = action === 'enable' || action === 'complete' || action === 'delete';
     if (isOwnerPrincipal(this._principalOf(req)) && ownerMay) return false;
-    errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req))), 'paused');
+    errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req), (id) => this._runWorkflowUnreadable(this._principalOf(req), id))), 'paused');
     return true;
   }
 
@@ -11010,7 +11016,7 @@ export class LynoxHTTPApi {
       const loop = engine.getWorkerLoop();
       const principal = this._principalOf(req);
       const history = engine.getRunHistory();
-      const doneReader = pausedDoneReaderFor(history, engine.getMandateEnds(), principal);
+      const doneReader = pausedDoneReaderFor(history, engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id));
       // `paused` is no status value: it reads `paused_at` (`plan-pause.ts`).
       const pausedFilter = (status as string | undefined) === 'paused';
       const rows = pausedFilter
@@ -11396,7 +11402,7 @@ export class LynoxHTTPApi {
         // would always miss, dropping the response to the {id, enabled} stub.
         const updated = engine.getRunHistory()?.getTrigger(params['id']!);
         // Switching a paused plan on starts nothing until it is taken over, and the answer says so.
-        const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req))) } : {};
+        const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req), (id) => this._runWorkflowUnreadable(this._principalOf(_req), id))) } : {};
         jsonResponse(res, 200, { ...(updated !== undefined ? this._triggerForReader(this._principalOf(_req), updated, triggerForRoute(updated, this._principalOf(_req))) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
         return;
       }
@@ -11883,7 +11889,7 @@ export class LynoxHTTPApi {
           return;
         }
         if (outcome.reason === 'paused') {
-          errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal)), 'paused');
+          errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id))), 'paused');
           return;
         }
         errorResponse(res, 404, 'Trigger not found'); return;

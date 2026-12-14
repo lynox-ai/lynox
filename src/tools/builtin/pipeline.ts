@@ -32,7 +32,7 @@ import { stepIdCollision, templateRefIssue, templateRefStep } from '../../orches
 import { isStepIdShape, runStepIds, shownStepId, stepIdIssue, stepRunNames } from '../../orchestrator/step-id.js';
 import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
-import { chatThreadOf } from './private-thread.js';
+import { chatThreadOf, noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
 import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
@@ -1322,6 +1322,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   // that chat's words, and its results would carry them back. Before anything runs, is echoed or
   // marks it executed; a retry too. Fail-closed.
   if (workflowHiddenFrom(deps, planned)) return `Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`;
+  // Its steps and results come back to the run, so within the run of a plan its chats go with what
+  // the run writes after this (`noteWorkflowWordsRead`).
+  try { noteWorkflowWordsRead(deps.parentAgent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
   // Whom the run is for (1100): the workflow decides, as the library's Run does, and the caller
   // only where it is narrower (`callerWorkflowRunAs`). The owner's chat or worker session running a
