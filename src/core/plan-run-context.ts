@@ -73,18 +73,41 @@ export function currentPlanStamp(): readonly StampEntry[] | null {
  * acts for: held for the run's turns, the agents it spawns and the steps of the workflow it runs.
  * A plan or workflow the run writes carries the words of the plan it runs from, so it records the
  * chats that wrote that plan as its own (`sourceChatsOf`). Set by the worker loop around a run's
- * dispatch; outside a plan's run there is none.
+ * dispatch; outside a plan's run there is none. `read` holds the chats of the other plans whose
+ * words the run was given ({@link noteRunReadChats}).
  */
-const runOfPlanStorage = new AsyncLocalStorage<string>();
+interface RunOfPlan {
+  readonly triggerId: string;
+  readonly read: Set<string>;
+}
+
+const runOfPlanStorage = new AsyncLocalStorage<RunOfPlan>();
 
 /** Run `fn` as part of the run of the plan `triggerId`. */
 export function runAsRunOfPlan<T>(triggerId: string, fn: () => T): T {
-  return runOfPlanStorage.run(triggerId, fn);
+  return runOfPlanStorage.run({ triggerId, read: new Set() }, fn);
 }
 
 /** The id of the plan whose run this code is part of; undefined outside one. */
 export function currentRunOfPlan(): string | undefined {
-  return runOfPlanStorage.getStore();
+  return runOfPlanStorage.getStore()?.triggerId;
+}
+
+/**
+ * Within the run of a plan, notes the chats `read` names as chats whose reader decides whether
+ * words the run was given show: what the run writes after that carries those words too, so it
+ * records them as chats that wrote it (`sourceChatsOf`). Outside a plan's run `read` is not called
+ * and nothing is noted. What `read` throws is thrown.
+ */
+export function noteRunReadChats(read: () => readonly string[]): void {
+  const run = runOfPlanStorage.getStore();
+  if (run === undefined) return;
+  for (const chat of read()) if (chat !== '') run.read.add(chat);
+}
+
+/** The chats {@link noteRunReadChats} noted in the run of the plan this code is part of. */
+export function runReadChats(): string[] {
+  return [...(runOfPlanStorage.getStore()?.read ?? [])];
 }
 
 /**

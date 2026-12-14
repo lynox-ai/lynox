@@ -1,6 +1,6 @@
 import type { IAgent } from '../../types/index.js';
-import { currentRunOfPlan } from '../../core/plan-run-context.js';
-import { planReaderChats } from '../../core/plan-chat-words.js';
+import { currentRunOfPlan, noteRunReadChats, runReadChats } from '../../core/plan-run-context.js';
+import { planReaderChats, type PlanEffect } from '../../core/plan-chat-words.js';
 
 /**
  * The chat a memory write belongs to: the agent's own thread, or for a workflow step or a
@@ -20,6 +20,8 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
  * plan's chat, and a workflow step has none, so without them a plan the run writes would be judged
  * by the run alone and show a person with access what the plan it came from hides from them. A
  * saved workflow (a template) is judged without its chats, so for one this changes nothing.
+ * The same holds for every other plan whose words the run was given whole (`noteRunReadChats`,
+ * {@link notePlanWordsRead}): their chats are recorded too.
  * Throws when the running plan or its chats cannot be read, so the write is refused rather than
  * recorded without them.
  */
@@ -31,7 +33,22 @@ export function sourceChatsOf(agent: Pick<IAgent, 'currentThreadId' | 'originThr
   const history = agent.toolContext.runHistory;
   const trigger = history?.getTrigger(plan);
   if (!history || trigger === undefined) throw new Error('the plan this run belongs to cannot be read, so what it writes cannot be judged');
-  return [...new Set([...chats, ...planReaderChats(trigger, history)])];
+  return [...new Set([...chats, ...planReaderChats(trigger, history), ...runReadChats()])];
+}
+
+/**
+ * Within the run of a plan, notes that the run is given the words of plan `plan` whole: the chats
+ * whose reader decides whether those words show (`planReaderChats`) go with what the run writes
+ * after that ({@link sourceChatsOf}), so a plan it writes from them hides from every reader `plan`
+ * hides from. Outside a plan's run it does nothing. Throws when those chats cannot be read, so the
+ * words are not given rather than given unnoted.
+ */
+export function notePlanWordsRead(agent: Pick<IAgent, 'toolContext'>, plan: PlanEffect): void {
+  noteRunReadChats(() => {
+    const history = agent.toolContext.runHistory;
+    if (!history) throw new Error('the plans this run reads cannot be judged, so their words are not given');
+    return planReaderChats(plan, history);
+  });
 }
 
 /**

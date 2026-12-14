@@ -87,7 +87,7 @@ import type { Memory } from './memory.js';
 import type { ToolRegistry } from '../tools/registry.js';
 import { shopifyExchangeSwitchOn } from '../tools/builtin/http.js';
 import type { RunHistory } from './run-history.js';
-import type { LynoxContext, MemoryScopeRef } from '../types/index.js';
+import type { LynoxContext, MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
 import { maskEngineEnvSecrets } from './secret-store.js';
 import type { EmbeddingProvider } from './embedding.js';
@@ -99,6 +99,8 @@ import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, ownedBy, principalTag, runAuthorTa
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import type { RequestPrincipal } from './request-principal.js';
+import { planReaderChats } from './plan-chat-words.js';
+import { noteRunReadChats } from './plan-run-context.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
@@ -549,6 +551,9 @@ export class Session {
   /** The tag (`principalTag`) of the person the task overview was built for, or undefined when the
    *  briefing holds none. A turn of anyone else gets the briefing without it (`_turnBriefing`). */
   private briefingTaskFor: string | undefined;
+  /** The chats whose reader decides whether the plans the task overview names whole show their
+   *  words (`planReaderChats`), read when the overview is delivered (`_turnBriefing`). */
+  private briefingPlanChats: () => readonly string[] = () => [];
   /** The blocks the engine wrapped into its briefing (`Engine.getBriefingOwnBlocks`). */
   private briefingOwnBlocks: readonly string[] | undefined;
   /** The vault's `<secrets>` listing, consumed with the briefing; the agent gives it to an owner's
@@ -798,7 +803,13 @@ export class Session {
       // not read is named without them (`Engine.getTaskBriefing`). Only that person's turn gets it
       // (`_turnBriefing`): the principal is per run, and a session is reused across runs.
       const taskReader = opts?.principal ?? OWNER_PRINCIPAL;
-      const task = engine.getTaskBriefing(undefined, taskReader);
+      const named: TriggerRecord[] = [];
+      const task = engine.getTaskBriefing(undefined, taskReader, (t) => { named.push(t); });
+      const history = engine.getRunHistory();
+      this.briefingPlanChats = () => {
+        if (!history) throw new Error('the plans the task overview names cannot be judged');
+        return [...new Set(named.flatMap((t) => planReaderChats(t, history)))];
+      };
       this.briefing = cutBriefing(base && task ? `${base}\n\n${task}` : (task ?? base));
       this.briefingWithoutTask = cutBriefing(base);
       this.briefingTaskFor = task === undefined ? undefined : principalTag(taskReader);
@@ -3283,8 +3294,17 @@ export class Session {
    * gets the briefing without it rather than another person's view of the plans.
    */
   private _turnBriefing(): string | undefined {
-    if (this.briefingTaskFor === undefined || principalTag(this._principal) === this.briefingTaskFor) return this.briefing;
-    return this.briefingWithoutTask;
+    if (this.briefingTaskFor === undefined) return this.briefing;
+    if (principalTag(this._principal) !== this.briefingTaskFor) return this.briefingWithoutTask;
+    // Within the run of a plan, the overview gives the run the plans it names whole: noted for the
+    // run it is delivered to, not when it was built, since a session is reused across runs. A note
+    // that fails leaves the overview out of the turn (`noteRunReadChats`).
+    try {
+      noteRunReadChats(this.briefingPlanChats);
+    } catch {
+      return this.briefingWithoutTask;
+    }
+    return this.briefing;
   }
 
   private _createAgent(): void {
