@@ -19,7 +19,7 @@ import type { NoticeLanguage } from '../../core/notice-language.js';
 import type { BudgetCapName } from '../../core/session-budget.js';
 import { planMakerOf } from './diagnose-workflow.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
-import { TriggerFieldsNotCarriedError, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type BeforeTriggerWrite } from '../../core/task-manager.js';
+import { createsTrigger, TriggerFieldsNotCarriedError, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type BeforeTriggerWrite } from '../../core/task-manager.js';
 import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
@@ -824,7 +824,8 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       // A trigger's params: the chat this is created from wrote its words, and within a plan's run
       // the chats of that plan too, so a person who may not read them does not read the trigger's
       // words (`content-chats.ts`, `planChatUnreadable`). Read only where a trigger is written: a
-      // to-do records no chat, so a run whose plan cannot be read still files one.
+      // to-do records no chat, so a run whose plan cannot be read still files one. A to-do assigned
+      // to lynox is a trigger (`createsTrigger`) and records them.
       const forTrigger = (): typeof baseParams & { contentChat: string[] } => ({ ...baseParams, contentChat: writeChatsOf(agent) });
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
@@ -975,7 +976,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       // A mandate's act is marked on the schedule it creates; a to-do it creates records it as
       // its creator, and a subtask goes only under a to-do of its own (`TaskManager.create`).
       return withInstanceWrite(agent, { site: 'task_create#todo', kind: 'create', store: 'tasks', target: () => [['type', 'todo']], main: ['create'] }, (w) => {
-        const task = w.run('create', () => managerRef.create(baseParams), ifReturned);
+        const task = w.run('create', () => managerRef.create(createsTrigger(baseParams) ? forTrigger() : baseParams), ifReturned);
         w.created('create', task.id);
         return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
       });
@@ -1108,8 +1109,9 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           // with a title or description change.
           untrusted: instructionTakenIn(agent),
           // The chats a rewrite of the title or description comes from wrote the trigger's words too;
-          // read only for such a rewrite, the one change the manager records them with.
-          contentChat: input.title !== undefined || input.description !== undefined ? writeChatsOf(agent) : undefined,
+          // read only for such a rewrite of a trigger (`wordsTarget`), the one change the manager
+          // records them with. A to-do records none.
+          contentChat: wordsTarget !== undefined ? writeChatsOf(agent) : undefined,
           // The model wrote any new title or description, as on create; the manager records it
           // only with a title or description change.
           textBy: MODEL_TEXT_AUTHOR,

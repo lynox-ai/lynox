@@ -121,11 +121,29 @@ describe('what the run of a plan writes records the chats of that plan', () => {
     expect(history.getTriggers()).toHaveLength(before);
   });
 
+  it('records the chats on a to-do assigned to lynox, which is a plan, in a run and outside one', async () => {
+    const inRun = await runAsRunOfPlan('t-closed', () => taskCreateTool.handler({ title: 'Assigned in the run', description: 'do it', assignee: 'lynox' }, agent(OWNER_PRINCIPAL, 'c-run')));
+    expect(inRun).toContain('Assigned in the run');
+    const id = history.getTriggers().find((t) => t.title === 'Assigned in the run')?.id ?? '';
+    expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-owner-closed', 'c-run']);
+    expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain(`${id} ${NOTICE}`);
+    await taskCreateTool.handler({ title: 'Assigned in a chat', description: 'do it', assignee: 'lynox' }, agent(OWNER_PRINCIPAL, 'c-run'));
+    const chatId = history.getTriggers().find((t) => t.title === 'Assigned in a chat')?.id ?? '';
+    expect(history.getContentChats('trigger', chatId)).toEqual(['c-run']);
+    const lost = await runAsRunOfPlan('t-gone', () => taskCreateTool.handler({ title: 'Assigned in a lost run', assignee: 'lynox' }, agent(OWNER_PRINCIPAL, 'c-run')))
+      .catch((e: unknown) => `threw: ${String(e)}`);
+    expect(lost).toMatch(/cannot be read/);
+    expect(history.getTriggers().some((t) => t.title === 'Assigned in a lost run')).toBe(false);
+  });
+
   it('CONTROL: still files a to-do and a change that leaves a plan\'s words as they are, in a run whose plan cannot be read', async () => {
     const todo = await runAsRunOfPlan('t-gone', () => taskCreateTool.handler({ title: 'Follow up' }, agent(OWNER_PRINCIPAL, 'c-run')));
     expect(todo).toContain('Created');
     const moved = await runAsRunOfPlan('t-gone', () => taskUpdateTool.handler({ task_id: 't-open', schedule: '0 10 * * 1' }, agent(OWNER_PRINCIPAL, 'c-run')));
     expect(moved).toContain('Task updated');
+    const todoId = history.getDb().prepare('SELECT id FROM tasks WHERE title = ?').pluck().get('Follow up') as string | undefined;
+    if (todoId === undefined) throw new Error('no to-do filed');
+    expect(await runAsRunOfPlan('t-gone', () => taskUpdateTool.handler({ task_id: todoId, title: 'Follow up later' }, agent(OWNER_PRINCIPAL, 'c-run')))).toContain('Task updated');
     // A rewrite of the words is refused.
     const renamed = await runAsRunOfPlan('t-gone', () => taskUpdateTool.handler({ task_id: 't-open', title: 'Renamed' }, agent(OWNER_PRINCIPAL, 'c-run')))
       .catch((e: unknown) => `threw: ${String(e)}`);
