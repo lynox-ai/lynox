@@ -151,6 +151,7 @@
 	import PasskeyPrompt from './PasskeyPrompt.svelte';
 	import { isMistralPresetBase } from '../utils/mistral-endpoint.js';
 	import { keepEndInView } from '../utils/keep-end-in-view.js';
+	import { streamSignalOf } from '../utils/stream-signal.js';
 
 	// Welcome screen state
 	let displayName = $state('');
@@ -2135,21 +2136,8 @@
 
 	// Track streaming token churn and tool-call activity so the effect
 	// re-runs while the assistant is writing, not just when a turn ends.
-	const streamSignal = $derived.by(() => {
-		let s = messages.length;
-		for (const m of messages) {
-			s += m.content.length;
-			if (m.blocks) s += m.blocks.length;
-			if (m.toolCalls) s += m.toolCalls.length;
-			// Knowledge chips arrive via SSE near the very END of a turn, appended to the
-			// last assistant message after the text settled. Without them in this signal
-			// the stick-to-bottom effect never re-runs for that late height change and the
-			// review chip renders below the fold, under the composer — the person then
-			// judges an untrusted capture without ever seeing its wording.
-			if (m.knowledgeWrites) s += m.knowledgeWrites.length;
-		}
-		return s;
-	});
+	// Late arrivals (knowledge chips, follow-up chips after `done`) count too: see streamSignalOf.
+	const streamSignal = $derived.by(() => streamSignalOf(messages));
 
 	// Stick-to-bottom during streaming WITHOUT yanking a user who scrolled up.
 	// The trap the old `autoScroll && isAtBottom()` gate fell into: this effect
