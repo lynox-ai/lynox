@@ -280,7 +280,9 @@ describe('a data-store run names its rows and what it could not write on them', 
 	});
 
 	it('rows of one name are told apart by the key below each, with no handle or number beside the name', async () => {
-		await detail(valid, KEYS.map(price).map((t) => ({ ...t, title: 'Apéro-Brot', titleShared: true as const })));
+		// A handle on the rows, which the engine never sends for a data-store row: the page would show
+		// it beside a shared name anywhere else, so here it shows that this branch shows none.
+		await detail(valid, KEYS.map(price).map((t) => ({ ...t, title: 'Apéro-Brot', titleShared: true as const, handle: `apero-brot-${t.key}` })));
 		expect(titles()).toEqual(['Apéro-Brot', 'Apéro-Brot', 'Apéro-Brot']);
 		expect(keys()).toEqual(['B01', 'B02', 'B03']);
 		expect(target.querySelector('[data-testid="bulk-target-second"]')).toBeNull();
