@@ -380,7 +380,7 @@ function numberTokensOf(text: string): NumberToken[] {
     if (unit === '') return null;
     // A currency that a mark parts from the number before it and that the next number follows across
     // spaces belongs to that number (`3 - CHF 12`); `in` with a number after it joins (`2-in-1`).
-    if (CURRENCY_UNITS.has(unit) && !per && marks > 0 && numberNext(end)) return null;
+    if (CURRENCY_UNITS.has(unit) && marks > 0 && numberNext(end)) return null;
     if (joins && numberFollows(end)) return null;
     return { unit: per ? `/${unit}` : unit, end, per };
   };
