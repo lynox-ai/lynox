@@ -550,6 +550,8 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * tightened it, and a run approved under the older one would get past exactly what the change
  * closed. What the version buys is the cause: a value the current rule refuses in a run previewed
  * under an older one halts the run as `markupRuleChanged`, not as `contract`.
+ * That check before a write runs for a Shopify run only: a WooCommerce run's values are checked
+ * when they are previewed or judged, so one previewed under an older rule is written as approved.
  * Raise it with every change to what the rule refuses.
  */
 export const MARKUP_RULE_VERSION = 2;
@@ -596,7 +598,8 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     // a gallery, another product. Refused, and before `shortcode_changed`, so a value carrying one
     // is never offered to paste by hand.
     if (input.runsShortcodes) {
-      const added = shortcodeAddedBy(input.after, before);
+      // The raw value, and the canonical form the run sends, whose references may spell a bracket.
+      const added = shortcodeAddedBy(input.after, before) ?? shortcodeAddedBy(canonical, canonicalHtml(before));
       if (added !== null) return refused('shortcode_added', `The value adds a shortcode the shop would run: ${added}`);
     }
     // A shortcode (`[name attr="…"]…[/name]`) is read by the shop's server from the stored string,

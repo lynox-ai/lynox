@@ -135,7 +135,7 @@ describe('only what the run writes (condition A)', () => {
 });
 
 describe('order against markup_in_text (§23.1 item 5)', () => {
-  const run = { listForm: 'shopify' as const, storeHost: 'acme.myshopify.com', startDomains: ['acmewater.ch'] };
+  const run = { listForm: 'shopify' as const, storeHost: 'acme.myshopify.com', startDomains: ['acmewater.ch'], wooTarget: false };
   it('gives the SEO reason for a new `<` in a meta field, and S20-2 still for a `>`', () => {
     expect(verdictTextRefusal({ seo_title: 'New <b>x</b>' }, { seo_title: 'Old' }, run)).toBe('seo_text_refused');
     expect(verdictTextRefusal({ seo_title: 'A <> B, 2 m' }, { seo_title: 'A <> B' }, run)).toBe('seo_text_refused');
@@ -143,7 +143,7 @@ describe('order against markup_in_text (§23.1 item 5)', () => {
   });
 
   it('leaves a held `<` to S20-2 on a form outside the map (D-4)', () => {
-    const woo = { listForm: 'woocommerce' as const, storeHost: 'shop.example', startDomains: [] };
+    const woo = { listForm: 'woocommerce' as const, storeHost: 'shop.example', startDomains: [], wooTarget: true };
     expect(verdictTextRefusal({ name: 'A <> B, 2 m' }, { name: 'A <> B' }, woo)).toBeNull();
     expect(verdictTextRefusal({ name: 'A <b> B' }, { name: 'A B' }, woo)).toBe('markup_in_text');
   });
