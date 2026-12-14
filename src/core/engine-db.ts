@@ -1988,10 +1988,8 @@ const MIGRATIONS: string[] = [
   // and keyed without a host: the host is in the key here, so a container can hold one connection
   // at two hosts (a profile connected to another store since), which counts as two connections.
   // Written with its `contained` row in one transaction and never changed (the trigger refuses every
-  // UPDATE). A real host is refused like `contained` while the connection is being erased (v93), by
-  // a trigger made after the existing rows are copied, so a connection whose erasure is open still
-  // gets theirs. `?` is not refused then: it only narrows (no run feeds from it), and the erasure
-  // writes it for the rows it scrubs.
+  // UPDATE); refused like `contained` while the connection is being erased (v93), by a trigger made
+  // after the existing rows are copied, so a connection whose erasure is open still gets theirs.
   // Existing rows: a run gets the host its own target names (the host the funnel matched when it
   // contained the run); every other row gets `?`, the host this engine does not know, so a chat of
   // before this version reads on but feeds no run. Only the owner's erasure empties the table
@@ -2019,7 +2017,7 @@ const MIGRATIONS: string[] = [
                          WHERE h.container_kind = c.container_kind AND h.container_id = c.container_id
                            AND h.kind = c.kind AND h.connection_id = c.connection_id);
    CREATE TRIGGER IF NOT EXISTS contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
-   WHEN NEW.host <> '?' AND EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
+   WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
 ];
 
