@@ -111,6 +111,22 @@ describe('writerStamp', () => {
 describe('containThreadFromStamp', () => {
   const stamp: Stamp = normalizeStamp([{ ...X, host: ACME }, { ...Y, host: OTHER }]);
 
+  it('holdsStamp is false for a host the chat does not hold, and for a connection history.db\'s copy lacks', () => {
+    store.containFromStamp('reader', stamp);
+    expect(store.holdsStamp('reader', stamp)).toBe(true);
+    expect(store.holdsStamp('reader', normalizeStamp([{ ...X, host: OTHER }]))).toBe(false);
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 'engine-only', 'api', 'shop-x', datetime('now'))").run();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 'engine-only', 'api', 'shop-x', ?, datetime('now'))").run(ACME);
+    expect(store.holdsStamp('engine-only', normalizeStamp([{ ...X, host: ACME }]))).toBe(false);
+  });
+
+  it('throws when the rows it wrote do not read back, and leaves the private flag alone', () => {
+    const t = threads();
+    const silent = { containFromStamp: () => undefined, holdsStamp: () => false } as unknown as Containment;
+    expect(() => containThreadFromStamp({ containment: silent, threadStore: t }, 'reader', stamp)).toThrow(/did not hold/);
+    expect(t.flags.get('reader')).toBe(0);
+  });
+
   it('contains the reader for every connection of the stamp at its host, copies the contained rows (not the hosts) to history.db, and sets its private flag', () => {
     const t = threads();
     containThreadFromStamp({ containment: store, threadStore: t }, 'reader', stamp);
