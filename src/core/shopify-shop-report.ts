@@ -50,6 +50,9 @@ async function send(
         headers: { 'Content-Type': 'application/json', 'x-instance-secret': cp.secret },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(SHOP_REPORT_TIMEOUT_MS),
+        // A followed hop would carry the instance secret to wherever it points; a redirect is
+        // a failed report instead.
+        redirect: 'manual',
       },
     );
     if (res.ok) return true;
@@ -78,15 +81,36 @@ export async function reportShopifyShopRemoved(profile: ApiProfile | undefined, 
   return send(cp, { shop, connectionId: profile.id, removed: true }, deps);
 }
 
-/** At boot: report every connection that holds a shop. Returns how many reports were taken. */
-export async function reportShopifyShops(profiles: readonly ApiProfile[], deps: ShopReportDeps = {}): Promise<number> {
+/**
+ * At boot: report every connection that holds a shop. `current` gives the profiles as they are
+ * now, read again before each report, so a connection removed while earlier reports were on
+ * their way is not reported as held after its removal went out. Returns how many reports were taken.
+ */
+export async function reportShopifyShops(current: () => readonly ApiProfile[], deps: ShopReportDeps = {}): Promise<number> {
   const cp = controlPlaneFromEnv(deps.env);
   if (cp === null) return 0;
   let taken = 0;
-  for (const profile of profiles) {
-    const shop = reportableShop(profile);
+  for (const id of current().map((p) => p.id)) {
+    const shop = reportableShop(current().find((p) => p.id === id));
     if (shop === null) continue;
-    if (await send(cp, { shop, connectionId: profile.id }, deps)) taken += 1;
+    if (await send(cp, { shop, connectionId: id }, deps)) taken += 1;
   }
   return taken;
+}
+
+/** The part of the API store the reports hang on. */
+export type ShopReportStore = {
+  onProfileRemoved: ((profile: ApiProfile) => void) | null;
+  knownProfiles(): ApiProfile[];
+};
+
+/**
+ * On a provisioned instance: report every removed connection that held a shop, and report the
+ * held ones once now. Returns whether it wired anything (false outside a provisioned instance).
+ */
+export function wireShopifyShopReports(store: ShopReportStore, deps: ShopReportDeps = {}): boolean {
+  if (controlPlaneFromEnv(deps.env) === null) return false;
+  store.onProfileRemoved = (profile) => { void reportShopifyShopRemoved(profile, deps); };
+  void reportShopifyShops(() => store.knownProfiles(), deps);
+  return true;
 }

@@ -11,6 +11,7 @@ import {
   reportShopifyShopRemoved,
   reportShopifyShops,
   reportableShop,
+  wireShopifyShopReports,
 } from './shopify-shop-report.js';
 
 const ENV = {
@@ -79,13 +80,15 @@ describe('the reports to the control plane', () => {
     expect((init?.headers as Record<string, string>)['x-instance-secret']).toBe('instance-secret');
     expect(JSON.parse(init?.body as string)).toEqual({ shop: 'acme.myshopify.com', connectionId: 'acme-shop' });
     expect(init?.signal).toBeInstanceOf(AbortSignal);
+    // A redirect is not followed: it would carry the instance secret to wherever it points.
+    expect(init?.redirect).toBe('manual');
     expect(SHOP_REPORT_TIMEOUT_MS).toBe(5_000);
   });
 
   it('outside a provisioned instance nothing is sent', async () => {
     const fetch = okFetch();
     expect(await reportShopifyShop('acme.myshopify.com', 'acme-shop', { fetch, env: {} })).toBe(false);
-    expect(await reportShopifyShops([store()], { fetch, env: {} })).toBe(0);
+    expect(await reportShopifyShops(() => [store()], { fetch, env: {} })).toBe(0);
     expect(await reportShopifyShopRemoved(store(), { fetch, env: {} })).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -122,12 +125,42 @@ describe('the reports to the control plane', () => {
     const fetch = okFetch();
     const other = { ...store({ id: 'beta-shop' }, { origin: 'callback', state: 'refresh-dead', bound_shop_host: 'beta.myshopify.com' }) };
     const notReported = store({ id: 'gamma' }, null);
-    expect(await reportShopifyShops([store(), other, notReported], { fetch, env: ENV })).toBe(2);
+    expect(await reportShopifyShops(() => [store(), other, notReported], { fetch, env: ENV })).toBe(2);
     const sent = fetch.mock.calls.map((c) => JSON.parse(c[1]?.body as string) as { shop: string; connectionId: string });
     expect(sent).toEqual([
       { shop: 'acme.myshopify.com', connectionId: 'acme-shop' },
       { shop: 'beta.myshopify.com', connectionId: 'beta-shop' },
     ]);
+  });
+
+  it('at boot a connection removed while earlier reports were on their way is not reported as held', async () => {
+    let profiles: ApiProfile[] = [store(), store({ id: 'beta-shop' }, { origin: 'callback', state: 'connected', bound_shop_host: 'beta.myshopify.com' })];
+    const fetch = vi.fn(async () => {
+      // The first report is on its way when the second connection is removed.
+      profiles = profiles.filter((p) => p.id !== 'beta-shop');
+      return new Response('{}', { status: 200 });
+    });
+    expect(await reportShopifyShops(() => profiles, { fetch, env: ENV })).toBe(1);
+    expect(fetch.mock.calls.map((c) => (JSON.parse((c as unknown as [string, RequestInit])[1].body as string) as { connectionId: string }).connectionId)).toEqual(['acme-shop']);
+  });
+
+  it('wiring: on a provisioned instance a removal is reported and the held shops are reported once', async () => {
+    const fetch = okFetch();
+    const s = { onProfileRemoved: null as ((p: ApiProfile) => void) | null, knownProfiles: () => [store()] };
+    expect(wireShopifyShopReports(s, { fetch, env: ENV })).toBe(true);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetch.mock.calls[0]![1]?.body as string)).toEqual({ shop: 'acme.myshopify.com', connectionId: 'acme-shop' });
+    s.onProfileRemoved!(store());
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(fetch.mock.calls[1]![1]?.body as string)).toEqual({ shop: 'acme.myshopify.com', connectionId: 'acme-shop', removed: true });
+  });
+
+  it('wiring: outside a provisioned instance nothing is wired and nothing is sent', () => {
+    const fetch = okFetch();
+    const s = { onProfileRemoved: null as ((p: ApiProfile) => void) | null, knownProfiles: () => [store()] };
+    expect(wireShopifyShopReports(s, { fetch, env: {} })).toBe(false);
+    expect(s.onProfileRemoved).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -159,5 +192,15 @@ describe('ApiStore.onProfileRemoved', () => {
     expect(seen.map((p) => p.id)).toEqual(['plain']);
     expect(s.remove('plain')).toBe(false);
     expect(seen).toHaveLength(1);
+  });
+
+  it('forgetAll (the data-dir erasure) tells it of every profile that goes', () => {
+    const s = storeWithConnections();
+    const seen: string[] = [];
+    for (const id of ['one', 'two']) expect(s.save({ id, name: id, base_url: `https://${id}.example.invalid`, description: 'x' } as ApiProfile).ok).toBe(true);
+    s.onProfileRemoved = (p) => { seen.push(p.id); };
+    s.forgetAll();
+    expect(seen.sort()).toEqual(['one', 'two']);
+    expect(s.getAll()).toHaveLength(0);
   });
 });

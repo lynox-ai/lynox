@@ -3012,9 +3012,8 @@ export class Engine {
     // connections made before this report existed, and again whenever one is removed. Outside a
     // provisioned instance there is no control plane to tell, and nothing is sent.
     if (controlPlaneFromEnv() !== null && this._apiStore !== null) {
-      const { reportShopifyShops, reportShopifyShopRemoved } = await import('./shopify-shop-report.js');
-      this._apiStore.onProfileRemoved = (profile) => { void reportShopifyShopRemoved(profile); };
-      void reportShopifyShops(this._apiStore.knownProfiles());
+      const { wireShopifyShopReports } = await import('./shopify-shop-report.js');
+      wireShopifyShopReports(this._apiStore);
     }
 
     // Fire orchestrator lifecycle hooks (for Pro extensions)

@@ -3467,12 +3467,15 @@ export class ApiStore {
    * kept listing in the API and went on reaching the model's system prompt.
    */
   forgetAll(): void {
+    // Every profile goes, and each one is reported as removed like a single removal is.
+    const gone = this.onProfileRemoved === null ? [] : this.knownProfiles();
     for (const id of [...this.profiles.keys()]) this.unregister(id);
     this.heldBack.clear();
     this.unreadable.clear();
     this.importWaits.clear();
     this.importWaiting.clear();
     this.importMarkerUnwritten = null;
+    for (const p of gone) this.onProfileRemoved?.(p);
   }
 
   /** Get all registered profiles. */
