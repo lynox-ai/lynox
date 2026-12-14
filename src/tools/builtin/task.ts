@@ -24,8 +24,8 @@ import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
-import { sourceChatsOf } from './private-thread.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
+import { notePlanWordsRead, sourceChatsOf } from './private-thread.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanEffect } from '../../core/plan-chat-words.js';
 import { instructionTakenIn } from './taken-in.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
@@ -447,9 +447,14 @@ function planWordsHiddenFrom(agent: IAgent, t: { id: string; title: string }): b
  * workflow (`pausedDoneModelText`).
  * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
+ * Within the run of a plan, a plan given whole is noted (`notePlanWordsRead`), so what the run
+ * writes after that records the chats that decide whether its words show.
  */
 export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
-  if (!planWordsHiddenFrom(agent, t)) return t;
+  if (!planWordsHiddenFrom(agent, t)) {
+    if ('effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect);
+    return t;
+  }
   // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run
   // from it (`endedLabel`): blanked, a stop lynox made would read as the owner's.
   const stored = (t as { last_run_result?: unknown }).last_run_result;

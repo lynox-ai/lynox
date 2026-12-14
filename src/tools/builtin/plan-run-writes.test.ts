@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
-import { taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
+import { forChatReader, taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
 import { sourceChatsOf } from './private-thread.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -107,6 +107,49 @@ describe('what the run of a plan writes records the chats of that plan', () => {
     const id = createdId(await writeIn('t-open', 'Written by the open run', 'c-run'), 'Written by the open run');
     expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-run']);
     expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain('Written by the open run');
+  });
+
+  /** In the run of `planId`, lists the plans as `reader`, then writes a plan with `title`. */
+  const listThenWrite = (planId: string | undefined, reader: RequestPrincipal, title: string): Promise<{ list: string; id: string }> => {
+    const run = async (): Promise<{ list: string; id: string }> => {
+      const list = await taskListTool.handler({}, agent(reader, 'c-run'));
+      const out = await taskCreateTool.handler({ title, description: 'Words of t-closed, copied', schedule: '0 9 * * 2' }, agent(reader, 'c-run'));
+      return { list, id: createdId(out, title) };
+    };
+    return planId === undefined ? run() : runAsRunOfPlan(planId, run);
+  };
+
+  it('hides a plan the run of an open plan writes after it was given a hidden plan whole, from the reader that plan hides from; the owner reads it whole', async () => {
+    const { list, id } = await listThenWrite('t-open', OWNER_PRINCIPAL, 'Copied by the run');
+    expect(lineOf(list, 't-closed')).toContain('Words of t-closed');
+    expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+    const ida = lineOf(await taskListTool.handler({}, agent(IDA)), id);
+    expect(ida).toContain(`${id} ${NOTICE}`);
+    expect(ida).not.toContain('Copied by the run');
+    expect(lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), id)).toContain('Copied by the run');
+  });
+
+  it('CONTROL: notes nothing for a plan whose words the run was not given, so the plan it writes stays readable', async () => {
+    const { list, id } = await listThenWrite('t-open', IDA, 'Written after a hidden line');
+    expect(lineOf(list, 't-closed')).toContain(`t-closed ${NOTICE}`);
+    expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-run']);
+    expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain('Written after a hidden line');
+  });
+
+  it('CONTROL: notes nothing outside a plan\'s run, and a later run starts with nothing noted', async () => {
+    const { id } = await listThenWrite(undefined, OWNER_PRINCIPAL, 'Copied in a chat');
+    expect(history.getContentChats('trigger', id)).toEqual(['c-run']);
+    await listThenWrite('t-open', OWNER_PRINCIPAL, 'Copied by a first run');
+    const next = createdId(await writeIn('t-open', 'Written by a second run', 'c-run'), 'Written by a second run');
+    expect([...history.getContentChats('trigger', next)].sort()).toEqual(['c-open', 'c-run']);
+  });
+
+  it('refuses to give a plan whole in a run whose plans cannot be judged, and gives it outside a run', () => {
+    const blind = agent(OWNER_PRINCIPAL, 'c-run');
+    blind.toolContext.runHistory = null;
+    const t = { id: 't-closed', title: 'Words of t-closed', effect: 'run_agent' as const, source: 'cron' };
+    expect(forChatReader(blind, t)).toBe(t);
+    expect(() => runAsRunOfPlan('t-open', () => forChatReader(blind, t))).toThrow(/cannot be judged/);
   });
 
   it('records the chat alone for a write outside a plan\'s run', async () => {
