@@ -1760,6 +1760,17 @@ const MIGRATIONS: string[] = [
   // NULL when none is left. Ids only, nothing a user wrote. NULL on every older row.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (81);
    ALTER TABLE deleted_threads ADD COLUMN cleanup_json TEXT;`,
+  // v82: the Google files a thread's conversation read (`CreatedDocuments.noteRead`), by ID only:
+  // a write to one of them after outside content is asked about. Kept on disk because a resume
+  // finds them again only in the tool calls its history still holds, and a compaction summarizes
+  // those away. Written in the transaction of the thread's next message, as `thread_read_outside`
+  // is; only ever inserted, deleted with its thread. No title: that is the file's own text.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (82);
+   CREATE TABLE IF NOT EXISTS thread_read_files (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     file_id TEXT NOT NULL,
+     PRIMARY KEY (thread_id, file_id)
+   );`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */

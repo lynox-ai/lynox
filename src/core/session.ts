@@ -104,7 +104,7 @@ import { noteRunReadChats } from './plan-run-context.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
-import { CreatedDocuments } from './created-documents.js';
+import { CreatedDocuments, threadReadFilesRecord } from './created-documents.js';
 import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
@@ -680,7 +680,12 @@ export class Session {
    * (or, in the Set/Map's case, leaked) for the lifetime of the process.
    */
   private readonly _searchResultAddresses = new SearchResultAddresses();
-  private readonly _createdDocuments = new CreatedDocuments();
+  // The files this conversation read are kept in its thread too, so a reload still asks before a
+  // write to one of them (`threadReadFilesRecord`).
+  private readonly _createdDocuments = new CreatedDocuments(threadReadFilesRecord(
+    () => this.engine.getThreadStore(),
+    () => this.sessionId,
+  ));
   /** The conversation's allowed link targets, written to its thread as they are noted. */
   // The live chat learns each target as it happens, so the answer that cites it renders it as a link.
   private readonly _allowedTargets = new AllowedTargets(conversationTargetSink(

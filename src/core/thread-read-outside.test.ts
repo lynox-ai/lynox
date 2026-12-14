@@ -83,6 +83,63 @@ describe('ThreadStore: the record of outside reads', () => {
   });
 });
 
+describe('ThreadStore: the record of the files a conversation read', () => {
+  const rows = (h: RunHistory): Array<{ thread_id: string; file_id: string }> =>
+    h.getDb().prepare('SELECT thread_id, file_id FROM thread_read_files ORDER BY file_id').all() as Array<{ thread_id: string; file_id: string }>;
+  const failFiles = (h: RunHistory): void => {
+    h.getDb().exec("CREATE TRIGGER fail_read_files BEFORE INSERT ON thread_read_files BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  };
+
+  it('an armed file is written with the thread\'s next message, and read back with it', () => {
+    const { store, history } = open();
+    store.armReadFile('th', 'FileA_0123456789');
+    store.armReadFile('th', 'FileB_0123456789');
+    expect(rows(history)).toEqual([]);
+    expect([...store.readFiles('th')].sort(), 'armed counts before it is written').toEqual(['FileA_0123456789', 'FileB_0123456789']);
+    store.appendMessages('th', [{ role: 'user', content: 'tool result' }], 0);
+    expect(rows(history)).toEqual([{ thread_id: 'th', file_id: 'FileA_0123456789' }, { thread_id: 'th', file_id: 'FileB_0123456789' }]);
+    expect([...new ThreadStore(history.getDb()).readFiles('th')].sort(), 'a store built afresh reads them').toEqual(['FileA_0123456789', 'FileB_0123456789']);
+  });
+
+  it('when the record cannot be written, the message is not stored either, and the file stays armed', () => {
+    const { store, history } = open();
+    failFiles(history);
+    store.armReadFile('th', 'FileA_0123456789');
+    expect(() => store.appendMessages('th', [{ role: 'user', content: 'tool result' }], 0)).toThrow(ReadOutsideUnrecordedError);
+    expect(count(history, 'SELECT COUNT(*) AS n FROM thread_messages')).toBe(0);
+    expect(store.readFiles('th').has('FileA_0123456789')).toBe(true);
+    history.getDb().exec('DROP TRIGGER fail_read_files');
+    store.appendMessages('th', [{ role: 'user', content: 'weiter' }], 0);
+    expect(rows(history)).toEqual([{ thread_id: 'th', file_id: 'FileA_0123456789' }]);
+    expect((store as unknown as { _readFilesArmed: Map<string, Set<string>> })._readFilesArmed.has('th')).toBe(false);
+  });
+
+  it('CONTROL: a thread armed with no file writes no row, even where the record cannot be written', () => {
+    const { store, history } = open();
+    failFiles(history);
+    store.appendMessages('th', [{ role: 'user', content: 'hallo' }], 0);
+    expect(count(history, 'SELECT COUNT(*) AS n FROM thread_messages')).toBe(1);
+    expect(store.readFiles('th').size).toBe(0);
+  });
+
+  it('another thread\'s file is neither written with this thread\'s message nor read as its own', () => {
+    const { store, history } = open();
+    store.createThread('other');
+    store.armReadFile('other', 'FileO_0123456789');
+    store.appendMessages('th', [{ role: 'user', content: 'x' }], 0);
+    expect(rows(history)).toEqual([]);
+    expect(store.readFiles('th').size).toBe(0);
+  });
+
+  it('the rows go with their thread', () => {
+    const { store, history } = open();
+    store.armReadFile('th', 'FileA_0123456789');
+    store.appendMessages('th', [{ role: 'user', content: 'x' }], 0);
+    history.getDb().prepare('DELETE FROM threads WHERE id = ?').run('th');
+    expect(rows(history)).toEqual([]);
+  });
+});
+
 describe('migration v75: escalation threads from before the record', () => {
   it('marks every escalation thread, and no other, and runs again without effect', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-read-outside-v75-'));
@@ -100,7 +157,7 @@ describe('migration v75: escalation threads from before the record', () => {
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(81);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(82);
     const marked = (): string[] => (upgraded.getDb().prepare('SELECT thread_id FROM thread_read_outside ORDER BY thread_id').all() as Array<{ thread_id: string }>).map((r) => r.thread_id);
     expect(marked()).toEqual(['escalation-run-7', 'escalation-watch-1', 'escalation-watch-1-2']);
     const reopened = new ThreadStore(upgraded.getDb());
@@ -138,7 +195,7 @@ describe('migration v76: escalation threads seeded before their grant set kept u
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(81);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(82);
     const rows = (): Array<{ thread_id: string; grant_id: string }> =>
       upgraded.getDb().prepare('SELECT thread_id, grant_id FROM conversation_grants ORDER BY thread_id, grant_id').all() as Array<{ thread_id: string; grant_id: string }>;
     expect(rows()).toEqual([
