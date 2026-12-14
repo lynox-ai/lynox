@@ -27,6 +27,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
+import { Containment } from './containment.js';
 import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
@@ -233,6 +234,28 @@ afterEach(() => {
 });
 
 describe('applying an external run', () => {
+  it('a contained run halts before it reads a target whose key leaves its store, and sends nothing', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([{ target: url(0), after: { price: '15' } }, { target: url(1), after: { price: '9.5' } }], c);
+      // A key the web parser reads to another host, though it does not start with a scheme and two slashes.
+      engineDb.getDb().prepare('UPDATE bulk_targets SET target_key = ? WHERE run_id = ? AND seq = 0').run('https:\\\\other.example.com\\products\\0', runId);
+      seedProbe();
+      const approved = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)! });
+      if (!approved.ok) throw new Error(approved.reason);
+      // Contained for the store's connection at the run's own host: the lock holds, so the writer is built.
+      new Containment(engineDb.getDb(), null).contain({ kind: 'bulk_run', id: runId }, { kind: 'api', connectionId: 'shop' }, HOST);
+      s.requests.length = 0;
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, haltReason: BULK_HALT_REASONS.containedTarget });
+      expect(s.requests).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
   it('patches exactly the planned fields, reads each target back, and the first tick after approval writes (§6 P5)', async () => {
     const s = shop();
     const restore = serve(s);

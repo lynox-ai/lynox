@@ -217,17 +217,15 @@ describe('the unknown host stays, on each way a chat comes to it', () => {
     expect(() => externalRun(ACME, 'lost')).toThrow(expect.objectContaining({ targetCause: 'unknown_host' }) as Error);
   });
 
-  it('3: a boot whose copy cannot be read writes nothing and throws nothing; a plan from the chat is still refused', () => {
+  it('3: a boot whose copy cannot be read writes nothing and throws nothing; the chat it would have restored, once its copy reads again, plans no run', () => {
     const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const broken = { allRows: () => { throw new Error('disk I/O error'); }, connections: () => { throw new Error('disk I/O error'); } } as unknown as ContainmentMirror;
+    mirror.write('lost', X);
     expect(restoreUnknownHosts(broken, db())).toBe(0);
     expect(err.mock.calls.map((c) => String(c[0])).join('')).toMatch(/history\.db's copy could not be read at boot/);
-    const planning = new BulkLedger(engineDb, broken);
-    expect(() => planning.recordExternalPlan({
-      createdBy: 'lost', planningThread: 'lost', principal: OWNER_PRINCIPAL, host: ACME,
-      targets: [{ key: `https://${ACME}/admin/api/2025-10/products/1.json`, after: { status: 'draft' } }],
-      contract: { version: 1, grants: [] } as never,
-    })).toThrow();
+    expect(hosts('thread', 'lost')).toEqual([]);
+    // The copy reads again: the chat it holds feeds no run, though engine.db has no row of it.
+    expect(() => externalRun(ACME, 'lost')).toThrow(expect.objectContaining({ targetCause: 'unknown_host' }) as Error);
     expect(db().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
   });
 });
@@ -362,7 +360,14 @@ describe('keyLeavesHost: the per-target belt', () => {
     [`https://${OTHER}/admin/api/2025-10/products/1.json`, true],
     [`HTTP://${OTHER}/x`, true],
     ['https://[::1/x', true],
-  ])('%s leaves %s: %s', (key, leaves) => {
+    // Spellings the web parser reads to another host: a backslash, one slash, a leading space, a tab.
+    [`https:\\\\${OTHER}\\x`, true],
+    [`https:/${OTHER}/x`, true],
+    [` https://${OTHER}/x`, true],
+    [`ht\ttps://${OTHER}/x`, true],
+    [`https:\\\\${ACME}\\x`, false],
+    ['mailto:someone@other.myshopify.com', false],
+  ])('%s leaves: %s', (key, leaves) => {
     expect(keyLeavesHost(key, ACME)).toBe(leaves);
   });
 });

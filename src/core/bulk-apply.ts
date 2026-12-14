@@ -1083,23 +1083,27 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
   };
 }
 
-/** The writer for a run's target system, or null when it cannot be reached. An external
- *  run's writer comes from `external`, which the worker builds from the engine's stores. */
 /**
- * Whether a target's key names a host other than `host`: a key that is a web address, by its
- * hostname, as the funnel matches a request's host. Any other key (a Shopify id such as
- * `gid://shopify/Product/1`, a path) names no host and goes to the run's own. A web address that
- * does not parse leaves.
+ * Whether a target's key names a host other than `host`: a key the web parser reads as an http or
+ * https address, by its hostname, as the external writer reads it (`new URL`) and the funnel
+ * matches a request's host. So a spelling it reads to another host (a backslash, one slash, a
+ * leading space) leaves too. Any other key (a Shopify id such as `gid://shopify/Product/1`, a path)
+ * names no host and goes to the run's own. A key that starts like a web address and does not parse
+ * leaves.
  */
 export function keyLeavesHost(key: string, host: string): boolean {
-  if (!/^https?:\/\//i.test(key)) return false;
+  let url: URL;
   try {
-    return normalizeHostForMatch(new URL(key).hostname) !== normalizeHostForMatch(host);
+    url = new URL(key);
   } catch {
-    return true;
+    return /^\s*https?:/i.test(key);
   }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  return normalizeHostForMatch(url.hostname) !== normalizeHostForMatch(host);
 }
 
+/** The writer for a run's target system, or null when it cannot be reached. An external
+ *  run's writer comes from `external`, which the worker builds from the engine's stores. */
 export function bulkWriterFor(
   run: BulkRunForApply, store: DataStore | null, external: ((run: BulkRunForApply) => TargetWriter | null) | null = null,
 ): TargetWriter | null {
