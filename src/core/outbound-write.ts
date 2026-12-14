@@ -1116,6 +1116,8 @@ const WP_ABILITIES = /\/wp-abilities\/v\d+(?:\/.*)?$/;
  * before WooCommerce 11.3.
  */
 const WP_MCP = /\/(?:mcp\/mcp-adapter-[a-z0-9-]+|mcp-adapter\/v\d+\/[^/]+|woocommerce\/mcp)(?:\/.*)?$/;
+/** What WooCommerce's checkout sets off, by its store route or by the classic checkout ({@link WriteRequestReading.classicCheckout}). */
+export const STORE_CHECKOUT_SAYS = 'WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email';
 /** Jetpack's connection of the site to WordPress.com, every route under it. */
 const WP_JETPACK = /\/jetpack\/v\d+(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
@@ -1271,25 +1273,25 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // The site's connection to WordPress.com (Jetpack, which WooCommerce ships): its writes register
   // the site, connect a user's account to it or move the connection to another owner, and
   // WordPress.com then acts on the site with that user's rights. Every write under it counts.
-  { path: WP_JETPACK, fields: 'any', effect: 'credential', says: 'Jetpack connects the site to WordPress.com or changes whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights' },
+  { path: WP_JETPACK, fields: 'any', effect: 'credential', says: 'A write to Jetpack can connect the site to WordPress.com or change whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights' },
   // WooCommerce's store checkout places an order and takes its payment with the payment method the
   // request names, for a new order or one awaiting payment, and the store batch route runs checkout
   // requests as well. The cart's own routes act on the cart of the signed-in user and keep their flow.
-  { path: WOO('store(?:/v\\d+)?/(?:checkout(?:/\\d+)?|batch)', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store checkout places an order and takes its payment with the payment method the request names, and emails the order to the customer and the shop' },
+  { path: WOO('store(?:/v\\d+)?/(?:checkout(?:/\\d+)?|batch)', ''), fields: 'any', effect: 'money', says: STORE_CHECKOUT_SAYS },
   // PayPal's routes in WooCommerce: one creates a payment order at PayPal for an order, the other
   // takes a webhook as PayPal's word that a payment was approved or completed, which captures the
   // payment and completes the order.
-  { path: WOO('(?:paypal-webhooks|paypal-buttons/create-order)', ''), fields: 'any', effect: 'money', says: 'WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed, captures it and emails the customer' },
+  { path: WOO('(?:paypal-webhooks|paypal-buttons/create-order)', ''), fields: 'any', effect: 'money', says: 'WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed and then completes the order\'s payment and emails the customer' },
   // The system status tools: one resets the shop's user roles and their rights, others delete tax
   // rates or sessions, and a plugin may add a tool of its own.
   { path: WOO('system_status/tools/[a-z0-9_-]+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added' },
   // An admin note's action runs what the note offers: in WooCommerce itself that installs and
   // activates plugins, or turns on sending the shop's usage data to WooCommerce.com, and a plugin
-  // may hook its own.
-  { path: WOO('admin/notes/\\d+/action/\\d+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs an admin note\'s action, which can install and activate plugins or start sending the shop\'s data to WooCommerce.com' },
+  // may hook its own. The note's id is read without its sign, as WooCommerce reads it.
+  { path: WOO('admin/notes/-?\\d+/action/\\d+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs an admin note\'s action, which can install and activate plugins, start sending the shop\'s usage data to WooCommerce.com, or do what a plugin\'s note offers' },
   // The onboarding profile is sent to WooCommerce.com, and an address set in it with marketing
   // agreed is signed up for WooCommerce's marketing mail.
-  { path: WOO('onboarding/profile', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce sends the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail' },
+  { path: WOO('onboarding/profile', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce can send the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail' },
   // An order's receipt is written as a file readable at a public address without a sign-in, for as
   // long as the request names.
   { path: WOO('orders/\\d+/receipt', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce makes a receipt of the order, with the customer\'s details, readable by anyone at a public address for as long as the request names' },
@@ -1388,7 +1390,8 @@ export function outboundEffectReasons(
   if (effectOfReading(reading) === null) return [];
   if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
   if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
-  if (reading.everyField) return [UNCLEAR_SAYS.part_unread];
+  // What a part not read sets is not known; the classic checkout, read by name, still is.
+  if (reading.everyField) return reading.classicCheckout ? [STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread] : [UNCLEAR_SAYS.part_unread];
   const reasons: string[] = [];
   for (const entry of entriesOnPath(reading)) {
     const { fields, meta } = entry;
@@ -1396,6 +1399,7 @@ export function outboundEffectReasons(
       || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
     if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
   }
+  if (reading.classicCheckout && !reasons.includes(STORE_CHECKOUT_SAYS)) reasons.push(STORE_CHECKOUT_SAYS);
   // A route of the table that serves the tools already says what a tool call there does.
   if (reading.toolCall && reasons.length === 0) reasons.push(TOOL_CALL_SAYS);
   if (reading.unclear) {
@@ -1454,6 +1458,13 @@ interface WriteRequestReading {
    * Another JSON-RPC method keeps its flow.
    */
   readonly toolCall: boolean;
+  /**
+   * It may run WooCommerce's classic checkout, on any host ({@link namesClassicCheckout}): the
+   * checkout form's fields, the checkout's admin-ajax action, the pay form of an order awaiting
+   * payment, or the checkout's `wc-ajax` request. These are read by name on any path, so they
+   * count wherever they are sent.
+   */
+  readonly classicCheckout: boolean;
 }
 
 /**
@@ -1592,7 +1603,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: true }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1696,7 +1707,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const legacyApi = namesLegacyApi(url, parsed, body);
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall };
+  const classicCheckout = namesClassicCheckout(url, parsed, body);
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall, classicCheckout };
 }
 
 /**
@@ -1706,14 +1718,63 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
  * to find them, so a value that only mentions the word counts too. The URL is read as written and
  * as parsed, which is the form that is sent.
  */
-const LEGACY_API_WORD = new RegExp(
-  [...'wc-api'].map((c) => {
+const LEGACY_API_WORD = new RegExp(escapedWord('wc-api'), 'i');
+
+/**
+ * A word as a pattern that reads each of its characters as written or escaped (`%2d`, `%252d`,
+ * `%u002d`, `-`), a letter in either case; an `_` also as each character PHP turns into one
+ * in a field name (`.`, a space, `+` for a space in a form, `[`), each as written or escaped.
+ */
+function escapedWord(word: string): string {
+  const escaped = (chars: readonly string[]): string => {
     // A letter escaped in either case: `%41` is `A`.
-    const hex = `(?:${[...new Set([c, c.toUpperCase()])].map((l) => l.charCodeAt(0).toString(16).padStart(2, '0')).join('|')})`;
-    return `(?:${c}|%(?:25)*${hex}|%u00${hex}|\\\\u00${hex})`;
-  }).join(''),
+    const hex = `(?:${[...new Set(chars.flatMap((c) => [c, c.toUpperCase()]))].map((l) => l.charCodeAt(0).toString(16).padStart(2, '0')).join('|')})`;
+    return `%(?:25)*${hex}|%u00${hex}|\\\\u00${hex}`;
+  };
+  return [...word].map((c) => (c === '_'
+    ? `(?:[_. +[]|${escaped(['_', '.', ' ', '+', '['])})`
+    : `(?:${c.replace(/[-.]/g, '\\$&')}|${escaped([c])})`)).join('');
+}
+
+/**
+ * The names of WooCommerce's classic checkout ({@link WriteRequestReading.classicCheckout}) in a
+ * URL or a body: the checkout form's fields (`woocommerce_checkout_place_order`,
+ * `woocommerce_checkout_update_totals`), the checkout's admin-ajax action (`woocommerce_checkout`)
+ * and the pay form's field (`woocommerce_pay`), each as a whole name, and not where it is the key
+ * inside a bracket (`x[woocommerce_pay]`), which PHP keeps under another field. Read as
+ * {@link LEGACY_API_WORD} is: the request is not taken apart, so a value that only mentions one
+ * counts too.
+ */
+const CLASSIC_CHECKOUT_WORD = new RegExp(
+  `(?<!\\[)(?:${escapedWord('woocommerce_checkout')}(?:${escapedWord('_place_order')}|${escapedWord('_update_totals')})?|${escapedWord('woocommerce_pay')})(?![a-z0-9_])`,
   'i',
 );
+const WC_AJAX_WORD = new RegExp(escapedWord('wc-ajax'), 'i');
+/** A `wc-ajax` action read as plain: any other may be the checkout once WordPress cleans it. */
+const PLAIN_WC_AJAX = /^[a-z0-9_-]+$/;
+
+/**
+ * Whether a request may run WooCommerce's classic checkout, on any host and path: it names one of
+ * {@link CLASSIC_CHECKOUT_WORD} anywhere in its URL or a body; or it names `wc-ajax` in its URL and
+ * a query a server reads gives that key a value that is the checkout, or one that is not plain,
+ * which WordPress may clean into the checkout. A query not read counts as the checkout.
+ */
+function namesClassicCheckout(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
+  if (CLASSIC_CHECKOUT_WORD.test(url) || CLASSIC_CHECKOUT_WORD.test(parsed.href)) return true;
+  for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (CLASSIC_CHECKOUT_WORD.test(text)) return true;
+  if (!WC_AJAX_WORD.test(url) && !WC_AJAX_WORD.test(parsed.href)) return false;
+  for (const search of urlQueryStrings(url)) {
+    if (search === UNREAD_QUERY) return true;
+    for (const params of queryReadings(search)) {
+      for (const [key, value] of params) {
+        if (queryKeyName(key) !== 'wc-ajax') continue;
+        const action = value.trim().toLowerCase();
+        if (!PLAIN_WC_AJAX.test(action) || action === 'checkout') return true;
+      }
+    }
+  }
+  return false;
+}
 function namesLegacyApi(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
   if (LEGACY_API_WORD.test(url) || LEGACY_API_WORD.test(parsed.href)) return true;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (LEGACY_API_WORD.test(text)) return true;
@@ -1800,6 +1861,7 @@ function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null
     const metaField = reading.everyField ? 'meta_data' : reading.metaValues.map((v) => metaDataField(v, fields, meta)).find((f) => f !== null);
     if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
   }
+  if (reading.classicCheckout) return { field: null, effect: 'money', says: STORE_CHECKOUT_SAYS };
   if (reading.toolCall) return { field: 'method', effect: 'third_party_mail', says: TOOL_CALL_SAYS };
   if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS[reading.unclearWhy ?? 'route'] };
   return null;

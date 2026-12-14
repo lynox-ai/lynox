@@ -510,18 +510,18 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'Über die Abilities-Route kann WordPress eine Fähigkeit ausführen, die ein Plugin registriert hat, etwa wenn WooCommerce den Lagerbestand eines Produkts ändert oder den Status einer Bestellung ändert oder ihr eine Kundennotiz hinzufügt, wobei der Kunde eine E-Mail erhalten kann',
   ['A tool call to an MCP server runs a tool the server offers, with an effect lynox cannot read: on a WordPress site it can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer']:
     'Ein Tool-Aufruf an einen MCP-Server führt ein Tool des Servers aus, dessen Wirkung lynox nicht lesen kann: Auf einer WordPress-Website kann es den Lagerbestand eines Produkts ändern oder den Status einer Bestellung ändern oder ihr eine Kundennotiz hinzufügen, wobei der Kunde eine E-Mail erhalten kann',
-  ['Jetpack connects the site to WordPress.com or changes whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights']:
-    'Jetpack verbindet die Website mit WordPress.com oder ändert, unter wessen Konto die Verbindung läuft, und WordPress.com kann dann mit den Rechten dieses Benutzers auf der Website handeln',
-  ['WooCommerce\'s store checkout places an order and takes its payment with the payment method the request names, and emails the order to the customer and the shop']:
-    'Über den Checkout des Shops legt WooCommerce eine Bestellung an, nimmt die Zahlung mit der Zahlungsart der Anfrage entgegen und schickt die Bestellung per E-Mail an den Kunden und den Shop',
-  ['WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed, captures it and emails the customer']:
-    'WooCommerce legt für eine Bestellung eine Zahlung bei PayPal an oder nimmt eine Nachricht als Bestätigung von PayPal, dass eine Zahlung freigegeben oder abgeschlossen ist, zieht sie ein und schickt dem Kunden eine E-Mail',
+  ['A write to Jetpack can connect the site to WordPress.com or change whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights']:
+    'Ein Schreibzugriff auf Jetpack kann die Website mit WordPress.com verbinden oder ändern, unter wessen Konto die Verbindung läuft, und WordPress.com kann dann mit den Rechten dieses Benutzers auf der Website handeln',
+  ['WooCommerce\'s store checkout can place an order and take its payment with the payment method the request names, and the customer and the shop then get the order by email']:
+    'Über den Checkout des Shops kann WooCommerce eine Bestellung anlegen und die Zahlung mit der Zahlungsart der Anfrage einziehen, und der Kunde und der Shop erhalten die Bestellung dann per E-Mail',
+  ['WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed and then completes the order\'s payment and emails the customer']:
+    'WooCommerce legt für eine Bestellung eine Zahlung bei PayPal an, oder es wertet eine Nachricht als Bestätigung von PayPal, dass eine Zahlung freigegeben oder abgeschlossen ist, und schliesst dann die Zahlung der Bestellung ab und schickt dem Kunden eine E-Mail',
   ['WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added']:
     'WooCommerce führt ein Systemwerkzeug aus, das die Benutzerrollen des Shops samt ihren Rechten zurücksetzen, seine Steuersätze oder Sitzungen löschen oder ein von einem Plugin hinzugefügtes Werkzeug ausführen kann',
-  ['WooCommerce runs an admin note\'s action, which can install and activate plugins or start sending the shop\'s data to WooCommerce.com']:
-    'WooCommerce führt die Aktion einer Admin-Notiz aus, die Plugins installieren und aktivieren oder das Senden von Shopdaten an WooCommerce.com starten kann',
-  ['WooCommerce sends the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail']:
-    'WooCommerce sendet das Onboarding-Profil des Shops an WooCommerce.com, und eine darin gesetzte E-Mail-Adresse mit Zustimmung zum Marketing wird für die Marketing-E-Mails von WooCommerce angemeldet',
+  ['WooCommerce runs an admin note\'s action, which can install and activate plugins, start sending the shop\'s usage data to WooCommerce.com, or do what a plugin\'s note offers']:
+    'WooCommerce führt die Aktion einer Admin-Notiz aus, die Plugins installieren und aktivieren, das Senden von Nutzungsdaten des Shops an WooCommerce.com starten oder tun kann, was die Notiz eines Plugins anbietet',
+  ['WooCommerce can send the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail']:
+    'WooCommerce kann das Onboarding-Profil des Shops an WooCommerce.com senden, und eine darin gesetzte E-Mail-Adresse mit Zustimmung zum Marketing wird für die Marketing-E-Mails von WooCommerce angemeldet',
   ['WooCommerce makes a receipt of the order, with the customer\'s details, readable by anyone at a public address for as long as the request names']:
     'WooCommerce erstellt eine Quittung der Bestellung mit den Daten des Kunden, die jeder unter einer öffentlichen Adresse lesen kann, so lange, wie die Anfrage angibt',
   ['An MCP route on the site can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer']:

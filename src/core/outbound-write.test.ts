@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -1263,6 +1263,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the shop\'s user roles reset', `${WP}/wc/v3/system_status/tools/reset_roles`, 'PUT', '{"confirm":true}'],
       ['a tool a plugin added', `${WP}/wc/v2/system_status/tools/my_plugin_tool`, 'POST', '{}'],
       ['an admin note\'s action', `${WP}/wc-analytics/admin/notes/3/action/4`, 'POST', '{}'],
+      ['an admin note\'s action under a signed note id', `${WP}/wc-analytics/admin/notes/-3/action/4`, 'POST', '{}'],
       ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`, 'POST', '{"store_email":"a@example.test","is_agree_marketing":true}'],
       ['an order receipt', `${WP}/wc/v3/orders/5/receipt`, 'POST', '{"expiration_days":365}'],
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
@@ -2767,5 +2768,59 @@ describe('a write that calls a tool of an MCP server', () => {
   });
   it('keeps the flow of a read', () => {
     expect(isOutboundEffectFieldWrite(`${RPC}?method=tools/call`, 'GET', undefined, JSON_CT)).toBe(false);
+  });
+});
+
+describe('the classic checkout', () => {
+  const SHOP = 'https://shop.example.com';
+  const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+  const JSON_CT = { 'content-type': 'application/json' };
+  const PARTS = { 'content-type': 'multipart/form-data; boundary=b' };
+  const part = (name: string): string => `--b\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n1\r\n--b--\r\n`;
+  it.each([
+    ['the checkout form placing an order', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order=1&payment_method=cod&billing_email=a%40example.test', FORM],
+    ['the checkout form updating its totals', `${SHOP}/checkout/`, 'woocommerce_checkout_update_totals=1&payment_method=cod', FORM],
+    ['the checkout form sent to the site\'s root', `${SHOP}/`, 'payment_method=cod&woocommerce_checkout_place_order=1', FORM],
+    ['the checkout\'s wc-ajax request', `${SHOP}/?wc-ajax=checkout`, 'payment_method=cod&billing_email=a%40example.test', FORM],
+    ['the checkout\'s wc-ajax request on another path', `${SHOP}/shop/?wc-ajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request in capitals', `${SHOP}/?WC-AJAX=Checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request named twice', `${SHOP}/?wc-ajax=update_order_review&wc-ajax=checkout`, 'payment_method=cod', FORM],
+    ['a wc-ajax request whose action WordPress may clean into the checkout', `${SHOP}/?wc-ajax=check%2541out`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request with an escaped name', `${SHOP}/?wc%2Dajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_checkout&payment_method=cod', FORM],
+    ['the checkout\'s admin-ajax action in the query', `${SHOP}/wp-admin/admin-ajax.php?action=woocommerce_checkout`, 'payment_method=cod', FORM],
+    ['the pay form of an order awaiting payment', `${SHOP}/checkout/order-pay/12/?pay_for_order=true&key=wc_order_x`, 'woocommerce_pay=1&payment_method=bacs', FORM],
+    ['the pay form with its field named twice', `${SHOP}/checkout/order-pay/12/?key=wc_order_x`, 'woocommerce_pay=1&woocommerce_pay=2', FORM],
+    ['the checkout form as parts', `${SHOP}/checkout/`, part('woocommerce_checkout_place_order'), PARTS],
+    ['the checkout form\'s field in capitals', `${SHOP}/checkout/`, 'WooCommerce_Checkout_Place_Order=1', FORM],
+    ['the checkout form\'s field escaped', `${SHOP}/checkout/`, 'woocommerce%5Fcheckout%5Fplace%5Forder=1', FORM],
+    ['the checkout form\'s field as PHP renames it', `${SHOP}/checkout/`, 'woocommerce.checkout place+order=1', FORM],
+    ['the checkout form\'s field as a list', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order[]=1', FORM],
+    ['the checkout form\'s field in a body declared as JSON', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order=1', JSON_CT],
+    ['the checkout form\'s field in a body that does not parse', `${SHOP}/checkout/`, '{"a":woocommerce_checkout_place_order', JSON_CT],
+    ['the checkout form\'s field without a Content-Type', `${SHOP}/checkout/`, 'woocommerce_checkout_place_order=1', {}],
+  ] as const)('holds %s', (_how, url, body, headers) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'money', says: STORE_CHECKOUT_SAYS });
+  });
+  it.each([
+    ['the checkout form without its field', `${SHOP}/checkout/`, 'payment_method=cod&billing_email=a%40example.test', FORM],
+    ['another wc-ajax request', `${SHOP}/?wc-ajax=update_order_review`, 'payment_method=cod', FORM],
+    ['a wc-ajax request that only starts like the checkout', `${SHOP}/?wc-ajax=checkout_extra`, 'x=1', FORM],
+    ['another admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_update_order_review', FORM],
+    ['the checkout page\'s shortcode in a page', 'https://api.example.com/pages/5', '{"content":"[woocommerce_checkout]"}', JSON_CT],
+    ['a field kept under another field', `${SHOP}/checkout/`, 'x[woocommerce_pay]=1', FORM],
+    ['a name that only starts like the checkout\'s', 'https://api.example.com/options', '{"woocommerce_checkout_page_id":5,"woocommerce_payments_enabled":true}', JSON_CT],
+  ] as const)('keeps the flow of %s', (_how, url, body, headers) => {
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)).toBeNull();
+  });
+  it('names the checkout as the reason', () => {
+    expect(outboundEffectReasons(`${SHOP}/checkout/`, 'POST', 'woocommerce_checkout_place_order=1', FORM)).toEqual([STORE_CHECKOUT_SAYS]);
+    // A name that is not plain (`wc-ajax`) leaves what else the request sets unknown: both are named.
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'payment_method=cod', FORM)).toEqual([STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread]);
+    // CONTROL: the same request without the checkout gives none.
+    expect(outboundEffectReasons(`${SHOP}/?wc-ajax=update_order_review`, 'POST', 'payment_method=cod', FORM)).toEqual([]);
+  });
+  it('keeps the flow of a read', () => {
+    expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=checkout`, 'GET', undefined, FORM)).toBeNull();
   });
 });
