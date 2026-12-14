@@ -780,7 +780,9 @@ export function verdictTextRefusalOf(
     if (html.includes(field)) {
       // A list run always has its host; without one, links cannot be resolved: refused.
       if (run.storeHost === null) return { reason: 'not_canonical' };
-      const checked = checkMarkup({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
+      const checked = checkMarkup({
+        before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains, runsShortcodes: run.listForm === 'woocommerce',
+      });
       if (!checked.ok && checked.reason === 'shortcode_changed') shortcode = { reason: checked.reason };
       else if (!checked.ok) {
         return checked.reason === 'new_link_domain'

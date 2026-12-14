@@ -246,7 +246,9 @@ export type BulkInvalidReason =
    *  sends the canonical form (1130); kept for rows recorded before. */
   | 'markup_dropped_before'
   /** an HTML value holds a shortcode whose text the canonical form the run sends would change */
-  | 'shortcode_changed';
+  | 'shortcode_changed'
+  /** an HTML value of a shop that runs shortcodes adds one its field does not hold as often */
+  | 'shortcode_added';
 
 /** The rule kinds a schema refusal names. */
 const BULK_REFUSAL_KINDS: ReadonlySet<string> = new Set(SCHEMA_REFUSAL_KINDS);
@@ -4739,7 +4741,8 @@ export class BulkLedger {
       // The check first: it reads the value only within the reading bounds, and the canonical
       // form is parsed only for a value it passed.
       if (typeof value !== 'string') return 'refused';
-      if (!checkMarkup({ before: typeof was === 'string' ? was : null, after: value, storeHost: host, startDomains }).ok) {
+      // Minted for a Shopify run only (`shopifyApplyOf`), whose shop runs no shortcodes.
+      if (!checkMarkup({ before: typeof was === 'string' ? was : null, after: value, storeHost: host, startDomains, runsShortcodes: false }).ok) {
         byRule = true;
         continue;
       }

@@ -9,7 +9,7 @@ import { canonicalHtml } from './html-tree.js';
 const STORE = 'shop.example.com';
 
 function check(before: string | null, after: string, more: Partial<MarkupCheckInput> = {}): ReturnType<typeof checkMarkup> {
-  return checkMarkup({ before, after, storeHost: STORE, startDomains: [], ...more });
+  return checkMarkup({ before, after, storeHost: STORE, startDomains: [], runsShortcodes: false, ...more });
 }
 
 function reason(before: string | null, after: string, more: Partial<MarkupCheckInput> = {}): MarkupRefusal | 'ok' {

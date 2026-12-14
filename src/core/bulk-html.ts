@@ -292,7 +292,8 @@ export type MarkupRefusal =
   | 'not_canonical'
   | 'markup_dropped'
   | 'markup_dropped_before'
-  | 'shortcode_changed';
+  | 'shortcode_changed'
+  | 'shortcode_added';
 
 export interface MarkupCheckInput {
   /** The field's before-image; null where the target has none. */
@@ -303,6 +304,10 @@ export interface MarkupCheckInput {
   storeHost: string;
   /** The domains the owner gave at the start. */
   startDomains: readonly string[];
+  /** Whether the shop runs shortcodes when it shows the field (a WooCommerce run): there a
+   *  shortcode tag the before-image does not hold as often is refused. Which names run depends on
+   *  the plugins of each shop, which no run can know, so every bracketed text counts. */
+  runsShortcodes: boolean;
 }
 
 export type MarkupCheckResult = { ok: true } | {
@@ -513,6 +518,20 @@ export function shortcodeReferenceNotHeld(value: string, before: string): string
 }
 
 /**
+ * The first shortcode tag of a value that its before-image does not hold as often, or null: a
+ * multiset, byte for byte, like a comment. Opening, closing and self-closing tags count alike.
+ */
+export function shortcodeAddedBy(value: string, before: string): string | null {
+  const held = counts(shortcodeTagsOf(before));
+  for (const tag of shortcodeTagsOf(value)) {
+    const n = held.get(tag) ?? 0;
+    if (n === 0) return tag;
+    held.set(tag, n - 1);
+  }
+  return null;
+}
+
+/**
  * Why writing this value of one HTML field would change a shortcode in it, or null: the
  * `shortcode_changed` refusal of `checkMarkup`, for one field against that field's before-image.
  * The preview asks it per field, so the value it shows the owner is the one refused (1130).
@@ -533,7 +552,7 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * under an older one halts the run as `markupRuleChanged`, not as `contract`.
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 1;
+export const MARKUP_RULE_VERSION = 2;
 
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
@@ -573,6 +592,13 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     // `shortcode_changed`, so a value offered to copy never carries one.
     const shortcodeLinks = checkShortcodeLinks(input);
     if (!shortcodeLinks.ok) return shortcodeLinks;
+    // A shop that runs shortcodes shows a new one as whatever its plugins make of it: an embed,
+    // a gallery, another product. Refused, and before `shortcode_changed`, so a value carrying one
+    // is never offered to paste by hand.
+    if (input.runsShortcodes) {
+      const added = shortcodeAddedBy(input.after, before);
+      if (added !== null) return refused('shortcode_added', `The value adds a shortcode the shop would run: ${added}`);
+    }
     // A shortcode (`[name attr="…"]…[/name]`) is read by the shop's server from the stored string,
     // not by an HTML parser: the canonical form the run sends turns its `&`, `<` and `>` into
     // entities or cuts it at a `<`, so the shop would read another shortcode. Refused, not
@@ -612,7 +638,8 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
     const got = checkTrees(parseHtmlFragment(input.sent), parseHtmlFragment(input.back), {
-      before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains,
+      // Read back from a Shopify product only, whose shop runs no shortcodes.
+      before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,
     });
     return !got.ok && got.reason === 'hidden_char' ? { ok: true } : got;
   } catch {

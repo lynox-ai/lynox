@@ -12,7 +12,7 @@ import type { DefaultTreeAdapterTypes } from 'parse5';
 // says it could not list the field instead of reading it.
 
 const HOST = 'shop.example.com';
-const check = (after: string, before: string | null = null) => checkMarkup({ before, after, storeHost: HOST, startDomains: [] });
+const check = (after: string, before: string | null = null) => checkMarkup({ before, after, storeHost: HOST, startDomains: [], runsShortcodes: false });
 
 /** The names this module treats as text carriers, and the contexts a value may open. Which pair
  *  nests is read off the parser's own tree, independent of the check, so no test names it. */

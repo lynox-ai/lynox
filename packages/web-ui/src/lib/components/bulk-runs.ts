@@ -2833,6 +2833,8 @@ export function bulkInvalidText(
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
 	if (reason === 'comment_added' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.comment_added_woocommerce');
+	// Refused on a WooCommerce run only, whose shop runs shortcodes; the way out is WordPress itself.
+	if (reason === 'shortcode_added') return i18n.tf('bulk.invalid.shortcode_added', { where: i18n.t('bulk.invalid.where_woocommerce') });
 	// The HTML check's other refusals read as on Shopify: their sentences name a product and its
 	// description, which a WooCommerce product has too (U-539).
 	const wooHtml = context?.listForm === 'woocommerce' ? BULK_INVALID_HTML[reason] : undefined;
