@@ -10206,6 +10206,8 @@ describe('write approvals for the write the question showed (270)', () => {
         ['an escaped backslash before an escape that writes the u of the next one', String.raw`{"query":"mutation { bulkOperationRunMutation(mutation: \"mutation { transla\\\u00750074ionsRegister(resourceId: \\\"x\\\") { userErrors { message } } }\", stagedUploadPath: \"tmp/1/x.jsonl\") { bulkOperation { id } } }"}`],
         // The store may read a backslash before a letter that starts no escape by dropping it.
         ['a mutation passed on with a backslash a lenient decoder drops inside the field name', doc(RUN('mutation { tran\\slationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        // A found word wins over a block string this check cannot read: the refusal names it.
+        ['a mutation passed on in a block string with an escape in the field name', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation { a: \u0074ranslationsRegister(resourceId: "x") { userErrors { message } } }""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
       ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
@@ -10233,12 +10235,14 @@ describe('write approvals for the write the question showed (270)', () => {
         const { agent } = agent270();
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "T" }) { userErrors { message } } }') }, agent);
         expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
       });
 
       it('CONTROL: a product mutation to the store with an ordinary escape in its text is not refused for a translation', async () => {
         const { agent } = agent270();
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "Caf\\u00e9" }) { userErrors { message } } }') }, agent);
         expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
       });
 
       it('CONTROL: a product mutation to the store with a backslash path and a long backslash run in its variables is not refused for a translation', async () => {
@@ -10246,6 +10250,7 @@ describe('write approvals for the write the question showed (270)', () => {
         const body = doc('mutation($t: String!) { productUpdate(product: { id: "gid://shopify/Product/1", descriptionHtml: $t }) { userErrors { message } } }', { variables: { t: `C:\\users\\x and ${'\\'.repeat(100_000)}` } });
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
         expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
       });
 
       it('CONTROL: the same document to a host that is not a Shopify store is asked, not refused', async () => {
