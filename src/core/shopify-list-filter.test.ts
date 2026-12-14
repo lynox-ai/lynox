@@ -437,7 +437,9 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-list.ts | return isListForm(source.form) && BULK_LIST_FORMS[source.for',
     'core/bulk-list.ts | return isListForm(source.form) && Object.values(source.filte',
     'core/bulk-list.ts | return isShopifyListForm(source.form);',
-    // The translation list: stored only, never named by the planner; a locale only on it.
+    // The translation list: stored only, never named by the planner; a locale only on it. Its
+    // preview makes each product listed a target per text, in that locale.
+    'core/bulk-preview.ts | const items = source.form === SHOPIFY_TRANSLATION_LIST_FORM',
     'core/bulk-list.ts | case SHOPIFY_TRANSLATION_LIST_FORM: return \'shopify_product_',
     'core/bulk-list.ts | export const SHOPIFY_TRANSLATION_LIST_FORM = \'shopify_transl',
     'core/bulk-list.ts | if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {',

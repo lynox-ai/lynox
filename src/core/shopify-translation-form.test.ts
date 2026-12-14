@@ -1,18 +1,19 @@
 /**
- * The translation form as a member of the closed Shopify write forms, before it is wired: every
- * place that switches over the forms names it, and every one that would read or write for a run
- * answers nothing (fail-closed). Its bodies are built only from the engine's own documents.
+ * The translation form as a member of the closed Shopify write forms, before it writes: every
+ * place that switches over the forms names it, every one that would write for a run answers
+ * nothing (fail-closed), and a preview reads under a grant of exactly its own bodies. Its bodies
+ * are built only from the engine's own documents.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { shopifyReadRequest, shopifyTranslationReadBody, shopifyTranslationRegisterBody, shopifyTranslationRemoveBody, shopifyShopLocalesReadBody, shopifyWriteRequest } from './shopify-graphql.js';
-import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, translationWriteAccess } from './bulk-shopify.js';
+import { shopifyReadRequest, shopifyTranslationReadBodies, shopifyTranslationTargetKey, shopifyTranslationReadBody, shopifyTranslationRegisterBody, shopifyTranslationRemoveBody, shopifyShopLocalesReadBody, shopifyWriteRequest } from './shopify-graphql.js';
+import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, shopifyTranslationBeforeImage, shopifyTranslationListItems, translationWriteAccess } from './bulk-shopify.js';
 import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
 import { seoFieldsOfListForm } from './seo-text.js';
 import { htmlFieldsOfListForm } from './bulk-html.js';
 import type { ExternalClient } from './bulk-external.js';
-import { withShopifyApply } from '../tools/permission-guard.js';
+import { contractGrants, withShopifyApply, withShopifyRead } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 
 const HOST = 'my-store.myshopify.com';
@@ -137,3 +138,41 @@ describe('the translation list', () => {
     expect(htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual([]);
   });
 });
+
+describe('the reads of a translation run', () => {
+  const t = (n: number, key: string, locale = 'fr'): string => shopifyTranslationTargetKey(`gid://shopify/Product/${String(n)}`, locale, key)!;
+  const sends = (c: CapabilityContract, body: string | null): boolean =>
+    body !== null && contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, c);
+
+  it('grants the locales and each product\'s read in the run\'s locale, and nothing else', () => {
+    const targets = [t(101, 'title'), t(101, 'meta_title'), t(102, 'title')];
+    const c = withShopifyRead(base, HOST, { phase: 'translations', targets });
+    for (const b of shopifyTranslationReadBodies(targets)!) expect(sends(c, b)).toBe(true);
+    expect(sends(c, shopifyTranslationReadBody('gid://shopify/Product/101', 'it'))).toBe(false);
+    expect(sends(c, shopifyTranslationReadBody('gid://shopify/Product/103', 'fr'))).toBe(false);
+    expect(sends(c, shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr', { tr_title: D1 }))).toBe(false);
+  });
+
+  it('grants nothing for targets of two locales', () => {
+    expect(() => withShopifyRead(base, HOST, { phase: 'translations', targets: [t(101, 'title'), t(102, 'title', 'it')] })).toThrow(/only granted/);
+  });
+
+  it('lists one target per product and text, an unusable item kept as it is', () => {
+    expect(shopifyTranslationListItems([{ key: P1, id: '101' }, { invalid: 'list_item_no_id' }], { tr_title: 'a', tr_meta_description: 'b' }, 'fr')).toEqual([
+      { key: `${P1}#fr/title`, id: '101/title' },
+      { key: `${P1}#fr/meta_description`, id: '101/meta_description' },
+      { invalid: 'list_item_no_id' },
+    ]);
+    expect(shopifyTranslationListItems([{ key: 'gid://shopify/ProductImage/1', id: '1' }], { tr_title: 'a' }, 'fr')).toEqual([{ invalid: 'bad_key' }]);
+  });
+
+  it('reads a target\'s before-image as its one text, its digest and its mark', () => {
+    const data = { translatableResource: { resourceId: P1, translatableContent: [{ key: 'title', digest: D1 }], translations: [{ key: 'title', value: 'Huile', outdated: false, locale: 'fr' }] } };
+    expect(shopifyTranslationBeforeImage(data, `${P1}#fr/title`)).toEqual({ value: { tr_title: 'Huile' }, digests: { tr_title: D1 }, outdated: false });
+    expect(shopifyTranslationBeforeImage(data, `${P1}#fr/meta_title`)).toEqual({ invalid: 'field_missing' });
+    expect(shopifyTranslationBeforeImage({ translatableResource: null }, `${P1}#fr/title`)).toEqual({ invalid: 'not_found' });
+    expect(shopifyTranslationBeforeImage({}, `${P1}#fr/title`)).toEqual({ invalid: 'before_not_object' });
+    expect(shopifyTranslationBeforeImage(data, P1)).toEqual({ invalid: 'bad_key' });
+  });
+});
+

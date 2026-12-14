@@ -25,6 +25,8 @@ import {
 import { BULK_HALT_REASONS, type BulkMetafieldBinding } from './bulk-ledger.js';
 import { isFeatureEnabled } from './features.js';
 import { presetStoreHost, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
+import { shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer } from './shopify-translation-shape.js';
+import { shopifyTranslationTargetKey, shopifyTranslationTargetOf } from './shopify-graphql.js';
 import type { ApiProfile } from './api-store.js';
 import { MANDATE_TAG_PREFIX, isMandateTag } from './request-principal.js';
 
@@ -733,4 +735,45 @@ export function shopifyMetafieldDefinitionOf(data: unknown, key: string): BulkMe
   if (!isPlainObject(node) || node['namespace'] !== SHOPIFY_METAFIELD_NAMESPACE || node['key'] !== key || node['ownerType'] !== 'PRODUCT') return null;
   const type = isPlainObject(node['type']) ? node['type']['name'] : undefined;
   return typeof type === 'string' && isShopifyMetafieldType(type) ? { namespace: SHOPIFY_METAFIELD_NAMESPACE, key, type } : null;
+}
+
+/**
+ * A translation list's targets from a page of the product list: for each product, one target per
+ * text the list writes (`after`'s fields), each keyed by product, locale and text
+ * ({@link shopifyTranslationTargetKey}). An unusable item stays unusable; a product whose key
+ * cannot be built is one too.
+ */
+export function shopifyTranslationListItems(items: readonly ListPageItem[], after: Readonly<Record<string, unknown>>, locale: string): ListPageItem[] {
+  const keys = Object.keys(after).map(shopifyTranslationKeyOf);
+  const out: ListPageItem[] = [];
+  for (const item of items) {
+    if ('invalid' in item) { out.push(item); continue; }
+    for (const key of keys) {
+      const target = key === null ? null : shopifyTranslationTargetKey(item.key, locale, key);
+      out.push(target === null ? { invalid: 'bad_key' } : { key: target, id: `${item.id}/${key as string}` });
+    }
+  }
+  return out;
+}
+
+/**
+ * The before-image of a translation target from its product's read: its one text in the run's
+ * locale (`null` where it has no translation), the digest of the text it translates, and whether
+ * Shopify marks the translation as outdated. The text translated is not in it: a run's after-state
+ * and before-image hold only the translation.
+ */
+export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
+  { value: Record<string, string | null>; digests: Record<string, string>; outdated: boolean } | { invalid: BulkInvalidReason } {
+  const target = shopifyTranslationTargetOf(targetKey);
+  if (target === null) return { invalid: 'bad_key' };
+  const answer = shopifyTranslationReadAnswer(data, target.gid, target.key, target.locale);
+  switch (answer.kind) {
+    case 'not_found': return { invalid: 'not_found' };
+    case 'unreadable': return { invalid: 'before_not_object' };
+    case 'no_source': return { invalid: 'field_missing' };
+    case 'ok': {
+      const field = shopifyTranslationField(target.key);
+      return { value: { [field]: answer.translation }, digests: { [field]: answer.digest }, outdated: answer.outdated };
+    }
+  }
 }

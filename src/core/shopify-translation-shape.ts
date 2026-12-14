@@ -104,3 +104,69 @@ export function isShopifyTranslationValue(key: string, value: unknown): value is
   const max = Object.hasOwn(SHOPIFY_TRANSLATION_MAX_LENGTH, key) ? SHOPIFY_TRANSLATION_MAX_LENGTH[key] : undefined;
   return max !== undefined && [...value].length <= max;
 }
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** One text of a product as {@link SHOPIFY_TRANSLATION_READ_DOCUMENT} answers it for one key. */
+export type ShopifyTranslationReadAnswer =
+  /** The product is gone: `translatableResource` is `null` (unmeasured, M1). */
+  | { readonly kind: 'not_found' }
+  /** Not the answer to this product, or not in the shape assumed. */
+  | { readonly kind: 'unreadable' }
+  /** The product has no translatable text of the key. */
+  | { readonly kind: 'no_source' }
+  | {
+    readonly kind: 'ok';
+    /** The digest of the text translated, as a write of it must send it. */
+    readonly digest: string;
+    /** The translation into the locale read, `null` where there is none. */
+    readonly translation: string | null;
+    /** Whether Shopify marks that translation as older than the text it translates. */
+    readonly outdated: boolean;
+  };
+
+/**
+ * The text `key` of the product `gid` from a read's `data`, in `locale`. Unmeasured (M1): the field
+ * names, `null` for a product that is gone, one entry per key in `translatableContent` and in
+ * `translations`, and `outdated` as a boolean. A second entry for the key, an entry of another
+ * locale, or a digest of another shape is unreadable, never guessed.
+ */
+export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: string, locale: string): ShopifyTranslationReadAnswer {
+  if (!isObject(data) || !Object.hasOwn(data, 'translatableResource')) return { kind: 'unreadable' };
+  const resource = data['translatableResource'];
+  if (resource === null) return { kind: 'not_found' };
+  if (!isObject(resource) || resource['resourceId'] !== gid) return { kind: 'unreadable' };
+  const content = resource['translatableContent'];
+  const translations = resource['translations'];
+  if (!Array.isArray(content) || !Array.isArray(translations)) return { kind: 'unreadable' };
+  const sources = content.filter((c) => isObject(c) && c['key'] === key);
+  if (sources.length === 0) return { kind: 'no_source' };
+  const source = sources[0];
+  if (sources.length > 1 || !isObject(source) || !isShopifyTranslationDigest(source['digest'])) return { kind: 'unreadable' };
+  const found = translations.filter((t) => isObject(t) && t['key'] === key);
+  if (found.length > 1) return { kind: 'unreadable' };
+  const translation = found[0];
+  if (translation === undefined) return { kind: 'ok', digest: source['digest'], translation: null, outdated: false };
+  if (!isObject(translation) || translation['locale'] !== locale || typeof translation['value'] !== 'string' || typeof translation['outdated'] !== 'boolean') return { kind: 'unreadable' };
+  return { kind: 'ok', digest: source['digest'], translation: translation['value'], outdated: translation['outdated'] };
+}
+
+/** How a store's locales, as {@link SHOPIFY_SHOP_LOCALES_DOCUMENT} answers them, stand to a locale a run writes. */
+export type ShopifyLocaleStanding = 'published' | 'unpublished' | 'primary' | 'missing' | 'unreadable';
+
+/**
+ * Where `locale` stands in the store from a locales read's `data`. Unmeasured (M1, M5): the field
+ * names and `primary`/`published` as booleans. The primary locale is never written: it is the
+ * text a translation is made from.
+ */
+export function shopifyLocaleStanding(data: unknown, locale: string): ShopifyLocaleStanding {
+  if (!isObject(data) || !Array.isArray(data['shopLocales'])) return 'unreadable';
+  const list = data['shopLocales'] as unknown[];
+  if (!list.every((l) => isObject(l) && typeof l['locale'] === 'string' && typeof l['primary'] === 'boolean' && typeof l['published'] === 'boolean')) return 'unreadable';
+  const entries = (list as Record<string, unknown>[]).filter((l) => l['locale'] === locale);
+  if (entries.length > 1) return 'unreadable';
+  const entry = entries[0];
+  if (entry === undefined) return 'missing';
+  if (entry['primary'] === true) return 'primary';
+  return entry['published'] === true ? 'published' : 'unpublished';
+}

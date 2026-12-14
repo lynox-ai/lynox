@@ -656,6 +656,24 @@ export function shopifyShopLocalesReadBody(): string {
   return JSON.stringify({ query: SHOPIFY_SHOP_LOCALES_DOCUMENT, variables: {} });
 }
 
+/**
+ * The reads of a translation run's targets: the store's locales once, then each product once in
+ * the run's one locale, however many of its texts are targets. Null when a key is no translation
+ * target or the targets name more than one locale.
+ */
+export function shopifyTranslationReadBodies(targets: readonly string[]): string[] | null {
+  const products = new Set<string>();
+  let locale: string | null = null;
+  for (const t of targets) {
+    const target = shopifyTranslationTargetOf(t);
+    if (target === null || (locale !== null && target.locale !== locale)) return null;
+    locale = target.locale;
+    products.add(target.gid);
+  }
+  const reads = [...products].map((gid) => shopifyTranslationReadBody(gid, locale as string));
+  return reads.some((b) => b === null) ? null : [shopifyShopLocalesReadBody(), ...(reads as string[])];
+}
+
 /** The one field of `after`, or null when it holds none or more than one, or one that is not a translation field. */
 function translationFieldOf(after: Readonly<Record<string, unknown>>): { field: string; key: string } | null {
   const fields = Object.keys(after);

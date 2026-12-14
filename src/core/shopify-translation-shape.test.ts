@@ -8,10 +8,10 @@ import { describe, it, expect } from 'vitest';
 import {
   SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_DIGEST, SHOPIFY_TRANSLATION_KEYS, SHOPIFY_TRANSLATION_LOCALE,
   SHOPIFY_TRANSLATION_MAX_LENGTH, SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT,
-  SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, shopifyTranslationField, shopifyTranslationKeyOf,
+  SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, shopifyLocaleStanding, shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer,
 } from './shopify-translation-shape.js';
 import {
-  shopifyProductWriteVariables, shopifyShopLocalesReadBody, shopifyTranslationReadBody, shopifyTranslationRegisterBody,
+  shopifyProductWriteVariables, shopifyShopLocalesReadBody, shopifyTranslationReadBodies, shopifyTranslationReadBody, shopifyTranslationRegisterBody,
   shopifyTranslationRemoveBody, shopifyTranslationTargetKey, shopifyTranslationTargetOf,
 } from './shopify-graphql.js';
 
@@ -143,3 +143,80 @@ describe('the bodies', () => {
     expect(shopifyTranslationRemoveBody(P1, { tr_title: null }, 'IT')).toBeNull();
   });
 });
+
+describe('a product\'s translation as read (unmeasured, M1)', () => {
+  const resource = (over: Record<string, unknown> = {}): unknown => ({
+    translatableResource: {
+      resourceId: P1,
+      translatableContent: [{ key: 'title', value: 'Olivenöl', digest: D1, locale: 'de' }, { key: 'body_html', value: '<p>x</p>', digest: 'f'.repeat(64), locale: 'de' }],
+      translations: [{ key: 'title', value: 'Huile', outdated: true, locale: 'fr' }],
+      ...over,
+    },
+  });
+
+  it('answers the digest, the translation and its mark for the key read', () => {
+    expect(shopifyTranslationReadAnswer(resource(), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, translation: 'Huile', outdated: true });
+  });
+
+  it('answers no translation for a text that has none', () => {
+    expect(shopifyTranslationReadAnswer(resource({ translations: [] }), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, translation: null, outdated: false });
+  });
+
+  it('tells a product that is gone and a text the product does not have apart', () => {
+    expect(shopifyTranslationReadAnswer({ translatableResource: null }, P1, 'title', 'fr')).toEqual({ kind: 'not_found' });
+    expect(shopifyTranslationReadAnswer(resource(), P1, 'meta_title', 'fr')).toEqual({ kind: 'no_source' });
+  });
+
+  it.each([
+    ['no data', null],
+    ['no translatableResource field', {}],
+    ['another product', resource({ resourceId: 'gid://shopify/Product/102' })],
+    ['a digest of another shape', resource({ translatableContent: [{ key: 'title', value: 'x', digest: D1.toUpperCase() }] })],
+    ['the key twice in the texts', resource({ translatableContent: [{ key: 'title', digest: D1 }, { key: 'title', digest: D1 }] })],
+    ['the key twice in the translations', resource({ translations: [{ key: 'title', value: 'a', outdated: false, locale: 'fr' }, { key: 'title', value: 'b', outdated: false, locale: 'fr' }] })],
+    ['a translation of another locale', resource({ translations: [{ key: 'title', value: 'Olio', outdated: false, locale: 'it' }] })],
+    ['a mark that is not a boolean', resource({ translations: [{ key: 'title', value: 'Huile', outdated: 'yes', locale: 'fr' }] })],
+    ['translations that are not a list', resource({ translations: {} })],
+  ])('is unreadable for %s', (_name, data) => {
+    expect(shopifyTranslationReadAnswer(data, P1, 'title', 'fr')).toEqual({ kind: 'unreadable' });
+  });
+});
+
+describe('a store\'s locales as read (unmeasured, M1/M5)', () => {
+  const locales = (...l: unknown[]): unknown => ({ shopLocales: l });
+  const de = { locale: 'de', primary: true, published: true };
+
+  it('names the primary locale, a published and an unpublished one, and one the store lacks', () => {
+    const data = locales(de, { locale: 'fr', primary: false, published: true }, { locale: 'it', primary: false, published: false });
+    expect(shopifyLocaleStanding(data, 'de')).toBe('primary');
+    expect(shopifyLocaleStanding(data, 'fr')).toBe('published');
+    expect(shopifyLocaleStanding(data, 'it')).toBe('unpublished');
+    expect(shopifyLocaleStanding(data, 'es')).toBe('missing');
+  });
+
+  it.each([
+    ['no list', {}],
+    ['an entry without a flag', locales(de, { locale: 'fr', published: true })],
+    ['the locale twice', locales(de, { locale: 'fr', primary: false, published: true }, { locale: 'fr', primary: false, published: false })],
+  ])('is unreadable for %s', (_name, data) => {
+    expect(shopifyLocaleStanding(data, 'fr')).toBe('unreadable');
+  });
+});
+
+describe('the reads of a translation run\'s targets', () => {
+  const t = (n: number, key: string, locale = 'fr'): string => shopifyTranslationTargetKey(`gid://shopify/Product/${String(n)}`, locale, key)!;
+
+  it('reads the locales first, then each product once, however many of its texts are targets', () => {
+    expect(shopifyTranslationReadBodies([t(1, 'title'), t(1, 'meta_title'), t(2, 'title')])).toEqual([
+      shopifyShopLocalesReadBody(),
+      shopifyTranslationReadBody('gid://shopify/Product/1', 'fr'),
+      shopifyTranslationReadBody('gid://shopify/Product/2', 'fr'),
+    ]);
+  });
+
+  it('reads nothing for targets of two locales or a key that is no translation target', () => {
+    expect(shopifyTranslationReadBodies([t(1, 'title'), t(2, 'title', 'it')])).toBeNull();
+    expect(shopifyTranslationReadBodies([t(1, 'title'), 'gid://shopify/Product/2'])).toBeNull();
+  });
+});
+
