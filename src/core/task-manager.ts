@@ -10,6 +10,7 @@ import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { compose, renderFence } from '../core/data-boundary.js';
 import { assertHostPolicy, type HostPolicyContext } from './network-guard.js';
 import { isHandRunOf } from './hand-run-door.js';
+import type { WritingChats } from './content-chats.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, principalTag, type RequestPrincipal } from './request-principal.js';
 import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
 import { encodeStamp } from './plan-stamp.js';
@@ -241,9 +242,9 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
-  /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
+  /** The chats the create comes from (`sourceChatsOf`): a trigger records them as chats that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
-  contentChat?: string | undefined;
+  contentChat?: WritingChats;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
@@ -275,9 +276,9 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
-  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
-   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
-  contentChat?: string | undefined;
+  /** The chats the edit comes from (`sourceChatsOf`). On a trigger whose title or description this
+   *  changes, they are recorded as chats that wrote its words (`content-chats.ts`). */
+  contentChat?: WritingChats;
   /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
    *  with a title or description change on a trigger; a change without it leaves the writer
    *  unknown. */
@@ -692,7 +693,7 @@ export class TaskManager {
         scheduleCron?: string | null | undefined;
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
-        contentChat?: string | undefined;
+        contentChat?: WritingChats;
         textBy?: string | undefined;
         textMandateId?: string | undefined;
       } = {};

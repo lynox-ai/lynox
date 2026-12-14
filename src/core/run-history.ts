@@ -24,7 +24,7 @@ import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow, type WorkflowRunReads } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
 import { TriggerStore } from './trigger-store.js';
-import type { ContentChatKind } from './content-chats.js';
+import type { ContentChatKind, WritingChats } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
 import { deletedChatGuardDdl, dropDeletedChatGuardDdl } from './deleted-chat-guard.js';
@@ -3807,10 +3807,10 @@ export class RunHistory {
    *  the workflow whose steps this one copies; the copy then carries that workflow's mandate mark
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
    *  workflow imported from text or saved from what a session did carries its saver's mark alone.
-   *  `contentChat` is the chat the save comes from (`chatThreadOf`), recorded with the row
+   *  `contentChat` is the chats the save comes from (`sourceChatsOf`), recorded with the row
    *  (`content-chats.ts`); a save from no chat leaves it out. `takenIn` is what that chat had read
    *  (`instructionTakenIn`); every start of the workflow seeds its run from it (`workflowTakenIn`). */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -4079,7 +4079,7 @@ export class RunHistory {
     /** Principal tag of whoever supplied `confirmedAt`. */
     confirmedBy?: string | undefined;
     /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
     /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
@@ -4131,7 +4131,7 @@ export class RunHistory {
     /** See `TriggerStore.updateFields`: the mark of the turn that edits the instruction. */
     editedUntrusted?: string | null | undefined;
     /** See `TriggerStore.updateFields`: the chat the edit of the instruction comes from. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
     /** See `TriggerStore.updateFields`: who wrote the new title or description. */
     textBy?: string | undefined;
     /** See `TriggerStore.updateFields`: the grant id of the mandate in `textBy`. */

@@ -1,4 +1,6 @@
 import type { IAgent } from '../../types/index.js';
+import { currentRunOfPlan } from '../../core/plan-run-context.js';
+import { planReaderChats } from '../../core/plan-chat-words.js';
 
 /**
  * The chat a memory write belongs to: the agent's own thread, or for a workflow step or a
@@ -9,6 +11,27 @@ import type { IAgent } from '../../types/index.js';
  */
 export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId'>): string | undefined {
   return agent.currentThreadId ?? agent.originThreadId;
+}
+
+/**
+ * The chats a plan or workflow an agent writes comes from (`content-chats.ts`): its chat
+ * ({@link chatThreadOf}), and within the run of a plan (`currentRunOfPlan`) every chat whose reader
+ * decides whether that plan shows its words (`planReaderChats`). The run's own thread is not the
+ * plan's chat, and a workflow step has none, so without them a plan the run writes would be judged
+ * by the run alone and show a person with access what the plan it came from hides from them. A
+ * saved workflow (a template) is judged without its chats, so for one this changes nothing.
+ * Throws when the running plan or its chats cannot be read, so the write is refused rather than
+ * recorded without them.
+ */
+export function sourceChatsOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): string[] {
+  const own = chatThreadOf(agent);
+  const chats = own !== undefined && own !== '' ? [own] : [];
+  const plan = currentRunOfPlan();
+  if (plan === undefined) return chats;
+  const history = agent.toolContext.runHistory;
+  const trigger = history?.getTrigger(plan);
+  if (!history || trigger === undefined) throw new Error('the plan this run belongs to cannot be read, so what it writes cannot be judged');
+  return [...new Set([...chats, ...planReaderChats(trigger, history)])];
 }
 
 /**

@@ -12,10 +12,20 @@ import type Database from 'better-sqlite3';
  */
 export type ContentChatKind = 'workflow' | 'trigger';
 
-/** Record that the chat `threadId` wrote into the row `rowId`. A write from no chat records nothing. */
-export function recordContentChat(db: Database.Database, kind: ContentChatKind, rowId: string, threadId: string | undefined): void {
-  if (typeof threadId !== 'string' || threadId === '' || rowId === '') return;
-  db.prepare('INSERT OR IGNORE INTO content_chats (kind, row_id, thread_id) VALUES (?, ?, ?)').run(kind, rowId, threadId);
+/**
+ * The chats a write comes from: the one chat it is made in, or several — a write made in the run of
+ * a plan comes also from the chats that wrote that plan (`sourceChatsOf`) — or none.
+ */
+export type WritingChats = string | readonly string[] | undefined;
+
+/** Record that the chats `threadIds` wrote into the row `rowId`. A write from no chat records nothing. */
+export function recordContentChat(db: Database.Database, kind: ContentChatKind, rowId: string, threadIds: WritingChats): void {
+  if (rowId === '') return;
+  const chats = typeof threadIds === 'string' ? [threadIds] : (threadIds ?? []);
+  const insert = db.prepare('INSERT OR IGNORE INTO content_chats (kind, row_id, thread_id) VALUES (?, ?, ?)');
+  for (const threadId of chats) {
+    if (typeof threadId === 'string' && threadId !== '') insert.run(kind, rowId, threadId);
+  }
 }
 
 /** Remove what is recorded for the row `rowId`: called in the transaction that deletes the row. */
