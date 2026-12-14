@@ -2,6 +2,7 @@ import type { BetaMessageParam, BetaTool } from '@anthropic-ai/sdk/resources/bet
 import type { FollowUpSuggestion } from '../types/index.js';
 import { wrapUntrustedData } from './data-boundary.js';
 import type { MessageLanguage } from './message-language.js';
+import { THINKING_ONLY_PLACEHOLDER } from './render-projection.js';
 
 /**
  * End-of-turn follow-up chips: what to do when the model does not ask for them.
@@ -316,4 +317,18 @@ export function turnAssistantText(
   }
   parts.push(textOf(extra));
   return parts.filter((p) => p.length > 0).join('\n');
+}
+
+/**
+ * Whether the current turn holds any reply text so far: a text block in one of its assistant
+ * messages, read the way {@link turnAssistantText} reads the turn. The placeholder the engine
+ * stores for a response that held only thinking is not a reply.
+ */
+export function turnHasReplyText(
+  messages: readonly BetaMessageParam[],
+  continuations: ReadonlySet<string> = new Set(),
+): boolean {
+  return turnAssistantText(messages, [], continuations)
+    .split('\n')
+    .some((line) => line.trim().length > 0 && line.trim() !== THINKING_ONLY_PLACEHOLDER);
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, RUN_QUESTION_OPENER, RUN_REPORT_OPENER } from './render-projection.js';
+import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, MISSING_REPLY_PROMPT, RUN_QUESTION_OPENER, RUN_REPORT_OPENER } from './render-projection.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import type { ThreadMessageRecord } from './thread-store.js';
 
@@ -125,6 +125,22 @@ describe('projectMessages', () => {
     const rendered = JSON.stringify(out);
     expect(rendered).not.toContain(TOOL_GUIDANCE_MARKER);
     expect(rendered).not.toContain('never wrap raw CSV');
+  });
+
+  it('suppresses the request for a missing reply (merged, never a bubble)', () => {
+    const out = projectMessages([
+      rec(0, 'user', 'what is open?'),
+      rec(1, 'assistant', [{ type: 'tool_use', id: 'tu_1', name: 'suggest_follow_ups', input: { suggestions: [] } }]),
+      rec(2, 'user', [
+        { type: 'tool_result', tool_use_id: 'tu_1', content: 'Presented 0 follow-up suggestions.' },
+        { type: 'text', text: MISSING_REPLY_PROMPT },
+      ]),
+      rec(3, 'assistant', [{ type: 'text', text: 'You have two open tasks.' }]),
+    ]);
+
+    expect(out.map(m => m.role)).toEqual(['user', 'assistant']);
+    expect(out[1]?.content).toBe('You have two open tasks.');
+    expect(JSON.stringify(out)).not.toContain(MISSING_REPLY_PROMPT);
   });
 
   it('strips safety markers from tool-result text', () => {

@@ -872,7 +872,7 @@ export const WEB_UI_SYSTEM_PROMPT_SUFFIX = `
 ## Web UI Mode
 
 ### Follow-up suggestions
-As the FINAL action of every response, call the \`suggest_follow_ups\` tool with 2-4 contextual follow-up actions the user might want to take next. This is a terminal action — it ends your turn, so call it only when your reply is otherwise complete. Use the user's language for labels.
+As the FINAL action of every response, call the \`suggest_follow_ups\` tool with 2-4 contextual follow-up actions the user might want to take next. This is a terminal action — it ends your turn, so call it only when your reply is otherwise complete. Write your reply as text first: the chips never replace it. Use the user's language for labels.
 
 Each suggestion is { "label": "...", "task": "..." }:
 - Labels: 2-5 words, max 40 characters (these become clickable chips in the UI)
