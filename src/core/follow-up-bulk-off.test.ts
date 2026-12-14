@@ -405,7 +405,7 @@ describe('the chips the model writes itself', () => {
 /** An agent whose model answered `answer` without chips, so the recovery writes `chips`. */
 async function runRecoveredChips(answer: string, chips: unknown[], bulkOn: boolean, history?: Msg[]) {
   const agent = new Agent({ name: 'test', model: 'mistral-medium-2604', systemPrompt: 'SYS' });
-  const inner = agent as unknown as { _recoverFollowUps(text: string): Promise<void>; client: unknown; tools: unknown[]; messages: Msg[]; onStream: ((e: StreamEvent) => void) | null };
+  const inner = agent as unknown as { _followUpText: string; followUpsAfterRun(signal?: AbortSignal): Promise<unknown>; client: unknown; tools: unknown[]; messages: Msg[]; onStream: ((e: StreamEvent) => void) | null };
   inner.tools = bulkOn ? [suggestFollowUpsTool, bulkPlanTool] : [suggestFollowUpsTool];
   inner.client = {
     beta: { messages: { stream: () => ({
@@ -419,9 +419,11 @@ async function runRecoveredChips(answer: string, chips: unknown[], bulkOn: boole
   agent.followUpFallback = true;
   const events: StreamEvent[] = [];
   inner.onStream = (e) => { events.push(e); };
-  await inner._recoverFollowUps(answer);
-  const shown = events.find((e): e is Extract<StreamEvent, { type: 'tool_call' }> => e.type === 'tool_call');
-  return { shown: shown?.input, messages: inner.messages };
+  inner._followUpText = answer;
+  // What the run route sends after `done` is what this returns (`_sendLateFollowUps`).
+  const shown = await inner.followUpsAfterRun();
+  expect(events, 'the agent itself emits nothing after the run').toEqual([]);
+  return { shown: shown ?? undefined, messages: inner.messages };
 }
 
 describe('the chips the recovery writes', () => {

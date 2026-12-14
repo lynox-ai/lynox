@@ -866,17 +866,11 @@ Rules:
 
 "Research X and get back to me" → \`task_create assignee="lynox"\` (fires now). "Tomorrow 9am" / "in 2h" / "next Monday morning" → add \`run_at="<ISO 8601>"\` (one-shot future). "Every morning..." → add \`schedule="0 8 * * *"\` (recurring). "Watch this URL" → \`watch_url\`. Confirm before creating scheduled tasks. Background tasks CAN \`ask_user\`. Schedule patterns: \`"0 8 * * *"\` (daily 8am), \`"0 9 * * 1-5"\` (weekdays), \`"0 * * * *"\` (hourly), \`"30m"\`, \`"6h"\`.`;
 
-/** Web UI system prompt suffix — enables follow-up suggestions as clickable chips */
-export const WEB_UI_SYSTEM_PROMPT_SUFFIX = `
-
-## Web UI Mode
-
-### Follow-up suggestions
-As the FINAL action of every response, call the \`suggest_follow_ups\` tool with 2-4 contextual follow-up actions the user might want to take next. This is a terminal action — it ends your turn, so call it only when your reply is otherwise complete. Write your reply as text first: the chips never replace it. Use the user's language for labels.
-
-Each suggestion is { "label": "...", "task": "..." }:
-- Labels: 2-5 words, max 40 characters (these become clickable chips in the UI)
-- Tasks: complete, self-contained instructions the agent can execute independently
-- Be contextual — suggest actions that make sense given what just happened
-- If nothing useful comes to mind, call it with an empty \`suggestions\` array (or don't call it)
-- Do NOT write the suggestions as visible text — only the tool call renders them`;
+/**
+ * Web UI system prompt suffix. Empty since the follow-up chips stopped being the turn model's
+ * job: `suggest_follow_ups` is withheld from the model on the Web UI (`Agent.followUpFallback`)
+ * and the chips come from a separate call after the run (`Agent.followUpsAfterRun`), whose own
+ * system prompt carries the label and task rules (`follow-up-fallback.ts`). Kept as the one
+ * place a Web-UI-only instruction would go.
+ */
+export const WEB_UI_SYSTEM_PROMPT_SUFFIX = '';

@@ -5037,3 +5037,165 @@ describe('the changeset belongs to the user run, from its start to its end', () 
     expect(userRun!.settle).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('the follow-up chip call after a run', () => {
+  type ChipAgent = {
+    followUpsAfterRun?: (signal?: AbortSignal) => Promise<unknown>;
+    getHelperCostUsd?: () => number;
+  };
+  const CHIPS = { suggestions: [{ label: 'Weiter', task: 'Mach weiter.' }] };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetMessages.mockReturnValue([]);
+    mockGetUnpersistedTail.mockReturnValue([]);
+    mockRegister.mockReturnThis();
+    mockSend.mockResolvedValue('response');
+  });
+
+  /** A session after one finished run, whose chip call ends only when it is cancelled. */
+  async function sessionWithChipsOut(): Promise<{ session: Session; engine: Engine; chipSignal: () => AbortSignal | undefined; release: () => void; chips: Promise<unknown> }> {
+    const { engine, session } = await createEngineAndSession();
+    await session.run('first');
+    let seen: AbortSignal | undefined;
+    let release: () => void = () => {};
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => 0;
+    agent.followUpsAfterRun = (signal) => {
+      seen = signal;
+      // Cancelled, the call still takes a moment to come back; the test says when.
+      return new Promise((resolve) => { signal?.addEventListener('abort', () => { release = () => { resolve(null); }; }); });
+    };
+    const chips = session.followUpsAfterRun();
+    mockSend.mockClear();
+    return { session, engine, chipSignal: () => seen, release: () => { release(); }, chips };
+  }
+
+  it('a stop that lands while a new run waits for the chips to clear ends that run before it sends', async () => {
+    // Every way a run is stopped ends in `session.abort()`: the stop button, a mandate whose
+    // grant ended (`RunExecutor.abortEnded`) and the erasure of a thread (`reclaimRunSlot`),
+    // through the route's takeover. The wait for the chips comes after the run's stop flag is
+    // reset, so a stop in that window is the one this run sees.
+    const { session, chipSignal, release, chips } = await sessionWithChipsOut();
+    const next = session.run('second');
+    // The run has reached the wait: it cancelled the chip call there.
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    session.abort();
+    release();
+    await expect(next).rejects.toBeInstanceOf(RunAbortedError);
+    expect(mockSend, 'the stopped run never reaches the model').not.toHaveBeenCalled();
+    await expect(chips).resolves.toBeNull();
+  });
+
+  it('a run stopped before it sends records none of the last run\'s helper spend: that is on the last run\'s row', async () => {
+    // The agent zeroes its helper total only when it gets the turn. Until then it holds the last
+    // run's helper spend, chip call included, which the chip call already added to that run's row.
+    const { engine, session, chipSignal, release } = await sessionWithChipsOut();
+    const LAST_RUN_HELPER_USD = 0.5;
+    const CHIP_ESTIMATE_USD = 0.1;
+    // The cancelled chip call books its estimate only when it comes back, inside the wait; the
+    // last run's row takes it. A snapshot taken before the wait would count it a second time.
+    let chipBack = false;
+    (session as unknown as { agent: ChipAgent }).agent.getHelperCostUsd = () =>
+      chipBack ? LAST_RUN_HELPER_USD : LAST_RUN_HELPER_USD - CHIP_ESTIMATE_USD;
+    const rh = engine.getRunHistory()!;
+    const updates = (rh.updateRun as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const before = updates.length;
+    const next = session.run('second');
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    session.abort();
+    chipBack = true;
+    release();
+    await expect(next).rejects.toBeInstanceOf(RunAbortedError);
+    const stopped = updates.slice(before)
+      .map((c) => c[1] as { costUsd?: number; status?: string })
+      .find((u) => u?.status === 'aborted' || u?.status === 'failed');
+    expect(stopped, 'the stopped run is recorded').toBeDefined();
+    expect(stopped!.costUsd ?? 0, 'none of the last run\'s helper spend, the chip estimate included').toBe(0);
+  });
+
+  it('without a stop, the new run goes on once the chips have cleared, and only then', async () => {
+    const { session, chipSignal, release } = await sessionWithChipsOut();
+    const next = session.run('second');
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockSend, 'not before the chip call has cleared').not.toHaveBeenCalled();
+    release();
+    await expect(next).resolves.toBe('response');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a compaction waits for the chips to clear as well', async () => {
+    const { session, chipSignal, release } = await sessionWithChipsOut();
+    const compaction = session.compact();
+    expect(chipSignal()?.aborted, 'the chip call is cancelled').toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockSend).not.toHaveBeenCalled();
+    release();
+    await compaction;
+  });
+
+  it('adds what the chip call cost to the run\'s stored cost and the thread total, once, and books nothing else', async () => {
+    const { engine, session } = await createEngineAndSession();
+    const after = vi.fn();
+    engine.registerHooks({ onAfterRun: after });
+    await session.run('first');
+    const afterCalls = after.mock.calls.length;
+    const rh = engine.getRunHistory() as unknown as { addRunCost: ReturnType<typeof vi.fn>; getThreadTotals: ReturnType<typeof vi.fn> };
+    rh.addRunCost = vi.fn().mockReturnValue(true);
+    rh.getThreadTotals.mockReturnValue({ tokens_in: 0, tokens_out: 0, cost_usd: 1.25 });
+    const updateSpy = vi.spyOn(engine.getThreadStore()!, 'updateThread');
+    // The agent's helper total moves by what the call cost — the same amount the agent debits.
+    let helper = 0.5;
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => helper;
+    agent.followUpsAfterRun = async () => { helper += 0.25; return CHIPS; };
+
+    await expect(session.followUpsAfterRun()).resolves.toEqual(CHIPS);
+
+    expect(rh.addRunCost).toHaveBeenCalledTimes(1);
+    expect(rh.addRunCost).toHaveBeenCalledWith('run-123', 0.25);
+    expect(updateSpy).toHaveBeenCalledWith(session.sessionId, { total_cost_usd: 1.25 });
+    // The debit is the agent's own (`debitInRunHelperCost`); the session adds no second one.
+    expect(after.mock.calls.length).toBe(afterCalls);
+  });
+
+  it('writes nothing when the call cost nothing, or the run has no row, and never throws', async () => {
+    const { engine, session } = await createEngineAndSession();
+    await session.run('first');
+    const rh = engine.getRunHistory() as unknown as { addRunCost: ReturnType<typeof vi.fn> };
+    const updateSpy = vi.spyOn(engine.getThreadStore()!, 'updateThread');
+    let helper = 0;
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => helper;
+
+    rh.addRunCost = vi.fn().mockReturnValue(true);
+    agent.followUpsAfterRun = async () => null;
+    await session.followUpsAfterRun();
+    expect(rh.addRunCost, 'nothing spent, nothing added').not.toHaveBeenCalled();
+
+    // A run aborted before its row was finished: the row takes nothing, and the total is not touched.
+    rh.addRunCost = vi.fn().mockReturnValue(false);
+    agent.followUpsAfterRun = async () => { helper += 0.25; return CHIPS; };
+    await expect(session.followUpsAfterRun()).resolves.toEqual(CHIPS);
+    expect(rh.addRunCost).toHaveBeenCalledTimes(1);
+    expect(updateSpy).not.toHaveBeenCalledWith(session.sessionId, expect.objectContaining({ total_cost_usd: expect.anything() }));
+
+    // A store that throws costs the chips nothing.
+    rh.addRunCost = vi.fn(() => { throw new Error('SQLITE_BUSY'); });
+    await expect(session.followUpsAfterRun()).resolves.toEqual(CHIPS);
+  });
+
+  it('a cancelled chip call still adds what it cost', async () => {
+    const { engine, session } = await createEngineAndSession();
+    await session.run('first');
+    const rh = engine.getRunHistory() as unknown as { addRunCost: ReturnType<typeof vi.fn> };
+    rh.addRunCost = vi.fn().mockReturnValue(true);
+    let helper = 0;
+    const agent = (session as unknown as { agent: ChipAgent }).agent;
+    agent.getHelperCostUsd = () => helper;
+    // The aborted-call estimate the agent books (`_bookAbortedHelper`), then no chips.
+    agent.followUpsAfterRun = async () => { helper += 0.1; return null; };
+    await session.followUpsAfterRun();
+    expect(rh.addRunCost).toHaveBeenCalledWith('run-123', 0.1);
+  });
+});

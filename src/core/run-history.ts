@@ -2582,6 +2582,18 @@ export class RunHistory {
   }
 
   /**
+   * Add `usd` to a finished run's stored cost, in one statement so a concurrent write of the same
+   * row cannot lose either. For spend that comes after the run's own record: the follow-up chip
+   * call (`Session.followUpsAfterRun`). Returns whether a row took it; a run that is missing or
+   * still running takes nothing.
+   */
+  addRunCost(id: string, usd: number): boolean {
+    if (!Number.isFinite(usd) || usd <= 0) return false;
+    const info = this.db.prepare(`UPDATE runs SET cost_usd = cost_usd + ? WHERE id = ? AND status != 'running'`).run(usd, id);
+    return info.changes > 0;
+  }
+
+  /**
    * Canonical per-thread totals — the SINGLE source of truth for a thread's
    * cumulative cost/tokens. Sums every recorded run for the session (LLM +
    * voice + spawned sub-runs, excluding only in-flight `running` rows), so it

@@ -29,6 +29,7 @@ import type {
   PromptMailConnectFn,
   ToolCallRecorder,
   CacheProfile,
+  FollowUpSuggestion,
 } from '../types/index.js';
 import { headlessRefusalNote } from './write-notes.js';
 import { grantIdOf, liftsAfterUntrusted, getBetasForProvider, CHARS_PER_TOKEN, getCharsPerToken, claudeModelRejectsManualThinking, getDefaultMaxTokens, getMaxContinuations, effectiveContextWindow, AGENT_CACHE_TTL, getCacheProfile, DEFAULT_MAX_TOOL_RESULT_CHARS, MISTRAL_EU_HOST, MISTRAL_GLOBAL_HOST } from '../types/index.js';
@@ -1206,17 +1207,25 @@ export class Agent implements IAgent {
   private static readonly MAX_PENDING_MEMORY = 10;
   skipMemoryExtraction = false;
   /**
-   * Web-UI surfaces only: recover the end-of-turn follow-up chips when the model
-   * did not call `suggest_follow_ups` itself. Set by the Session alongside the
-   * Web-UI prompt suffix — the suffix ASKS for the chips, this catches the
-   * models that do not deliver. See {@link _recoverFollowUps} and the
-   * measurement in `follow-up-fallback.ts`.
+   * Web-UI surfaces only: the follow-up chips come from a separate fast call AFTER the run
+   * ({@link followUpsAfterRun}), never from the turn's own model, and `suggest_follow_ups` is
+   * kept out of the tools the model is offered (`_withheld`).
+   *
+   * Why not let the model call it: on Claude Sonnet 5.5 and Opus 5.5, text written before a
+   * further tool call comes back as an empty thinking block, so an answer written before the
+   * chip call never reached the user — measured 2026-12-14 on a captured Web-UI request, 9 of
+   * 14 answering turns on Sonnet 5.5 and 5 of 7 on Opus 5.5 lost their reply; with the tool
+   * withheld, 0 on every model tried. Models that never called the tool (`follow-up-fallback.ts`)
+   * already got their chips from this call.
    */
   followUpFallback = false;
+  /** The reply text of the run's last `end_turn` response: what {@link followUpsAfterRun}
+   *  builds the chips from. Reset per run. */
+  private _followUpText = '';
   /**
    * The language the user wrote this turn's message in, as the session read it for the turn's
    * marker (`Session._writtenIn`), or `null` where it named none. Set by the Session before each
-   * run; the follow-up recovery names it ({@link _recoverFollowUps}).
+   * run; the follow-up chip call names it ({@link followUpsAfterRun}).
    */
   writtenIn: MessageLanguage | null = null;
   /**
@@ -1544,7 +1553,8 @@ export class Agent implements IAgent {
 
   /** Whether a tool is kept from this agent: disabled by the user, or outside the lock. */
   private _withheld(name: string): boolean {
-    return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name));
+    return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name))
+      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME);
   }
 
   /**
@@ -2244,9 +2254,15 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Recover the end-of-turn follow-up chips for a turn that did not call
-   * `suggest_follow_ups` itself. See `follow-up-fallback.ts` for the measurement
-   * that makes this necessary; {@link followUpFallback} for when it is enabled.
+   * The follow-up chips for the run that just ended, fetched AFTER it: the answer is already
+   * out and the run is over, so this call can neither hide nor delay either. The caller (the
+   * Web-UI run route) sends the result as a late `tool_call` event and persists the messages.
+   * See {@link followUpFallback} for why the turn's own model no longer makes this call, and
+   * `follow-up-fallback.ts` for the older measurement on models that never made it.
+   *
+   * Returns the suggestions it appended, or `null` when there are none: nothing to anchor on,
+   * the model offered none, or the call failed, timed out or was aborted. On `null` the
+   * message history is exactly as it was.
    *
    * Shape of the call, and why each part is the way it is:
    *  - **fast tier, not the turn's model** — unless the agent was built from a
@@ -2264,9 +2280,9 @@ export class Agent implements IAgent {
    *    would be invisible to the session cap AND to the managed tenant debit — a
    *    pool-key burn nobody bills. Same treatment as the other in-run helpers
    *    (web-search rerank, api_setup docs extraction).
-   *  - **Abortable and time-boxed.** It runs before the turn's text is returned,
-   *    so a user stop must cancel it and a hanging provider must not hold the
-   *    answer.
+   *  - **Abortable and time-boxed.** `signal` is the caller's: a new run on the same session,
+   *    a stop or a closed connection cancels the call, and `FOLLOW_UP_TIMEOUT_MS` bounds a
+   *    hanging provider. Abort before the reply → no chips, nothing appended.
    *
    * ⚠ The chip row DISPLAYS `label` but SENDS `task`, and `task` is never shown
    * before it runs as a full agent turn. That asymmetry predates this method,
@@ -2276,19 +2292,22 @@ export class Agent implements IAgent {
    *
    * Best-effort throughout: any failure leaves the turn exactly as it was.
    */
-  private async _recoverFollowUps(text: string): Promise<void> {
-    if (!this.followUpFallback || this._sawFollowUpCall) return;
+  async followUpsAfterRun(signal?: AbortSignal): Promise<{ suggestions: FollowUpSuggestion[] } | null> {
+    const text = this._followUpText;
+    // Once per run: a second call for the same run must not append a second pair.
+    this._followUpText = '';
+    if (!this.followUpFallback || this._sawFollowUpCall) return null;
     // Internal machinery (compaction summaries, title generation) runs on this
     // same agent. Those turns have no chip row to fill, and paying a forced tool
     // call per auto-compaction would be pure waste.
-    if (this.isInternalRun || this._suppressTools) return;
-    if (!text.trim()) return;
+    if (this.isInternalRun || this._suppressTools) return null;
+    if (!text.trim()) return null;
     const entry = this.tools.find(t => t.definition.name === FOLLOW_UP_TOOL_NAME);
-    if (!entry) return;
+    if (!entry) return null;
     // The chips follow up on what the USER asked, so a turn with no user text to
     // anchor on gets none.
     const question = lastUserText(this.messages);
-    if (!question) return;
+    if (!question) return null;
 
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), FOLLOW_UP_TIMEOUT_MS);
@@ -2318,7 +2337,7 @@ export class Agent implements IAgent {
       // registers and removes it (`Engine._applyBulkSwitch`).
       const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
       const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff });
-      const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
+      const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
         max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
@@ -2326,9 +2345,9 @@ export class Agent implements IAgent {
         tool_choice: { type: 'tool', name: FOLLOW_UP_TOOL_NAME },
         ...(helper.betas ? { betas: helper.betas } : {}),
       }, {
-        // A user stop cancels it; the timeout bounds a hanging provider.
+        // The caller's signal cancels it; the timeout bounds a hanging provider.
         signal: AbortSignal.any(
-          [this.abortController?.signal, timeout.signal].filter((s): s is AbortSignal => s !== undefined),
+          [signal, timeout.signal].filter((s): s is AbortSignal => s !== undefined),
         ),
       });
       // Not when the signal was already aborted: the SDK then throws before sending anything.
@@ -2365,7 +2384,7 @@ export class Agent implements IAgent {
       const call = response.content.find(
         (b): b is BetaToolUseBlock => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
       );
-      if (!call) return;
+      if (!call) return null;
       const normalized = normalizeFollowUpSuggestions(call.input);
       const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts())) : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
@@ -2380,32 +2399,23 @@ export class Agent implements IAgent {
         // feature's own prompt asks for German). It stops the copy-paste payload
         // and nothing subtler. The real gate is that a human clicks the chip.
         .filter((sug) => !detectInjectionAttempt(sug.task).detected);
-      if (suggestions.length === 0) return; // same outcome as the model declining
+      if (suggestions.length === 0) return null; // same outcome as the model declining
 
       const input = { suggestions };
-      if (this.onStream) {
-        await this.onStream({ type: 'tool_call', name: FOLLOW_UP_TOOL_NAME, input, agent: this.name });
-      }
-      // Splice onto the assistant turn that just ended, so the thread reads as
-      // if the model had called it. The CALLER runs this before `_checkpoint()`
-      // — `thread-store.appendMessages` is INSERT-only, so mutating an already
-      // persisted message would be silently lost while the pushed tool_result
-      // still landed: chips gone on reload, orphan tool_result on disk.
-      const last = this.messages.at(-1);
-      // The shared generator's shape (see `newToolUseId`): this pair is
-      // PERSISTED, so a rejected id would fail every later turn in the thread,
-      // on exactly the provider the recovery exists for.
+      const result = await entry.handler(input, this);
+      // Aborted after the reply arrived (a new run is waiting for this one to clear, or the
+      // caller's cap ran out): append nothing. Checked after the last await, so nothing can
+      // abort between this check and the append below.
+      if (signal?.aborted === true) return null;
+      // A NEW assistant message, never a splice onto the reply: the reply is already persisted
+      // and `thread-store.appendMessages` is INSERT-only, so a splice would never reach disk
+      // while the tool_result below would — chips gone on reload, orphan tool_result on disk.
+      // The shared generator's shape (see `newToolUseId`): this pair is PERSISTED, so a
+      // rejected id would fail every later turn in the thread.
       const toolUseId = newToolUseId();
-      const useBlock = { type: 'tool_use' as const, id: toolUseId, name: FOLLOW_UP_TOOL_NAME, input };
-      if (last && last.role === 'assistant' && Array.isArray(last.content)) {
-        last.content = [...last.content, useBlock];
-      } else {
-        this.messages.push({ role: 'assistant', content: [useBlock] });
-      }
-      this.messages.push({
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: toolUseId, content: await entry.handler(input, this) }],
-      });
+      this.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: FOLLOW_UP_TOOL_NAME, input }] });
+      this.messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: result }] });
+      return input;
     } catch (err) {
       // Chips are a convenience; a failed recovery must never fail the turn — but it must not
       // be INVISIBLE either. This call is the one model call in the turn that `_callAPI`'s
@@ -2415,7 +2425,10 @@ export class Agent implements IAgent {
       process.stderr.write(
         `[lynox:follow-up] recovery failed: ${processErrorText(err)}\n`,
       );
-      this._bookAbortedHelper('agent.follow_up', inFlight, timeout.signal);
+      // The caller's signal stands where the run's stop stood: the run is over, so
+      // `this.abortController` no longer says whether this call was stopped.
+      this._bookAbortedHelper('agent.follow_up', inFlight, signal ? AbortSignal.any([timeout.signal, signal]) : timeout.signal);
+      return null;
     } finally {
       clearTimeout(timer);
     }
@@ -2424,7 +2437,7 @@ export class Agent implements IAgent {
   /**
    * Post-turn fact extraction — the mechanism the durable-knowledge flip removed.
    *
-   * Shaped after `_recoverFollowUps`, for the reason that method exists: an
+   * Shaped after the follow-up chip call (`followUpsAfterRun`), for the reason it exists: an
    * end-of-turn duty carried by the prompt alone is measured at ~2-4% compliance,
    * on every model tried, and more prompt pressure does not move it. A cheap
    * forced call does.
@@ -3006,7 +3019,8 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Dollars this run spent on IN-RUN HELPER calls — today the follow-up-chip recovery.
+   * Dollars this run spent on HELPER calls — the follow-up chip call, which runs after the
+   * run (`followUpsAfterRun`); the Session adds that one to the run's stored cost itself.
    *
    * These are billed to the tenant (`debitInRunHelperCost`) but produce no tokens in
    * `Session.usage`, which is where the run's `costUsd` is derived from. So without this the
@@ -3086,7 +3100,8 @@ export class Agent implements IAgent {
     if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
       throw new Error('This run has a spending bound, but the agent has no cost guard to hold it to.');
     }
-    // Per RUN, not per session: `Session` reads it once after this returns.
+    // Per RUN, not per session: `Session` reads it once after this returns, and once more after
+    // the chip call (`Session.followUpsAfterRun`).
     this._helperCostUsd = 0;
     this._stoppedCallSessionUsd = 0;
     this._askedNobodyInRun = undefined;
@@ -3140,6 +3155,7 @@ export class Agent implements IAgent {
     this._repeatGuard.reset();
     this._sawUntrustedData = false;
     this._sawFollowUpCall = false;
+    this._followUpText = '';
     this._askedForMissingReply = false;
     this._lastStop = null;
     this._lastProviderFailure = null;
@@ -3335,15 +3351,10 @@ export class Agent implements IAgent {
           ? contentForHistory
           : [{ type: 'text', text: THINKING_ONLY_PLACEHOLDER }],
       });
-      // Chip recovery runs BEFORE the checkpoint, not at the `end_turn` branch
-      // below: `appendMessages` is INSERT-only, so a splice onto an
-      // already-persisted assistant message would never reach disk while the
-      // pushed tool_result still would — chips gone on reload, orphan
-      // tool_result on disk. Here both blocks are still in the unpersisted tail.
-      // Captured before the chip recovery, which may splice a tool_use onto this
-      // assistant message and push a tool_result after it. The occupancy delta
-      // below wants the index of THE ASSISTANT REPLY; read after a splice it
-      // points at the tool_result and the reply drops out of the estimate.
+      // The index of THE ASSISTANT REPLY, for the occupancy delta below. The chips no longer
+      // splice anything here: they are appended as their own pair after the run
+      // (`followUpsAfterRun`), because `appendMessages` is INSERT-only and a splice onto an
+      // already-persisted assistant message would never reach disk.
       const msgCountBeforeRecovery = this.messages.length;
       if (response.stop_reason === 'end_turn') {
         // Read the CONTENT, not just the stop reason: the stop reason is the
@@ -3354,7 +3365,9 @@ export class Agent implements IAgent {
         if (response.content.some(
           (b) => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME,
         )) this._sawFollowUpCall = true;
-        await this._recoverFollowUps(extractText(response.content));
+        // The chips are fetched AFTER the run (`followUpsAfterRun`), so neither the answer nor
+        // the end of the run waits for them.
+        this._followUpText = extractText(response.content);
       }
       // F-Eager-Persist: checkpoint after each assistant message so the
       // ThreadStore has the latest turn even if the process dies before the
