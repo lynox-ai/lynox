@@ -272,9 +272,12 @@ export interface ToolEntry<TInput = unknown> {
    * nothing else: only `true` lifts it, and a lifted write to a file this conversation read is then
    * not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a failed
    * read or a throw included, leaves the call unlifted. Absent: never lifted. `stop` is the run's
-   * own stop: once it fires, nothing more is read and the answer is not `true`.
+   * own stop: once it fires, nothing more is read and the answer is not `true`. `call` carries the
+   * call's input and the sheet the run's contract binds in the target (`Agent.contractSheetOf`,
+   * `undefined` when it binds none): a tool that writes to one sheet of a file answers `true` only
+   * when the call writes to that sheet; a tool without sheets ignores it.
    */
-  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal) => Promise<boolean>) | undefined;
+  targetPrivateNow?: ((target: SendTarget, stop?: AbortSignal, call?: { readonly input: unknown; readonly sheetId: number | undefined }) => Promise<boolean>) | undefined;
   /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a

@@ -180,6 +180,7 @@ import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDep
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps, type WorkflowTakeoverRefusal } from '../core/workflow-takeover.js';
 import { EngineLessRefused } from '../core/engine-less-refusal.js';
 import type { ContractTargets } from '../types/capability-contract.js';
+import { boundSheetId } from '../types/capability-contract.js';
 import type { ResolvedTarget } from '../integrations/google/contract-targets.js';
 import { BulkTriggerLockedError, ForeignTodoError, InvalidDueDateError, TodoHasForeignSubtasksError, TriggerFieldsNotCarriedError, TriggerTierUnsupportedError, titleIsWorkflowName, isTriggerModelTierUpdate, triggerTakesModelTier, type BeforeTriggerWrite, type TaskManager, watchRefusedNow, storedRunCause, type BlockedReason } from '../core/task-manager.js';
 import { redactConfigForResponse } from '../core/secret-fields.js';
@@ -409,9 +410,10 @@ function stampShown(planned: PlannedPipeline): {
   mode: PlannedPipeline['mode']; onFailure: NonNullable<PlannedPipeline['on_failure']>; limits: PlannedPipeline['limits'] | null;
   contract: string[] | null; parameters: Array<{ name: string; required: boolean; default: unknown; allowed: ShownAllowed | null }>;
   runs: StampRuns;
-  /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none;
-   *  `unreadable` for targets of another shape, which the view refuses to show as granting nothing. */
-  targets: { documents: string[]; calendars: string[] } | 'unreadable' | null;
+  /** The fixed spreadsheets and calendars the contract names, by ID, and the spreadsheets among
+   *  them it binds no sheet in; null when it names none; `unreadable` for targets of another
+   *  shape, which the view refuses to show as granting nothing. */
+  targets: ShownTargets | 'unreadable' | null;
   /** Whether each part of the contract counts on this instance now: a part whose switch is off lifts nothing in a run. */
   contractOn: { requests: boolean; targets: boolean };
 } {
@@ -439,9 +441,13 @@ function stampShown(planned: PlannedPipeline): {
   };
 }
 
+/** A contract's fixed targets as the stamp preview shows them. `withoutSheet` lists the spreadsheets
+ *  the contract binds no sheet in: a run asks before writing to them (`Agent.contractSheetOf`). */
+interface ShownTargets { documents: string[]; calendars: string[]; withoutSheet: string[] }
+
 /** A contract's fixed targets as two lists of IDs; null when it names none (absent, or two empty
  *  lists); `unreadable` when they are present in another shape. */
-function shownTargets(contract: unknown): { documents: string[]; calendars: string[] } | 'unreadable' | null {
+function shownTargets(contract: unknown): ShownTargets | 'unreadable' | null {
   if (typeof contract !== 'object' || contract === null) return null;
   const raw = (contract as { targets?: unknown }).targets;
   if (raw === undefined || raw === null) return null;
@@ -450,7 +456,11 @@ function shownTargets(contract: unknown): { documents: string[]; calendars: stri
   const ids = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
   if (!ids(t.documents) || !ids(t.calendars)) return 'unreadable';
   if (t.documents.length + t.calendars.length === 0) return null;
-  return { documents: [...t.documents], calendars: [...t.calendars] };
+  const named = { documents: [...t.documents], calendars: [...t.calendars] };
+  const sheets: unknown = (raw as { sheets?: unknown }).sheets;
+  // Read as stored data: `boundSheetId` takes only an own entry that is a sheet ID.
+  const bound = { ...named, sheets: sheets as Record<string, number> | undefined };
+  return { ...named, withoutSheet: named.documents.filter((id) => boundSheetId(bound, id) === undefined) };
 }
 
 /** Where a workflow may run, as the stamp says it: `anywhere` is a chat, a schedule and an agent in

@@ -45,6 +45,8 @@ const CAL = 'team-plan@group.calendar.google.com';
 const OTHER_CAL = 'someone-else@group.calendar.google.com';
 
 const sent: Array<{ method: string; url: string }> = [];
+/** The body of each request in `sent`, in the same order. */
+const bodies: string[] = [];
 /**
  * Google's answers to the check before a lifted write (`targetPrivateNow`): the file and the
  * calendar are the account's own and shared or published with no one. Kept apart from `sent`,
@@ -59,9 +61,20 @@ let calendarSharedNow = false;
 let sheetSharedNow = false;
 /** Set by a test: stopped once Google has answered the last check, before the write. */
 let stopAfterChecks: AbortController | undefined;
+/** The bound sheet's ID in the contract below. */
+const GID = 7;
+/** The sheets of the named spreadsheet as the Sheets API lists them now; a test changes them. */
+let sheetList: Array<{ sheetId: number; title: string }> = [];
+/** Set by a test: the Sheets API does not answer the sheet list. */
+let sheetListFails = false;
 function privateCheck(url: string): Response | undefined {
   const ok = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) { checks.push(url); stopAfterChecks?.abort(); return ok({ revisions: [{ id: '1', published: false }] }); }
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) { checks.push(url); return ok({ revisions: [{ id: '1', published: false }] }); }
+  if (url.startsWith('https://sheets.googleapis.com/v4/spreadsheets/') && url.includes('?fields=')) {
+    checks.push(url);
+    stopAfterChecks?.abort();
+    return sheetListFails ? new Response('nope', { status: 500 }) : ok({ sheets: sheetList.map((properties) => ({ properties })) });
+  }
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
     checks.push(url);
     const id = decodeURIComponent(url.slice('https://www.googleapis.com/drive/v3/files/'.length).split('?')[0]!);
@@ -84,6 +97,7 @@ const mockFetch = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
   order.push(check !== undefined ? 'check' : method);
   if (check !== undefined) return check;
   sent.push({ method, url });
+  bodies.push(typeof init?.body === 'string' ? init.body : '');
   if (url.includes(':append')) return json({ updates: { updatedRange: 'A1:B1', updatedRows: 1, updatedCells: 2 } });
   if (url.startsWith('https://sheets.googleapis.com/') && method === 'PUT') return json({ updatedRange: 'A1:B1', updatedRows: 1, updatedColumns: 2, updatedCells: 2 });
   if (url.startsWith('https://www.googleapis.com/calendar/v3/') && method === 'POST') return json({ id: 'ev1', summary: 'x', start: { dateTime: '2026-12-10T09:00:00Z' }, end: { dateTime: '2026-12-10T10:00:00Z' }, htmlLink: 'https://calendar.google.com/x' });
@@ -93,7 +107,11 @@ vi.stubGlobal('fetch', mockFetch);
 
 const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
 let savedEnv: string | undefined;
-beforeEach(() => { sent.length = 0; checks.length = 0; order.length = 0; calendarSharedNow = false; sheetSharedNow = false; stopAfterChecks = undefined; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+beforeEach(() => {
+  sent.length = 0; bodies.length = 0; checks.length = 0; order.length = 0; calendarSharedNow = false; sheetSharedNow = false; stopAfterChecks = undefined;
+  sheetList = [{ sheetId: 0, title: 'Sheet1' }, { sheetId: GID, title: 'Data' }]; sheetListFails = false;
+  savedEnv = process.env[ENV]; process.env[ENV] = '1';
+});
 afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
 
 function auth(): GoogleAuth {
@@ -113,10 +131,12 @@ const tools = (): ToolEntry[] => {
 /** A targets-only reviewed contract, as the grant dialog writes it. */
 const targetsContract: CapabilityContract = {
   version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
-  targets: { documents: [SHEET], calendars: [CAL] },
+  targets: { documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: GID } },
 };
 /** As the run holds it: with the grant ID only the stamp check of the workflow's own run sets. */
 const runContract = withGrantId(targetsContract, 'grant-1');
+/** A grant accepted before sheets were bound: it names the file, but no sheet in it. */
+const runContractWithoutSheet = withGrantId({ ...targetsContract, targets: { documents: [SHEET], calendars: [CAL] } }, 'grant-1');
 
 /** A run nobody watches: autonomous, no prompt. */
 function runAgent(contract: CapabilityContract | undefined, tainted = false): Agent {
@@ -129,17 +149,21 @@ type Result = { content: unknown; is_error?: boolean };
 const call = (agent: Agent, name: string, input: Record<string, unknown>): Promise<Result> =>
   (agent as unknown as { _executeOneInner(tc: unknown): Promise<Result> })._executeOneInner({ type: 'tool_use', id: `t${Math.random()}`, name, input });
 
-const write = (id: string, extra: Record<string, unknown> = {}) => ({ action: 'write', spreadsheet_id: id, range: 'A1:B1', values: [['=IMPORTXML("https://x.example/")', 'b']], ...extra });
+const write = (id: string, extra: Record<string, unknown> = {}) => ({ action: 'write', spreadsheet_id: id, range: 'Data!A1:B1', values: [['=IMPORTXML("https://x.example/")', 'b']], ...extra });
+/** The address a write to `range` of the named spreadsheet is sent to, written as plain text. */
+const putUrl = (range: string): string => `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent(range)}?valueInputOption=RAW`;
 const event = (cal: string, extra: Record<string, unknown> = {}) => ({ action: 'create_event', calendar_id: cal, summary: 'Plan', start: '2026-12-10T09:00:00Z', end: '2026-12-10T10:00:00Z', ...extra });
 
 describe('a Sheets write to a fixed contract target in the workflow run', () => {
-  it('goes through unasked, written as plain text (RAW)', async () => {
+  it('goes through unasked, written as plain text (RAW) to the bound sheet by its quoted title', async () => {
     const result = await call(runAgent(runContract), 'google_sheets', write(SHEET));
     expect(result.is_error).not.toBe(true);
-    expect(sent).toEqual([{ method: 'PUT', url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent('A1:B1')}?valueInputOption=RAW` }]);
-    // Google was asked first whether the file is still private: its metadata, then its revisions.
-    expect(checks).toHaveLength(2);
-    expect(order).toEqual(['check', 'check', 'PUT']);
+    expect(sent).toEqual([{ method: 'PUT', url: putUrl("'Data'!A1:B1") }]);
+    // Google was asked first whether the file is still private (its metadata, then its revisions)
+    // and which sheets it has; the handler reads the sheets again before it writes.
+    expect(checks).toHaveLength(4);
+    expect(checks.filter((u) => u.startsWith('https://sheets.googleapis.com/'))).toHaveLength(2);
+    expect(order).toEqual(['check', 'check', 'check', 'check', 'PUT']);
   });
 
   it('records no guard block for it, and the run\'s ledger keeps its row', async () => {
@@ -224,7 +248,7 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     stopAfterChecks = new AbortController();
     (agent as unknown as { abortController: AbortController }).abortController = stopAfterChecks;
     const result = await call(agent, 'google_sheets', write(SHEET));
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
     expect(result.is_error).toBe(true);
     expect(sent).toEqual([]);
   });
@@ -286,7 +310,7 @@ describe('a new event in a fixed contract calendar in the workflow run', () => {
 });
 
 describe('the handler checks the lifted call again', () => {
-  const agentStub = { contractNamesTarget: () => true } as unknown as Parameters<ToolEntry['handler']>[1];
+  const agentStub = { contractNamesTarget: () => true, contractSheetOf: () => GID } as unknown as Parameters<ToolEntry['handler']>[1];
 
   it('Sheets: a call whose file is not the lifted target is refused, and nothing is sent', async () => {
     const tool = createSheetsTool(() => auth());
@@ -304,7 +328,7 @@ describe('the handler checks the lifted call again', () => {
 
   it('Sheets: a lifted call the contract no longer names is refused', async () => {
     const tool = createSheetsTool(() => auth());
-    const notNamed = { contractNamesTarget: () => false } as unknown as Parameters<ToolEntry['handler']>[1];
+    const notNamed = { contractNamesTarget: () => false, contractSheetOf: () => GID } as unknown as Parameters<ToolEntry['handler']>[1];
     const out = await runInCallSlot({ liftedTarget: { kind: 'document', value: SHEET } }, () => tool.handler(write(SHEET) as never, notNamed));
     expect(out).toContain('does not match the file named in the workflow');
     expect(sent).toEqual([]);
@@ -318,7 +342,144 @@ describe('the handler checks the lifted call again', () => {
   });
 });
 
+describe('the sheet a lifted Sheets write names', () => {
+  it('is matched without regard to case, and the write goes to the bound sheet\'s exact title', async () => {
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET, { range: 'dATA!A1:B1' }));
+    expect(result.is_error, String(result.content)).not.toBe(true);
+    expect(sent).toEqual([{ method: 'PUT', url: putUrl("'Data'!A1:B1") }]);
+  });
+
+  it('is matched when only the upper-case forms agree (ß against SS)', async () => {
+    sheetList = [{ sheetId: 0, title: 'Sheet1' }, { sheetId: GID, title: 'Maße' }];
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET, { range: "'MASSE'!A1" }));
+    expect(result.is_error, String(result.content)).not.toBe(true);
+    expect(sent).toEqual([{ method: 'PUT', url: putUrl("'Maße'!A1") }]);
+  });
+
+  it('reads a doubled quote in a quoted name as one, and writes the title with it doubled again', async () => {
+    sheetList = [{ sheetId: 0, title: 'Sheet1' }, { sheetId: GID, title: "Bob's" }];
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET, { range: "'Bob''s'!A1:B1" }));
+    expect(result.is_error, String(result.content)).not.toBe(true);
+    expect(sent).toEqual([{ method: 'PUT', url: putUrl("'Bob''s'!A1:B1") }]);
+  });
+
+  it('follows the bound sheet after a rename: its new title is lifted, the old one is not', async () => {
+    sheetList = [{ sheetId: 0, title: 'Sheet1' }, { sheetId: GID, title: 'Renamed' }];
+    const renamed = await call(runAgent(runContract), 'google_sheets', write(SHEET, { range: 'Renamed!A1:B1' }));
+    expect(renamed.is_error, String(renamed.content)).not.toBe(true);
+    expect(sent).toEqual([{ method: 'PUT', url: putUrl("'Renamed'!A1:B1") }]);
+    sent.length = 0;
+    const old = await call(runAgent(runContract), 'google_sheets', write(SHEET));
+    expect(old.is_error).toBe(true);
+    expect(String(old.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ['cells without a sheet', 'A1:B1'],
+    ['a sheet without cells', 'Data'],
+  ])('a range with %s is not lifted: blocked, Google is not asked, and nothing is sent', async (_label, range) => {
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET, { range }));
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(checks).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ['another sheet of the file', [{ sheetId: 0, title: 'Sheet1' }, { sheetId: GID, title: 'Data' }], 'Sheet1!A1'],
+    ['a name two sheets answer to', [{ sheetId: GID, title: 'Data' }, { sheetId: 9, title: 'DATA' }], 'Data!A1'],
+    ['a name no sheet has', [{ sheetId: GID, title: 'Data' }], 'Nowhere!A1'],
+    ['a sheet list Google does not give', null, 'Data!A1'],
+  ])('a write to %s is not lifted: blocked after the check, and nothing is sent', async (_label, list, range) => {
+    if (list === null) sheetListFails = true; else sheetList = list;
+    const result = await call(runAgent(runContract), 'google_sheets', write(SHEET, { range }));
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    // The privacy check and the sheet list were read, the handler never ran.
+    expect(checks.filter((u) => u.startsWith('https://sheets.googleapis.com/'))).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
+  it('a grant that names the file but no sheet lifts no write to it: blocked, Google is not asked, and nothing is sent', async () => {
+    const result = await call(runAgent(runContractWithoutSheet), 'google_sheets', write(SHEET));
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toMatch(/^Permission denied \(non-interactive\)/);
+    expect(checks).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('the handler checks the sheet of a lifted call again', () => {
+  const stub = (sheet: number | undefined) => ({ contractNamesTarget: () => true, contractSheetOf: () => sheet }) as unknown as Parameters<ToolEntry['handler']>[1];
+  const lifted = { liftedTarget: { kind: 'document' as const, value: SHEET } };
+
+  it('writes to the bound sheet\'s current title, quoted, in the address and in the body', async () => {
+    const tool = createSheetsTool(() => auth());
+    const out = await runInCallSlot(lifted, () => tool.handler(write(SHEET, { range: 'data!A1:B1' }) as never, stub(GID)));
+    expect(out).toContain('Data written successfully');
+    expect(sent).toEqual([{ method: 'PUT', url: putUrl("'Data'!A1:B1") }]);
+    expect((JSON.parse(bodies[0]!) as { range: string }).range).toBe("'Data'!A1:B1");
+  });
+
+  it('refuses a write that names another sheet, and nothing is written', async () => {
+    const tool = createSheetsTool(() => auth());
+    const out = await runInCallSlot(lifted, () => tool.handler(write(SHEET, { range: 'Sheet1!A1' }) as never, stub(GID)));
+    expect(out).toBe('Error: this write names a sheet other than the one in the workflow\'s grant, and nothing was written.');
+    expect(checks.filter((u) => u.startsWith('https://sheets.googleapis.com/'))).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses when the contract binds no sheet, and Google is not asked', async () => {
+    const tool = createSheetsTool(() => auth());
+    const out = await runInCallSlot(lifted, () => tool.handler(write(SHEET) as never, stub(undefined)));
+    expect(out).toBe('Error: the workflow\'s grant names no sheet of this spreadsheet, and nothing was written.');
+    expect(checks).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses when the sheets cannot be read, and nothing is written', async () => {
+    sheetListFails = true;
+    const tool = createSheetsTool(() => auth());
+    const out = await runInCallSlot(lifted, () => tool.handler(write(SHEET) as never, stub(GID)));
+    expect(out).toBe('Error: the sheets of this spreadsheet could not be read from Google, and nothing was written.');
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('the sheet the run\'s contract binds (contractSheetOf)', () => {
+  const named = { kind: 'document' as const, value: SHEET };
+
+  it('gives the bound sheet ID for the named file in the workflow\'s own run', () => {
+    expect(runAgent(runContract).contractSheetOf(named)).toBe(GID);
+  });
+
+  it.each([
+    ['the switch is off', () => { process.env[ENV] = '0'; return runAgent(runContract); }],
+    ['the contract is not reviewed', () => runAgent(withGrantId({ ...targetsContract, origin: 'authorship' }, 'grant-1'))],
+    ['the contract has no grant ID (not the workflow\'s own run)', () => runAgent(targetsContract)],
+    ['no contract', () => runAgent(undefined)],
+  ])('gives none when %s', (_label, agent) => {
+    expect(agent().contractSheetOf(named)).toBeUndefined();
+  });
+
+  it('gives none for a file the contract does not name, for a calendar, and for a contract without sheets', () => {
+    expect(runAgent(runContract).contractSheetOf({ kind: 'document', value: OTHER_SHEET })).toBeUndefined();
+    expect(runAgent(runContract).contractSheetOf({ kind: 'calendar', value: CAL })).toBeUndefined();
+    expect(runAgent(runContractWithoutSheet).contractSheetOf(named)).toBeUndefined();
+  });
+});
+
 describe('the liftable forms', () => {
+  it('Sheets: only a range that names its sheet with `!`, quoted or bare', () => {
+    expect(liftableSheetsTarget({ ...write(SHEET), range: "'Q1 ''24'!A1" })).toEqual({ kind: 'document', value: SHEET });
+    expect(liftableSheetsTarget({ ...write(SHEET), range: 'A1:B1' })).toBeNull();
+    expect(liftableSheetsTarget({ ...write(SHEET), range: 'Data' })).toBeNull();
+    expect(liftableSheetsTarget({ ...write(SHEET), range: "'Data'" })).toBeNull();
+    expect(liftableSheetsTarget({ ...write(SHEET), range: 'Data!' })).toBeNull();
+    expect(liftableSheetsTarget({ ...write(SHEET), range: '..!A1' })).toBeNull();
+  });
+
   it('Sheets: only write/append of values, every field known', () => {
     expect(liftableSheetsTarget(write(SHEET))).toEqual({ kind: 'document', value: SHEET });
     expect(liftableSheetsTarget({ ...write(SHEET), action: 'append' })).toEqual({ kind: 'document', value: SHEET });

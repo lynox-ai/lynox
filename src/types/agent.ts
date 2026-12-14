@@ -515,6 +515,12 @@ export interface IAgent {
    */
   contractNamesTarget?(target: import('../core/send-target.js').SendTarget): boolean;
   /**
+   * The sheet ID the reviewed contract this run holds binds in the spreadsheet `target`
+   * (`ContractTargets.sheets`), under the same conditions as `contractNamesTarget`; `undefined`
+   * when it binds none. Optional: an agent without it binds no sheet, and no write is lifted.
+   */
+  contractSheetOf?(target: import('../core/send-target.js').SendTarget): number | undefined;
+  /**
    * The capability contract that governs a tool call dispatched now, or why none does.
    * The one question both readers ask — the danger check in the agent loop and the
    * `http_request` tool's first-use-consent gate — so the two cannot disagree about the

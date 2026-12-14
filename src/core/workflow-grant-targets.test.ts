@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { buildReviewedContract, targetsShapeError, validateContractAgainstSteps, MAX_REVIEWED_TARGETS } from '../orchestrator/contract-validation.js';
 import { contractGrants, isDangerous } from '../tools/permission-guard.js';
-import { decideRunGrant, grantPartsRefusal, prepareWorkflowGrant, type GrantHasher, type GrantTrigger } from './workflow-grant.js';
+import { decideRunGrant, grantChecksum, grantPartsRefusal, prepareWorkflowGrant, type GrantHasher, type GrantTrigger } from './workflow-grant.js';
 import { grantIdOf } from '../types/capability-contract.js';
 import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
@@ -36,7 +36,10 @@ function planned(over: Partial<PlannedPipeline> = {}): PlannedPipeline {
   } as PlannedPipeline;
 }
 const CRON = '0 9 1 * *';
-const targetsOnly = (documents: string[] = [SHEET], calendars: string[] = [CAL]) => ({ targets: { documents, calendars }, params: {}, cron: CRON, afterUntrusted: undefined, method: undefined, host: undefined, paths: undefined });
+/** The sheet ID the dialog sends for each spreadsheet (the `gid` of the sheet's link). */
+const GID = 7;
+const sheetsOf = (documents: string[], gid = GID): Record<string, number> => Object.fromEntries(documents.map((d) => [d, gid]));
+const targetsOnly = (documents: string[] = [SHEET], calendars: string[] = [CAL], gid = GID) => ({ targets: { documents, calendars, sheets: sheetsOf(documents, gid) }, params: {}, cron: CRON, afterUntrusted: undefined, method: undefined, host: undefined, paths: undefined });
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -57,6 +60,33 @@ describe('the fixed targets a grant may name', () => {
     ['too many files', { documents: Array.from({ length: MAX_REVIEWED_TARGETS + 1 }, (_, i) => `File_${String(i).padStart(12, '0')}`), calendars: [] }, `a grant names at most ${String(MAX_REVIEWED_TARGETS)} files and ${String(MAX_REVIEWED_TARGETS)} calendars.`],
   ])('refuses %s', (_label, targets, error) => {
     expect(targetsShapeError(targets)).toBe(error);
+  });
+
+  it('takes a sheet ID for each named file, and a contract from before sheets were bound', () => {
+    expect(targetsShapeError({ documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: 0 } })).toBeNull();
+    expect(targetsShapeError({ documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: 1_234_567_890 } })).toBeNull();
+    expect(targetsShapeError({ documents: [SHEET], calendars: [CAL] })).toBeNull();
+  });
+
+  it.each([
+    ['a sheet for a file the grant does not name', { [SHEET]: 1, OtherSheet_0123456789abc: 2 }, 'a sheet is bound to a file the grant does not name.'],
+    ['a negative sheet ID', { [SHEET]: -1 }, 'the sheet of file #1 is not a sheet ID.'],
+    ['a sheet ID that is not a whole number', { [SHEET]: 1.5 }, 'the sheet of file #1 is not a sheet ID.'],
+    ['a sheet ID beyond a safe integer', { [SHEET]: 2 ** 53 }, 'the sheet of file #1 is not a sheet ID.'],
+    ['a sheet ID as text', { [SHEET]: '7' } as unknown as Record<string, number>, 'the sheet of file #1 is not a sheet ID.'],
+    ['an own __proto__ key', JSON.parse(`{"${SHEET}": 1, "__proto__": 2}`) as Record<string, number>, 'a sheet is bound to a file the grant does not name.'],
+    ['a list instead of an object', [1] as unknown as Record<string, number>, 'the sheets of the fixed targets are not a list by file.'],
+    ['null', null as unknown as Record<string, number>, 'the sheets of the fixed targets are not a list by file.'],
+    ['an object with another prototype', Object.assign(Object.create({ inherited: 1 }) as object, { [SHEET]: 1 }) as Record<string, number>, 'the sheets of the fixed targets are not a list by file.'],
+  ])('refuses sheets with %s, naming the file by its place and quoting no ID', (_label, sheets, error) => {
+    const refusal = targetsShapeError({ documents: [SHEET], calendars: [], sheets });
+    expect(refusal).toBe(error);
+    expect(refusal).not.toContain(SHEET);
+  });
+
+  it('refuses a prototype key even when the grant names a file of that name', () => {
+    const named = 'constructor';
+    expect(targetsShapeError({ documents: [named], calendars: [], sheets: JSON.parse(`{"${named}": 1}`) as Record<string, number> })).toBe('a sheet is bound to a file the grant does not name.');
   });
 
   it('builds a contract that grants no request when the entry names only targets', () => {
@@ -117,8 +147,28 @@ describe('preparing a targets-only grant', () => {
     const prepared = prepareWorkflowGrant(planned(), targetsOnly(), H);
     if (!prepared.ok) throw new Error(prepared.error);
     expect(prepared.tuples).toEqual([]);
-    expect(prepared.contract.targets).toEqual({ documents: [SHEET], calendars: [CAL] });
+    expect(prepared.contract.targets).toEqual({ documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: GID } });
     expect(prepared.contract.grantedTools).toEqual([]);
+  });
+
+  it('refuses a spreadsheet without a sheet, by its place and without quoting its ID', () => {
+    const missing = prepareWorkflowGrant(planned(), { ...targetsOnly(), targets: { documents: ['OtherSheet_0123456789abc', SHEET], calendars: [], sheets: { [SHEET]: 1 } } }, H);
+    expect(missing).toEqual({ ok: false, error: 'File #1 names no sheet. Paste the link of the sheet a run may write to, as the browser shows it on that sheet\'s tab (it ends in #gid= and a number).' });
+    const bare = prepareWorkflowGrant(planned(), { ...targetsOnly(), targets: { documents: [SHEET], calendars: [] } }, H);
+    expect(bare.ok).toBe(false);
+    expect(bare.ok ? '' : bare.error).toMatch(/^File #1 names no sheet\./);
+  });
+
+  it('refuses sheets that are not an object, and a sheet ID that is not one, through the contract check', () => {
+    expect(prepareWorkflowGrant(planned(), { ...targetsOnly(), targets: { documents: [SHEET], calendars: [], sheets: [7] } }, H)).toEqual({ ok: false, error: 'Invalid "targets": "sheets" is an object of file ID to sheet ID.' });
+    expect(prepareWorkflowGrant(planned(), { ...targetsOnly(), targets: { documents: [SHEET], calendars: [], sheets: { [SHEET]: -2 } } }, H)).toEqual({ ok: false, error: 'The sheet of file #1 is not a sheet ID.' });
+    expect(prepareWorkflowGrant(planned(), { ...targetsOnly(), targets: { documents: [], calendars: [CAL], sheets: { [SHEET]: 1 } } }, H)).toEqual({ ok: false, error: 'A sheet is bound to a file the grant does not name.' });
+  });
+
+  it('a calendar-only grant needs no sheet', () => {
+    const prepared = prepareWorkflowGrant(planned(), targetsOnly([], [CAL]), H);
+    if (!prepared.ok) throw new Error(prepared.error);
+    expect(prepared.contract.targets).toEqual({ documents: [], calendars: [CAL] });
   });
 
   it('refuses afterUntrusted on a grant without a request part', () => {
@@ -137,6 +187,13 @@ describe('preparing a targets-only grant', () => {
     if (!a.ok || !b.ok || !c.ok) throw new Error('prepare failed');
     expect(a.checksum).not.toBe(b.checksum);
     expect(a.checksum).not.toBe(c.checksum);
+  });
+
+  it('the checksum changes when the sheet changes, so an accepted grant does not hold for another sheet', () => {
+    const a = prepareWorkflowGrant(planned(), targetsOnly([SHEET], [], 7), H);
+    const b = prepareWorkflowGrant(planned(), targetsOnly([SHEET], [], 8), H);
+    if (!a.ok || !b.ok) throw new Error('prepare failed');
+    expect(a.checksum).not.toBe(b.checksum);
   });
 });
 
@@ -161,14 +218,14 @@ describe('what a run hands on', () => {
     return { wf: { ...base, capabilityContract: prepared.contract, reviewedGrant: stamp, confirmedAt: stamp.at }, trigger: { workflowId: base.id, cron: CRON, paramsJson: JSON.stringify(prepared.boundParams) } };
   }
   const lookup = (t: GrantTrigger) => (id: string) => (id === 'trig-1' ? t : undefined);
-  const both = { method: 'POST', host: 'api.example.com', paths: ['/v1/reports'], targets: { documents: [SHEET], calendars: [] }, params: {}, cron: CRON, afterUntrusted: false };
+  const both = { method: 'POST', host: 'api.example.com', paths: ['/v1/reports'], targets: { documents: [SHEET], calendars: [], sheets: { [SHEET]: GID } }, params: {}, cron: CRON, afterUntrusted: false };
 
   it('with the grant switch on: the request grant, the targets and the grant ID', () => {
     vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
     const { wf, trigger } = granted(both);
     const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
     expect(d.contract?.hostPatterns).toEqual(['api.example.com']);
-    expect(d.contract?.targets).toEqual({ documents: [SHEET], calendars: [] });
+    expect(d.contract?.targets).toEqual({ documents: [SHEET], calendars: [], sheets: { [SHEET]: GID } });
     expect(grantIdOf(d.contract)).toBeDefined();
   });
 
@@ -182,7 +239,7 @@ describe('what a run hands on', () => {
     expect(d.contract!.hostPatterns).toEqual([]);
     expect(d.contract!.httpMethods).toEqual([]);
     expect(d.contract!.pathPatterns).toEqual([]);
-    expect(d.contract!.targets).toEqual({ documents: [SHEET], calendars: [] });
+    expect(d.contract!.targets).toEqual({ documents: [SHEET], calendars: [], sheets: { [SHEET]: GID } });
     expect(grantIdOf(d.contract)).toBeDefined();
     expect(contractGrants('http_request', { method: 'POST', url: 'https://api.example.com/v1/reports' }, d.contract!)).toBe(false);
     // The owner's run report says why, as for every other withdrawal.
@@ -218,6 +275,32 @@ describe('what a run hands on', () => {
     vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
     const { wf, trigger } = granted(both);
     expect(decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded).note).toBeNull();
+  });
+
+  /** A grant accepted before sheets were bound: the same stamp, over a contract without `sheets`. */
+  function grantedWithoutSheets(): { wf: PlannedPipeline; trigger: GrantTrigger } {
+    const { wf, trigger } = granted(targetsOnly());
+    const { sheets: _sheets, ...targets } = wf.capabilityContract!.targets!;
+    const contract = { ...wf.capabilityContract!, targets };
+    const stamp = wf.reviewedGrant!;
+    const { checksum } = grantChecksum(H, { contract, steps: wf.steps, mode: wf.mode, parameters: wf.parameters ?? [], boundParams: {}, cron: CRON, afterUntrusted: false });
+    rows.set(stamp.grantId!, { ...rows.get(stamp.grantId!)!, contractJson: JSON.stringify(contract), checksum });
+    return { wf: { ...wf, capabilityContract: contract, reviewedGrant: { ...stamp, checksum } }, trigger };
+  }
+
+  it('a grant whose spreadsheet has no sheet: the run keeps the contract and says it wrote to none of those without asking', () => {
+    const { wf, trigger } = grantedWithoutSheets();
+    const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
+    expect(d.contract?.targets).toEqual({ documents: [SHEET], calendars: [CAL] });
+    expect(d.note).toBe('Wrote without asking to none of the spreadsheets its grant names without a sheet. Schedule the workflow again from the library and name the sheet of each.');
+  });
+
+  it('CONTROL: the same grant with its sheet bound says nothing; with the targets switch off it gives only the switch note', () => {
+    const { wf, trigger } = granted(targetsOnly());
+    expect(decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded).note).toBeNull();
+    const old = grantedWithoutSheets();
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '0');
+    expect(decideRunGrant(old.wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(old.trigger), H, recorded).note).toBe('Ran without its fixed targets: writing to named files and calendars without asking is switched off on this instance.');
   });
 
   it('an edited target breaks the stamp: the run hands on no contract', () => {

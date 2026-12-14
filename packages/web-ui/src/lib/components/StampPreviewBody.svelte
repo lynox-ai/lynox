@@ -105,7 +105,12 @@
 					<li class="break-all">{visible(line)}</li>
 				{/each}
 				{#each p.targets?.documents ?? [] as id, i (i)}
-					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}
+						<!-- A grant from before sheets were bound: a run asks before it writes here. -->
+						{#if p.targets?.withoutSheet.includes(id)}
+							<span data-testid="stamp-contract-target-no-sheet" class="block font-sans break-normal">{t('workflow_library.grant_target_no_sheet')}</span>
+						{/if}
+					</li>
 				{/each}
 				{#each p.targets?.calendars ?? [] as id, i (i)}
 					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>

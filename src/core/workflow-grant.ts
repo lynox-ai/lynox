@@ -1,6 +1,6 @@
 import type { CapabilityContract, ContractTargets, ReviewedGrantStamp } from '../types/capability-contract.js';
 import { randomUUID } from 'node:crypto';
-import { withAfterUntrusted, withGrantId } from '../types/capability-contract.js';
+import { boundSheetId, withAfterUntrusted, withGrantId } from '../types/capability-contract.js';
 import type { WorkflowGrantRow } from './workflow-store.js';
 import type { WorkflowGrantLookup } from './run-history.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
@@ -272,9 +272,14 @@ export function decideRunGrant(
   const named = contract.targets;
   const targetsOff = !workflowTargetsEnabled() && named !== undefined
     && (Array.isArray(named.documents) ? named.documents.length : 0) + (Array.isArray(named.calendars) ? named.calendars.length : 0) > 0;
+  // A spreadsheet the grant names without a sheet (a grant from before sheets were bound): no
+  // write to it is lifted (`Agent.contractSheetOf`), and the owner reads why.
+  const unboundSheet = workflowTargetsEnabled() && named !== undefined && Array.isArray(named.documents)
+    && named.documents.some((id) => boundSheetId(named, id) === undefined);
   const notes = [
     ...(stripped ? ['Ran without its request grant: granting unattended requests is switched off on this instance.'] : []),
     ...(targetsOff ? ['Ran without its fixed targets: writing to named files and calendars without asking is switched off on this instance.'] : []),
+    ...(unboundSheet ? ['Wrote without asking to none of the spreadsheets its grant names without a sheet. Schedule the workflow again from the library and name the sheet of each.'] : []),
   ];
   return {
     contract: withGrantId(withAfterUntrusted(handed, stamp.afterUntrusted), stamp.grantId),
@@ -342,7 +347,21 @@ function readTargets(raw: unknown): { value: ContractTargets | undefined } | { e
   const documents = list(o['documents']);
   const calendars = list(o['calendars']);
   if (documents === null || calendars === null) return { error: 'Invalid "targets": "documents" and "calendars" are lists of IDs.' };
-  return { value: documents.length + calendars.length === 0 ? undefined : { documents, calendars } };
+  if (documents.length + calendars.length === 0) return { value: undefined };
+  // The sheet of each spreadsheet, by its sheet ID: a new grant binds one for every file, so a
+  // run writes to that sheet alone. Its values are checked with the contract (`targetsShapeError`).
+  const rawSheets = o['sheets'];
+  if (rawSheets !== undefined && (rawSheets === null || typeof rawSheets !== 'object' || Array.isArray(rawSheets))) {
+    return { error: 'Invalid "targets": "sheets" is an object of file ID to sheet ID.' };
+  }
+  const sheets: Record<string, number> = rawSheets === undefined ? {} : Object.fromEntries(Object.entries(rawSheets)) as Record<string, number>;
+  // Named by place, never quoted: the IDs are what the person typed, and this refusal is shown back.
+  for (const [at, id] of documents.entries()) {
+    if (!Object.hasOwn(sheets, id)) {
+      return { error: `File #${String(at + 1)} names no sheet. Paste the link of the sheet a run may write to, as the browser shows it on that sheet's tab (it ends in #gid= and a number).` };
+    }
+  }
+  return { value: documents.length === 0 && Object.keys(sheets).length === 0 ? { documents, calendars } : { documents, calendars, sheets } };
 }
 
 /**

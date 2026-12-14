@@ -159,6 +159,7 @@ import type { RequestPrincipal } from './request-principal.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import { ifNotDeduped, instanceTrailFor, InstanceWriteUnrecorded, withInstanceWriteAs, type InstanceActor } from './instance-trail.js';
 import { isShopifyAdminHost, SHOPIFY_CREDENTIAL_REFERENCE, storeInstanceRefusal } from './shopify-host.js';
+import { boundSheetId } from '../types/capability-contract.js';
 
 /** What the `secret:` destination check decides for a call (`Agent._secretVerdict`). */
 type SecretVerdict =
@@ -5567,6 +5568,17 @@ export class Agent implements IAgent {
     return false;
   }
 
+  /**
+   * The sheet ID the reviewed contract this run holds binds in the spreadsheet `target`, under the
+   * same conditions as {@link contractNamesTarget}; `undefined` when the contract does not name the
+   * file or binds no sheet in it (a grant from before sheets were bound): then no write is lifted.
+   */
+  contractSheetOf(target: SendTarget): number | undefined {
+    const targets = this.capabilityContract?.targets;
+    if (targets === undefined || target.kind !== 'document' || !this.contractNamesTarget(target)) return undefined;
+    return boundSheetId(targets, target.value);
+  }
+
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
   private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false): OwnerKnownVerdict {
@@ -5825,11 +5837,12 @@ export class Agent implements IAgent {
   }
 
   /** Whether a lifted fixed target is still private, read from its tool now; anything but `true` is no. */
-  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget): Promise<boolean> {
+  private async _liftedTargetPrivateNow(tool: ToolEntry, target: SendTarget, input: unknown): Promise<boolean> {
     if (tool.targetPrivateNow === undefined) return false;
     // The run's stop reaches the check: a stopped run reads nothing more, and nothing is lifted.
     const stop = this.abortController?.signal;
-    try { return await tool.targetPrivateNow(target, stop) === true && stop?.aborted !== true; } catch { return false; }
+    const call = { input, sheetId: this.contractSheetOf(target) };
+    try { return await tool.targetPrivateNow(target, stop, call) === true && stop?.aborted !== true; } catch { return false; }
   }
 
   /**
@@ -6012,7 +6025,7 @@ export class Agent implements IAgent {
       try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
       if (named !== null && this.contractNamesTarget(named)) {
         const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, readTarget, tc.name === 'bash' && taintedBeforeThisCall, { destructiveOf: tc.name });
-        if (rest === null && await this._liftedTargetPrivateNow(tool, named)) liftedTarget = named;
+        if (rest === null && await this._liftedTargetPrivateNow(tool, named, tc.input)) liftedTarget = named;
       }
     }
     const signal = reviewedLater || liftedTarget !== undefined

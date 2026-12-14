@@ -114,6 +114,26 @@ export interface ContractTargets {
   documents: string[];
   /** Google calendar IDs, in the normal form of an address (`calendarTargets`). */
   calendars: string[];
+  /**
+   * The one sheet of each spreadsheet a run may write to without asking, by the sheet's stable
+   * ID (`sheetId`, the `gid` of its link), keyed by the spreadsheet's file ID. A sheet's name is
+   * only shown; it can change, the ID cannot. A grant made in the dialog names one for every file
+   * in `documents`. Absent on contracts that predate it: such a file is still named, but no write
+   * to it is lifted, since nothing says which of its sheets the person meant.
+   */
+  sheets?: Record<string, number> | undefined;
+}
+
+/**
+ * The sheet ID a contract's targets bind for the spreadsheet `id`, or `undefined` when they bind
+ * none: no `sheets` (a contract from before sheets were bound), no own entry for the file, or a
+ * value that is not a sheet ID. Read as stored data, so nothing a prototype carries counts.
+ */
+export function boundSheetId(targets: ContractTargets, id: string): number | undefined {
+  const sheets: unknown = (targets as { sheets?: unknown }).sheets;
+  if (sheets === null || typeof sheets !== 'object' || Array.isArray(sheets) || !Object.hasOwn(sheets, id)) return undefined;
+  const value: unknown = (sheets as Record<string, unknown>)[id];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /**

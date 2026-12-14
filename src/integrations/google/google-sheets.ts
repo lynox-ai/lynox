@@ -18,7 +18,7 @@ import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
 import { documentTargets, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
 import { currentCallLiftedTarget } from '../../core/call-connection.js';
-import { resolveContractTargets } from './contract-targets.js';
+import { readSheetList, resolveContractTargets, type SheetEntry } from './contract-targets.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
 import { originUnreadable } from '../../core/origin-notices.js';
@@ -381,8 +381,10 @@ const LIFTABLE_SHEETS_KEYS = new Set(['action', 'spreadsheet_id', 'range', 'valu
 
 /**
  * The spreadsheet a call writes to, when the call has the one form a fixed target of a reviewed
- * contract lifts: a `write` or an `append` of values to a range, with no other field. Anything
- * else (`format`, any extra field, an ID in another shape, no range) is `null` and stays asked.
+ * contract lifts: a `write` or an `append` of values to an A1 range that names its sheet (`Sheet1!A1`,
+ * `'Q1 plan'!A:C`), with no other field. Anything else (`format`, any extra field, an ID in another
+ * shape, no range, a range without a sheet, which Google writes to the first sheet) is `null` and
+ * stays asked. Which sheet is checked against the grant later (`targetPrivateNow`, and the handler).
  * Read by the agent before the guard (`contractTargetOf`) and by the handler again, from the
  * same input; the handler refuses when the two differ.
  */
@@ -392,6 +394,7 @@ export function liftableSheetsTarget(input: unknown): SendTarget | null {
   if (o['action'] !== 'write' && o['action'] !== 'append') return null;
   if (!Object.keys(o).every((k) => LIFTABLE_SHEETS_KEYS.has(k) && o[k] !== undefined)) return null;
   if (typeof o['range'] !== 'string' || o['range'] === '' || !Array.isArray(o['values'])) return null;
+  if (rangeSheet(o['range']) === null) return null;
   try {
     const [target] = documentTargets(o['spreadsheet_id']);
     return target ?? null;
@@ -417,6 +420,49 @@ const SHEET_BARE = "[\\p{L}\\p{N}_.-](?:[\\p{L}\\p{N}_. -]*[\\p{L}\\p{N}_.-])?";
 const SHEET_QUOTED = "'(?:[^'\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]|'')+'";
 const A1_CELLS = `${A1_REF}(?::${A1_REF})?`;
 const A1_RANGE = new RegExp(`^(?:(?:${SHEET_QUOTED}|${SHEET_BARE})(?:!${A1_CELLS})?|${A1_CELLS})$`, 'u');
+/** A range that names its sheet and its cells, the sheet captured quoted or bare, then the cells. */
+const SHEET_AND_CELLS = new RegExp(`^(?:(${SHEET_QUOTED})|(${SHEET_BARE}))!(${A1_CELLS})$`, 'u');
+
+/**
+ * The sheet a range names and the cells in it, when the range is an A1 range that names its sheet
+ * explicitly with `!`; `null` otherwise (cells alone, a sheet alone, anything not A1). A quoted
+ * name is taken without its quotes and with each doubled quote as one, as Google reads it.
+ */
+export function rangeSheet(range: unknown): { name: string; cells: string } | null {
+  if (!isA1Range(range)) return null;
+  const m = SHEET_AND_CELLS.exec(range);
+  if (m === null) return null;
+  const name = m[1] !== undefined ? m[1].slice(1, -1).replace(/''/g, "'") : m[2];
+  if (name === undefined || m[3] === undefined) return null;
+  return { name, cells: m[3] };
+}
+
+/**
+ * Whether two sheet titles may name the same sheet. A range's sheet name is matched without regard
+ * to case, so both are put in NFC and compared lower-cased and upper-cased; either form equal counts,
+ * which takes in more pairs than either alone (`ß` and `SS` agree only upper-cased).
+ */
+function sameSheetName(a: string, b: string): boolean {
+  const x = a.normalize('NFC');
+  const y = b.normalize('NFC');
+  return x.toLowerCase() === y.toLowerCase() || x.toUpperCase() === y.toUpperCase();
+}
+
+/**
+ * The exact current title of the bound sheet, when `name` names that sheet and no other: exactly one
+ * sheet of the list has a title equal to `name` the way Google compares them (`sameSheetName`), and
+ * its ID is `sheetId`. Otherwise `null`: no sheet, another sheet, or a name more than one title
+ * could answer to.
+ */
+export function boundSheetTitle(name: string, sheets: readonly SheetEntry[], sheetId: number): string | null {
+  const candidates = sheets.filter((s) => sameSheetName(s.title, name));
+  return candidates.length === 1 && candidates[0]!.sheetId === sheetId ? candidates[0]!.title : null;
+}
+
+/** A sheet title as the sheet part of an A1 range: in single quotes, each quote in it doubled. */
+export function quotedSheet(title: string): string {
+  return `'${title.replace(/'/g, "''")}'`;
+}
 
 /**
  * Whether `range` is an A1 range: cells (`A1:D10`, `A:Z`, `1:3`), a sheet (`Sheet1`, `'Q1 ''24'`)
@@ -467,14 +513,20 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     documentRead: (input) => (input.action === 'read' && typeof input.spreadsheet_id === 'string' ? input.spreadsheet_id : null),
     // A fixed contract target, read again from Drive at the moment of the write: still the account's
     // own, shared with no one and not published (`resolveContractTargets`, the check the grant was
-    // accepted under).
-    // Not connected, a failed read or any other answer is `false`.
-    targetPrivateNow: async (target, stop) => {
-      if (target.kind !== 'document') return false;
+    // accepted under). The call must write to the sheet the grant binds: the sheet its range names is
+    // that sheet and no other in the list read now (`boundSheetTitle`). No bound sheet (a grant from
+    // before sheets were bound), not connected, a failed read or any other answer is `false`.
+    targetPrivateNow: async (target, stop, call) => {
+      if (target.kind !== 'document' || call?.sheetId === undefined) return false;
+      const own = liftableSheetsTarget(call.input);
+      const named = own === null ? null : rangeSheet((call.input as { range?: unknown }).range);
+      if (own === null || own.value !== target.value || named === null) return false;
       const auth = getAuth();
       if (auth === null) return false;
       const resolved = await resolveContractTargets(auth, { documents: [target.value], calendars: [] }, undefined, stop);
-      return resolved.ok;
+      if (!resolved.ok) return false;
+      const sheets = await readSheetList(auth, target.value, stop);
+      return sheets !== null && boundSheetTitle(named.name, sheets, call.sheetId) !== null;
     },
     // The spreadsheet and the range a write lands in, as the read row names them; never a value.
     outwardWriteTarget: (input) => (SHEETS_WRITE_ACTIONS.has(input.action)
@@ -569,8 +621,11 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
 
         // A write the agent lifted for a fixed target of the reviewed contract of this run: the
         // call must still have exactly that form and target, and the contract must still name it
-        // (its switch is read again here). It is then written without a question, as plain text
-        // (`RAW`): no cell is read as a formula. Any difference refuses; nothing is asked.
+        // (its switch is read again here). The sheet its range names must be the sheet the grant
+        // binds, read from Google again now, and the range is rewritten to that sheet's current
+        // title, so the write lands in the bound sheet whatever else the name could match. It is
+        // then written without a question, as plain text (`RAW`): no cell is read as a formula.
+        // Any difference refuses; nothing is asked.
         const lifted = currentCallLiftedTarget();
         let asPlainText = false;
         if (lifted !== undefined) {
@@ -578,6 +633,18 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           if (own === null || own.kind !== lifted.kind || own.value !== lifted.value || agent.contractNamesTarget?.(own) !== true) {
             return 'Error: this write does not match the file named in the workflow\'s grant, and nothing was written.';
           }
+          const sheetId = agent.contractSheetOf?.(own);
+          const named = rangeSheet(input.range);
+          if (sheetId === undefined || named === null) {
+            return 'Error: the workflow\'s grant names no sheet of this spreadsheet, and nothing was written.';
+          }
+          const sheets = await readSheetList(auth, own.value, currentCallSignal());
+          if (sheets === null) return 'Error: the sheets of this spreadsheet could not be read from Google, and nothing was written.';
+          const title = boundSheetTitle(named.name, sheets, sheetId);
+          if (title === null) {
+            return 'Error: this write names a sheet other than the one in the workflow\'s grant, and nothing was written.';
+          }
+          call = { ...input, range: `${quotedSheet(title)}!${named.cells}` };
           asPlainText = true;
         }
 

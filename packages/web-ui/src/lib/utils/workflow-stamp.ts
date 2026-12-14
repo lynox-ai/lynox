@@ -93,8 +93,10 @@ export interface StampPreview {
    *  contract that grants nothing (no `http_request`, no host or no path). */
   contract: string[] | null;
   /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none. A
-   *  contract that names targets writes to them without asking, so it never reads as granting nothing. */
-  targets: { documents: string[]; calendars: string[] } | null;
+   *  contract that names targets writes to them without asking, so it never reads as granting nothing.
+   *  `withoutSheet`: the spreadsheets it binds no sheet in, which a run asks about before writing
+   *  (empty from an engine that does not send it). */
+  targets: { documents: string[]; calendars: string[]; withoutSheet: string[] } | null;
   /** Whether each part counts on this instance now; a part whose switch is off lifts nothing. Null
    *  from an engine that does not send it. */
   contractOn: { requests: boolean; targets: boolean } | null;
@@ -113,13 +115,14 @@ const optOneOf = <T extends string>(v: unknown, values: readonly T[]): T | null 
 const optMs = (v: unknown): number | null | typeof BAD =>
   v === undefined || v === null ? null : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : BAD;
 /** `asks` read whole: absent or null is none; one person with an address (empty: a person a person erasure took it of, named "deleted person"), or two and more with none; anything else is BAD. */
-function readTargets(v: unknown): { documents: string[]; calendars: string[] } | null | typeof BAD {
+function readTargets(v: unknown): { documents: string[]; calendars: string[]; withoutSheet: string[] } | null | typeof BAD {
   if (v === undefined || v === null) return null;
   if (!isRecord(v)) return BAD;
   const documents = optStrings(v['documents']);
   const calendars = optStrings(v['calendars']);
-  if (documents === BAD || calendars === BAD) return BAD;
-  return documents.length + calendars.length === 0 ? null : { documents, calendars };
+  const withoutSheet = optStrings(v['withoutSheet']);
+  if (documents === BAD || calendars === BAD || withoutSheet === BAD) return BAD;
+  return documents.length + calendars.length === 0 ? null : { documents, calendars, withoutSheet };
 }
 function readContractOn(v: unknown): { requests: boolean; targets: boolean } | null | typeof BAD {
   if (v === undefined || v === null) return null;
