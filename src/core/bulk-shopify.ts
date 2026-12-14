@@ -399,17 +399,19 @@ export function shopifyContextOf(data: unknown, fields: readonly string[]): Reco
  * object, which the writer reads as changed by someone else — a conflict, never overwritten.
  */
 export function shopifyTargetIo(client: ExternalClient, endpoint: string, form: ShopifyWriteForm = 'shopify_product'): TargetIo {
-  const single = form === 'shopify_product_metafields' ? null : form;
+  const single = form === 'shopify_product' || form === 'shopify_media_alt' ? form : null;
   return {
     async read(key): Promise<ExternalRead> {
+      // A translation target is no product: it is not read as one here, and nothing is sent.
+      if (form === 'shopify_product_translation') return { kind: 'ok', value: null };
       const got = await client.graphqlRead(endpoint, form === 'shopify_media_alt' ? { form: 'shopify_media_read', gid: key } : { form: 'shopify_product_read', gid: key });
       if (got.kind !== 'ok') return got;
       const image = shopifyTargetBeforeImage(form, got.value, key);
       if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
       return { kind: 'ok', value: image.value };
     },
-    // The metafield form writes with the types and digests its run bound, which this io does not
-    // hold: it sends nothing here (fail-closed) until it is given them.
+    // The metafield and translation forms write with the digests (and types, locale) their run bound,
+    // which this io does not hold: it sends nothing here (fail-closed).
     write: single === null
       ? () => Promise.resolve({ kind: 'refused' })
       : (key, value, onSend, onRefused) =>
@@ -638,6 +640,7 @@ export function shopifyTargetBeforeImage(form: ShopifyWriteForm, data: unknown, 
     case 'shopify_media_alt': return shopifyMediaBeforeImage(data, gid);
     case 'shopify_product': return shopifyBeforeImage(data, gid);
     case 'shopify_product_metafields': return { invalid: 'before_not_object' };
+    case 'shopify_product_translation': return { invalid: 'before_not_object' };
   }
 }
 

@@ -4791,6 +4791,8 @@ export class BulkLedger {
     switch (form) {
       case null: return null;
       case 'shopify_product_metafields': return this.shopifyMetafieldApplyOf(runId, run);
+      // Not wired yet: a translation run grants nothing, so its apply halts (`contract`) before anything is sent.
+      case 'shopify_product_translation': return null;
       case 'shopify_media_alt': gidNumber = mediaImageGidNumber; break;
       case 'shopify_product': gidNumber = productGidNumber; break;
     }

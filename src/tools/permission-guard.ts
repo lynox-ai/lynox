@@ -1111,9 +1111,10 @@ export function withShopifyApply(contract: CapabilityContract, host: string, app
   // Every write of the run's one form, and fields named exactly for the metafield form: a product
   // read must never stand in for the read a metafield write is checked against.
   const formsFit = apply.writes.every((w) => w.form === form) && (form === 'shopify_product_metafields') === (metafields !== undefined);
+  // A translation run is granted nothing yet: no read stands in for the one its writes are checked against.
   const reads = form === 'shopify_product_metafields'
     ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)])
-    : apply.reads.map((t) => shopifyTargetReadBody(form, t));
+    : form === 'shopify_product_translation' ? [null] : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
     mintShopify(contract, host, [], []);

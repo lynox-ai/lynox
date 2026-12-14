@@ -295,10 +295,11 @@ function unknownForm(form: never): null {
 }
 
 /** The write forms. Closed, like {@link ShopifyReadForm}. */
-export type ShopifyWriteForm = 'shopify_product' | 'shopify_media_alt' | 'shopify_product_metafields';
+export type ShopifyWriteForm = 'shopify_product' | 'shopify_media_alt' | 'shopify_product_metafields' | 'shopify_product_translation';
 
-/** The write forms with one fixed document each; the metafield form has one per number of fields ({@link SHOPIFY_METAFIELD_SET_DOCUMENTS}). */
-export type ShopifySingleDocumentWriteForm = Exclude<ShopifyWriteForm, 'shopify_product_metafields'>;
+/** The write forms with one fixed document each; the metafield form has one per number of fields ({@link SHOPIFY_METAFIELD_SET_DOCUMENTS}),
+ *  the translation form one to register a text and one to remove it (`shopify-translation-shape.ts`). */
+export type ShopifySingleDocumentWriteForm = Exclude<ShopifyWriteForm, 'shopify_product_metafields' | 'shopify_product_translation'>;
 
 /**
  * One operation each, no fragment; the input object is a literal and only scalars are variables,
@@ -706,7 +707,9 @@ export type ShopifyRead =
   | { readonly form: 'shopify_media_list'; readonly afterId: number }
   | { readonly form: 'shopify_media_read'; readonly gid: string }
   | { readonly form: 'shopify_metafield_read'; readonly gid: string; readonly fields: readonly string[] }
-  | { readonly form: 'shopify_metafield_definition'; readonly key: string };
+  | { readonly form: 'shopify_metafield_definition'; readonly key: string }
+  | { readonly form: 'shopify_translation_read'; readonly gid: string; readonly locale: string }
+  | { readonly form: 'shopify_shop_locales' };
 
 /** The room a list search has in its trail row when the caller does not say: the row holds 400
  *  characters (`audit-log.ts` TARGET_MAX) and cuts the rest unmarked, and `POST <host>/admin/api/
@@ -754,24 +757,19 @@ function shopifyListDetail(afterId: number, filters: ShopifyListFilters, room: n
  * fit and how many it leaves out ({@link shopifyListDetail}). Null for a value that does not fit.
  */
 export function shopifyReadRequest(read: ShopifyRead, room = SHOPIFY_READ_DETAIL_MAX): { body: string; detail: string } | null {
-  if (read.form === 'shopify_products_list') {
-    const body = shopifyListBody(read.afterId, read.filters);
-    return body === null ? null : { body, detail: `${read.form} ${shopifyListDetail(read.afterId, read.filters, room)}` };
+  const sent = (body: string | null, detail: string): { body: string; detail: string } | null =>
+    body === null ? null : { body, detail: `${read.form} ${detail}` };
+  switch (read.form) {
+    case 'shopify_products_list': return sent(shopifyListBody(read.afterId, read.filters), shopifyListDetail(read.afterId, read.filters, room));
+    case 'shopify_media_list': return sent(shopifyMediaListBody(read.afterId), `id:>${String(read.afterId)}`);
+    case 'shopify_metafield_read': return sent(shopifyMetafieldReadBody(read.gid, read.fields), read.gid);
+    case 'shopify_metafield_definition': return sent(shopifyMetafieldDefinitionReadBody(read.key), `custom.${read.key}`);
+    case 'shopify_product_read': return sent(shopifyProductReadBody(read.gid), read.gid);
+    case 'shopify_media_read': return sent(shopifyMediaReadBody(read.gid), read.gid);
+    case 'shopify_translation_read': return sent(shopifyTranslationReadBody(read.gid, read.locale), `${read.gid} ${read.locale}`);
+    case 'shopify_shop_locales': return sent(shopifyShopLocalesReadBody(), 'shopLocales');
   }
-  if (read.form === 'shopify_media_list') {
-    const body = shopifyMediaListBody(read.afterId);
-    return body === null ? null : { body, detail: `${read.form} id:>${String(read.afterId)}` };
-  }
-  if (read.form === 'shopify_metafield_read') {
-    const body = shopifyMetafieldReadBody(read.gid, read.fields);
-    return body === null ? null : { body, detail: `${read.form} ${read.gid}` };
-  }
-  if (read.form === 'shopify_metafield_definition') {
-    const body = shopifyMetafieldDefinitionReadBody(read.key);
-    return body === null ? null : { body, detail: `${read.form} custom.${read.key}` };
-  }
-  const body = read.form === 'shopify_product_read' ? shopifyProductReadBody(read.gid) : shopifyMediaReadBody(read.gid);
-  return body === null ? null : { body, detail: `${read.form} ${read.gid}` };
+  return unknownForm(read);
 }
 
 /**
@@ -801,6 +799,24 @@ export type ShopifyWrite =
     /** What the read just before the removal must find for each field: `metafieldsDelete` takes
      *  no digest, so this is compared by the writer, never sent. */
     readonly digests: Readonly<Record<string, string | null>>;
+  }
+  | {
+    readonly form: 'shopify_product_translation';
+    readonly op: 'register';
+    readonly gid: string;
+    /** Exactly one translation field and its text. */
+    readonly after: Readonly<Record<string, unknown>>;
+    readonly locale: string;
+    /** The digest the read found for the text translated, by field. */
+    readonly digests: Readonly<Record<string, string | null>>;
+  }
+  | {
+    readonly form: 'shopify_product_translation';
+    readonly op: 'remove';
+    readonly gid: string;
+    /** Exactly one translation field, its value `null`. */
+    readonly after: Readonly<Record<string, unknown>>;
+    readonly locale: string;
   };
 
 /** The body a write sends, built here from the form, the target and its after-state; null when they do not fit. */
@@ -812,6 +828,10 @@ export function shopifyWriteRequest(write: ShopifyWrite): string | null {
       return write.op === 'set'
         ? shopifyMetafieldSetBody(write.gid, write.after, write.types, write.digests)
         : shopifyMetafieldDeleteBody(write.gid, write.after);
+    case 'shopify_product_translation':
+      return write.op === 'register'
+        ? shopifyTranslationRegisterBody(write.gid, write.after, write.locale, write.digests)
+        : shopifyTranslationRemoveBody(write.gid, write.after, write.locale);
   }
   return unknownForm(write);
 }
