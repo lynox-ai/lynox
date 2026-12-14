@@ -23,7 +23,7 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
  * Throws when the running plan or its chats cannot be read, so the write is refused rather than
  * recorded without them.
  */
-export function writeChatsOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): string[] {
+export function sourceChatsOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): string[] {
   const own = chatThreadOf(agent);
   const chats = own !== undefined && own !== '' ? [own] : [];
   const plan = currentRunOfPlan();

@@ -6,7 +6,7 @@ import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
 import { taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
-import { writeChatsOf } from './private-thread.js';
+import { sourceChatsOf } from './private-thread.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
@@ -20,7 +20,7 @@ import { runAsRunOfPlan } from '../../core/plan-run-context.js';
 /**
  * What the run of a plan writes: a plan or workflow it saves carries the words of the plan it runs
  * from, so it records the chats that decide whether that plan shows its words, not the run's own
- * thread alone (`writeChatsOf`). A person with access who may not read the plan does not read
+ * thread alone (`sourceChatsOf`). A person with access who may not read the plan does not read
  * what its run wrote either; the owner reads it whole.
  */
 
@@ -152,7 +152,7 @@ describe('what the run of a plan writes records the chats of that plan', () => {
   });
 });
 
-describe('writeChatsOf', () => {
+describe('sourceChatsOf', () => {
   let dir: string;
   let history: RunHistory;
   let engine: EngineDb;
@@ -188,7 +188,7 @@ describe('writeChatsOf', () => {
       id: 't-wf', title: 'Runs wf-1', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-1',
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-plan',
     });
-    expect(runAsRunOfPlan('t-wf', () => writeChatsOf(agentOf('c-run'))).sort()).toEqual(['c-plan', 'c-run', 'c-started', 'c-workflow']);
+    expect(runAsRunOfPlan('t-wf', () => sourceChatsOf(agentOf('c-run'))).sort()).toEqual(['c-plan', 'c-run', 'c-started', 'c-workflow']);
   });
 
   it('leaves out a template\'s chats, which the rule does not judge', () => {
@@ -197,11 +197,11 @@ describe('writeChatsOf', () => {
       id: 't-tpl', title: 'Runs wf-t', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-t',
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-plan',
     });
-    expect(runAsRunOfPlan('t-tpl', () => writeChatsOf(agentOf()))).toEqual(['c-plan']);
+    expect(runAsRunOfPlan('t-tpl', () => sourceChatsOf(agentOf()))).toEqual(['c-plan']);
   });
 
   it('is the agent\'s chat alone outside a plan\'s run', () => {
-    expect(writeChatsOf(agentOf('c-run'))).toEqual(['c-run']);
-    expect(writeChatsOf(agentOf())).toEqual([]);
+    expect(sourceChatsOf(agentOf('c-run'))).toEqual(['c-run']);
+    expect(sourceChatsOf(agentOf())).toEqual([]);
   });
 });

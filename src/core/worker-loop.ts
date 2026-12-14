@@ -2602,7 +2602,7 @@ export class WorkerLoop {
     let trail: PlanRunTrail | undefined;
     try {
       // Within the run of this plan, so what the run writes records the chats that wrote the plan
-      // (`writeChatsOf`).
+      // (`sourceChatsOf`).
       await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {
         // Dispatch on the EFFECT axis (S3-behaviour-a). This switch IS the
         // money-vs-deterministic boundary: run_workflow/run_agent may mint a Run

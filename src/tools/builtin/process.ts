@@ -14,7 +14,7 @@ import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { runStepIds } from '../../orchestrator/step-id.js';
 import { isShownParamName } from '../../orchestrator/workflow-params.js';
 import { extractionFailureForModel } from '../../core/extraction-failure.js';
-import { writeChatsOf } from './private-thread.js';
+import { sourceChatsOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 import { containedThreadStates } from '../../core/containment.js';
 import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
@@ -298,7 +298,7 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   const sourceId = existing.id;
   return withInstanceWrite(agent, { site: 'save_workflow#copy', kind: 'create', store: 'workflows', target: () => [['workflow', reusableId], ['from', sourceId]], main: ['pipeline'] }, (w) => {
     // The chat it is saved from wrote its words (`content-chats.ts`); the source's chats stay the source's.
-    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, writeChatsOf(agent), instructionTakenIn(agent, existing)), ifReturned);
+    w.run('pipeline', () => runHistory.insertPlannedPipeline(reusable, agent.principal, existing.id, sourceChatsOf(agent), instructionTakenIn(agent, existing)), ifReturned);
     w.created('pipeline', reusableId);
     storePipeline(reusableId, reusable);
 
@@ -452,7 +452,7 @@ async function saveSessionWorkflow(input: SaveWorkflowInput, agent: IAgent): Pro
     // copy was stored. Only `insertProcess` is caught; an error from any write before it,
     // `storePipeline` included, still answers "not saved".
     return withInstanceWrite(agent, { site: 'save_workflow#session', kind: 'create', store: 'workflows', target: () => [['workflow', pipelineId]], main: ['pipeline'] }, (w) => {
-      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, writeChatsOf(agent), instructionTakenIn(agent)), ifReturned);
+      w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, sourceChatsOf(agent), instructionTakenIn(agent)), ifReturned);
       w.created('pipeline', pipelineId);
       storePipeline(pipelineId, planned);
       record.promotedToPipelineId = pipelineId;

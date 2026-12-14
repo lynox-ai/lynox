@@ -89,7 +89,7 @@ export function planChatUnreadable(
  * Every chat whose reader decides whether plan `trigger` shows its words ({@link planChatUnreadable}):
  * the chats that wrote it, and for a plan that runs a saved workflow that is not a template, the
  * chats that wrote the workflow and those its runs started from. A plan or workflow the run of
- * `trigger` writes records them as chats that wrote it (`writeChatsOf`), so a plan it writes, and a
+ * `trigger` writes records them as chats that wrote it (`sourceChatsOf`), so a plan it writes, and a
  * workflow it writes that is not a template, hides from every reader `trigger` hides from. A saved
  * workflow is a template and the tenant's: this rule does not judge its chats, so recording them
  * there hides nothing. Throws what a read throws.

@@ -3807,7 +3807,7 @@ export class RunHistory {
    *  the workflow whose steps this one copies; the copy then carries that workflow's mandate mark
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
    *  workflow imported from text or saved from what a session did carries its saver's mark alone.
-   *  `contentChat` is the chats the save comes from (`writeChatsOf`), recorded with the row
+   *  `contentChat` is the chats the save comes from (`sourceChatsOf`), recorded with the row
    *  (`content-chats.ts`); a save from no chat leaves it out. `takenIn` is what that chat had read
    *  (`instructionTakenIn`); every start of the workflow seeds its run from it (`workflowTakenIn`). */
   insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {

@@ -14,7 +14,7 @@ export type ContentChatKind = 'workflow' | 'trigger';
 
 /**
  * The chats a write comes from: the one chat it is made in, or several — a write made in the run of
- * a plan comes also from the chats that wrote that plan (`writeChatsOf`) — or none.
+ * a plan comes also from the chats that wrote that plan (`sourceChatsOf`) — or none.
  */
 export type WritingChats = string | readonly string[] | undefined;
 

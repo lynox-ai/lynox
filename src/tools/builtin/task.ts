@@ -24,7 +24,7 @@ import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
-import { writeChatsOf } from './private-thread.js';
+import { sourceChatsOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 import { instructionTakenIn } from './taken-in.js';
 
@@ -826,7 +826,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       // words (`content-chats.ts`, `planChatUnreadable`). Read only where a trigger is written: a
       // to-do records no chat, so a run whose plan cannot be read still files one. A to-do assigned
       // to lynox is a trigger (`createsTrigger`) and records them.
-      const forTrigger = (): typeof baseParams & { contentChat: string[] } => ({ ...baseParams, contentChat: writeChatsOf(agent) });
+      const forTrigger = (): typeof baseParams & { contentChat: string[] } => ({ ...baseParams, contentChat: sourceChatsOf(agent) });
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
 
@@ -1111,7 +1111,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           // The chats a rewrite of the title or description comes from wrote the trigger's words too;
           // read only for such a rewrite of a trigger (`wordsTarget`), the one change the manager
           // records them with. A to-do records none.
-          contentChat: wordsTarget !== undefined ? writeChatsOf(agent) : undefined,
+          contentChat: wordsTarget !== undefined ? sourceChatsOf(agent) : undefined,
           // The model wrote any new title or description, as on create; the manager records it
           // only with a title or description change.
           textBy: MODEL_TEXT_AUTHOR,

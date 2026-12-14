@@ -242,7 +242,7 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
-  /** The chats the create comes from (`writeChatsOf`): a trigger records them as chats that wrote
+  /** The chats the create comes from (`sourceChatsOf`): a trigger records them as chats that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
   contentChat?: WritingChats;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
@@ -276,7 +276,7 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
-  /** The chats the edit comes from (`writeChatsOf`). On a trigger whose title or description this
+  /** The chats the edit comes from (`sourceChatsOf`). On a trigger whose title or description this
    *  changes, they are recorded as chats that wrote its words (`content-chats.ts`). */
   contentChat?: WritingChats;
   /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only

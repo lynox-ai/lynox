@@ -30,14 +30,14 @@ function files(dir: string): string[] {
   return out;
 }
 
-// Which plan's run a write is part of decides which chats it records (`writeChatsOf`): one place
+// Which plan's run a write is part of decides which chats it records (`sourceChatsOf`): one place
 // starts that context, the worker loop around a trigger's run, and one reads it. A second starter
 // could name a plan the run is not, and a second reader would be a second answer to "whose chats".
 const RUN_OF_PLAN_SITES: readonly RegExp[] = [/\bcurrentRunOfPlan\(/, /\brunAsRunOfPlan\(/];
 
 const RUN_OF_PLAN_PINNED: Readonly<Record<string, string>> = {
   'core/worker-loop.ts|await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {': 'the frame around a trigger\'s run: the one starter',
-  'tools/builtin/private-thread.ts|const plan = currentRunOfPlan();': 'writeChatsOf: the one reader',
+  'tools/builtin/private-thread.ts|const plan = currentRunOfPlan();': 'sourceChatsOf: the one reader',
 };
 
 describe('the plan context has one reader and one writer', () => {

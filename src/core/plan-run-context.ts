@@ -72,7 +72,7 @@ export function currentPlanStamp(): readonly StampEntry[] | null {
  * The plan (its trigger id) whose run this code is part of, whatever the plan does and whoever it
  * acts for: held for the run's turns, the agents it spawns and the steps of the workflow it runs.
  * A plan or workflow the run writes carries the words of the plan it runs from, so it records the
- * chats that wrote that plan as its own (`writeChatsOf`). Set by the worker loop around a run's
+ * chats that wrote that plan as its own (`sourceChatsOf`). Set by the worker loop around a run's
  * dispatch; outside a plan's run there is none.
  */
 const runOfPlanStorage = new AsyncLocalStorage<string>();
