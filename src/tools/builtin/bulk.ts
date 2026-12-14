@@ -575,25 +575,29 @@ export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run i
 /** For a run the owner approves next: what the plain reply says about it. */
 export const WAITS_FOR_APPROVAL_NOTE = 'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
 
+const NO_FULL_RETURN = 'Never promise that everything returns to how it was.';
+
 /**
  * What an undo of this run would take back and what it leaves, built from the run's own state so
  * that each sentence holds for it: an atomic run's undo is atomic too (planUndo carries `atomic`,
  * and one conflict rolls it back), an undo removes what the run created, and only a host run has a
  * provider whose reactions stay. Null where no undo can follow: nothing to undo, already taken back,
- * a run that ended without writing anything, or an atomic run that did not finish (planUndo refuses
- * it, and a rollback leaves its count of written targets as it was). Null on an undo run too: its own
- * undo leaves out targets whose value the shop kept with markup, which no count here shows.
+ * a run that ended without writing anything, or an atomic run that rolled back (planUndo refuses it,
+ * and a rollback leaves its count of written targets as it was). An undo run gets only the last
+ * sentence: its own undo leaves out targets whose value the shop kept with markup, which no count
+ * here shows, so its scope is not said, only that no reply may promise a full return.
  */
 export function undoScopeNote(s: Pick<BulkRunStatus, 'kind' | 'undo' | 'phase' | 'applied' | 'changes' | 'atomic' | 'targetSystem' | 'judge'>): string | null {
-  if (s.kind === 'undo' || s.undo === 'none' || s.phase === 'undone') return null;
+  if (s.undo === 'none' || s.phase === 'undone') return null;
   if ((s.phase === 'done' || s.phase === 'aborted') && s.applied === 0) return null;
   if (s.atomic && s.phase === 'aborted') return null;
+  if (s.kind === 'undo') return NO_FULL_RETURN;
   const list = s.changes.create > 0 ? 'restores the values this run replaced and removes the targets it created' : 'restores the values this run replaced';
   const sentences = [`An undo ${list}, and only where a target still stands as this run left it: a target changed since keeps its newer value.`];
   if (s.atomic) sentences.push('This run is atomic, and so is its undo: if even one target was changed since, the undo changes none of them.');
   if (externalHostOf(s.targetSystem) !== null) sentences.push('It does not take back what the run\'s changes set off at the provider, such as a notification, a sync or an export.');
   if (s.judge !== null) sentences.push('An undo does not return the model cost the run already spent.');
-  sentences.push('Never promise that everything returns to how it was.');
+  sentences.push(NO_FULL_RETURN);
   return sentences.join(' ');
 }
 

@@ -110,7 +110,7 @@ describe('the undo sentence against the undo it describes', () => {
     expect([...state.entries()]).toEqual([['k0', 'someone else'], ['k1', 'v1'], ['k2', 'v2'], ['k3', 'v3']]);
   });
 
-  it('says an undo removes the targets the run created, as it does, and says nothing on the undo run itself', async () => {
+  it('says an undo removes the targets the run created, as it does, and on the undo run itself only that no full return is promised', async () => {
     const { runId, state, writer } = await appliedRun(1, { created: 1 });
     expect(undoScopeNote(ledger.getStatus(runId)!)).toContain('An undo restores the values this run replaced and removes the targets it created, and only where');
     const undo = await undoOf(runId, writer);
@@ -118,10 +118,15 @@ describe('the undo sentence against the undo it describes', () => {
     expect(state.has('new0')).toBe(false);
     expect(state.get('k0')).toBe('v0');
     // The undo run can be taken back in turn, but its own undo leaves out targets the shop marked,
-    // which nothing in its status shows: no sentence there.
+    // which nothing in its status shows: its scope is not said, only the last sentence.
     const undoStatus = ledger.getStatus(undo.id)!;
     expect(undoStatus).toMatchObject({ kind: 'undo', phase: 'done' });
-    expect(undoScopeNote(undoStatus)).toBeNull();
+    expect(ledger.planUndo(undo.id).ok).toBe(true);
+    expect(undoScopeNote(undoStatus)).toBe('Never promise that everything returns to how it was.');
+    // Once the undo run is taken back as well, there is nothing left to say.
+    await undoOf(undo.id, writer);
+    expect(ledger.getStatus(undo.id)!.phase).toBe('undone');
+    expect(undoScopeNote(ledger.getStatus(undo.id)!)).toBeNull();
   });
 
   it('says nothing on an atomic run that rolled back after writing, which no undo can follow', async () => {
