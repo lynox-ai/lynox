@@ -199,11 +199,12 @@ describe('the texts that point at the card', () => {
 			setLocale(lang);
 			for (const key of ['changeset.rollback_aborted', 'changeset.review_pending_owner', 'changeset.accept', 'changeset.rollback']) {
 				expect(t(key), `positive control: ${key} has a text`).not.toBe(key);
-				expect(t(key)).not.toMatch(/akzeptier|accept|roll back/i);
+				expect(t(key)).not.toMatch(/akzeptier|accept|roll ?back/i);
 			}
 		}
 		setLocale('de');
 		expect(t('changeset.rollback_aborted')).toContain('behalte die übrigen Dateien');
+		expect([t('changeset.accept'), t('changeset.rollback')], 'the buttons under each file').toEqual(['Behalten', 'Zurücksetzen']);
 		setLocale('en');
 		expect(t('changeset.review_pending_owner')).toContain('keep or revert the files');
 		expect([t('changeset.accept'), t('changeset.rollback')], 'the buttons under each file').toEqual(['Keep', 'Revert']);
