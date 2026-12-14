@@ -155,11 +155,11 @@ export async function resolveContractTargets(auth: GoogleAuth, targets: Contract
     if (!await unpublished(get, id)) return { ok: false, error: `${place} is published to the web, or Google does not say whether it is. Only a spreadsheet no one else can open can be named.` };
     // The sheet the grant binds, by its ID: it must exist in the file now. Its title is shown, not bound.
     const sheetId = targets.sheets === undefined ? undefined : boundSheetId(targets, id);
-    if (targets.sheets !== undefined && sheetId === undefined) return { ok: false, error: `${place} names no sheet.` };
+    if (targets.sheets !== undefined && sheetId === undefined) return { ok: false, error: `${place} names no sheet. Paste the link of the sheet a run may write to, as the browser shows it on that sheet's tab (it ends in #gid= and a number).` };
     let sheet: string | undefined;
     if (sheetId !== undefined) {
       const sheets = await sheetList(get, id);
-      if (sheets === null) return { ok: false, error: `${place}: its sheets cannot be read in the connected Google account.` };
+      if (sheets === null) return { ok: false, error: `${place}: its sheets cannot be read in the connected Google account. Check that the spreadsheet still exists and that the connected account can open it.` };
       const bound = sheets.find((s) => s.sheetId === sheetId);
       if (bound === undefined) return { ok: false, error: `${place} has no sheet with the ID in its link. Copy the link again from the sheet's tab.` };
       sheet = shown(bound.title);

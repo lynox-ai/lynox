@@ -292,7 +292,7 @@ describe('what a run hands on', () => {
     const { wf, trigger } = grantedWithoutSheets();
     const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
     expect(d.contract?.targets).toEqual({ documents: [SHEET], calendars: [CAL] });
-    expect(d.note).toBe('Wrote without asking to none of the spreadsheets its grant names without a sheet. Schedule the workflow again from the library and name the sheet of each.');
+    expect(d.note).toBe('Ran without writing unasked to the spreadsheets whose grant names no sheet. Schedule the workflow again from the library and give the link of each sheet.');
   });
 
   it('CONTROL: the same grant with its sheet bound says nothing; with the targets switch off it gives only the switch note', () => {

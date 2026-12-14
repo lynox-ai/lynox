@@ -279,7 +279,7 @@ export function decideRunGrant(
   const notes = [
     ...(stripped ? ['Ran without its request grant: granting unattended requests is switched off on this instance.'] : []),
     ...(targetsOff ? ['Ran without its fixed targets: writing to named files and calendars without asking is switched off on this instance.'] : []),
-    ...(unboundSheet ? ['Wrote without asking to none of the spreadsheets its grant names without a sheet. Schedule the workflow again from the library and name the sheet of each.'] : []),
+    ...(unboundSheet ? ['Ran without writing unasked to the spreadsheets whose grant names no sheet. Schedule the workflow again from the library and give the link of each sheet.'] : []),
   ];
   return {
     contract: withGrantId(withAfterUntrusted(handed, stamp.afterUntrusted), stamp.grantId),

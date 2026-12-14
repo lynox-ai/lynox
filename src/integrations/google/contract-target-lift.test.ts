@@ -394,6 +394,12 @@ describe('the sheet a lifted Sheets write names', () => {
     ['a name a dotted capital I makes two sheets answer to', [{ sheetId: 0, title: '\u0130nfo' }, { sheetId: GID, title: 'info' }], 'info!A1'],
     // The bound sheet's exact title, but another title answers to it upper-cased: which one Google takes is not known.
     ['the exact title of the bound sheet another title answers to', [{ sheetId: 9, title: 'MASSE' }, { sheetId: GID, title: 'Ma\u00dfe' }], "'Ma\u00dfe'!A1"],
+    // A per-letter rule upper-cases a dotless i to I and lower-cases that to i, as U+0130 lower-cases to i.
+    ['a dotless i another title with a dotted capital I answers to', [{ sheetId: 9, title: '\u0130nfo' }, { sheetId: GID, title: '\u0131nfo' }], "'\u0131nfo'!A1"],
+    // Unicode case folding takes both theta symbols to the small theta.
+    ['a theta symbol the capital theta symbol answers to', [{ sheetId: 9, title: '\u03f4' }, { sheetId: GID, title: '\u03d1' }], "'\u03d1'!A1"],
+    // Full case folding takes the capital sharp s to ss.
+    ['a capital sharp s that SS answers to', [{ sheetId: 9, title: 'SS' }, { sheetId: GID, title: '\u1e9e' }], "'\u1e9e'!A1"],
     ['a sheet list Google does not give', null, 'Data!A1'],
   ])('a write to %s is not lifted: blocked after the check, and nothing is sent', async (_label, list, range) => {
     if (list === null) sheetListFails = true; else sheetList = list;

@@ -441,18 +441,30 @@ export function rangeSheet(range: unknown): { name: string; cells: string } | nu
 const COMBINING_DOT_ABOVE = /\u0307/gu;
 
 /**
- * Whether two sheet titles may name the same sheet. A range's sheet name is matched without regard
- * to case, and which case rule Google applies is not known here, so the test takes in every pair one
- * of several rules would: both are put in NFC and compared lower-cased, upper-cased, and lower-cased
- * with the combining dot above removed (`İ` then agrees with `i`, as a per-letter mapping has it);
- * any form equal counts (`ß` and `SS` agree only upper-cased). Wider is the safe side: a name more
- * than one title answers to refuses the write (`boundSheetTitle`).
+ * The forms a sheet title takes under the case rules Google might apply, which is not known here:
+ * NFC, then lower-cased, upper-cased, upper-cased after lower-casing and lower-cased after
+ * upper-casing, each also with the combining dot above removed. Composing the mappings takes in the
+ * pairs a per-letter rule or Unicode case folding joins and a single JavaScript mapping does not:
+ * `ẞ` and `SS` (upper-cased after lower-casing), `ϴ` and `ϑ` (lower-cased after upper-casing),
+ * `ı` and `İ` (the dot removed), besides `ß` and `SS`.
+ */
+function sheetNameForms(title: string): Set<string> {
+  const s = title.normalize('NFC');
+  const lower = s.toLowerCase();
+  const upper = s.toUpperCase();
+  const forms = [lower, upper, lower.toUpperCase(), upper.toLowerCase()];
+  return new Set([...forms, ...forms.map((f) => f.replace(COMBINING_DOT_ABOVE, ''))]);
+}
+
+/**
+ * Whether two sheet titles may name the same sheet: one form of each agrees (`sheetNameForms`). A
+ * range's sheet name is matched without regard to case, and wider is the safe side here: a name
+ * more than one title answers to refuses the write (`boundSheetTitle`).
  */
 function sameSheetName(a: string, b: string): boolean {
-  const x = a.normalize('NFC');
-  const y = b.normalize('NFC');
-  const dotless = (s: string): string => s.toLowerCase().replace(COMBINING_DOT_ABOVE, '');
-  return x.toLowerCase() === y.toLowerCase() || x.toUpperCase() === y.toUpperCase() || dotless(x) === dotless(y);
+  const theirs = sheetNameForms(b);
+  for (const form of sheetNameForms(a)) if (theirs.has(form)) return true;
+  return false;
 }
 
 /**

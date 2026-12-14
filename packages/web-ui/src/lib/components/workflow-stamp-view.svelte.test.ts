@@ -860,12 +860,12 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 		expect(q('stamp-contract-none')).toBeNull();
 	});
 
-	it('a spreadsheet the contract binds no sheet in carries the note that runs ask again and it needs scheduling again', async () => {
+	it('a spreadsheet the contract binds no sheet in carries the note that runs do not write to it without asking and it needs scheduling again', async () => {
 		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij', 'Other_0123456789abcdefghij'], calendars: [], withoutSheet: ['Other_0123456789abcdefghij'] } });
 		const notes = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-target-no-sheet"]')];
 		expect(notes).toHaveLength(1);
 		expect(notes[0]!.closest('[data-testid="stamp-contract-target"]')?.textContent).toContain('Other_0123456789abcdefghij');
-		expect(notes[0]!.textContent!.trim()).toBe('Kein Blatt genannt: Läufe fragen vor dem Schreiben wieder. Neu planen und dabei den Link des Blatts angeben.');
+		expect(notes[0]!.textContent!.trim()).toBe('Für diese Tabelle ist kein Blatt genannt. Läufe schreiben darum nicht ohne Rückfrage in sie. Plane den Workflow neu und gib dabei den Link des Blatts an.');
 		expect(targetLines()[0]).toBe('Tabelle: Sheet_0123456789abcdefghij');
 	});
 

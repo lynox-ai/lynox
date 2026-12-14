@@ -215,7 +215,7 @@ describe('the sheet a grant binds in a spreadsheet', () => {
 
   it('refuses a file the contract names without a sheet when the contract binds sheets', async () => {
     const { fetch, urls } = answering({ ...file, [SHEETS]: { body: list([7, 'Data']) } });
-    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: {} }, fetch)).toEqual({ ok: false, error: 'File #1 names no sheet.' });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: {} }, fetch)).toEqual({ ok: false, error: "File #1 names no sheet. Paste the link of the sheet a run may write to, as the browser shows it on that sheet's tab (it ends in #gid= and a number)." });
     expect(urls.some((u) => u.includes('sheets.googleapis.com'))).toBe(false);
   });
 
@@ -227,7 +227,7 @@ describe('the sheet a grant binds in a spreadsheet', () => {
     ['two sheets under one ID', { body: list([7, 'Data'], [7, 'Other']) }],
   ])('refuses the grant when the sheets come back as %s', async (_what, answer) => {
     const { fetch } = answering({ ...file, [SHEETS]: answer });
-    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } }, fetch)).toEqual({ ok: false, error: 'File #1: its sheets cannot be read in the connected Google account.' });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } }, fetch)).toEqual({ ok: false, error: 'File #1: its sheets cannot be read in the connected Google account. Check that the spreadsheet still exists and that the connected account can open it.' });
   });
 
   it('CONTROL: a contract without sheets reads no sheet list', async () => {
