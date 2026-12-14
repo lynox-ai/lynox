@@ -13,8 +13,8 @@ import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import {
-  Containment, STAMP_HOST_UNKNOWN, STORE_HOST_UNKNOWN, containThreadFromStamp, normalizeStamp, readStamp,
-  type ScrubRunStopper, type Stamp,
+  Containment, STAMP_HOST_UNKNOWN, STORE_HOST_ERASED, STORE_HOST_UNKNOWN, StoreAttachHostError, containRunFromRun, containRunFromThread,
+  containThreadFromStamp, normalizeStamp, readStamp, runTargetLock, type ScrubRunStopper, type Stamp,
 } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 
@@ -74,12 +74,13 @@ describe('a stamp', () => {
     expect(() => normalizeStamp([])).toThrow(/never empty/);
     expect(() => normalizeStamp([{ ...X, host: '' }])).toThrow(/needs a kind/);
     expect(() => normalizeStamp([{ kind: 'api', connectionId: '', host: ACME }])).toThrow(/needs a kind/);
-    expect(() => normalizeStamp([{ ...X, host: STORE_HOST_UNKNOWN }])).toThrow(/unknown store host/);
+    expect(() => normalizeStamp([{ ...X, host: STORE_HOST_UNKNOWN }])).toThrow(/unknown or erased store host/);
+    expect(() => normalizeStamp([{ ...X, host: STORE_HOST_ERASED }])).toThrow(/unknown or erased store host/);
   });
 
   it('reads back from stored JSON, and anything else reads unreadable', () => {
     expect(readStamp(JSON.parse(JSON.stringify([{ ...Y, host: ACME }, { ...X, host: ACME }])))).toEqual([{ ...X, host: ACME }, { ...Y, host: ACME }]);
-    for (const bad of [null, 'x', {}, [], [null], [{ kind: 'api', connectionId: 'shop-x' }], [{ ...X, host: 1 }], [{ ...X, host: '' }], [{ ...X, host: STORE_HOST_UNKNOWN }]]) {
+    for (const bad of [null, 'x', {}, [], [null], [{ kind: 'api', connectionId: 'shop-x' }], [{ ...X, host: 1 }], [{ ...X, host: '' }], [{ ...X, host: STORE_HOST_UNKNOWN }], [{ ...X, host: STORE_HOST_ERASED }]]) {
       expect(readStamp(bad)).toBe('unreadable');
     }
   });
@@ -182,27 +183,49 @@ describe('scrubStoreHost', () => {
     store.contain({ kind: 'bulk_run', id: 'r1' }, X, ACME);
     store.contain({ kind: 'thread', id: 't2' }, Y, ACME);
   };
+  /** A store whose run stopper sees no live run. */
+  const idle = (): Containment => new Containment(db(), mirror, () => live(new Set()));
 
-  it('replaces every real host of the connection with the unknown host, keeps the contained rows and the copy, and leaves other connections', async () => {
+  it('closes every container of the connection at the erased host alone, keeps the contained rows and the copy, and leaves other connections', async () => {
     seed();
     markErasure();
-    await expect(store.scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 2 });
-    expect(hosts('thread', 't1')).toEqual([STORE_HOST_UNKNOWN]);
-    expect(hosts('bulk_run', 'r1')).toEqual([STORE_HOST_UNKNOWN]);
+    await expect(idle().scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 2 });
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED]);
+    expect(hosts('bulk_run', 'r1')).toEqual([STORE_HOST_ERASED]);
     expect(hosts('thread', 't2', Y)).toEqual([ACME]);
     expect(db().prepare("SELECT COUNT(*) AS n FROM contained WHERE connection_id = 'shop-x'").get()).toEqual({ n: 2 });
     expect(mirror.connections('t1').map((c) => c.connectionId)).toEqual(['shop-x']);
-    // A second call finds nothing left to scrub.
-    await expect(store.scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 0 });
+    // A second call finds nothing left to close.
+    await expect(idle().scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 0 });
+  });
+
+  it('closes a chat at the unknown host, one without a host row, and one held by history.db\'s copy alone', async () => {
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 'legacy', 'api', 'shop-x', datetime('now'))").run();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 'legacy', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_UNKNOWN);
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 'hostless', 'api', 'shop-x', datetime('now'))").run();
+    mirror.write('copy-only', X);
+    markErasure();
+    await expect(idle().scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 3 });
+    expect(hosts('thread', 'legacy')).toEqual([STORE_HOST_ERASED]);
+    expect(hosts('thread', 'hostless')).toEqual([STORE_HOST_ERASED]);
+    expect(hosts('thread', 'copy-only')).toEqual([STORE_HOST_ERASED]);
   });
 
   it('throws while the connection is not being erased, and once its mark is released', async () => {
     seed();
-    await expect(store.scrubStoreHost(X)).rejects.toThrow(/only while the connection is being erased/);
+    await expect(idle().scrubStoreHost(X)).rejects.toThrow(/only while the connection is being erased/);
     expect(hosts('thread', 't1')).toEqual([ACME]);
     markErasure();
     releaseErasure();
-    await expect(store.scrubStoreHost(X)).rejects.toThrow(/only while the connection is being erased/);
+    await expect(idle().scrubStoreHost(X)).rejects.toThrow(/only while the connection is being erased/);
+    expect(hosts('thread', 't1')).toEqual([ACME]);
+  });
+
+  it('without the engine\'s run stopper it cannot tell whether a run is live: agent_running, and a throw with force', async () => {
+    seed();
+    markErasure();
+    await expect(store.scrubStoreHost(X)).resolves.toEqual({ scrubbed: false, reason: 'agent_running' });
+    await expect(new Containment(db(), mirror, () => null).scrubStoreHost(X, { force: true })).rejects.toThrow(/no run stopper/);
     expect(hosts('thread', 't1')).toEqual([ACME]);
   });
 
@@ -225,34 +248,94 @@ describe('scrubStoreHost', () => {
     const runs = live(new Set(['t1']));
     await expect(new Containment(db(), mirror, () => runs).scrubStoreHost(X, { force: true })).resolves.toEqual({ scrubbed: true, containers: 2 });
     expect(runs.aborted).toEqual([['t1']]);
-    expect(hosts('thread', 't1')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED]);
 
-    store.contain({ kind: 'thread', id: 't3' }, Y, ACME);
     markErasure(Y);
     const stuck: ScrubRunStopper = { activeIn: () => ['run-t2'], abortThreads: () => ['run-t2'], isActive: () => true };
     await expect(new Containment(db(), mirror, () => stuck).scrubStoreHost(Y, { force: true, waitBoundMs: 20 })).rejects.toThrow(/still live/);
     expect(hosts('thread', 't2', Y)).toEqual([ACME]);
   });
 
-  it('after the scrub and the release of the mark, the chat writes nothing stamped and feeds no run, though it may read the store again', async () => {
+  it('with force waits for an aborted run that ends a little later, and throws for one that ends only after the bound', async () => {
     seed();
     markErasure();
-    await store.scrubStoreHost(X);
+    // As the engine's own runs: the abort only signals, and the run leaves the active set when it unwinds.
+    const unwinding = (endsAfterMs: number): ScrubRunStopper => {
+      const active = new Set(['t1']);
+      return {
+        activeIn: (ids) => ids.filter((id) => active.has(id)).map((id) => `run-${id}`),
+        abortThreads: (ids) => {
+          const out = ids.filter((id) => active.has(id)).map((id) => `run-${id}`);
+          setTimeout(() => { active.clear(); }, endsAfterMs);
+          return out;
+        },
+        isActive: (runId) => active.has(runId.replace(/^run-/, '')),
+      };
+    };
+    await expect(new Containment(db(), mirror, () => unwinding(200)).scrubStoreHost(X, { force: true, waitBoundMs: 50 })).rejects.toThrow(/still live/);
+    expect(hosts('thread', 't1')).toEqual([ACME]);
+    await expect(new Containment(db(), mirror, () => unwinding(30)).scrubStoreHost(X, { force: true, waitBoundMs: 2_000 })).resolves.toEqual({ scrubbed: true, containers: 2 });
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED]);
+  });
+
+  it('after the scrub and the release of the mark, a run the stopper did not see cannot attach the connection again, at the old host or a new one', async () => {
+    seed();
+    markErasure();
+    await idle().scrubStoreHost(X);
     releaseErasure();
-    expect(store.writerStamp('t1')).toBe(STAMP_HOST_UNKNOWN);
+    // A workflow step or a spawned agent of t1 still running: the owner connects a profile with the
+    // same id to another store, and the step asks the funnel to attach it.
+    for (const host of [OTHER, ACME, STORE_HOST_UNKNOWN]) {
+      expect(store.attachRefusal({ kind: 'thread', id: 't1' }, X, host)).toBe('other_host');
+      expect(() => store.contain({ kind: 'thread', id: 't1' }, X, host)).toThrow(StoreAttachHostError);
+      expect(store.holds({ kind: 'thread', id: 't1' }, X, host)).toBe(false);
+    }
     expect(store.holds({ kind: 'bulk_run', id: 'r1' }, X, ACME)).toBe(false);
-    // Named, not refused: for a chat the unknown host reads like any host, so a later attach of X
-    // at another host goes through. The erasure has deleted the chat's content and the profile by
-    // then, and that attach adds a real host beside `?`, which still withholds every stamp.
-    store.contain({ kind: 'thread', id: 't1' }, X, OTHER);
-    expect(hosts('thread', 't1')).toEqual([STORE_HOST_UNKNOWN]);
     expect(store.writerStamp('t1')).toBe(STAMP_HOST_UNKNOWN);
   });
 
-  it('a real host is still refused while the mark is open; only the unknown host gets through (v99)', () => {
+  it('the erased host dominates a real host that a copy adds later: the chat still holds nothing and writes nothing stamped', async () => {
+    seed();
+    markErasure();
+    await idle().scrubStoreHost(X);
+    releaseErasure();
+    // Another chat holds X at a new store; t1 reads a table it wrote.
+    store.contain({ kind: 'thread', id: 'fresh' }, X, OTHER);
+    store.containFromStamp('t1', normalizeStamp([{ ...X, host: OTHER }]));
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED, OTHER].sort());
+    expect(store.holds({ kind: 'thread', id: 't1' }, X, OTHER)).toBe(false);
+    expect(store.attachRefusal({ kind: 'thread', id: 't1' }, X, OTHER)).toBe('other_host');
+    expect(store.writerStamp('t1')).toBe(STAMP_HOST_UNKNOWN);
+    expect(store.holdsStamp('t1', normalizeStamp([{ ...X, host: OTHER }]))).toBe(true);
+  });
+
+  it('a run planned from a closed chat, an undo of a closed run and a chat that reads a closed one carry the erased host, and the run is refused', async () => {
+    seed();
+    markErasure();
+    await idle().scrubStoreHost(X);
+    releaseErasure();
+    containRunFromThread(db(), mirror, 't1', 'r-new');
+    containRunFromRun(db(), 'r1', 'r-undo');
+    store.containFromThread('t1', 'reader');
+    expect(hosts('bulk_run', 'r-new')).toEqual([STORE_HOST_ERASED]);
+    expect(hosts('bulk_run', 'r-undo')).toEqual([STORE_HOST_ERASED]);
+    expect(hosts('thread', 'reader')).toEqual([STORE_HOST_ERASED]);
+    expect(runTargetLock(db(), 'r-new', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'unknown_host' });
+    expect(store.attachRefusal({ kind: 'thread', id: 'reader' }, X, OTHER)).toBe('other_host');
+  });
+
+  it('while the mark is open only the erased host gets through, the unknown host and a real host are refused; without a mark the erased host is refused until the erasure wrote it (v99)', () => {
+    expect(() => db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't9', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_ERASED)).toThrow(/only the erasure/);
     markErasure();
     expect(() => db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't9', 'api', 'shop-x', ?, datetime('now'))").run(ACME)).toThrow(/being erased/);
-    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't9', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_UNKNOWN);
-    expect(hosts('thread', 't9')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(() => db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't9', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_UNKNOWN)).toThrow(/being erased/);
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't9', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_ERASED);
+    expect(hosts('thread', 't9')).toEqual([STORE_HOST_ERASED]);
+    // Another connection is not held back by X's mark, and gets no erased host either.
+    expect(() => db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't9', 'api', 'shop-y', ?, datetime('now'))").run(STORE_HOST_ERASED)).toThrow(/only the erasure/);
+    // Once the erasure has written it, a copy may carry it on after the mark is released.
+    releaseErasure();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't10', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_ERASED);
+    expect(hosts('thread', 't10')).toEqual([STORE_HOST_ERASED]);
   });
 });

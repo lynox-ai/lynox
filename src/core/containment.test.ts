@@ -86,7 +86,7 @@ describe('the contained table (v40)', () => {
     expect(rows().map((r) => r.connection_id)).toEqual(['shop-acme', 'shop-other']);
   });
 
-  it('the store has no way to remove or change a row, and no source file deletes or updates one', () => {
+  it('the store has no way to remove or change a contained row, no source file updates a row, and only the erasure\'s scrub deletes a host row', () => {
     expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['attachRefusal', 'canContain', 'constructor', 'contain', 'containFromStamp', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'holdsStamp', 'isContained', 'markOpen', 'namesConnection', 'scrubStoreHost', 'threadStates', 'writerStamp']);
     const SRC = fileURLToPath(new URL('..', import.meta.url));
     const sources = (d: string): string[] => readdirSync(d).flatMap((n) => {
