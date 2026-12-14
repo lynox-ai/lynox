@@ -2376,14 +2376,14 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.collapse_all': { de: 'Alle zuklappen', en: 'Collapse all' },
 
 	// Changeset review
-	'changeset.title': { de: 'Änderungen prüfen', en: 'Review changes' },
+	'changeset.title': { de: 'Geänderte Dateien prüfen', en: 'Review changed files' },
 	'changeset.files_modified': { de: 'geändert', en: 'modified' },
 	'changeset.files_added': { de: 'hinzugefügt', en: 'added' },
-	'changeset.accept_all': { de: 'Alle akzeptieren', en: 'Accept all' },
-	'changeset.rollback_all': { de: 'Alle zurücksetzen', en: 'Rollback all' },
+	'changeset.accept_all': { de: 'Dateien behalten', en: 'Keep files' },
+	'changeset.rollback_all': { de: 'Dateien zurücksetzen', en: 'Revert files' },
 	'changeset.review_each': { de: 'Einzeln prüfen', en: 'Review each' },
-	'changeset.accept': { de: 'Akzeptieren', en: 'Accept' },
-	'changeset.rollback': { de: 'Zurücksetzen', en: 'Rollback' },
+	'changeset.accept': { de: 'Behalten', en: 'Keep' },
+	'changeset.rollback': { de: 'Zurücksetzen', en: 'Revert' },
 	'changeset.apply': { de: 'Anwenden', en: 'Apply' },
 	'changeset.cancel': { de: 'Abbrechen', en: 'Cancel' },
 	'changeset.new_file': { de: 'neu', en: 'new' },
@@ -2400,8 +2400,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'changeset.messages_waiting': { de: 'Deine Nachrichten gehen los, sobald du über diese Änderungen entschieden hast.', en: 'Your messages go out once you have decided on these changes.' },
 	'changeset.not_restored_unknown': { de: 'Nicht zurückgesetzt: {files}. Warum, kann lynox hier nicht sagen. Sieh dir diese Dateien selbst an; sie können noch die Änderung tragen.', en: 'Not restored: {files}. lynox cannot tell why here. Look at these files yourself; they may still carry the change.' },
 	'changeset.not_restored_more': { de: '{files} und {n} weitere', en: '{files} and {n} more' },
-	'changeset.rollback_aborted': { de: 'Das Zurücksetzen brach mittendrin ab. Noch nicht zurückgesetzt: {files}. Versuch es noch einmal, oder akzeptiere die übrigen Änderungen.', en: 'Rolling back stopped partway. Not yet restored: {files}. Try again, or accept the remaining changes.' },
-	'changeset.review_pending_owner': { de: 'In diesem Chat wartet noch eine Prüfung von Änderungen des Inhabers. Solange sie offen ist, startet hier kein Lauf. Bitte den Inhaber, die Änderungen zu akzeptieren oder zurückzusetzen. Oder fang einen neuen Chat an.', en: "This chat still has the owner's changes waiting for review. While that review is open, no run starts here. Ask the owner to accept or roll back the changes. Or start a new chat." },
+	'changeset.rollback_aborted': { de: 'Das Zurücksetzen brach mittendrin ab. Noch nicht zurückgesetzt: {files}. Versuch es noch einmal, oder behalte die übrigen Dateien.', en: 'Rolling back stopped partway. Not yet restored: {files}. Try again, or keep the remaining files.' },
+	'changeset.review_pending_owner': { de: 'In diesem Chat warten noch vom Inhaber geänderte Dateien auf eine Prüfung. Solange sie offen ist, startet hier kein Lauf. Bitte den Inhaber, die Dateien zu behalten oder zurückzusetzen. Oder fang einen neuen Chat an.', en: "This chat still has files the owner changed waiting for review. While that review is open, no run starts here. Ask the owner to keep or revert the files. Or start a new chat." },
 	'changeset.review_refused': { de: 'Deine Antwort wurde nicht übernommen: Diese Änderungen gehören zu einem früheren Lauf, oder ein Lauf ist gerade aktiv.', en: 'Your answer was not applied: these changes belong to an earlier run, or a run is in progress.' },
 
 	// Context management
