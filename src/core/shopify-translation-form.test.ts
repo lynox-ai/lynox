@@ -8,6 +8,9 @@ import { shopifyReadRequest, shopifyTranslationReadBody, shopifyTranslationRegis
 import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, translationWriteAccess } from './bulk-shopify.js';
 import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
+import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
+import { seoFieldsOfListForm } from './seo-text.js';
+import { htmlFieldsOfListForm } from './bulk-html.js';
 import type { ExternalClient } from './bulk-external.js';
 import { withShopifyApply } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -95,5 +98,42 @@ describe('the halt on writing translations', () => {
   it('is never asked for by a connection today', () => {
     const shopify = OAUTH_PRESETS.get('shopify')!;
     for (const scope of SHOPIFY_TRANSLATION_SCOPES) expect(shopify.allowedScopes, scope).not.toContain(scope);
+  });
+});
+
+describe('the translation list', () => {
+  const source = (over: Partial<BulkListSource> = {}): BulkListSource => ({
+    form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { tr_title: null, tr_meta_title: null }, locale: 'fr', ...over,
+  });
+
+  it('is a Shopify list written with the translation form', () => {
+    expect(isShopifyListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toBe(true);
+    expect(shopifyWriteFormOfList(SHOPIFY_TRANSLATION_LIST_FORM)).toBe('shopify_product_translation');
+  });
+
+  it('is read as stored only with its locale and translation fields', () => {
+    expect(isOfferedListSource(source())).toBe(true);
+    expect(isOfferedListSource(source({ after: { tr_title: 'Titre' } }))).toBe(true);
+    const { locale: _dropped, ...noLocale } = source();
+    void _dropped;
+    for (const bad of [
+      noLocale as BulkListSource, source({ locale: 'FR' }), source({ locale: 'fr/it' }), source({ after: {} }),
+      source({ after: { tr_handle: null } }), source({ after: { title: null } }), source({ after: { tr_title: 'x', tr_meta_title: null } }),
+      source({ after: { tr_title: '' } }), source({ path: '/x' }), source({ filters: { vendor: 'x' } }), source({ method: 'PATCH' }),
+    ]) expect(isOfferedListSource(bad), JSON.stringify(bad)).toBe(false);
+  });
+
+  it('is the only list that names a locale', () => {
+    expect(isOfferedListSource({ form: SHOPIFY_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { title: 'x' }, locale: 'fr' })).toBe(false);
+    expect(isOfferedListSource({ form: SHOPIFY_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { title: 'x' } })).toBe(true);
+  });
+
+  it('is never planned from a model\'s input yet', () => {
+    expect(() => parseListSource(HOST, { form: SHOPIFY_TRANSLATION_LIST_FORM, locale: 'fr', after: { tr_title: null } }, 'PATCH', () => null)).toThrow(/must be one of/);
+  });
+
+  it('has its texts checked as SEO texts, and none as HTML', () => {
+    expect(seoFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual(['tr_title', 'tr_meta_title', 'tr_meta_description']);
+    expect(htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual([]);
   });
 });

@@ -114,6 +114,8 @@ const HTML_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obj
   shopify_filtered: Object.freeze(['descriptionHtml']),
   // A metafield of the scalar types a run writes holds no markup Shopify renders as HTML.
   shopify_metafields: Object.freeze([]),
+  // A translation run writes the title and SEO texts only, plain text.
+  shopify_translation: Object.freeze([]),
   woocommerce: Object.freeze(['description', 'short_description']),
 });
 
