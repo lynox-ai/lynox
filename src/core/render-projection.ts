@@ -35,7 +35,7 @@ export const TOOL_RESULT_CONTINUATION_HINT =
  * the suppression cannot drift apart.
  */
 export const MISSING_REPLY_PROMPT =
-  '[Your turn ended with the follow-up suggestions, and no text came after your last step. If your answer to the user is not written yet, write it now, as text; notes on what you were still checking are not an answer. If it already stands above, do not repeat it: write one short closing sentence instead. The suggestions are already shown: do not call suggest_follow_ups again.]';
+  '[Your turn ended with the follow-up suggestions, and no text came after your last step. If your answer to the user is not written yet, write it now, as text. Notes on what you were still checking are not an answer. If the answer already stands above, do not repeat it: write one short closing sentence instead. The suggestions are already shown: do not call suggest_follow_ups again.]';
 
 /**
  * The earlier wording of {@link MISSING_REPLY_PROMPT}. Stored threads still carry it, so it stays
