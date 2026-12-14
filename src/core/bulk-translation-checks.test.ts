@@ -86,6 +86,27 @@ describe('translationRefusal: numbers', () => {
     expect(translationRefusal('title', 'Preis 150', 'Prix 15')).toBe('new_number');
   });
 
+  it('reads a measure glued to a word with its unit', () => {
+    expect(translationRefusal('title', 'Olivenöl 2x500 ml', 'Huile d’olive 2x500 l')).toBe('new_number');
+    expect(translationRefusal('title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 g')).toBe('new_number');
+    expect(translationRefusal('title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 ml')).toBeNull();
+  });
+
+  it('reads a dot-grouped number with a decimal comma as a whole', () => {
+    expect(translationRefusal('title', 'Kaffeemaschine 2.000,95 CHF', 'Machine à café 2,95 CHF')).toBe('new_number');
+    expect(translationRefusal('title', 'Gewicht 1.000,5 kg', 'Poids 1,5 kg')).toBe('new_number');
+    expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1.000,5 l')).toBe('new_number');
+    expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1.000.5 l')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF')).toBeNull();
+    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prezzo 1.290,00 CHF')).toBeNull();
+  });
+
+  it('lets a bare number stand for a count, never for a measure', () => {
+    expect(translationRefusal('title', 'Teller 6 Stück', 'Lot de 6 assiettes')).toBeNull();
+    expect(translationRefusal('title', 'Teller 6 Stück', 'Lot de 7 assiettes')).toBe('new_number');
+    expect(translationRefusal('title', 'Flasche 6 l', 'Lot de 6 bouteilles')).toBe('new_number');
+  });
+
   it('reads digits glued to a letter as a number', () => {
     expect(translationRefusal('title', 'Olivenöl', 'Huile CHF19.90')).toBe('new_number');
     expect(translationRefusal('title', 'Olivenöl 500 ml', 'Huile 2x500 ml')).toBe('new_number');
@@ -139,6 +160,7 @@ describe('translationRefusal: spelled units', () => {
     ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'], ['millimeter', 'mm'],
     ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'], ['kilometer', 'km'],
     ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'],
+    ['gr', 'g'], ['lt', 'l'], ['pz', 'Stück'], ['kilo', 'kg'], ['kilos', 'kg'],
   ];
 
   it.each(SPELLED)('reads "5 %s" as 5 %s', (spelled, unit) => {
@@ -165,8 +187,17 @@ describe('translationRefusal: character references', () => {
     expect(translationRefusal('title', 'Öl und Essig', 'Huile &amp; vinaigre')).toBe('character_reference');
   });
 
-  it('passes a character reference the source writes itself', () => {
+  it('refuses a character reference without its semicolon, which a page decodes all the same', () => {
+    expect(translationRefusal('title', 'Rezept 1 Tasse', 'Recette &#xbd tasse')).toBe('character_reference');
+    expect(translationRefusal('title', 'Olivenöl', 'Huile&#xad d’olive')).toBe('character_reference');
+    expect(translationRefusal('title', 'Rezept 1 Tasse', 'Recette &frac12 tasse')).toBe('character_reference');
+    expect(translationRefusal('title', 'Olivenöl', 'Huile &# d’olive')).toBe('character_reference');
+  });
+
+  it('passes a character reference the source writes itself, character for character', () => {
     expect(translationRefusal('title', 'Öl &amp; Essig', 'Huile &amp; vinaigre')).toBeNull();
+    expect(translationRefusal('title', 'Öl &amp; Essig', 'Huile &AMP; vinaigre')).toBe('character_reference');
+    expect(translationRefusal('title', 'Öl &amp; Essig', 'Huile &amp vinaigre')).toBe('character_reference');
   });
 });
 
@@ -217,6 +248,10 @@ describe('translationRefusal: meta lengths', () => {
 });
 
 describe('translationRefusal: characters', () => {
+  it('passes the Italian opening single quote', () => {
+    expect(translationRefusal('title', 'Olivenöl Extra', 'Olio ‘extra’ vergine')).toBeNull();
+  });
+
   it('passes French and Italian typography', () => {
     const de = 'Ein Öl «aus der Toskana» – kaltgepresst … für 2 Personen';
     const fr = `Une huile${NNBSP}«${NBSP}de Toscane${NBSP}» – pressée à froid … pour 2 personnes ; l’œuf “frais” — oui`;

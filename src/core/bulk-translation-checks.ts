@@ -7,12 +7,14 @@
  * - every link, e-mail address, phone number and script marker of the target stands in the
  *   source of the same key, hidden ones included (`markersOf`);
  * - every number of the target stands in the source, counted: a number written twice needs two
- *   in the source, a measure needs the same unit, a number without one a number without one.
+ *   in the source, a measure needs the same unit, a number without one a number without one or a
+ *   count (`6 Stück` as `lot de 6 assiettes`).
  *   Thousands separators, the decimal comma, trailing decimal zeros and the French, Italian and
  *   German spellings of a unit are read alike on both sides. Every run of digits counts too,
  *   wherever it stands (`CHF19.90`, `2x500`, `m²`), so a number glued to a word is no hidden one;
- * - a character reference (`&#x37;`, `&amp;`) stands in the target only as the source writes it:
- *   a page may show it as the character it names;
+ * - a character reference (`&#x37;`, `&#xbd`, `&amp;`), with or without its `;`, stands in the
+ *   target only as the source writes it, character for character: a page may show it as the
+ *   character it names;
  * - the SEO value check (`checkSeoText`) holds for the target, with the source as the value it
  *   replaces, so a domain the source names is no new one; it refuses any e-mail address;
  * - a meta title holds at most 60 characters, a meta description at most 155;
@@ -70,7 +72,7 @@ const SEO_REFUSAL = { link: 'seo_link', address: 'seo_address', markup: 'seo_mar
 
 /** Punctuation outside Latin-1 that French and Italian typography uses: the narrow no-break space,
  *  the curly single and double quotes, the en and em dash, the ellipsis. */
-const TYPOGRAPHY = new Set(['\u202f', '\u2019', '\u201c', '\u201d', '\u2013', '\u2014', '\u2026']);
+const TYPOGRAPHY = new Set(['\u202f', '\u2018', '\u2019', '\u201c', '\u201d', '\u2013', '\u2014', '\u2026']);
 
 /** Latin-1 characters that are a number: the superscripts one to three and the vulgar fractions. */
 const NUMBER_SIGNS = new Set([0xb2, 0xb3, 0xb9, 0xbc, 0xbd, 0xbe]);
@@ -90,20 +92,26 @@ function allowedChar(ch: string): boolean {
  *  direction marks and overrides among them), line and paragraph separators. */
 const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-/** A character reference as a page reads one: numeric, decimal or hex, or named. */
-const CHARACTER_REFERENCE = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/giu;
+/** What a page may read as a character reference: `&#`, `&#x` or `&` and a name, with or without
+ *  the `;` a browser does not need. Compared as written, never decoded. */
+const CHARACTER_REFERENCE = /&(?:#x?[\da-z]*|[a-z][a-z\d]*);?/giu;
 
 /** Characters between digits that group thousands, after NFKC (which reads every no-break and
  *  thin space as a space): a space, an apostrophe (straight or curly). */
 const GROUP_GAP = /(?<=\p{Nd})[ '\u2019](?=\p{Nd}{3}(?!\p{Nd}))/gu;
 
-/** A number grouped by `.` in threes, and nothing of a number after it: `1.000` and `12.500.000`
- *  are thousands, `1.5`, `1.50` and `1.000,5` are not read here. */
-const DOT_GROUPED = /(?<![\p{Nd}.,])\p{Nd}{1,3}(?:\.\p{Nd}{3})+(?![\p{Nd}]|[.,]\p{Nd})/gu;
+/** A number grouped by `.` in threes, then nothing of a number or a decimal comma: `1.000`,
+ *  `12.500.000` and the `1.290` of `1.290,00` are thousands; `1.5`, `1.50` and `1.000.5` are not. */
+const DOT_GROUPED = /(?<![\p{Nd}.,])\p{Nd}{1,3}(?:\.\p{Nd}{3})+(?=,\p{Nd}|(?![\p{Nd}]|[.,]\p{Nd}))/gu;
 
-/** A decimal number, comma or point: compared without its trailing zeros, so `1,50` and `1,5` are
- *  one value and `1,0` is `1`. */
-const DECIMAL = /(\p{Nd}+)[.,](\p{Nd}+)/gu;
+/** A decimal number standing alone, comma or point: compared without its trailing zeros, so `1,50`
+ *  and `1,5` are one value and `1,0` is `1`. A number with a second separator (`1.000.5`) is no
+ *  decimal and keeps its digits. */
+const DECIMAL = /(?<![\p{Nd}.,])(\p{Nd}+)[.,](\p{Nd}+)(?![\p{Nd}]|[.,]\p{Nd})/gu;
+
+/** Where a number touches a word: after a letter, or after a letter and a dot (`2x500`, `CHF19.90`,
+ *  `réf.4711`). A gap there lets a number glued to a word be read with its unit. */
+const GLUED = /(?<=\p{L}\.?)(?=\p{Nd})/gu;
 
 /**
  * The spellings of a unit that `numbersIn` does not read, in French, Italian and German, each
@@ -123,6 +131,7 @@ export const UNIT_SPELLINGS: Readonly<Record<string, string>> = Object.freeze({
   'millimètre': 'mm', 'millimètres': 'mm', millimetro: 'mm', millimetri: 'mm', millimeter: 'mm',
   'kilomètre': 'km', 'kilomètres': 'km', chilometro: 'km', chilometri: 'km', kilometer: 'km',
   'pièce': 'stk', 'pièces': 'stk', pezzo: 'stk', pezzi: 'stk',
+  gr: 'g', lt: 'l', pz: 'stk', kilo: 'kg', kilos: 'kg',
 });
 
 /** A number and a spelling of {@link UNIT_SPELLINGS} after it, longest spelling first. */
@@ -131,10 +140,12 @@ const SPELLED_UNIT = new RegExp(
   'giu',
 );
 
-/** A text as its numbers are compared: NFKC (`²` is `2`, `½` is `1⁄2`), thousands separators
- *  dropped, decimals without trailing zeros, a spelled unit as the unit `numbersIn` reads. */
+/** A text as its numbers are compared: NFKC (`²` is `2`, `½` is `1⁄2`), a gap where a number
+ *  touches a word, thousands separators dropped, decimals without trailing zeros, a spelled unit
+ *  as the unit `numbersIn` reads. */
 function numberText(text: string): string {
   return text.normalize('NFKC')
+    .replace(GLUED, ' ')
     .replace(GROUP_GAP, '')
     .replace(DOT_GROUPED, (m) => m.replace(/\./g, ''))
     .replace(DECIMAL, (_m, whole: string, part: string) => {
@@ -144,16 +155,30 @@ function numberText(text: string): string {
     .replace(SPELLED_UNIT, (_m, number: string, spelled: string) => `${number}${UNIT_SPELLINGS[spelled.toLowerCase()] ?? spelled}`);
 }
 
-/** Every key of `wanted` stands in `held` as often. */
-function contained(held: readonly string[], wanted: readonly string[]): boolean {
+/** Every key of `wanted` stands in `held` as often. A key `fallback` names may take, once the
+ *  others are matched, the key it names instead. */
+function contained(held: readonly string[], wanted: readonly string[], fallback: (k: string) => string | null = () => null): boolean {
   const left = new Map<string, number>();
   for (const k of held) left.set(k, (left.get(k) ?? 0) + 1);
+  const rest: string[] = [];
   for (const k of wanted) {
     const n = left.get(k) ?? 0;
+    if (n === 0) rest.push(k);
+    else left.set(k, n - 1);
+  }
+  for (const k of rest) {
+    const other = fallback(k);
+    const n = other === null ? 0 : left.get(other) ?? 0;
     if (n === 0) return false;
-    left.set(k, n - 1);
+    left.set(other!, n - 1);
   }
   return true;
+}
+
+/** The count a bare number may stand for: "6 Stück" rendered "lot de 6 assiettes" drops the count
+ *  word, not the number. A measure never stands for a bare number. */
+function countOf(key: string): string | null {
+  return key.endsWith('|') ? `${key}stk` : null;
 }
 
 function tokensOf(text: string): string[] {
@@ -172,7 +197,7 @@ function digitRunsOf(text: string): string[] {
 function numbersCarried(source: string, target: string): boolean {
   const from = numberText(source);
   const to = numberText(target);
-  return contained(tokensOf(from), tokensOf(to)) && contained(digitRunsOf(from), digitRunsOf(to));
+  return contained(tokensOf(from), tokensOf(to), countOf) && contained(digitRunsOf(from), digitRunsOf(to));
 }
 
 function length(text: string): number {
@@ -199,9 +224,9 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
     }
   }
   // After the markers, so a link a reference hides is refused as the link it is.
-  const references = new Set(Array.from(source.matchAll(CHARACTER_REFERENCE), (m) => m[0].toLowerCase()));
+  const references = new Set(Array.from(source.matchAll(CHARACTER_REFERENCE), (m) => m[0]));
   for (const m of target.matchAll(CHARACTER_REFERENCE)) {
-    if (!references.has(m[0].toLowerCase())) return 'character_reference';
+    if (!references.has(m[0])) return 'character_reference';
   }
   if (!numbersCarried(source, target)) return 'new_number';
   const seo = checkSeoText('shopify', SEO_FIELD_OF[key], target, source, []);
