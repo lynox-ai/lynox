@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -957,6 +957,7 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wc/v3/orders/5', '/wc/v3/customers/5', '/wc/v3/orders/batch', '/wc/v3/webhooks/5',
       '/wc/v3/products/5', '/wc/v3/products/5/variations/7', '/wc/v3/orders/5/refunds',
       '/wc/v3/orders/5/actions/send_email', '/wc/v3/orders/5/notes', '/wc/v3/settings/general/x',
+      '/wc/v4/refunds', '/wc/v4/order-notes', '/wc/v4/fulfillments',
       '/wc-admin/settings/payments/providers/order', '/wc/v3/payment_gateways/bacs',
       '/wc-admin-test-helper/options', '/wc-admin/options', '/wp/v2/settings',
       '/wc/v3/wc_stripe/account_keys', '/wp/v2/users/7', '/wp/v2/users/7/application-passwords',
@@ -1135,6 +1136,19 @@ describe('isOutboundEffectFieldWrite', () => {
       ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
       ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
       ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
+      // WooCommerce's v4 routes, behind its `rest-api-v4` feature.
+      ['a refund on the v4 route', `${WP}/wc/v4/refunds`, 'POST', '{"order_id":5,"total":"10.00","api_refund":true}'],
+      ['a refund on the v4 route without the gateway', `${WP}/wc/v4/refunds`, 'POST', '{"order_id":5,"total":"10.00"}'],
+      ['a refund deleted on the v4 route', `${WP}/wc/v4/refunds/12`, 'DELETE', undefined],
+      // An order's fulfillments email the customer with notify_customer, on the v3 and v4 routes.
+      ['a fulfillment that notifies the customer', `${WP}/wc/v3/orders/5/fulfillments`, 'POST', '{"is_fulfilled":true,"notify_customer":true}'],
+      ['a fulfillment updated to notify the customer', `${WP}/wc/v3/orders/5/fulfillments/9`, 'PUT', '{"notify_customer":true}'],
+      ['a fulfillment that notifies the customer on the v4 route', `${WP}/wc/v4/fulfillments`, 'POST', '{"entity_id":5,"is_fulfilled":true,"notify_customer":true}'],
+      ['a fulfillment deleted on the v4 route, notifying in the query', `${WP}/wc/v4/fulfillments/9?notify_customer=1`, 'DELETE', undefined],
+      ['a fulfillment deleted on the v3 route, notifying in the query', `${WP}/wc/v3/orders/5/fulfillments/9?notify_customer=1`, 'DELETE', undefined],
+      ['a note marked for the customer on the v4 route', `${WP}/wc/v4/order-notes`, 'POST', '{"order_id":5,"note":"x","is_customer_note":true}'],
+      ['an order marked paid on the v4 route', `${WP}/wc/v4/orders/5`, 'PUT', '{"payment_complete":true}'],
+      ['an order marked paid on the v4 route behind a rest_route', 'https://shop.example.com/?rest_route=/wc/v4/orders/5', 'PUT', '{"payment_complete":true}'],
       ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
       ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
       ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
@@ -1213,6 +1227,12 @@ describe('isOutboundEffectFieldWrite', () => {
     });
     it.each([
       ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
+      ['a note for the shop only on the v4 route', `${WP}/wc/v4/order-notes`, 'POST', '{"order_id":5,"note":"called the customer"}'],
+      ['a refund preview on the v4 route', `${WP}/wc/v4/refunds/preview`, 'POST', '{"order_id":5}'],
+      ['a fulfillment that notifies no one', `${WP}/wc/v3/orders/5/fulfillments`, 'POST', '{"is_fulfilled":true}'],
+      ['a fulfillment that notifies no one on the v4 route', `${WP}/wc/v4/fulfillments/9`, 'PUT', '{"entity_id":5,"is_fulfilled":true}'],
+      ['a fulfillment deleted on the v4 route without notifying', `${WP}/wc/v4/fulfillments/9`, 'DELETE', undefined],
+      ['an ordinary order field on the v4 route', `${WP}/wc/v4/orders/5`, 'PUT', '{"customer_note":"call first"}'],
       ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
@@ -1307,6 +1327,12 @@ describe('isOutboundEffectFieldWrite', () => {
         'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has'],
       ['a preview of a shop email', `${WP}/woocommerce-email-editor/v1/send_preview_email`, { email: 'a@example.test', postId: 5 }, null, 'third_party_mail',
         'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content'],
+      ['the order of the payment providers', `${WP}/wc-admin/settings/payments/providers/order`, { order_map: {} }, null, 'money',
+        'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account'],
+      ['WooPayments\' account reset under the admin\'s payments settings', `${WP}/wc-admin/settings/payments/woopayments/onboarding/reset`, {}, null, 'money',
+        'WooCommerce\'s payments settings decide which payment methods the shop offers and in which order, and connect, disconnect or reset its WooPayments account'],
+      ['a settings group beside the payments settings', `${WP}/wc/v3/settings/general/woocommerce_currency`, { value: 'EUR' }, null, 'data_to_third_party',
+        'WooCommerce\'s settings decide, among other things, where the shop sends its order mail, with the order\'s and the customer\'s data'],
       ['a shop email\'s recipient', `${WP}/wp/v2/woo_email/5`, { woocommerce_data: { subject: 'x', recipient: 'a@example.test' } }, null, 'data_to_third_party',
         'WooCommerce changes what this shop email says, who receives it or a copy of it, or whether it is sent at all, and an order email carries the order\'s and the customer\'s data'],
     ] as const)('holds %s from a bulk run, and says what it sets off', (_how, url, body, field, effect, says) => {
@@ -1332,10 +1358,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
       // A WooCommerce namespace of several hyphenated parts marks a path WordPress serves, without its prefix as well.
       ['a route WordPress may read another way under a namespace of three parts', 'https://shop.example.com/api/wc-admin-email/a+b', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
-      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this request cannot be read here, so what it sets is not known'],
       // Where two reasons hold, the sentence follows a fixed order: the legacy API, then a part not read, then the route.
       ['the name of the legacy API beside a multipart part that is not read', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, "WooCommerce's legacy API may act on this request"],
-      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+      ['a multipart part that is not read on a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this request cannot be read here, so what it sets is not known'],
     ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
       expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
     });
@@ -2394,5 +2420,80 @@ describe('a secret inside JSON text inside a value', () => {
     expect(pathHoldsSecret(deep('{"a":"b"}'), mask)).toBe(true);
     // Control: one level less is read, and holds nothing.
     expect(pathHoldsSecret(`https://h.example/a/${encodeURIComponent(wrap(wrap('{"a":"b"}')))}`, mask)).toBe(false);
+  });
+});
+
+// What the owner's question and the model are told about a write the field table holds. Display
+// only; whether it is held stays `outboundEffectOfWrite`'s, and the two agree on every row below.
+describe('outboundEffectReasons', () => {
+  const WC = 'https://shop.example.com/wp-json/wc/v3';
+  const JSON_CT = { 'content-type': 'application/json' };
+  const says = (url: string, body: string, headers: Record<string, string> = JSON_CT): readonly string[] =>
+    outboundEffectReasons(url, 'POST', body, headers);
+  const STATUS = 'WooCommerce emails the customer and the shop when an order changes status';
+  const PAID = 'WooCommerce completes the payment, reduces stock and emails the customer';
+
+  it('names a request that may reach a second route by the route reason, never by its path\'s entry', () => {
+    const url = `${WC}/orders/1?rest_route=/wp/v2/users/1`;
+    const body = '{"status":"pending","roles":["administrator"]}';
+    expect(outboundEffectOfWrite(url, 'POST', body, JSON_CT)?.says, 'positive control: the path\'s entry is met first').toBe(STATUS);
+    expect(says(url, body)).toEqual([UNCLEAR_SAYS.route]);
+    // CONTROL: the same write without the second route gives its own reason.
+    expect(says(`${WC}/orders/1`, body)).toEqual([STATUS]);
+  });
+
+  it('names a request a part of which was not read by the reason that what it sets is not known', () => {
+    // Larger than the gate reads: every field of the table counts, the first entry's among them.
+    const large = `iban=CH00&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    const headers = { 'content-type': 'application/x-www-form-urlencoded' };
+    const employee = 'https://api.bexio.com/4.0/payroll/employees/5';
+    expect(outboundEffectOfWrite(employee, 'POST', large, headers), 'positive control: it is held').not.toBeNull();
+    expect(says(employee, large, headers)).toEqual([UNCLEAR_SAYS.part_unread]);
+    expect(says(employee, '{"iban":"CH00"}')).toEqual(['bexio payroll pays this employee\'s salary into this account']);
+    // On a path WordPress serves, a body not read may also carry a rest_route: the route reason.
+    const order = `status=completed&${'a=1&'.repeat(Math.ceil(GATE_READ_MAX_BYTES / 4))}`;
+    expect(outboundEffectOfWrite(`${WC}/orders/1`, 'POST', order, headers)?.says, 'positive control: held by the first entry').toBe(STATUS);
+    expect(says(`${WC}/orders/1`, order, headers)).toEqual([UNCLEAR_SAYS.route]);
+  });
+
+  it('names every entry a write meets, in table order, and an entry two of its fields meet once', () => {
+    expect(says(`${WC}/orders/7`, '{"set_paid":true,"status":"completed"}')).toEqual([STATUS, PAID]);
+    // Two fields of one entry give its reason once.
+    expect(says(`${WC}/products/5`, '{"stock_status":"instock","manage_stock":true}')).toHaveLength(1);
+  });
+
+  it('names only the route reason where the route is not known, the decoy\'s entry never', () => {
+    const order = `${WC}/orders/1`;
+    // A part named rest_route, whose value is not read: no second route is known, and the path's entry is met.
+    const multipart = '--b\r\nContent-Disposition: form-data; name="rest_route"\r\n\r\n/wp/v2/users/1\r\n--b\r\nContent-Disposition: form-data; name="status"\r\n\r\npending\r\n--b--';
+    const parts = { 'content-type': 'multipart/form-data; boundary=b' };
+    expect(outboundEffectOfWrite(order, 'POST', multipart, parts)?.says, 'positive control: the path\'s entry is met first').toBe(STATUS);
+    expect(says(order, multipart, parts)).toEqual([UNCLEAR_SAYS.route]);
+    // A name PHP turns into rest_route.
+    expect(says(`${order}?rest.route=/wp/v2/users/1`, '{"status":"pending","roles":["administrator"]}')).toEqual([UNCLEAR_SAYS.route]);
+    // The legacy API, reached by its query variables on any path.
+    expect(says(`${order}?wc-api-route=/customers/1&wc-api-version=3`, '{"status":"pending"}')).toEqual([UNCLEAR_SAYS.legacy_api]);
+  });
+
+  it('names the entry\'s reason where WordPress routes by one rest_route alone; CONTROL: a second one gets the route reason', () => {
+    const status = '{"status":"completed"}';
+    expect(says('https://shop.example.com/?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    expect(says('https://shop.example.com/index.php?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    expect(says('https://shop.example.com/wp-json/?rest_route=/wc/v3/orders/1', status)).toEqual([STATUS]);
+    // The same route twice is one route.
+    expect(says(`${WC}/orders/1?rest_route=/wc/v3/orders/1`, status)).toEqual([STATUS]);
+    // A second, different rest_route beside the first: on the root too, the route reason.
+    const two = '{"status":"completed","rest_route":"/wp/v2/users/1"}';
+    expect(outboundEffectOfWrite('https://shop.example.com/?rest_route=/wc/v3/orders/1', 'POST', two, JSON_CT), 'positive control: it is held').not.toBeNull();
+    expect(says('https://shop.example.com/?rest_route=/wc/v3/orders/1', two)).toEqual([UNCLEAR_SAYS.route]);
+  });
+
+  it('gives no list above its limit, and nothing for a write the table does not hold', () => {
+    const four = '{"status":"completed","set_paid":true,"customer_id":3,"meta_data":[{"key":"_order_key","value":"x"}]}';
+    expect(outboundEffectOfWrite(`${WC}/orders/7`, 'POST', four, JSON_CT), 'positive control: it is held').not.toBeNull();
+    expect(EFFECT_REASONS_MAX).toBe(3);
+    expect(says(`${WC}/orders/7`, four)).toEqual([]);
+    expect(says(`${WC}/orders/7`, '{"customer_note":"x"}')).toEqual([]);
+    expect(outboundEffectReasons(`${WC}/orders/7`, 'GET', '{"status":"completed"}', JSON_CT)).toEqual([]);
   });
 });

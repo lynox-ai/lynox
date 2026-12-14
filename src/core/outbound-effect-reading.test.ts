@@ -89,6 +89,10 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['a refund by its id', `${ORDER}/refunds/12`, { amount: '10.00' }, 'POST', 'effect_field'],
     ['an order email action', `${ORDER}/actions/send_email`, { email: 'a@example.test' }, 'POST', 'effect_field'],
     ['a note marked for the customer', `${ORDER}/notes`, { note: 'x', customer_note: true }, 'POST', 'effect_field'],
+    ['a refund on the v4 route', `${SHOP}/wp-json/wc/v4/refunds`, { order_id: 5, total: '10.00', api_refund: true }, 'POST', 'effect_field'],
+    ['a fulfillment that notifies the customer', `${SHOP}/wp-json/wc/v4/fulfillments`, { entity_id: 5, is_fulfilled: true, notify_customer: true }, 'POST', 'effect_field'],
+    ['a note marked for the customer on the v4 route', `${SHOP}/wp-json/wc/v4/order-notes`, { order_id: 5, note: 'x', is_customer_note: true }, 'POST', 'effect_field'],
+    ['an order marked paid on the v4 route', `${SHOP}/wp-json/wc/v4/orders/5`, { payment_complete: true }, 'PUT', 'effect_field'],
     ['a WordPress user email', `${SHOP}/wp-json/wp/v2/users/7`, { email: 'a@example.test' }, 'POST', 'effect_field'],
     ['an order mail recipient', `${SHOP}/wp-json/wc/v3/settings/email_new_order/recipient`, { value: 'a@example.test' }, 'PUT', 'effect_field'],
     ['a settings batch of an email group', `${SHOP}/wp-json/wc/v3/settings/email_new_order/batch`, { update: [{ id: 'recipient', value: 'a@example.test' }] }, 'POST', 'field_not_scalar'],
@@ -113,6 +117,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
 
   it.each([
     ['an ordinary order field', ORDER, { customer_note: 'call first' }],
+    ['an ordinary order field on the v4 route', `${SHOP}/wp-json/wc/v4/orders/5`, { customer_note: 'call first' }],
     ['an ordinary product field', `${SHOP}/wp-json/wc/v3/products/5`, { name: 'Mug' }],
     ['a product status, which sends nothing', `${SHOP}/wp-json/wc/v3/products/5`, { status: 'draft' }],
     ['a key that only looks like a field', ORDER, { 'set.paid': true }],
@@ -128,6 +133,9 @@ describe('the http tool and a bulk run judge a write request alike', () => {
   it.each([
     ['an ordinary field to the route that creates an order', `${SHOP}/wp-json/wc/v3/orders`, { customer_note: 'call first' }, null],
     ['an ordinary field to the route that creates a customer', `${SHOP}/wp-json/wc/v3/customers`, { first_name: 'Ada' }, null],
+    // The control for the v4 note: the same route with a note for the shop only is sent.
+    ['a note for the shop only to the v4 notes route', `${SHOP}/wp-json/wc/v4/order-notes`, { order_id: 5, note: 'called the customer' }, null],
+    ['a fulfillment that notifies no one', `${SHOP}/wp-json/wc/v4/fulfillments`, { entity_id: 5, is_fulfilled: true }, null],
   ] as const)('both let %s through by POST, and the bulk run sends it', async (_form, url, after, plan) => {
     expect(httpHolds(url, after, 'POST')).toBe(false);
     expect(await bulkJudges(url, after, 'POST')).toEqual({ plan, send: false });

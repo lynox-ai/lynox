@@ -64,6 +64,7 @@ import {
   dropBulkOffFollowUps,
   normalizeFollowUpSuggestions,
   turnAssistantText,
+  turnHasReplyText,
   lastUserText,
 } from './follow-up-fallback.js';
 import type { MessageLanguage } from './message-language.js';
@@ -102,7 +103,7 @@ import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
 import { applyRunStops, completedPrefixEnd, continuationLoopDetail, loopBreakDetail, withRunStop, type RunStop } from './run-stop.js';
 import { evictSavedArtifactBodies, restoreEvictedBodies } from './artifact-eviction.js';
-import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { THINKING_ONLY_PLACEHOLDER, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, MISSING_REPLY_PROMPT } from './render-projection.js';
 import { validateToolInput, formatValidationErrors } from './tool-input-validator.js';
 import { buildResidencyIndex, dedupToolResultBatch } from './tool-result-hygiene.js';
 import { DEFAULT_TOOL_RESULT_BLOB_THRESHOLD_CHARS, DEFAULT_BLOB_STORE_MAX_ENTRIES, DEFAULT_BLOB_STORE_MAX_BYTES } from './tool-result-blob-store.js';
@@ -1226,6 +1227,12 @@ export class Agent implements IAgent {
   /** Set when this turn produced a `suggest_follow_ups` call — the recovery's
    *  whole point is to stay silent (and free) then. Reset per run. */
   private _sawFollowUpCall = false;
+  /**
+   * Set once this turn has asked the model for the reply it left out: a turn that ended through a
+   * terminal tool without one word of text gets ONE more model call (see the `endsTurn` branch of
+   * `_loop`), never a second. Reset per run.
+   */
+  private _askedForMissingReply = false;
   /**
    * Whether the model recorded a fact itself this turn.
    *
@@ -3129,6 +3136,7 @@ export class Agent implements IAgent {
     this._repeatGuard.reset();
     this._sawUntrustedData = false;
     this._sawFollowUpCall = false;
+    this._askedForMissingReply = false;
     this._lastStop = null;
     this._lastProviderFailure = null;
     // The USER turn can itself carry untrusted content. An uploaded document's extracted
@@ -3573,6 +3581,19 @@ export class Agent implements IAgent {
         lastToolUseText = extractText(response.content);
         const endsTurn = toolUses.length > 0
           && toolUses.every(b => this.tools.find(t => t.definition.name === b.name)?.endsTurn === true);
+        // A turn that ends through a terminal tool with no text in ANY of its responses shows the
+        // user tool steps and chips but no answer (seen with models that put the reply in a
+        // response of its own and then skip it). Ask once for the reply instead of ending: the
+        // tool_result goes back with that request, and the next response ends the turn as usual.
+        // Once per run, so a model that answers with the chips alone again ends there. Only the
+        // conversation's own agent: a step or sub-agent has no user to answer and its chips are
+        // never shown. Not on the last allowed iteration, where the loop could not make the call
+        // and the turn would read as cut off at the cap instead of ending.
+        const askForReply = endsTurn && results.length > 0 && this.conversationRoot
+          && !this._askedForMissingReply && !this.isInternalRun
+          && (this.maxIterations === 0 || i + 1 < this.maxIterations)
+          && !turnHasReplyText(this.messages, this._continuationPrompts());
+        if (askForReply) this._askedForMissingReply = true;
         // The model did the job itself → the recovery stays silent (and free).
         if (toolUses.some(b => b.name === FOLLOW_UP_TOOL_NAME)) this._sawFollowUpCall = true;
         // Append a continuation hint so the model reads this tool-result turn as
@@ -3606,9 +3627,11 @@ export class Agent implements IAgent {
             guidanceBlocks.push({ type: 'text', text: `${TOOL_GUIDANCE_MARKER} ${b.name}: ${guidance}` });
           }
         }
-        const carrier = (results.length > 0 && !endsTurn)
-          ? [...results, ...guidanceBlocks, { type: 'text' as const, text: TOOL_RESULT_CONTINUATION_HINT }]
-          : results;
+        const carrier = askForReply
+          ? [...results, { type: 'text' as const, text: MISSING_REPLY_PROMPT }]
+          : (results.length > 0 && !endsTurn)
+            ? [...results, ...guidanceBlocks, { type: 'text' as const, text: TOOL_RESULT_CONTINUATION_HINT }]
+            : results;
         this.messages.push({ role: 'user', content: carrier });
         // Same checkpoint after tool_results — see above.
         await this._checkpoint();
@@ -3632,7 +3655,7 @@ export class Agent implements IAgent {
         // model call is paid for and before the model can call anything after it (send()'s abort
         // branch turns this into RunAbortedError; the spawn reads the report from its closure).
         if (this._stepFailRan && this.abortController?.signal.aborted === true) throw new RunAbortedError();
-        if (endsTurn) {
+        if (endsTurn && !askForReply) {
           // Mirror the end_turn path exactly: return this turn's text and run the
           // same memory-extraction gate (skipped for untrusted/internal/durable).
           const text = extractText(response.content);

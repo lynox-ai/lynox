@@ -1220,6 +1220,12 @@ export interface BulkTarget {
 	/** Refused for `shortcode_changed`: each field the shortcode check refuses, with its whole
 	 *  planned value, for the owner to copy into the shop (1130). Set only where one holds. */
 	refusedValues?: { field: string; value: string; codePoints?: number[] | undefined }[] | undefined;
+	/** A data-store plan's refused target: the column it could not write, and the value it planned
+	 *  for it unless that held a secret. Optional: an older engine sends none, nor any other run. */
+	rejected?: { field: string; value?: unknown } | undefined;
+	/** The target's row as the plan read it: on a refused data-store target, where the value the
+	 *  column holds now is read. Optional: only what this page reads is typed. */
+	before?: { absent: boolean; value?: unknown } | null | undefined;
 	/** With `secret_in_context`: the field the judge only reads that held it, by its name. */
 	contextField?: string | undefined;
 	/** With `new_link_domain`: the domain the refused link points to, as the engine recorded it. */
@@ -1741,6 +1747,23 @@ export function bulkChangedColumns(targets: readonly Pick<BulkTarget, 'diff' | '
 		for (const f of x.diff.fields) seen.add(f.field);
 	}
 	return [...seen];
+}
+
+/** The columns a data-store run's plan could not write, where it writes none: what a run whose every
+ *  target is refused was about. */
+export function bulkRejectedColumns(targets: readonly Pick<BulkTarget, 'change' | 'rejected'>[]): string[] {
+	const seen = new Set<string>();
+	for (const x of targets) if (x.change === 'invalid' && x.rejected !== undefined) seen.add(x.rejected.field);
+	return [...seen];
+}
+
+/** The value a refused data-store target's column holds now, or null where its row holds none (a
+ *  column the table lacks, a row the run would create). */
+export function bulkRejectedNow(target: Pick<BulkTarget, 'rejected' | 'before'>): { value: unknown } | null {
+	const row = target.before;
+	if (target.rejected === undefined || row === null || row === undefined || row.absent || row.value === null || typeof row.value !== 'object') return null;
+	const value = row.value as Record<string, unknown>;
+	return Object.hasOwn(value, target.rejected.field) ? { value: value[target.rejected.field] } : null;
 }
 
 /** The target system as the owner reads it: the host of an external run, a name otherwise. */

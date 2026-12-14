@@ -511,10 +511,15 @@ function measureStaticPrefixTokens(): number {
 // one-column key that is not a subject column, and that rows carrying their own id get it. A table
 // made in chat without one cannot be changed by a bulk run, and the model learns that only here,
 // before it creates the table.
+// 2026-12-13: +17 (24216 → 24233, both measured the same run with the budget set to 1, the base
+// main 3c03b5eea7, prompts.ts the only prefix file that differs) — the Web UI suffix says to write
+// the reply as text before `suggest_follow_ups`. Models that put the reply in a response of its
+// own skipped it and ended the turn with tool steps and chips alone; the engine now asks once for
+// the missing reply, and this sentence keeps that extra call rare.
 // A run that holds bulk_plan gets `data_store_insert` with one more sentence (`insertMatchedToBulk`,
 // ~69 tokens). bulk_plan is flag-gated and not measured here, so neither is that sentence: a default
 // tenant does not pay it.
-const STATIC_PREFIX_BUDGET = 24216;
+const STATIC_PREFIX_BUDGET = 24233;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

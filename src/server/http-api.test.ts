@@ -9541,7 +9541,7 @@ describe('LynoxHTTPApi', () => {
       expect(lastCall![0]['balanced_model']).toBe('claude-sonnet-5');
     });
 
-    describe('Sonnet 5.5 as balanced_model', () => {
+    describe('held-back models (Sonnet 5.5, Opus 5.5) and the balanced_model blocklist', () => {
       // This file shares ONE per-IP rate window; the requests below are paid back so a test
       // thousands of lines away does not tip into a 429 (same snapshot/restore as elsewhere).
       const rateCounts = (): Map<string, { count: number }> =>
@@ -9550,67 +9550,122 @@ describe('LynoxHTTPApi', () => {
       beforeAll(() => { windowBefore = new Map([...rateCounts()].map(([k, v]) => [k, v.count])); });
       afterAll(() => { for (const [k, e] of rateCounts()) e.count = windowBefore.get(k) ?? 0; });
 
-      it('PUT accepts Sonnet 5.5 as balanced_model and persists it', async () => {
-        const res = await jsonFetch('/api/config', {
-          method: 'PUT',
-          body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
-        });
-        expect(res.status).toBe(200);
-        const { saveUserConfig } = await import('../core/config.js');
-        const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
-        expect(lastCall).toBeDefined();
-        expect(lastCall![0]['balanced_model']).toBe('claude-sonnet-5-5');
-      });
-
-      it('PUT rejects Opus 5.5 as balanced_model with 400, names Sonnet 5.5 among the allowed ids, and writes nothing', async () => {
-        const { saveUserConfig } = await import('../core/config.js');
-        const before = (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
-        const res = await jsonFetch('/api/config', {
-          method: 'PUT',
-          body: JSON.stringify({ balanced_model: 'claude-opus-5-5' }),
-        });
-        expect(res.status).toBe(400);
-        const body = await res.json() as { error: string };
-        expect(body.error).toContain('claude-sonnet-5-5');
-        expect((saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(before);
-      });
-
-      // The operator model blocklist (prefixes) can cover a served Sonnet.
       type Mocked = { mockReturnValue: (v: unknown) => void };
       const DEFAULT_LOADED = { default_tier: 'deep' };
       const DEFAULT_USER = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
+      const saveCount = async (): Promise<number> => {
+        const { saveUserConfig } = await import('../core/config.js');
+        return (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+      };
+      const lastSave = async (): Promise<Record<string, unknown>> => {
+        const { saveUserConfig } = await import('../core/config.js');
+        return (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1)![0];
+      };
 
+      it('PUT refuses Sonnet 5.5 as balanced_model with 400 and writes nothing', async () => {
+        const before = await saveCount();
+        const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }) });
+        expect(res.status).toBe(400);
+        const body = await res.json() as { error: string };
+        expect(body.error).toContain('claude-sonnet-5');
+        expect(body.error).not.toContain('claude-sonnet-5-5');
+        expect(await saveCount()).toBe(before);
+      });
+
+      it('PUT refuses Opus 5.5 as balanced_model with 400 and writes nothing', async () => {
+        const before = await saveCount();
+        const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-opus-5-5' }) });
+        expect(res.status).toBe(400);
+        expect(await saveCount()).toBe(before);
+      });
+
+      it('GET reads a stored Sonnet 5.5 balanced_model back as Sonnet 4.6, so the picker shows what runs', async () => {
+        const { readUserConfig } = await import('../core/config.js');
+        (readUserConfig as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce({
+          default_tier: 'balanced', thinking_mode: 'adaptive', balanced_model: 'claude-sonnet-5-5',
+        });
+        const res = await jsonFetch('/api/config');
+        expect(res.status).toBe(200);
+        const body = await res.json() as Record<string, unknown>;
+        expect(body['balanced_model']).toBe('claude-sonnet-4-6');
+      });
+
+      it('PUT saves the other fields when the UI re-sends the Sonnet 4.6 that GET showed for a stored Sonnet 5.5', async () => {
+        const { readUserConfig } = await import('../core/config.js');
+        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, balanced_model: 'claude-sonnet-5-5' });
+        try {
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-4-6', default_tier: 'balanced' }) });
+          expect(res.status).toBe(200);
+          const saved = await lastSave();
+          expect(saved['default_tier']).toBe('balanced');
+          expect(saved['balanced_model']).toBe('claude-sonnet-4-6');
+        } finally {
+          (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
+        }
+      });
+
+      it('PUT refuses Opus 5.5 newly set as a tier slot with 400 naming it, and writes nothing', async () => {
+        const before = await saveCount();
+        const res = await jsonFetch('/api/config', {
+          method: 'PUT',
+          body: JSON.stringify({ tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } }),
+        });
+        expect(res.status).toBe(400);
+        const body = await res.json() as { error: string };
+        expect(body.error).toBe('The model "claude-opus-5-5" is not offered on this version. Choose a listed model.');
+        expect(await saveCount()).toBe(before);
+      });
+
+      it('PUT refuses Sonnet 5.5 newly set as the background model with 400, and writes nothing', async () => {
+        const before = await saveCount();
+        const res = await jsonFetch('/api/config', {
+          method: 'PUT',
+          body: JSON.stringify({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5' } }),
+        });
+        expect(res.status).toBe(400);
+        const body = await res.json() as { error: string };
+        expect(body.error).toContain('"claude-sonnet-5-5" is not offered');
+        expect(await saveCount()).toBe(before);
+      });
+
+      it('PUT lets the UI re-send an Opus 5.5 slot stored before it was held back, and saves the other field', async () => {
+        const { readUserConfig } = await import('../core/config.js');
+        const slot = { provider: 'anthropic', model_id: 'claude-opus-5-5' };
+        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, tier_set: { deep: slot } });
+        try {
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ tier_set: { deep: slot }, thinking_mode: 'disabled' }) });
+          expect(res.status).toBe(200);
+          expect((await lastSave())['thinking_mode']).toBe('disabled');
+        } finally {
+          (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
+        }
+      });
+
+      // The operator model blocklist (prefixes) can cover a served Sonnet.
       it('PUT refuses a change to a blocklisted Sonnet with 400 and its reason, and writes nothing', async () => {
-        const { loadConfig, saveUserConfig } = await import('../core/config.js');
+        const { loadConfig } = await import('../core/config.js');
         (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-5'] });
         try {
-          const before = (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
-          const res = await jsonFetch('/api/config', {
-            method: 'PUT',
-            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
-          });
+          const before = await saveCount();
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5' }) });
           expect(res.status).toBe(400);
           const body = await res.json() as { error: string };
-          expect(body.error).toContain('"claude-sonnet-5-5"');
+          expect(body.error).toContain('"claude-sonnet-5"');
           expect(body.error).toContain('operator model blocklist');
-          expect((saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(before);
+          expect(await saveCount()).toBe(before);
         } finally {
           (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
         }
       });
 
       it('PUT lets the UI re-send a stored balanced_model that a later blocklist covers, and saves the other fields', async () => {
-        const { loadConfig, readUserConfig, saveUserConfig } = await import('../core/config.js');
+        const { loadConfig, readUserConfig } = await import('../core/config.js');
         (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-5'] });
-        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, balanced_model: 'claude-sonnet-5-5' });
+        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, balanced_model: 'claude-sonnet-5' });
         try {
-          const res = await jsonFetch('/api/config', {
-            method: 'PUT',
-            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5', default_tier: 'balanced' }),
-          });
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5', default_tier: 'balanced' }) });
           expect(res.status).toBe(200);
-          const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
-          expect(lastCall![0]['default_tier']).toBe('balanced');
+          expect((await lastSave())['default_tier']).toBe('balanced');
         } finally {
           (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
           (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
@@ -9620,16 +9675,12 @@ describe('LynoxHTTPApi', () => {
       it('PUT with nothing stored lets the UI re-send the resolved Sonnet 4.6 under a blocklist that covers it, and saves the other field', async () => {
         // GET shows resolveBalancedModel(...) = Sonnet 4.6 when nothing is stored, and the
         // UI sends that value back on every Anthropic save.
-        const { loadConfig, saveUserConfig } = await import('../core/config.js');
+        const { loadConfig } = await import('../core/config.js');
         (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-4'] });
         try {
-          const res = await jsonFetch('/api/config', {
-            method: 'PUT',
-            body: JSON.stringify({ balanced_model: 'claude-sonnet-4-6', default_tier: 'balanced' }),
-          });
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-4-6', default_tier: 'balanced' }) });
           expect(res.status).toBe(200);
-          const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
-          expect(lastCall![0]['default_tier']).toBe('balanced');
+          expect((await lastSave())['default_tier']).toBe('balanced');
         } finally {
           (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
         }
@@ -9639,12 +9690,9 @@ describe('LynoxHTTPApi', () => {
         // LYNOX_BALANCED_MODEL is merged by loadConfig (mocked here with its output); the
         // stored file holds no balanced_model.
         const { loadConfig } = await import('../core/config.js');
-        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', balanced_model: 'claude-sonnet-5-5', blocked_model_ids: ['claude-sonnet-5'] });
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', balanced_model: 'claude-sonnet-5', blocked_model_ids: ['claude-sonnet-5'] });
         try {
-          const res = await jsonFetch('/api/config', {
-            method: 'PUT',
-            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
-          });
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5' }) });
           expect(res.status).toBe(200);
         } finally {
           (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
@@ -9652,16 +9700,12 @@ describe('LynoxHTTPApi', () => {
       });
 
       it('PUT accepts a change to a Sonnet the blocklist does not cover', async () => {
-        const { loadConfig, saveUserConfig } = await import('../core/config.js');
+        const { loadConfig } = await import('../core/config.js');
         (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-opus-', 'claude-sonnet-4-6'] });
         try {
-          const res = await jsonFetch('/api/config', {
-            method: 'PUT',
-            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
-          });
+          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5' }) });
           expect(res.status).toBe(200);
-          const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
-          expect(lastCall![0]['balanced_model']).toBe('claude-sonnet-5-5');
+          expect((await lastSave())['balanced_model']).toBe('claude-sonnet-5');
         } finally {
           (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
         }
@@ -16616,6 +16660,33 @@ describe('LynoxHTTPApi', () => {
         expect(res.status).toBe(404);
         expect(((await res.json()) as { code?: string }).code).toBe('not_found');
       }
+    });
+
+    it('names a data-store row by the cell its before-image shows, to the owner and a mandate alike, and to no reader the route refuses', async () => {
+      // The name is the row's first text column, here an e-mail address: the same value the
+      // before-image already shows the same reader, so it opens nothing the route did not.
+      const row = { nr: 'K1', email: 'anna@example.com', name: 'Anna' };
+      const id = bulkLedger.recordDryRun({
+        createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'data_store:kunden', targetCollection: 'kunden',
+        targets: [{ key: 'K1', before: { absent: false, value: row }, after: { ...row, name: 'Anna B.' }, title: row.email }],
+      }).id;
+      const read = async (): Promise<{ title?: string; before: unknown }> =>
+        ((await (await jsonFetch(`/api/bulk/runs/${id}/targets?offset=0&limit=1`)).json()) as { targets: { title?: string; before: unknown }[] }).targets[0]!;
+      const resolver = (api as unknown as { _principalResolver: Parameters<typeof api.setPrincipalResolverForTesting>[0] })._principalResolver;
+      try {
+        for (const principal of [OWNER_PRINCIPAL, { kind: 'mandate' as const, email: 'helper@example.invalid', mandateId: 'grant-1' }]) {
+          api.setPrincipalResolverForTesting(() => principal);
+          const t = await read();
+          expect(t.title, principal.kind).toBe('anna@example.com');
+          expect(t.before, principal.kind).toEqual({ absent: false, value: row });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(resolver);
+      }
+      // Control: a request without a session is refused, and the name is not in the answer.
+      const refused = await fetch(`${baseUrl}/api/bulk/runs/${id}/targets?offset=0&limit=1`);
+      expect(refused.status).toBe(401);
+      expect(await refused.text()).not.toContain('anna@example.com');
     });
 
     it('serves only the changed targets with changed=1, and every target otherwise', async () => {

@@ -8,7 +8,7 @@
 
 import { t } from '../i18n.svelte.js';
 import { fillTemplate } from '../i18n-fill.js';
-import { markHidden, marksHidden, watchOf } from './trigger-consent.js';
+import { drawsNothing, markHidden, marksHidden, watchOf } from './trigger-consent.js';
 import { setApartAsWritten } from './plan-takeover.js';
 import { printCodePoint } from '../visible-text.js';
 
@@ -145,19 +145,60 @@ export function foreignValue(text: string): string {
 /**
  * Every character that draws nothing or turns how text reads: format characters, default-ignorables
  * (joiners, variation selectors, the Hangul fillers), noncharacters, line and paragraph separators,
- * controls but tab and line break, U+2800, and the CR `markHidden` drops.
+ * controls but tab and line break, U+2800, the CR `markHidden` drops, and a surrogate standing alone
+ * (half of a character, drawn as a replacement sign that hides which half it was).
  */
-const DRAWS_NOTHING_OR_TURNS = /^[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}\p{Zl}\p{Zp}\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2800]$/u;
+const DRAWS_NOTHING_OR_TURNS = /^[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}\p{Zl}\p{Zp}\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2800\uD800-\uDFFF]$/u;
+
+/** A mark that draws on the character before it: non-spacing or enclosing. */
+const DRAWS_ON_BASE = /^[\p{Mn}\p{Me}]$/u;
+
+/**
+ * The most marks that stay as written on one character in the asks line, as `reasonText` keeps them
+ * in a refused migration's reason: a longer run draws over the lines around the name. Vietnamese
+ * needs two.
+ */
+const MARKS_ON_BASE_MAX = 4;
+
+/**
+ * Characters printed by their code point although they hide nothing: the opening bracket `⟨` of
+ * the `⟨U+XXXX⟩` form `printCodePoint` writes, and the box's own marks (`setApartAsWritten`). A mark
+ * after one would draw on the closing bracket of that form, so they are no base either.
+ */
+const PRINTED_AS_CODE_POINT = /^[\u27E8\uE000-\uE003]$/u;
 
 /**
  * The person a plan's questions reach besides the owner, in the form of {@link foreignValue}'s marks
  * but with every character of {@link DRAWS_NOTHING_OR_TURNS} marked: whoever answers first steers
  * the run, so two addresses that differ by a joiner must read apart. Not in {@link hiddenIn} and
  * without its note: it is the person's own account name, and it never runs as text. An emoji with
- * its joiner shows the joiner's mark.
+ * its joiner shows the joiner's mark. A name of which no character draws anything (`drawsNothing`
+ * or {@link DRAWS_NOTHING_OR_TURNS}: combining marks without a base, even with a control among them)
+ * shows every character but a plain space, tab or line break by its code point, so two such names
+ * read apart; a soft hyphen and a CR are marked too, where `markHidden` drops them. Tabs, line
+ * breaks and spaces at the ends or in a run are then printed by `setApartAsWritten`.
+ * In a name with a visible character, a mark that has no character to draw on (at the start, after
+ * a space or after a character shown by its code point) shows by its code point too, and so does
+ * every mark past {@link MARKS_ON_BASE_MAX} on one character: either would otherwise sit on the
+ * box's edge or over the lines around it.
  */
 export function askedValue(text: string): string {
-	return boxed(text, setApartAsWritten(Array.from(text, (c) => printCodePoint(c, DRAWS_NOTHING_OR_TURNS.test(c))).join('')));
+	const chars = Array.from(text);
+	const blank = /\S/u.test(text) && chars.every((c) => /\s/u.test(c) || drawsNothing(c) || DRAWS_NOTHING_OR_TURNS.test(c));
+	if (blank) return boxed(text, setApartAsWritten(chars.map((c) => printCodePoint(c, !/[ \t\n]/u.test(c))).join('')));
+	// How many marks the character before carries; -1 when there is none to draw on.
+	let onBase = -1;
+	const shown = chars.map((c) => {
+		if (DRAWS_ON_BASE.test(c) && !DRAWS_NOTHING_OR_TURNS.test(c)) {
+			const hidden = onBase < 0 || onBase >= MARKS_ON_BASE_MAX;
+			if (!hidden) onBase += 1;
+			return printCodePoint(c, hidden);
+		}
+		const hidden = DRAWS_NOTHING_OR_TURNS.test(c);
+		onBase = hidden || /\s/u.test(c) || PRINTED_AS_CODE_POINT.test(c) ? -1 : 0;
+		return printCodePoint(c, hidden);
+	});
+	return boxed(text, setApartAsWritten(shown.join('')));
 }
 
 function boxed(text: string, box: string): string {

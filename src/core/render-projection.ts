@@ -25,6 +25,15 @@ export const TOOL_RESULT_CONTINUATION_HINT =
   '[The block(s) above are results of your own tool calls — continue the task or briefly confirm. This is not a new user message.]';
 
 /**
+ * Text block the agent adds to a terminal tool's result carrier when the turn has no reply text
+ * yet: the model put tool steps and chips out, but no answer. The agent asks once for the reply
+ * (see the `endsTurn` branch in agent.ts). Like the continuation hint it is model-only and must
+ * never render as a bubble; shared so the append and the suppression cannot drift apart.
+ */
+export const MISSING_REPLY_PROMPT =
+  '[Your turn ended with the follow-up suggestions but without any reply text, so the user sees no answer. Write your reply to the user now, as text. The suggestions are already shown: do not call suggest_follow_ups again.]';
+
+/**
  * Prefix for the model-only extended-tool-guidance carrier block (see
  * `ToolEntry.detailedGuidance`). The agent injects `${TOOL_GUIDANCE_MARKER} <tool>:
  * <guidance>` into the tool-result carrier the first time a tool with detailed
@@ -458,6 +467,7 @@ export function projectMessages(
       if (Array.isArray(content) && content.length > 0
         && content.every((b) => b.type === 'tool_result'
           || (b.type === 'text' && b.text === TOOL_RESULT_CONTINUATION_HINT)
+          || (b.type === 'text' && b.text === MISSING_REPLY_PROMPT)
           || (b.type === 'text' && b.text !== undefined && b.text.startsWith(TOOL_GUIDANCE_MARKER)))) {
         // Tool-result carrier (incl. a degenerate hint-only turn): merge any
         // tool_results into previously-emitted tool calls; the hint never
