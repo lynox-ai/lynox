@@ -68,6 +68,18 @@ describe('a translation run in the ledger', () => {
     });
   });
 
+  it('grants no write for a text whose stored digest is gone or not a digest', () => {
+    const id = approved();
+    const set = (seq: number, digests: unknown): void => {
+      engineDb.getDb().prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = ?')
+        .run(engineDb.enc(JSON.stringify({ absent: false, value: { tr_title: null }, digests })), id, seq);
+    };
+    const seqs = (engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { seq: number }[]).map((r) => r.seq);
+    set(seqs[0]!, {});
+    set(seqs[1]!, { tr_title: 'A'.repeat(64) });
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
+  });
+
   it('halts before a writer is built, with every scope granted and the current text confirmed', async () => {
     const id = approved();
     const writerFor = vi.fn(() => null);
