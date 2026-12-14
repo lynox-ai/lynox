@@ -5,7 +5,8 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { shopifyReadRequest, shopifyTranslationReadBody, shopifyTranslationRegisterBody, shopifyTranslationRemoveBody, shopifyShopLocalesReadBody, shopifyWriteRequest } from './shopify-graphql.js';
-import { shopifyTargetBeforeImage, shopifyTargetIo } from './bulk-shopify.js';
+import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, translationWriteAccess } from './bulk-shopify.js';
+import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import type { ExternalClient } from './bulk-external.js';
 import { withShopifyApply } from '../tools/permission-guard.js';
@@ -56,5 +57,43 @@ describe('the translation form, before it is wired', () => {
       form: 'shopify_product_translation', reads: [P1],
       writes: [{ form: 'shopify_product_translation', op: 'register', gid: P1, after: { tr_title: 'Titre' }, locale: 'fr', digests: { tr_title: D1 } }],
     })).toThrow(/can write/);
+  });
+});
+
+describe('the halt on writing translations', () => {
+  const ALL = ['read_products', 'write_products', 'write_translations', 'read_translations', 'read_locales'];
+  const grant = (asked: string[], granted: string[], consent?: unknown): Record<string, unknown> => ({ asked_scope: asked, granted_scope: granted, ...(consent === undefined ? {} : { consent_version: consent }) });
+
+  it('needs all three scopes asked for, whatever was granted', () => {
+    for (const missing of SHOPIFY_TRANSLATION_SCOPES) {
+      expect(translationWriteAccess(grant(ALL.filter((s) => s !== missing), ALL, SHOPIFY_CONSENT_VERSION)), missing).toBe('not_asked');
+    }
+    expect(translationWriteAccess(undefined)).toBe('not_asked');
+    expect(translationWriteAccess(null)).toBe('not_asked');
+    expect(translationWriteAccess({ asked_scope: 'write_translations,read_translations,read_locales', granted_scope: ALL })).toBe('not_asked');
+  });
+
+  it('needs all three granted once asked for', () => {
+    for (const missing of SHOPIFY_TRANSLATION_SCOPES) {
+      expect(translationWriteAccess(grant(ALL, ALL.filter((s) => s !== missing), SHOPIFY_CONSENT_VERSION)), missing).toBe('not_granted');
+    }
+  });
+
+  it('writes nothing under the current customer text, which does not name translations', () => {
+    expect(translationWriteAccess(grant(ALL, ALL, SHOPIFY_CONSENT_VERSION))).toBe('consent_not_covering');
+    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).not.toContain(SHOPIFY_CONSENT_VERSION);
+  });
+
+  it('writes nothing under any text yet: no customer text names translations', () => {
+    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).toEqual([]);
+    expect(Object.isFrozen(SHOPIFY_TRANSLATION_CONSENT_VERSIONS)).toBe(true);
+    for (const consent of [undefined, null, '', 'bd121d2355d89db5x', 7, ['bd121d2355d89db5']]) {
+      expect(translationWriteAccess(grant(ALL, ALL, consent)), JSON.stringify(consent)).toBe('consent_not_covering');
+    }
+  });
+
+  it('is never asked for by a connection today', () => {
+    const shopify = OAUTH_PRESETS.get('shopify')!;
+    for (const scope of SHOPIFY_TRANSLATION_SCOPES) expect(shopify.allowedScopes, scope).not.toContain(scope);
   });
 });

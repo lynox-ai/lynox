@@ -24,7 +24,7 @@ import {
 } from './shopify-graphql.js';
 import { BULK_HALT_REASONS, type BulkMetafieldBinding } from './bulk-ledger.js';
 import { isFeatureEnabled } from './features.js';
-import { presetStoreHost, SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
+import { presetStoreHost, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import type { ApiProfile } from './api-store.js';
 import { MANDATE_TAG_PREFIX, isMandateTag } from './request-principal.js';
 
@@ -97,6 +97,36 @@ export function shopifyProductWriteAccess(grant: unknown): ShopifyProductWriteAc
   const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
   if (!isPlainObject(grant) || !list(grant['asked_scope']).includes('write_products')) return 'not_asked';
   return list(grant['granted_scope']).includes('write_products') ? 'writable' : 'not_granted';
+}
+
+/** The scopes a translation run needs, each asked for and granted: it writes translations, reads
+ *  the texts it translates with their digests, and reads the store's locales. */
+export const SHOPIFY_TRANSLATION_SCOPES: readonly string[] = Object.freeze(['write_translations', 'read_translations', 'read_locales']);
+
+/**
+ * Whether a Shopify connection's grant lets a run write translations. Asked is what the person
+ * confirmed (`asked_scope`), as in {@link shopifyProductWriteAccess}; Shopify grants the scope for
+ * every translatable text of the store, so it is read nowhere else.
+ * - `writable`: every scope of {@link SHOPIFY_TRANSLATION_SCOPES} asked for and granted, and the
+ *   connection confirmed under a customer text that names translations
+ *   ({@link SHOPIFY_TRANSLATION_CONSENT_VERSIONS}).
+ * - `not_asked`: one was not asked for, whatever was granted.
+ * - `not_granted`: all were asked for, but the store's app did not grant one.
+ * - `consent_not_covering`: asked and granted, but the text the person confirmed does not name the
+ *   writing of translations. A grant with more than was shown writes nothing.
+ * Checked when a run is planned and on every apply call, an undo's included.
+ */
+export type ShopifyTranslationWriteAccess = 'writable' | 'not_asked' | 'not_granted' | 'consent_not_covering';
+
+export function translationWriteAccess(grant: unknown): ShopifyTranslationWriteAccess {
+  const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
+  if (!isPlainObject(grant)) return 'not_asked';
+  const asked = list(grant['asked_scope']);
+  if (!SHOPIFY_TRANSLATION_SCOPES.every((s) => asked.includes(s))) return 'not_asked';
+  const granted = list(grant['granted_scope']);
+  if (!SHOPIFY_TRANSLATION_SCOPES.every((s) => granted.includes(s))) return 'not_granted';
+  const recorded: unknown = grant['consent_version'];
+  return typeof recorded === 'string' && SHOPIFY_TRANSLATION_CONSENT_VERSIONS.includes(recorded) ? 'writable' : 'consent_not_covering';
 }
 
 /**
