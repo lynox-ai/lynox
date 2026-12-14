@@ -578,17 +578,17 @@ export const WAITS_FOR_APPROVAL_NOTE = 'Say in plain words that nothing is writt
 /**
  * What an undo of this run would take back and what it leaves, built from the run's own state so
  * that each sentence holds for it: an atomic run's undo is atomic too (planUndo carries `atomic`,
- * and one conflict rolls it back), an undo removes what the run created and re-creates what it
- * removed, and only a host run has a provider whose reactions stay. Null where no undo can follow: nothing to undo, already taken back, or a run that
- * ended without writing anything.
+ * and one conflict rolls it back), an undo removes what the run created, and only a host run has a
+ * provider whose reactions stay. Null where no undo can follow: nothing to undo, already taken back,
+ * a run that ended without writing anything, or an atomic run that did not finish (planUndo refuses
+ * it, and a rollback leaves its count of written targets as it was). Null on an undo run too: its own
+ * undo leaves out targets whose value the shop kept with markup, which no count here shows.
  */
-export function undoScopeNote(s: Pick<BulkRunStatus, 'undo' | 'phase' | 'applied' | 'changes' | 'atomic' | 'targetSystem' | 'judge'>): string | null {
-  if (s.undo === 'none' || s.phase === 'undone') return null;
+export function undoScopeNote(s: Pick<BulkRunStatus, 'kind' | 'undo' | 'phase' | 'applied' | 'changes' | 'atomic' | 'targetSystem' | 'judge'>): string | null {
+  if (s.kind === 'undo' || s.undo === 'none' || s.phase === 'undone') return null;
   if ((s.phase === 'done' || s.phase === 'aborted') && s.applied === 0) return null;
-  const parts = ['restores the values this run replaced'];
-  if (s.changes.create > 0) parts.push('removes the targets it created');
-  if (s.changes.delete > 0) parts.push('re-creates the targets it removed');
-  const list = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]!}`;
+  if (s.atomic && s.phase === 'aborted') return null;
+  const list = s.changes.create > 0 ? 'restores the values this run replaced and removes the targets it created' : 'restores the values this run replaced';
   const sentences = [`An undo ${list}, and only where a target still stands as this run left it: a target changed since keeps its newer value.`];
   if (s.atomic) sentences.push('This run is atomic, and so is its undo: if even one target was changed since, the undo changes none of them.');
   if (externalHostOf(s.targetSystem) !== null) sentences.push('It does not take back what the run\'s changes set off at the provider, such as a notification, a sync or an export.');

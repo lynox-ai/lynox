@@ -538,16 +538,17 @@ describe('bulk_plan over data-store rows', () => {
     expect(judged).toContain('An undo does not return the model cost the run already spent.');
     expect(plain).not.toContain('model cost');
 
-    // Control: a run with nothing to undo, one already taken back, and one that ended without
-    // writing say nothing of it; an undo run, which can itself be taken back, does.
+    // Control: a run with nothing to undo, one already taken back, one that ended without writing,
+    // and an undo run (whose own undo leaves out what the shop marked) say nothing of it.
     writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'S2', after: { price: 'abc' } }]));
     const refused = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'bad.json' }, agent());
     expect(ledger.getStatus(runIdOf(refused))!.undo).toBe('none');
     expect(refused).not.toContain('An undo ');
     expect(formatStatus({ ...planned, phase: 'undone' })).not.toContain('An undo ');
     expect(formatStatus({ ...planned, phase: 'aborted', applied: 0 })).not.toContain('An undo ');
+    expect(formatStatus({ ...planned, phase: 'done', applied: 0 })).not.toContain('An undo ');
     expect(formatStatus({ ...planned, phase: 'done', applied: 1 })).toContain(note);
-    expect(formatStatus({ ...planned, kind: 'undo' })).toContain(note);
+    expect(formatStatus({ ...planned, phase: 'done', applied: 1, kind: 'undo' })).not.toContain('An undo ');
   });
 });
 

@@ -103,7 +103,7 @@ function tools(run: Run, arm: Arm): ToolEntry[] {
       // As formatStatus adds it: what an undo leaves, for a run with something to undo.
       const valid = list.length - invalid;
       const undoScope = valid > 0 ? undoScopeNote({
-        undo: 'compensatable', phase: 'previewed', applied: 0, atomic: false, targetSystem: `http:${HOST}`, judge: null,
+        kind: 'apply', undo: 'compensatable', phase: 'previewed', applied: 0, atomic: false, targetSystem: `http:${HOST}`, judge: null,
         changes: { update: valid, create: 0, delete: 0, unchanged: 0, invalid },
       }) : null;
       if (undoScope !== null) lines.push(undoScope);
