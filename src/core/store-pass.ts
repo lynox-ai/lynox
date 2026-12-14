@@ -105,13 +105,22 @@ const FORMAT_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The refusals of a text this check cannot read to its end ({@link readLayers}). Sent again with
+ * the text written out, a request goes through every check again, the access-token ones included,
+ * so telling the model how to send it opens nothing (U-709).
+ */
+const UNREADABLE_REFUSALS: ReadonlySet<string> = new Set([UNREADABLE_ADDRESS_REFUSAL, UNREADABLE_BODY_REFUSAL]);
+
+/**
  * The sentence `fetchPinned` puts after a store refusal: how to send it again for a refusal of its
- * form, and not to try another way for every other one.
+ * form or of a text it cannot read, and not to try another way for every other one.
  */
 export function storeRefusalNext(refusal: string): string {
-  return FORMAT_REFUSALS.has(refusal)
-    ? 'Send it again as JSON text with exactly one Content-Type: application/json header, no Content-Encoding, and the full query text instead of a persisted query.'
-    : 'Do not retry it with changed headers or a changed address.';
+  if (FORMAT_REFUSALS.has(refusal)) {
+    return 'Send it again as JSON text with exactly one Content-Type: application/json header, no Content-Encoding, and the full query text instead of a persisted query.';
+  }
+  if (UNREADABLE_REFUSALS.has(refusal)) return 'Send it again with the text written out, without escapes nested in escapes and without block strings.';
+  return 'Do not retry it with changed headers or a changed address.';
 }
 const TOKEN_WORD = /access_?token/i;
 const PERSISTED_WORD = /persistedquery/i;

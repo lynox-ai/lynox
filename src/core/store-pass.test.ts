@@ -255,9 +255,11 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       query(`{ shop { name(note: "${'\\u005C' + 'u005C'.repeat(30) + 'u0041'}") } }`),
     ]) {
       const refused = post(GRAPHQL, body);
-      await expect(refused).rejects.toThrow(/the body holds escapes this check cannot read to their end/);
+      await expect(refused).rejects.toThrow(/the body holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
       await expect(refused).rejects.not.toThrow(/access token/);
     }
+    const address = send(`${GRAPHQL}?v=${encodeURIComponent('"""x\\y"""')}`, { [H]: TOKEN }, pass());
+    await expect(address).rejects.toThrow(/the address holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
     expect(sent).toHaveLength(0);
   });
 

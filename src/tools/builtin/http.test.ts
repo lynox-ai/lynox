@@ -10231,6 +10231,15 @@ describe('write approvals for the write the question showed (270)', () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
+      it('words the refusal as reviewed: no field name, no other way, stop and tell the user (U-709)', () => {
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL).toBe('may write or remove a translation in the store, in its document, its variables or a mutation it passes on. lynox does not send such a request, with or without a yes, so nothing was sent. Stop here and do not try another way to write translations. Tell the user that lynox cannot write translations to their store.');
+        for (const name of ['translationsRegister', 'translationsRemove', 'marketLocalizationsRegister', 'marketLocalizationsRemove']) {
+          expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL.toLowerCase()).not.toContain(name.toLowerCase());
+        }
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL).not.toContain(';');
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL.toLowerCase()).not.toContain('this way');
+      });
+
       it('CONTROL: a product mutation to the store is not refused for a translation', async () => {
         const { agent } = agent270();
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "T" }) { userErrors { message } } }') }, agent);

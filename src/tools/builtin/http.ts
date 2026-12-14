@@ -103,7 +103,7 @@ export const GRAPHQL_NOT_A_REQUEST_REFUSAL = 'looks like a GraphQL address to th
 
 /** After `Blocked: <write> to <service>`: a GraphQL request to a Shopify store that names a
  *  translation writer in one of its layers (`translationWriteReading`). */
-export const SHOPIFY_TRANSLATION_WRITE_REFUSAL = 'may write or remove a translation in the store: it names translationsRegister, translationsRemove, marketLocalizationsRegister or marketLocalizationsRemove somewhere in the request, in the document, in its variables or in a mutation it passes on. lynox does not send such a request from here, with or without a yes, so nothing was sent. Do not try another way to write translations. Tell the user that lynox cannot write translations to their store this way.';
+export const SHOPIFY_TRANSLATION_WRITE_REFUSAL = 'may write or remove a translation in the store, in its document, its variables or a mutation it passes on. lynox does not send such a request, with or without a yes, so nothing was sent. Stop here and do not try another way to write translations. Tell the user that lynox cannot write translations to their store.';
 
 /** After `Blocked: <write> to <service>`: a GraphQL request to a Shopify store whose escapes this
  *  check cannot read to their end (`translationWriteReading`), so it cannot tell whether it writes
