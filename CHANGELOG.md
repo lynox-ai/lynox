@@ -77,12 +77,13 @@ read.
   read does. (#3159)
 - Once a conversation has read outside content, a shell command is asked about
   first, also after the chat is reloaded. A schedule set up in such a
-  conversation starts each run with that mark: it reads without asking only
-  from the sites its owner was shown when confirming it, and a run nobody
-  watches refuses any other read. Its shell commands wait for the owner's
-  answer. A schedule set up before this release has no confirmed sites; when
-  its title or description names a site, the trigger list shows "Check sites",
-  and confirming it again lets its runs read from them. (#3153, #3262)
+  conversation starts each run with that mark, so its shell commands wait for
+  the owner's answer. Its confirmation now lists the sites its title and
+  description name, and its runs read from those without asking; other reads
+  ask as before, and a run nobody watches refuses them. A schedule set up
+  before this release has no confirmed sites; when its title or description
+  names a site, the trigger list shows "Check sites", and confirming it again
+  lets its runs read from them. (#3153, #3262)
 - On a managed plan the owner can set session, daily and monthly spending caps
   below the plan's ceiling, as on the other tiers; an own value can only lower
   a cap. (#3147)
@@ -244,18 +245,21 @@ read.
   #3155, #3203, #3205, #3213, #3215, #3243, #3244, #3262, #3264, #3291)
 - An instance that goes back to 2.21.1 after 2.22.0 has run starts on the
   upgraded files, but its data export is marked incomplete until 2.22.0 or
-  later runs again.
+  later runs again. While 2.21.1 runs, it does not read what 2.22.0 recorded
+  in new columns, such as a workflow's outside-content mark or the hold on a
+  judged run's first run.
 - A later 2.21.x patch, if one is released, changes no schema: a migration in
   it would be skipped on an instance that already ran 2.22.0.
 - A schedule set up before this release in a conversation that had read
-  outside content has no confirmed sites. Its runs now ask before every read
-  and every shell command, and a run nobody watches refuses the read. Confirm
-  it again from the trigger list ("Check sites") to let it read from the
-  sites it names. (#3153, #3262)
+  outside content has no confirmed sites. Its runs ask before a read from a
+  site its owner did not name, as before, and now also before every shell
+  command; a run nobody watches refuses such a read. When its title or
+  description names a site, confirm it again from the trigger list ("Check
+  sites") to let it read from those sites. (#3153, #3262)
 - `DELETE /api/api-profiles/:id` answers 409 `store_erasure_support` for a
-  store connection and keeps it. An ambiguous short plan id is answered with
-  409 `ambiguous_id` for the owner as well, on every edit and switch. (#3244,
-  #3162)
+  store connection and keeps it. A short plan id that names more than one
+  plan is answered with 409 `ambiguous_id` on every edit and switch, for the
+  owner as for anyone with access. (#3162, #3244)
 
 ## 2.21.1 — 2026-12-09
 
