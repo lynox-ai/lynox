@@ -173,13 +173,13 @@ describe('the fixed targets of a grant', () => {
 		expect(target.querySelector('[data-contract-target-no-sheet]')).toBeNull();
 	});
 
-	it('says of a stored spreadsheet without a sheet that runs do not write to it without asking and it needs scheduling again with the sheet\'s link', async () => {
+	it('says of a stored spreadsheet without a sheet that the grant does not apply to it, runs ask before writing, and it needs scheduling again with the sheet\'s link', async () => {
 		const contract = { version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: [SHEET], calendars: [CAL] } };
 		await openDialog({ grantEnabled: false, targetsEnabled: true }, wf({ capabilityContract: contract }));
 		const notes = [...target.querySelectorAll<HTMLElement>('[data-contract-target-no-sheet]')];
 		expect(notes).toHaveLength(1);
 		expect(notes[0]!.closest('[data-contract-target]')?.getAttribute('data-contract-target')).toBe('document');
-		expect(notes[0]!.textContent?.trim()).toBe('Für diese Tabelle ist kein Blatt genannt. Läufe schreiben darum nicht ohne Rückfrage in sie. Plane den Workflow neu und gib dabei den Link des Blatts an.');
+		expect(notes[0]!.textContent?.trim()).toBe('Gilt für diese Tabelle nicht, weil kein Blatt genannt ist: Läufe fragen vor dem Schreiben in sie nach. Plane den Workflow neu und gib dabei den Link des Blatts an.');
 	});
 
 	const stored = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.example.com'], pathPatterns: ['/v1/reports'], paramConstraints: {}, targets: { documents: [SHEET], calendars: [] } };
