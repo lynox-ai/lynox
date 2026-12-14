@@ -85,6 +85,11 @@ describe('parseSheetLine — a spreadsheet line of the grant dialog', () => {
     expect(parseSheetLine(`  https://docs.google.com/spreadsheets/d/${ID}/edit#gid=5  `)).toEqual({ id: ID, sheetId: 5 });
   });
 
+  it('takes a tab link without its scheme and one with a Workspace domain segment', () => {
+    expect(parseSheetLine(`docs.google.com/spreadsheets/d/${ID}/edit#gid=5`)).toEqual({ id: ID, sheetId: 5 });
+    expect(parseSheetLine(`https://docs.google.com/a/example.com/spreadsheets/d/${ID}/edit#gid=6`)).toEqual({ id: ID, sheetId: 6 });
+  });
+
   it('takes `<ID>#gid=<N>`', () => {
     expect(parseSheetLine(`${ID}#gid=77`)).toEqual({ id: ID, sheetId: 77 });
   });

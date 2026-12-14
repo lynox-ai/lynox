@@ -83,8 +83,12 @@ export function contractTargets(contract: unknown): { documents: string[]; calen
 /** One line of the grant dialog's spreadsheet list: the file ID, and the sheet ID when the line names one. */
 export interface SheetLine { id: string; sheetId: number | undefined }
 
-/** A Google Sheets link: the file ID after `/spreadsheets/d/` (an account segment `/u/<n>/` before it allowed). */
-const SHEET_LINK = /^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]+)(?:[/?#]|$)/;
+/**
+ * A Google Sheets link: the file ID after `/spreadsheets/d/`. The scheme may be left out, a domain
+ * segment `/a/<domain>/` may come before `/spreadsheets/` (an older Workspace link), and an account
+ * segment `/u/<n>/` before `d/`.
+ */
+const SHEET_LINK = /^(?:https:\/\/)?docs\.google\.com\/(?:a\/[A-Za-z0-9.-]+\/)?spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]+)(?:[/?#]|$)/;
 /** The sheet ID a link carries, as `#gid=`, `?gid=` or `&gid=`. */
 const GID_PARAM = /[?#&]gid=(\d+)(?=[&#]|$)/g;
 /** An ID followed by `#gid=` and the sheet ID. */
@@ -92,10 +96,10 @@ const ID_WITH_GID = /^([A-Za-z0-9_-]+)#gid=(\d+)$/;
 
 /**
  * A line of the grant dialog's spreadsheet list, as the dialog sends it: the link of a sheet's tab
- * (`https://docs.google.com/spreadsheets/d/<ID>/edit#gid=<N>`, the sheet ID also as `?gid=` or
- * `&gid=`; two different ones name none), or `<ID>#gid=<N>`, gives the file ID and the sheet ID.
- * Anything else is sent as typed, without a sheet: the engine refuses a file without a sheet, and a
- * line that is not an ID, with its own message. Surrounding space is dropped.
+ * (`https://docs.google.com/spreadsheets/d/<ID>/edit#gid=<N>`, with or without the scheme, the
+ * sheet ID also as `?gid=` or `&gid=`; two different ones name none), or `<ID>#gid=<N>`, gives the
+ * file ID and the sheet ID. Anything else is sent as typed, without a sheet, and the engine refuses
+ * it as a file that names no sheet. Surrounding space is dropped.
  */
 export function parseSheetLine(line: string): SheetLine {
 	const text = line.trim();

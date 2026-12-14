@@ -390,6 +390,10 @@ describe('the sheet a lifted Sheets write names', () => {
     ['another sheet of the file', [{ sheetId: 0, title: 'Sheet1' }, { sheetId: GID, title: 'Data' }], 'Sheet1!A1'],
     ['a name two sheets answer to', [{ sheetId: GID, title: 'Data' }, { sheetId: 9, title: 'DATA' }], 'Data!A1'],
     ['a name no sheet has', [{ sheetId: GID, title: 'Data' }], 'Nowhere!A1'],
+    // JavaScript lower-cases U+0130 to `i` plus a combining dot; a per-letter case rule maps it to `i`.
+    ['a name a dotted capital I makes two sheets answer to', [{ sheetId: 0, title: '\u0130nfo' }, { sheetId: GID, title: 'info' }], 'info!A1'],
+    // The bound sheet's exact title, but another title answers to it upper-cased: which one Google takes is not known.
+    ['the exact title of the bound sheet another title answers to', [{ sheetId: 9, title: 'MASSE' }, { sheetId: GID, title: 'Ma\u00dfe' }], "'Ma\u00dfe'!A1"],
     ['a sheet list Google does not give', null, 'Data!A1'],
   ])('a write to %s is not lifted: blocked after the check, and nothing is sent', async (_label, list, range) => {
     if (list === null) sheetListFails = true; else sheetList = list;

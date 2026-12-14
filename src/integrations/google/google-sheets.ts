@@ -437,22 +437,31 @@ export function rangeSheet(range: unknown): { name: string; cells: string } | nu
   return { name, cells: m[3] };
 }
 
+/** The combining dot above that JavaScript's lower-casing leaves after `İ` (U+0130 becomes `i` plus it). */
+const COMBINING_DOT_ABOVE = /\u0307/gu;
+
 /**
  * Whether two sheet titles may name the same sheet. A range's sheet name is matched without regard
- * to case, so both are put in NFC and compared lower-cased and upper-cased; either form equal counts,
- * which takes in more pairs than either alone (`ß` and `SS` agree only upper-cased).
+ * to case, and which case rule Google applies is not known here, so the test takes in every pair one
+ * of several rules would: both are put in NFC and compared lower-cased, upper-cased, and lower-cased
+ * with the combining dot above removed (`İ` then agrees with `i`, as a per-letter mapping has it);
+ * any form equal counts (`ß` and `SS` agree only upper-cased). Wider is the safe side: a name more
+ * than one title answers to refuses the write (`boundSheetTitle`).
  */
 function sameSheetName(a: string, b: string): boolean {
   const x = a.normalize('NFC');
   const y = b.normalize('NFC');
-  return x.toLowerCase() === y.toLowerCase() || x.toUpperCase() === y.toUpperCase();
+  const dotless = (s: string): string => s.toLowerCase().replace(COMBINING_DOT_ABOVE, '');
+  return x.toLowerCase() === y.toLowerCase() || x.toUpperCase() === y.toUpperCase() || dotless(x) === dotless(y);
 }
 
 /**
  * The exact current title of the bound sheet, when `name` names that sheet and no other: exactly one
  * sheet of the list has a title equal to `name` the way Google compares them (`sameSheetName`), and
  * its ID is `sheetId`. Otherwise `null`: no sheet, another sheet, or a name more than one title
- * could answer to.
+ * could answer to. A name that is the bound sheet's exact title still refuses when another title
+ * answers to it under a case rule: which of the two Google would take is not known here, and the
+ * write is rewritten to a title, not sent by the sheet's ID.
  */
 export function boundSheetTitle(name: string, sheets: readonly SheetEntry[], sheetId: number): string | null {
   const candidates = sheets.filter((s) => sameSheetName(s.title, name));
@@ -634,9 +643,13 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
             return 'Error: this write does not match the file named in the workflow\'s grant, and nothing was written.';
           }
           const sheetId = agent.contractSheetOf?.(own);
-          const named = rangeSheet(input.range);
-          if (sheetId === undefined || named === null) {
+          if (sheetId === undefined) {
             return 'Error: the workflow\'s grant names no sheet of this spreadsheet, and nothing was written.';
+          }
+          // Never null after `liftableSheetsTarget` took the call; kept so the rewrite below has its parts.
+          const named = rangeSheet(input.range);
+          if (named === null) {
+            return 'Error: this write names no sheet in its range, and nothing was written.';
           }
           const sheets = await readSheetList(auth, own.value, currentCallSignal());
           if (sheets === null) return 'Error: the sheets of this spreadsheet could not be read from Google, and nothing was written.';
@@ -644,6 +657,7 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           if (title === null) {
             return 'Error: this write names a sheet other than the one in the workflow\'s grant, and nothing was written.';
           }
+          // The trail (`outwardWriteTarget`) keeps the range as the call wrote it; it names this same sheet.
           call = { ...input, range: `${quotedSheet(title)}!${named.cells}` };
           asPlainText = true;
         }
