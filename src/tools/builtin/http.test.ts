@@ -28,7 +28,7 @@ import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL } from './http.js';
+import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL } from './http.js';
 import { applyHttpRateLimits, createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
 import type { ToolCallCountProvider, ToolContext } from '../../core/tool-context.js';
 import type { LynoxUserConfig, SessionCounters } from '../../types/index.js';
@@ -10202,16 +10202,29 @@ describe('write approvals for the write the question showed (270)', () => {
         ['a mutation passed on with a GraphQL escape in its string', doc(RUN('mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
         ['a mutation passed on with a braced escape in its string', doc(RUN('mutation { \\u{0074}ranslationsRemove(resourceId: \\"x\\") { userErrors { message } } }'))],
         ['a mutation passed on with a line break escaped right before the field', doc(RUN('mutation {\\ntranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
-        ['escapes that do not settle', doc(`{ shop { name(note: "${UNSETTLED}") } }`)],
         // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0074`, the literal makes it a `t`.
         ['an escaped backslash before an escape that writes the u of the next one', String.raw`{"query":"mutation { bulkOperationRunMutation(mutation: \"mutation { transla\\\u00750074ionsRegister(resourceId: \\\"x\\\") { userErrors { message } } }\", stagedUploadPath: \"tmp/1/x.jsonl\") { bulkOperation { id } } }"}`],
-        ['a mutation passed on in a block string with a backslash in it', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation { a: \u0074ranslationsRegister(resourceId: "x") { userErrors { message } } }""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
+        // The store may read a backslash before a letter that starts no escape by dropping it.
+        ['a mutation passed on with a backslash a lenient decoder drops inside the field name', doc(RUN('mutation { tran\\slationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
       ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
         const { agent, prompt } = agent270();
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
         expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_TRANSLATION_WRITE_REFUSAL}`);
+        expect(prompt).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['escapes that do not settle', doc(`{ shop { name(note: "${UNSETTLED}") } }`)],
+        ['a mutation passed on in a block string with a backslash in it', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation call($p: ProductUpdateInput!) { productUpdate(product: $p) { userErrors { message } } } # x\y""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
+      ] as const)('refuses %s as unreadable before the question, and nothing is sent', async (_k, body) => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_UNREADABLE_WRITE_REFUSAL}`);
         expect(prompt).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
       });
