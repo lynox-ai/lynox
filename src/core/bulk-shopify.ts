@@ -785,8 +785,12 @@ export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
  * for the very value the loop passes — anything else sends nothing (refused). How the store answers
  * a write whose digest is out of date is unmeasured (M2): any error it names is a refusal.
  */
-export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: string, writes: readonly ShopifyWrite[]): TargetIo {
+export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: string, writes: readonly ShopifyWrite[]):
+  TargetIo & { digestsOf(key: string): Readonly<Record<string, string | null>> | undefined } {
   const byKey = new Map<string, ShopifyWrite>();
+  // The digest of the text translated, as the last read of each target answered it: kept with the
+  // read-back, so an undo registers its text against the digest the run left.
+  const digests = new Map<string, Readonly<Record<string, string | null>>>();
   for (const w of writes) {
     if (w.form !== 'shopify_product_translation') continue;
     const field = Object.keys(w.after)[0];
@@ -801,9 +805,12 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
       const got = await client.graphqlRead(endpoint, { form: 'shopify_translation_read', gid: target.gid, locale: target.locale });
       if (got.kind !== 'ok') return got;
       const image = shopifyTranslationBeforeImage(got.value, key);
+      digests.delete(key);
       if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
+      digests.set(key, image.digests);
       return { kind: 'ok', value: image.value };
     },
+    digestsOf: (key) => digests.get(key),
     write(key, value, onSend, onRefused) {
       const w = byKey.get(key);
       if (w === undefined || !isPlainObject(value) || !sameJson(value, w.after)) return Promise.resolve({ kind: 'refused' });

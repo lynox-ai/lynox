@@ -2,9 +2,19 @@
  * A translation run's preview against a store that answers in the shape documented for Shopify
  * (unmeasured until M1): the product list, the store's locales, then each product read once per
  * text the run writes, in the run's locale — under the run's stored contract, the in-memory copies
- * that grant each exact body, and the real client. Nothing here writes.
+ * that grant each exact body, and the real client. Its apply and undo then write only where a
+ * confirmed customer text covers translations: none in the engine yet, so the tests that write
+ * name one in its list themselves.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// The customer texts that cover writing translations: none in the engine until one is written
+// (P4). Here a test may name one, to drive a run's writes against the store as documented.
+const consent = vi.hoisted(() => ({ versions: [] as string[] }));
+vi.mock('./oauth-presets.js', async (original) => ({
+  ...await original<typeof import('./oauth-presets.js')>(),
+  SHOPIFY_TRANSLATION_CONSENT_VERSIONS: consent.versions,
+}));
 
 vi.mock('node:dns/promises', () => ({
   default: { lookup: vi.fn().mockResolvedValue([{ address: '23.227.38.65', family: 4 }] ) },
@@ -21,6 +31,9 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { listReadContract, SHOPIFY_TRANSLATION_LIST_FORM, type BulkListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
+import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
+import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
+import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
 import { createToolContext } from './tool-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
@@ -56,6 +69,7 @@ function serve(): () => void {
     s.requests.push({ query, variables });
     const ok = (data: unknown): Response => new Response(JSON.stringify({ data }), { status: 200 });
     if (query.includes('shopLocales')) return ok({ shopLocales: s.locales });
+    if (query.startsWith('mutation')) return ok(mutate(query, variables));
     if (typeof variables['q'] === 'string') {
       const afterId = Number(/^id:>(\d+)$/.exec(variables['q'])![1]);
       const ids = [...s.products.keys()].filter((id) => id > afterId).sort((a, b) => a - b).slice(0, variables['n'] as number);
@@ -73,6 +87,25 @@ function serve(): () => void {
       },
     });
   });
+}
+
+const productOf = (gid: string) => s.products.get(Number(gid.slice(gid.lastIndexOf('/') + 1)))!;
+
+/** `translationsRegister` and `translationsRemove` as documented (unmeasured, M2/M3). */
+function mutate(query: string, variables: Record<string, unknown>): unknown {
+  const p = productOf(variables['id'] as string);
+  const key = variables['k'] as string;
+  const locale = variables['l'] as string;
+  if (query.includes('translationsRemove')) {
+    const had = p.translations[locale]?.[key];
+    if (had !== undefined) delete p.translations[locale]![key];
+    return { translationsRemove: { translations: had === undefined ? [] : [{ key, value: had.value, locale }], userErrors: [] } };
+  }
+  if (variables['d'] !== p.content[key]?.digest) {
+    return { translationsRegister: { translations: null, userErrors: [{ field: ['translations', '0'], message: 'Translatable content hash is invalid', code: 'INVALID_TRANSLATABLE_CONTENT' }] } };
+  }
+  (p.translations[locale] ??= {})[key] = { value: variables['v'] as string, outdated: false };
+  return { translationsRegister: { translations: [{ key, value: variables['v'], locale }], userErrors: [] } };
 }
 
 function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): ExternalClient {
@@ -207,3 +240,96 @@ describe('a translation run\'s preview', () => {
     expect(decoded(id).map((t) => [t.key, t.error])).toEqual([[`${product(10)}#fr/title`, null], [`${product(20)}#fr/title`, 'not_found']]);
   });
 });
+
+describe('applying a translation run, and taking it back', () => {
+  const ALL = ['read_products', 'write_products', 'write_translations', 'read_translations', 'read_locales'];
+  const apply = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
+    ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION, asked_scope: ALL, granted_scope: ALL }),
+    writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
+      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      return granted === null ? null : client(granted);
+    })),
+  });
+  const mutations = (): { query: string; variables: Record<string, unknown> }[] => s.requests.filter((r) => r.query.startsWith('mutation'));
+  const french = (n: number): Record<string, string> => Object.fromEntries(Object.entries(s.products.get(n)!.translations['fr'] ?? {}).map(([k, t]) => [k, t.value]));
+
+  // The current customer text named as one that covers translations, as P4 will name its own.
+  beforeEach(() => { consent.versions.splice(0, consent.versions.length, SHOPIFY_CONSENT_VERSION); });
+  afterEach(() => { consent.versions.splice(0, consent.versions.length); });
+
+  /** Both products' titles written in French: the probe on the first, then the rest. */
+  async function written(): Promise<string> {
+    fill();
+    const { id } = await previewed({ tr_title: 'Titre' });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    expect((await apply(id)).status).not.toBe('refused');
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 2 })).toMatchObject({ ok: true });
+    await apply(id);
+    return id;
+  }
+
+  function plannedUndo(id: string): string {
+    const undo = ledger.planUndo(id);
+    if (!undo.ok) throw new Error(undo.reason);
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    return undo.status.id;
+  }
+
+  it('registers each text against the digest of the text it translates, and nothing else', async () => {
+    const id = await written();
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 2, failed: 0 });
+    expect(french(10)).toEqual({ title: 'Titre' });
+    expect(french(20)).toEqual({ title: 'Titre' });
+    expect(mutations().map((m) => m.variables)).toEqual([
+      { id: product(10), k: 'title', v: 'Titre', l: 'fr', d: digest('a') },
+      { id: product(20), k: 'title', v: 'Titre', l: 'fr', d: digest('c') },
+    ]);
+  });
+
+  it('takes it back: the translation it replaced registered again, the one it added removed', async () => {
+    const undo = plannedUndo(await written());
+    await apply(undo, 'bulk_undo');
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 2, failed: 0 });
+    expect(french(10)).toEqual({ title: 'Ancien titre' });
+    expect(french(20)).toEqual({});
+    expect(mutations().map((m) => [m.query.includes('translationsRemove') ? 'remove' : 'register', m.variables])).toEqual([
+      ['remove', { id: product(20), k: 'title', l: 'fr' }],
+      ['register', { id: product(10), k: 'title', v: 'Ancien titre', l: 'fr', d: digest('a') }],
+    ]);
+  });
+
+  it('writes nothing, the run nor its undo, once no confirmed customer text covers translations', async () => {
+    const id = await written();
+    const undo = plannedUndo(id);
+    consent.versions.splice(0, consent.versions.length);
+    expect((await apply(undo, 'bulk_undo')).status).toBe('refused');
+    expect(ledger.getStatus(undo)!.haltReason).toBe(BULK_HALT_REASONS.contract);
+    expect(s.requests).toEqual([]);
+    expect(french(10)).toEqual({ title: 'Titre' });
+  });
+
+  it('writes nothing without one from the start', async () => {
+    consent.versions.splice(0, consent.versions.length);
+    fill();
+    const { id } = await previewed({ tr_title: 'Titre' });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    expect((await apply(id)).status).toBe('refused');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.contract);
+    expect(s.requests).toEqual([]);
+  });
+
+  it('is refused by the store, not written, when the text translated changed since the preview', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Titre' });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.products.get(10)!.content['title'] = { value: 'Neues Olivenöl', digest: digest('d') };
+    await apply(id);
+    expect(french(10)).toEqual({ title: 'Ancien titre' });
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 0 });
+  });
+});
+
