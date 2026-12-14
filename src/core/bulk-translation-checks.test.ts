@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LENGTH_RATIO_MAX, LENGTH_RATIO_MIN, LENGTH_SLACK, META_DESCRIPTION_MAX, META_TITLE_MAX,
-  NUMBER_STOPWORDS, UNIT_WORDS, translationNewNames, translationRefusal,
+  CASED_UNITS, NUMBER_STOPWORDS, UNIT_WORDS, translationNewNames, translationRefusal,
 } from './bulk-translation-checks.js';
 
 /** A character by its code point, so this file holds no invisible one as written. */
@@ -72,7 +72,7 @@ describe('translationRefusal: numbers', () => {
     expect(translationRefusal('title', 'Set 2 Gläser, 2 Deckel', 'Lot 2 verres, 2 couvercles')).toBeNull();
   });
 
-  it('carries a bare number only by a bare one: a unit the spellings do not hold leaves it bare', () => {
+  it('carries a number without a unit only by one without, never by a measure', () => {
     expect(translationRefusal('title', 'Set 2 Gläser', 'Lot de 2 verres')).toBeNull();
     expect(translationRefusal('title', 'Vitamin C 500 mg', 'Vitamine C 500 µg')).toBe('new_number');
     expect(translationRefusal('title', 'Ofen bis 200 °C', 'Four jusqu’à 200 °F')).toBe('new_number');
@@ -119,7 +119,7 @@ describe('translationRefusal: numbers', () => {
   });
 
   it('reads a superscript as its digit, counted', () => {
-    // Glued to a letter: only the runs of digits read them.
+    // Glued to a letter, a superscript is part of the word the number stands in, kept as written.
     expect(translationRefusal('title', 'Würfel x³ oder Fläche x²', 'Cube x² ou surface x²')).toBe('new_number');
     expect(translationRefusal('title', 'Würfel x³ oder Fläche x²', 'Cube x³ ou surface x²')).toBeNull();
   });
@@ -165,7 +165,23 @@ describe('translationRefusal: unit words', () => {
     ['zoll', 'Zoll'], ['pouce', 'Zoll'], ['pouces', 'Zoll'], ['pollice', 'Zoll'], ['pollici', 'Zoll'], ['"', 'Zoll'],
     ['oz', 'oz'], ['unze', 'oz'], ['unzen', 'oz'], ['once', 'oz'], ['onces', 'oz'], ['oncia', 'oz'],
     ['ie', 'IE'], ['ui', 'IE'], ['iu', 'IE'],
-    ['°c', '°C'], ['%', '%'], ['mah', 'mAh'], ['kwh', 'kWh'], ['kw', 'kW'], ['w', 'W'], ['v', 'V'],
+    ['°c', '°C'], ['%', '%'], ['mah', 'mAh'], ['kwh', 'kWh'], ['kw', 'kW'],
+    ['w', 'W'], ['watt', 'W'], ['watts', 'W'], ['v', 'V'], ['volt', 'V'], ['volts', 'V'],
+    ['amp', 'A'], ['amps', 'A'], ['ampere', 'A'], ['ampère', 'A'], ['ampères', 'A'],
+    ['kcal', 'kcal'], ['kalorie', 'kcal'], ['kalorien', 'kcal'], ['calorie', 'kcal'], ['calories', 'kcal'],
+    ['j', 'J'], ['joule', 'J'], ['joules', 'J'], ['kj', 'kJ'], ['kilojoule', 'kJ'], ['kilojoules', 'kJ'],
+    ['lm', 'lm'], ['lumen', 'lm'], ['mmol', 'mmol'],
+    ['°', '°'], ['grad', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
+    ['t', 't'], ['tonne', 't'], ['tonnen', 't'], ['tonnes', 't'], ['tonnellata', 't'], ['tonnellate', 't'],
+    ['in', 'Zoll'], ['inch', 'Zoll'], ['inches', 'Zoll'],
+    ['einheit', 'IE'], ['einheiten', 'IE'], ['unité', 'IE'], ['unités', 'IE'], ['unità', 'IE'],
+    ['µl', 'µl'], ['mikroliter', 'µl'], ['microlitre', 'µl'], ['microlitres', 'µl'], ['microlitro', 'µl'], ['microlitri', 'µl'],
+    ['prozent', '%'], ['percent', '%'], ['percento', '%'], ['pourcent', '%'],
+    ['chilo', 'kg'], ['chili', 'kg'], ['hg', 'hg'], ['etto', 'hg'], ['etti', 'hg'],
+    ['lb', 'lb'], ['lbs', 'lb'], ['livre', 'lb'], ['livres', 'lb'], ['libbra', 'lb'], ['libbre', 'lb'],
+    ['tausend', 'Tausend'], ['mille', 'Tausend'], ['mila', 'Tausend'],
+    ['million', 'Millionen'], ['millions', 'Millionen'], ['millionen', 'Millionen'], ['milione', 'Millionen'], ['milioni', 'Millionen'],
+    ['milliard', 'Milliarden'], ['milliards', 'Milliarden'], ['milliarde', 'Milliarden'], ['milliarden', 'Milliarden'], ['miliardo', 'Milliarden'], ['miliardi', 'Milliarden'],
     ['chf', 'CHF'], ['fr', 'CHF'], ['sfr', 'CHF'], ['eur', '€'], ['euro', '€'], ['euros', '€'], ['€', '€'], ['usd', '$'], ['$', '$'], ['gbp', '£'], ['£', '£'],
   ];
 
@@ -174,7 +190,7 @@ describe('translationRefusal: unit words', () => {
   });
 
   it('holds exactly the words written out above, the micro sign read as the Greek mu NFKC makes it', () => {
-    const listed = UNITS.map(([w]) => (w === 'µg' ? 'μg' : w));
+    const listed = UNITS.map(([w]) => (w === 'µg' ? 'μg' : w === 'µl' ? 'μl' : w));
     expect(Object.keys(UNIT_WORDS).sort()).toEqual([...listed].sort());
   });
 
@@ -184,11 +200,47 @@ describe('translationRefusal: unit words', () => {
     expect(translationRefusal('title', 'Inhalt 5 kg', 'Contenu 5 litres')).toBe('new_number');
   });
 
+  // Each mixed-case symbol, written out, with how the source writes its unit.
+  const CASED: ReadonlyArray<readonly [string, string]> = [
+    ['A', 'Ampere'], ['mL', 'ml'], ['cL', 'cl'], ['dL', 'dl'], ['Ml', 'ml'], ['Cl', 'cl'], ['Dl', 'dl'],
+    ['kWh', 'kwh'], ['kW', 'kw'], ['mAh', 'mah'], ['kJ', 'kj'], ['Kg', 'kg'], ['Km', 'km'], ['Lt', 'l'], ['Gr', 'g'],
+    ['Stk', 'Stück'], ['Pcs', 'Stück'], ['Pce', 'Stück'], ['Pz', 'Stück'], ['Fr', 'CHF'], ['Sfr', 'CHF'], ['Chf', 'CHF'], ['Eur', '€'],
+  ];
+
+  it.each(CASED)('reads "5 %s" as 5 %s', (symbol, unit) => {
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${symbol}`)).toBeNull();
+  });
+
+  it('holds exactly the mixed-case symbols written out above', () => {
+    expect(Object.keys(CASED_UNITS).sort()).toEqual(CASED.map(([w]) => w).sort());
+  });
+
+  it('keeps the case of a symbol: a prefix or a bit is no other one', () => {
+    expect(translationRefusal('title', 'Laserpointer 5 mW', 'Pointeur laser 5 MW')).toBe('new_number');
+    expect(translationRefusal('title', 'USB-Stick 64 GB', 'Clé USB 64 Gb')).toBe('new_number');
+    expect(translationRefusal('title', 'USB-Stick 64 GB', 'Clé USB 64 GB')).toBeNull();
+    expect(translationRefusal('title', 'Flasche 5 L', 'Bouteille 5 l')).toBeNull();
+    expect(translationRefusal('title', 'Inhalt 5 KG', 'Contenu 5 kg')).toBeNull();
+  });
+
+  it('reads A as the ampere, never as the Italian a', () => {
+    expect(translationRefusal('title', 'Ladegerät 2 Stück', 'Chargeur 2 A')).toBe('new_number');
+    expect(translationRefusal('title', 'Ladegerät 2 A', 'Caricatore 2 A')).toBeNull();
+    expect(translationRefusal('title', 'Gläser 2 bis 3', 'Bicchieri da 2 a 3')).toBeNull();
+    expect(translationRefusal('title', 'Gläser 2 bis 3', 'Verres de 2 à 3')).toBeNull();
+  });
+
+  it('reads in as the inch where it follows a number, and as nothing anywhere else', () => {
+    expect(translationRefusal('title', 'Bildschirm 27 Stück', 'Écran 27 in')).toBe('new_number');
+    expect(translationRefusal('title', 'Shampoo 2 in 1', 'Shampoo 2 in 1')).toBeNull();
+    expect(translationRefusal('title', 'Erhältlich in 3 Farben', 'Disponibile in 3 colori')).toBeNull();
+  });
+
   // Each stopword, written out: dropped from the list, it reads as a unit and refuses the number.
   const STOPWORDS: readonly string[] = [
     'à', 'au', 'aux', 'de', 'du', 'des', 'en', 'et', 'la', 'le', 'les', 'ou', 'un', 'une', 'par', 'sur',
-    'a', 'ad', 'al', 'da', 'di', 'del', 'e', 'ed', 'il', 'in', 'lo', 'gli', 'i', 'o', 'per', 'su', 'una', 'con',
-    'am', 'an', 'auf', 'aus', 'bei', 'das', 'dem', 'den', 'der', 'die', 'ein', 'im', 'je', 'mit', 'und', 'von', 'zu', 'zum', 'zur', 'für',
+    'a', 'ad', 'al', 'da', 'di', 'del', 'e', 'ed', 'il', 'lo', 'gli', 'i', 'o', 'per', 'su', 'una', 'con',
+    'am', 'an', 'auf', 'aus', 'bei', 'bis', 'das', 'dem', 'den', 'der', 'die', 'ein', 'im', 'je', 'mit', 'und', 'von', 'zu', 'zum', 'zur', 'für',
   ];
 
   it.each(STOPWORDS)('reads "2 %s" as a number without a unit', (word) => {
@@ -238,6 +290,73 @@ describe('translationRefusal: the number reading, case by case from the reviews'
 
   it.each(REFUSED)('refuses %s → %s as a new number', (de, target) => {
     expect(translationRefusal('title', de, target)).toBe('new_number');
+  });
+
+  it('reads a unit up to three characters after its number', () => {
+    expect(translationRefusal('title', 'Vitamin C 500 Tabletten', 'Vitamine C 500-mg comprimés')).toBe('new_number');
+    expect(translationRefusal('title', 'Vitamin D 60 Stück', 'Vitamine D 60  UI')).toBe('new_number');
+    expect(translationRefusal('title', 'Vitamin D 60 Stück', 'Vitamine D 60 (UI)')).toBe('new_number');
+    expect(translationRefusal('title', 'Teller 6 Stück', 'Assiettes 6  pouces')).toBe('new_number');
+    expect(translationRefusal('title', 'Vitamin C 500 mg', 'Vitamine C 500-mg')).toBeNull();
+    expect(translationRefusal('title', 'Magnesium 400 mg', 'Magnésium 400  mg')).toBeNull();
+  });
+
+  it('reads a currency up to three characters before its number', () => {
+    expect(translationRefusal('title', 'Teller 5 Stück', 'Assiettes $  5')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis 19.90', 'Prix CHF  19.90')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix CHF  19.90')).toBeNull();
+  });
+
+  it('reads the hyphen between two numbers as a range, never as a sign or a unit', () => {
+    expect(translationRefusal('title', 'Länge 10-20 cm', 'Longueur 10-20 cm')).toBeNull();
+    expect(translationRefusal('title', 'Länge 10-20 cm', 'Longueur 10 - 20 cm')).toBeNull();
+    expect(translationRefusal('title', 'Länge 10-20 cm', 'Longueur 10 cm, 20 cm')).toBe('new_number');
+    expect(translationRefusal('title', 'Länge 10-20 cm', 'Longueur 10-30 cm')).toBe('new_number');
+  });
+
+  it('reads a sign before a value as part of it', () => {
+    expect(translationRefusal('title', 'Gefrierfest bis 20 °C', 'Résiste jusqu’à -20 °C')).toBe('new_number');
+    expect(translationRefusal('title', 'Lagerung bis -20 °C', 'Stockage jusqu’à 20 °C')).toBe('new_number');
+    expect(translationRefusal('title', 'Rabatt -20 %', 'Remise +20 %')).toBe('new_number');
+    expect(translationRefusal('title', 'Toleranz 5 mm', 'Tolérance ±5 mm')).toBe('new_number');
+    expect(translationRefusal('title', 'Lagerung bis -20 °C', 'Stockage jusqu’à -20 °C')).toBeNull();
+  });
+
+  it('reads a decimal mark before a value as part of it', () => {
+    expect(translationRefusal('title', 'Flasche 5 l', 'Bouteille ,5 l')).toBe('new_number');
+    expect(translationRefusal('title', 'Flasche 5 l', 'Bouteille .5 l')).toBe('new_number');
+    expect(translationRefusal('title', 'Flasche 0,5 l', 'Bouteille ,5 l')).toBeNull();
+  });
+
+  it('reads a scale word as a unit, so the value it multiplies is no bare one', () => {
+    expect(translationRefusal('title', 'Teller 5 Stück', 'Lot de 5 mille assiettes')).toBe('new_number');
+    expect(translationRefusal('title', 'Verkauft 5 Millionen Mal', 'Vendu 5 milliards de fois')).toBe('new_number');
+    expect(translationRefusal('title', 'Verkauft 5 Millionen Mal', 'Venduto 5 milioni di volte')).toBeNull();
+  });
+
+  it('reads a measure word the table holds, in any case', () => {
+    expect(translationRefusal('title', 'Staubsauger 2000 Watt', 'Aspirateur 2000 volts')).toBe('new_number');
+    expect(translationRefusal('title', 'Kapseln 60 Stück', 'Gélules 60 calories')).toBe('new_number');
+    expect(translationRefusal('title', 'Vitamin D3 60 Kapseln', 'Vitamine D3 60 unités internationales')).toBe('new_number');
+    expect(translationRefusal('title', 'Teller 5 Stück', 'Piatti 5 chili')).toBe('new_number');
+    expect(translationRefusal('title', 'Staubsauger 2000 Watt', 'Aspirateur 2000 Watts')).toBeNull();
+  });
+
+  it('leaves a number written as a word to the back-translation, so a count may name what it counts', () => {
+    // Deliberate: reading number words would refuse every count a translation writes out.
+    expect(translationRefusal('title', 'Teller 12 Stück', 'Lot de douze pièces')).toBeNull();
+    expect(translationRefusal('title', 'Teller 6 Stück', 'Lot de 6 assiettes')).toBeNull();
+  });
+
+  it('groups with an apostrophe only before three digits', () => {
+    expect(translationRefusal('title', 'Kabel 15 cm', 'Câble 1’5 cm')).toBe('new_number');
+    expect(translationRefusal('title', 'Dauer 530 min', 'Durée 5\'30 min')).toBe('new_number');
+    expect(translationRefusal('title', 'Fass 1500 l', 'Fût 1’500 l')).toBeNull();
+  });
+
+  it('keeps one comma before three digits as written', () => {
+    expect(translationRefusal('title', 'Set 1 Stück', 'Lot de 1,000 pièces')).toBe('new_number');
+    expect(translationRefusal('title', 'Gewicht 1,500 kg', 'Poids 1,500 kg')).toBeNull();
   });
 
   it('reads a number after a separator, as \'500 g\'', () => {

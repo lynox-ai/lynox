@@ -12,7 +12,9 @@
  *   number without a unit one without or a count (`6 Stück` as `lot de 6 assiettes`). Thousands
  *   separators, the decimal comma, trailing decimal zeros, character references and the German,
  *   French and Italian words for a unit are read alike on both sides. Every run of digits counts
- *   too, after NFKC, as a check behind the reading;
+ *   too, after NFKC, as a check behind the reading. What this reading leaves to the back-translation
+ *   and the review of every row: a number written as a word (`douze`), and a measure word longer
+ *   than three letters the unit table does not hold, which reads as the thing counted;
  * - a character reference (`&#x37;`, `&#xbd`, `&amp;`), with or without its `;`, stands in the
  *   target only as the source writes it, character for character: a page may show it as the
  *   character it names;
@@ -96,7 +98,10 @@ const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
  * The words a unit is written as, in German, French and Italian, each with the unit it is read as.
  * A closed list. A word after a number that it does not hold is a unit of its own, as written, when
  * it is short or holds a sign (`µ`, `°`, `%`, a digit); a longer word (`assiettes`, `Gläser`)
- * names what is counted, not a measure. Keys are lower case, after NFKC (`m²` is `m2`).
+ * names what is counted, not a measure. Keys are lower case, after NFKC (`m²` is `m2`). A word of
+ * up to three letters is a symbol, and its case is part of it (`mW` is no `MW`): it reads as the
+ * table says only written all lower or all upper case, or as {@link CASED_UNITS} lists it.
+ * The words that scale a number (`mille`, `Millionen`) are units too, so `5 mille` is no `5`.
  */
 export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
   l: 'l', lt: 'l', liter: 'l', litre: 'l', litres: 'l', litro: 'l', litri: 'l',
@@ -116,7 +121,20 @@ export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
   zoll: 'in', pouce: 'in', pouces: 'in', pollice: 'in', pollici: 'in', '"': 'in',
   oz: 'oz', unze: 'oz', unzen: 'oz', once: 'oz', onces: 'oz', oncia: 'oz',
   ie: 'ie', ui: 'ie', iu: 'ie',
-  '\u00b0c': '\u00b0c', '%': '%', mah: 'mah', kwh: 'kwh', kw: 'kw', w: 'w', v: 'v',
+  '\u00b0c': '\u00b0c', '%': '%', mah: 'mah', kwh: 'kwh', kw: 'kw',
+  w: 'w', watt: 'w', watts: 'w', v: 'v', volt: 'v', volts: 'v', amp: 'A', amps: 'A', ampere: 'A', 'amp\u00e8re': 'A', 'amp\u00e8res': 'A',
+  kcal: 'kcal', kalorie: 'kcal', kalorien: 'kcal', calorie: 'kcal', calories: 'kcal',
+  j: 'j', joule: 'j', joules: 'j', kj: 'kj', kilojoule: 'kj', kilojoules: 'kj', lm: 'lm', lumen: 'lm', mmol: 'mmol',
+  '\u00b0': '\u00b0', grad: '\u00b0', 'degr\u00e9': '\u00b0', 'degr\u00e9s': '\u00b0', grado: '\u00b0', gradi: '\u00b0',
+  t: 't', tonne: 't', tonnen: 't', tonnes: 't', tonnellata: 't', tonnellate: 't',
+  in: 'in', inch: 'in', inches: 'in',
+  einheit: 'ie', einheiten: 'ie', 'unit\u00e9': 'ie', 'unit\u00e9s': 'ie', 'unit\u00e0': 'ie',
+  '\u03bcl': '\u00b5l', mikroliter: '\u00b5l', microlitre: '\u00b5l', microlitres: '\u00b5l', microlitro: '\u00b5l', microlitri: '\u00b5l',
+  prozent: '%', percent: '%', percento: '%', pourcent: '%',
+  chilo: 'kg', chili: 'kg', hg: 'hg', etto: 'hg', etti: 'hg', lb: 'lb', lbs: 'lb', livre: 'lb', livres: 'lb', libbra: 'lb', libbre: 'lb',
+  tausend: 'e3', mille: 'e3', mila: 'e3',
+  million: 'e6', millions: 'e6', millionen: 'e6', milione: 'e6', milioni: 'e6',
+  milliard: 'e9', milliards: 'e9', milliarde: 'e9', milliarden: 'e9', miliardo: 'e9', miliardi: 'e9',
   chf: 'chf', fr: 'chf', sfr: 'chf', eur: '\u20ac', euro: '\u20ac', euros: '\u20ac', '\u20ac': '\u20ac', usd: '$', '$': '$', gbp: '\u00a3', '\u00a3': '\u00a3',
 });
 
@@ -127,9 +145,15 @@ export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
  */
 export const NUMBER_STOPWORDS: ReadonlySet<string> = new Set([
   '\u00e0', 'au', 'aux', 'de', 'du', 'des', 'en', 'et', 'la', 'le', 'les', 'ou', 'un', 'une', 'par', 'sur',
-  'a', 'ad', 'al', 'da', 'di', 'del', 'e', 'ed', 'il', 'in', 'lo', 'gli', 'i', 'o', 'per', 'su', 'una', 'con',
-  'am', 'an', 'auf', 'aus', 'bei', 'das', 'dem', 'den', 'der', 'die', 'ein', 'im', 'je', 'mit', 'und', 'von', 'zu', 'zum', 'zur', 'f\u00fcr',
+  'a', 'ad', 'al', 'da', 'di', 'del', 'e', 'ed', 'il', 'lo', 'gli', 'i', 'o', 'per', 'su', 'una', 'con',
+  'am', 'an', 'auf', 'aus', 'bei', 'bis', 'das', 'dem', 'den', 'der', 'die', 'ein', 'im', 'je', 'mit', 'und', 'von', 'zu', 'zum', 'zur', 'f\u00fcr',
 ]);
+
+/** Symbols written in mixed case, each with the unit it is read as. */
+export const CASED_UNITS: Readonly<Record<string, string>> = Object.freeze({
+  A: 'A', mL: 'ml', cL: 'cl', dL: 'dl', Ml: 'ml', Cl: 'cl', Dl: 'dl', kWh: 'kwh', kW: 'kw', mAh: 'mah', kJ: 'kj',
+  Kg: 'kg', Km: 'km', Lt: 'l', Gr: 'g', Stk: 'stk', Pcs: 'stk', Pce: 'stk', Pz: 'stk', Fr: 'chf', Sfr: 'chf', Chf: 'chf', Eur: '\u20ac',
+});
 
 /** A unit written before its number (`CHF 19.90`, `€ 5`), read as the unit after it would be. */
 const CURRENCY_BEFORE = new Set(['chf', 'fr', 'sfr', 'eur', 'euro', '\u20ac', 'usd', '$', 'gbp', '\u00a3']);
@@ -141,6 +165,10 @@ const UNIT_SIGNS = new Set(['%', '\u20ac', '$', '\u00a3', '"']);
 const MARKS = new Set(['.', ',', '\'', '\u2019']);
 /** Characters that group thousands between a digit and three more: spaces of every width. */
 const GAPS = new Set([' ', '\u00a0', '\u202f', '\u2009']);
+/** Characters that may stand between a number and its unit, or a currency and its number. */
+const WINDOW = new Set([...GAPS, '-', '/', '(', '[']);
+/** Signs a value may carry. */
+const SIGNS = new Set(['-', '+', '\u00b1']);
 
 const isDigit = (ch: string | undefined): boolean => ch !== undefined && /^\p{Nd}$/u.test(ch);
 const isNumberChar = (ch: string | undefined): boolean => ch !== undefined && /^\p{N}$/u.test(ch);
@@ -169,14 +197,15 @@ function decoded(text: string): string {
   });
 }
 
-/** The unit a word after a number names, `''` for none. */
+/** The unit a word after a number names, `''` for none. A longer word is read in any case; a
+ *  symbol (up to three letters, or holding a sign) keeps its case. */
 function unitOf(word: string): string {
-  const w = word.normalize('NFKC').toLowerCase();
-  const known = UNIT_WORDS[w];
-  if (known !== undefined) return known;
-  if (NUMBER_STOPWORDS.has(w)) return '';
-  if (w.length <= 3 || /[\u00b5\u03bc\u00b0%\p{N}]/u.test(w)) return w;
-  return '';
+  const w = word.normalize('NFKC');
+  const lower = w.toLowerCase();
+  if (Array.from(w).length > 3 && !/[\u00b5\u03bc\u00b0%\p{N}]/u.test(w)) return UNIT_WORDS[lower] ?? '';
+  if (w === lower && NUMBER_STOPWORDS.has(w)) return '';
+  const known = CASED_UNITS[w] ?? (w === lower || w === w.toUpperCase() ? UNIT_WORDS[lower] : undefined);
+  return known ?? w;
 }
 
 /**
@@ -186,6 +215,8 @@ function unitOf(word: string): string {
  * Marks in any other pattern (`1.000.5`) are kept as written.
  */
 function valueOf(core: string): string {
+  // A grouping mark stands only before three digits that end a group (`1'500`, never `1'5`).
+  if (/[ '\u00a0\u202f\u2009\u2019](?!\p{Nd}{3}(?!\p{Nd}))/u.test(core)) return core;
   let s = core.replace(/[ '\u00a0\u202f\u2009\u2019]/gu, '');
   const dots = s.split('.').length - 1;
   const commas = s.split(',').length - 1;
@@ -203,6 +234,8 @@ function valueOf(core: string): string {
     }
   } else if (commas > 0) {
     if (commas > 1) return grouped(',') ? s.split(',').join('') : s;
+    // One `,` before exactly three digits may group (`1,000`) or not (`1,500 kg`): kept as written.
+    if (s.split(',')[1]!.length === 3) return s;
     s = s.replace(',', '.');
   }
   if (!s.includes('.')) return s;
@@ -219,8 +252,11 @@ interface NumberToken { key: string; start: number; end: number }
  * The numbers a text states, in one pass over the text as written. A word that holds a digit is
  * one number: a value (`1 000,50`), a value with its unit glued on (`500ml`, `500mcg`), a currency
  * and its value (`CHF19.90`), or else a word the number stands in, kept whole and compared as
- * written (`XR500`, `2x500`): never a bare number besides. The unit is the word or sign right after
- * it, at most one space away; a currency may stand before it instead.
+ * written (`XR500`, `2x500`): never a bare number besides. The unit is the word or sign after it,
+ * with at most three spaces, `-`, `/`, `(` or `[` between (`500-mg`, `60 (UI)`); a currency may
+ * stand before it instead, as far away. A `-`, `+` or `±` right before a value is its sign, unless a
+ * number stands before it (`10-20 cm` is two numbers); a `.` or `,` right before it is its decimal
+ * mark (`,5 l` is half a litre).
  */
 function numberTokensOf(text: string): NumberToken[] {
   const out: NumberToken[] = [];
@@ -242,12 +278,17 @@ function numberTokensOf(text: string): NumberToken[] {
     // A word: letters and digits, with a mark between two digits, or a gap before three digits that
     // end a number.
     let j = i;
+    let numeric = true;
     while (j < chars.length) {
       const c = at(j);
-      if (isWordChar(c)) { j += 1; continue; }
+      if (isWordChar(c)) {
+        if (!isNumberChar(c)) numeric = false;
+        j += 1;
+        continue;
+      }
       if (c !== undefined && MARKS.has(c) && isNumberChar(at(j - 1)) && isNumberChar(at(j + 1))) { j += 2; continue; }
-      if (c !== undefined && GAPS.has(c) && isDigit(at(j - 1)) && isDigit(at(j + 1)) && isDigit(at(j + 2)) && isDigit(at(j + 3))
-        && !isWordChar(at(j + 4)) && chars.slice(i, j).every((x) => isNumberChar(x) || MARKS.has(x) || GAPS.has(x))) { j += 4; continue; }
+      if (numeric && c !== undefined && GAPS.has(c) && isDigit(at(j - 1)) && isDigit(at(j + 1)) && isDigit(at(j + 2)) && isDigit(at(j + 3))
+        && !isWordChar(at(j + 4))) { j += 4; continue; }
       break;
     }
     const word = chars.slice(i, j).join('');
@@ -258,14 +299,31 @@ function numberTokensOf(text: string): NumberToken[] {
       previousEnd = j;
       continue;
     }
+    // A sign or a decimal mark right before the value, with no word before it and no number before
+    // it across gaps (a range).
+    const before = at(start - 1);
+    let sign = '';
+    let lead = false;
+    if (isDigit(at(start)) && before !== undefined && !isWordChar(at(start - 2))) {
+      let p = start - 2;
+      while (p >= 0 && GAPS.has(at(p)!)) p -= 1;
+      if (SIGNS.has(before) && !isNumberChar(at(p))) sign = before;
+      else if (before === '.' || before === ',') lead = true;
+    }
+    const value = (t: string): string => {
+      if (!lead) return sign + valueOf(t);
+      if (!/^\p{Nd}+$/u.test(t)) return `${sign}${before!}${t}`;
+      const part = t.replace(/0+$/u, '');
+      return part === '' ? `${sign}0` : `${sign}0.${part}`;
+    };
     let core: string;
     let unit = '';
     const glued = /^(\p{N}[\p{N}.,'\u2019 \u00a0\u202f\u2009]*?)(\p{L}+)$/u.exec(word);
     const currency = /^(chf|sfr|fr|eur|usd|gbp)(\p{Nd}[\p{Nd}.,'\u2019]*)$/iu.exec(word);
     if (/^[\p{N}.,'\u2019 \u00a0\u202f\u2009]+$/u.test(word)) {
-      core = valueOf(word);
+      core = value(word);
     } else if (glued !== null && unitOf(glued[2]!) !== '') {
-      core = valueOf(glued[1]!);
+      core = value(glued[1]!);
       unit = unitOf(glued[2]!);
     } else if (currency !== null) {
       core = valueOf(currency[2]!);
@@ -274,9 +332,9 @@ function numberTokensOf(text: string): NumberToken[] {
       core = `#${word.toLowerCase()}`;
     }
     if (unit === '') {
-      // The unit after it: a sign, `°` and its letters, or a word, at most one space away.
+      // The unit after it: a sign, `°` and its letters, or a word, at most three characters away.
       let k = i;
-      if (GAPS.has(at(k) ?? '')) k += 1;
+      while (k - i < 3 && WINDOW.has(at(k) ?? '')) k += 1;
       const next = at(k);
       if (next !== undefined && UNIT_SIGNS.has(next)) {
         unit = UNIT_WORDS[next]!;
@@ -293,7 +351,8 @@ function numberTokensOf(text: string): NumberToken[] {
         if (unit !== '') i = e;
       }
     }
-    if (unit === '' && start - previousEnd <= 1 && CURRENCY_BEFORE.has(previousWord)) {
+    if (unit === '' && CURRENCY_BEFORE.has(previousWord) && previousEnd >= 0 && start - previousEnd <= 3
+      && chars.slice(previousEnd, start).every((c) => WINDOW.has(c))) {
       unit = UNIT_WORDS[previousWord]!;
     }
     out.push({ key: `${core}|${unit}`, start, end: i });
