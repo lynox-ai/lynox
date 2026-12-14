@@ -197,7 +197,7 @@ describe('the texts that point at the card', () => {
 		const { setLocale } = await import('../i18n.svelte.js');
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
-			for (const key of ['changeset.rollback_aborted', 'changeset.review_pending_owner']) {
+			for (const key of ['changeset.rollback_aborted', 'changeset.review_pending_owner', 'changeset.accept', 'changeset.rollback']) {
 				expect(t(key), `positive control: ${key} has a text`).not.toBe(key);
 				expect(t(key)).not.toMatch(/akzeptier|accept|roll back/i);
 			}
@@ -206,5 +206,6 @@ describe('the texts that point at the card', () => {
 		expect(t('changeset.rollback_aborted')).toContain('behalte die übrigen Dateien');
 		setLocale('en');
 		expect(t('changeset.review_pending_owner')).toContain('keep or revert the files');
+		expect([t('changeset.accept'), t('changeset.rollback')], 'the buttons under each file').toEqual(['Keep', 'Revert']);
 	});
 });
