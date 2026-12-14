@@ -27,12 +27,14 @@ export const TOOL_RESULT_CONTINUATION_HINT =
 /**
  * Text block the agent adds to a terminal tool's result carrier when no reply text came after the
  * turn's last step: the model put tool steps (and perhaps remarks between them) and chips out, but
- * no answer. The agent asks once for the reply (see the `endsTurn` branch in agent.ts). Like the
+ * no answer. The agent asks once for the reply (see the `endsTurn` branch in agent.ts). The answer
+ * may also stand in the response that called the last tools; the request says not to repeat it
+ * then, but to close with one short sentence. Like the
  * continuation hint it is model-only and must never render as a bubble; shared so the append and
  * the suppression cannot drift apart.
  */
 export const MISSING_REPLY_PROMPT =
-  '[Your turn ended with the follow-up suggestions, but no reply text came after your last step, so the user sees no answer. Write your reply to the user now, as text. Remarks you made between tool calls do not count as the answer. The suggestions are already shown: do not call suggest_follow_ups again.]';
+  '[Your turn ended with the follow-up suggestions, and no text came after your last step. If your answer to the user is not written yet, write it now, as text. If it already stands above, do not repeat it: write one short closing sentence instead. The suggestions are already shown: do not call suggest_follow_ups again.]';
 
 /**
  * The earlier wording of {@link MISSING_REPLY_PROMPT}. Stored threads still carry it, so it stays

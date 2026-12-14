@@ -1094,6 +1094,56 @@ describe('Agent', () => {
         expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
       });
 
+      it('asks once without a repeat when the answer stood next to the last tool call, and returns only the closing sentence', async () => {
+        // The answer and a memory save in one response, then chips alone: no text after the last
+        // tool result, so the engine asks once, and the request says not to repeat the answer.
+        const answer = 'Die Frist endet am 31. März; einreichen musst du das Formular A.';
+        const save = makeTool('memory_save');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse(answer, [{ id: 'tu_1', name: 'memory_save', input: { text: 'Frist' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Sag Bescheid, wenn du Hilfe beim Formular brauchst.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [save, followUpTool()] });
+        const result = await agent.send('Bis wann muss ich das einreichen?');
+
+        expect(result).toBe('Sag Bescheid, wenn du Hilfe beim Formular brauchst.');
+        expect(result).not.toContain(answer);
+        expect(mockProcess).toHaveBeenCalledTimes(3);  // exactly one call more than the turn made
+        const sent = textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain('do not repeat it');
+        expect(sent[0]).toContain('one short closing sentence');
+      });
+
+      it('makes no extra call when the last tool batch asked the user next to another tool', async () => {
+        const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
+        const working = makeTool('task_list');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich brauche eine Angabe.', [
+            { id: 'tu_1', name: 'task_list', input: {} },
+            { id: 'tu_2', name: 'ask_user', input: { question: 'A oder B?' } },
+          ]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_3', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [ask, working, followUpTool()] });
+        expect(await agent.send('Richte das ein')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('makes no extra call when the last tool batch asked for a secret and earlier text exists', async () => {
+        const secret = makeTool('ask_secret', vi.fn().mockResolvedValue('Stored.'));
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Dafür brauche ich deinen Schlüssel.', [{ id: 'tu_1', name: 'ask_secret', input: { name: 'API_KEY' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [secret, followUpTool()] });
+        expect(await agent.send('Verbinde den Dienst')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
       it('makes no extra call when the last tool batch asked the user and earlier text exists', async () => {
         const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
         mockProcess
