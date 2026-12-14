@@ -7,9 +7,10 @@ metafields, try a change on a few products by title, and adds Brave as a web
 search backend. Bulk runs move to their own Automation section and name
 products and fields as the shop does. After outside content has entered a
 conversation, shell commands and writes to a Google file it read are asked
-about first, and a schedule set up there reads only from the sites its owner
-confirmed. More WooCommerce and WordPress writes that reach other people are
-held, and people with access see less of chats they may not read.
+about first, and a schedule set up there reads without asking only from the
+sites its owner confirmed. More WooCommerce and WordPress writes that reach
+other people are held, and people with access see less of chats they may not
+read.
 
 ### Added
 
@@ -27,28 +28,32 @@ held, and people with access see less of chats they may not read.
   `LYNOX_FEATURE_BULK_RETENTION` and off by default. A run that may still
   write no longer holds its family for good, and an act on a run emptied in
   the meantime is refused under the lock. (#3033, #3233, #3242)
-- Removing a store connection can now erase what lynox read from the store.
-  The erase runs in one record: it stops the connection's bulk runs and their
-  triggers first, then deletes the chats and their run history through the
-  same set of content sinks as deleting a single chat, then the bulk runs,
-  targets, host probes, audit rows, profile and tokens. A connection is bound
-  to the shop its first connect signed for, and reconnecting to another shop
-  is refused. The switch that allows the removal stays off in this release.
-  (#3244, #3256, #3270, #3277)
+- A store connection can no longer be removed in Settings: the request is
+  refused with a note to ask lynox support, because removing it has to erase
+  what lynox read from the store. That erasure is built (bulk runs and their
+  triggers stopped first, then chats, run history, bulk runs, targets, host
+  probes, audit rows, profile and tokens) and stays switched off in this
+  release. A connection is bound to the shop its first connect signed for,
+  and reconnecting it to another shop is refused. (#3244, #3270, #3277)
 - The Brave Search API is available as a web search backend. Set
   `BRAVE_SEARCH_API_KEY` (or enter the key in Settings); optional
-  `LYNOX_SEARCH_COUNTRY` and `LYNOX_SEARCH_LANG` narrow results. If Brave
-  fails, search falls back to a healthy SearXNG, then DuckDuckGo. Without a
-  key nothing changes. (#3227)
+  `LYNOX_SEARCH_COUNTRY` and `LYNOX_SEARCH_LANG` narrow results. A key entered
+  in Settings takes effect after a restart. If Brave fails, search falls back
+  to a healthy SearXNG, or else to DuckDuckGo. Without a key nothing changes.
+  (#3227)
 - Web search is probed on a timer and its state is reported in the health body
   for the uptime monitor. (#3225)
-- Claude Sonnet 5.5 and Opus 5.5 can be chosen in the Anthropic model catalog
-  and served as `balanced_model`. No default and no preset points at them; the
-  balanced tier keeps running Sonnet 4.6 unless set otherwise. (#3271, #3282,
-  #3290)
-- A saved workflow can name fixed spreadsheets and calendars by ID in a
-  reviewed grant, so a scheduled run that read outside content may still write
-  to a file the owner named at review time. (#3208)
+- Claude Sonnet 5.5 can be set as `balanced_model`, and Opus 5.5 can be
+  chosen as a deep-tier model in the Anthropic catalog. No default and no
+  preset points at them; the balanced tier keeps running Sonnet 4.6 unless set
+  otherwise. (#3271, #3282, #3290)
+- With `LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS` (off by default, set by the
+  operator), the scheduling dialog of a saved workflow can name fixed
+  spreadsheets and calendars of the connected account. That workflow's own
+  run may then append plain-text values to a named spreadsheet or add an event
+  without guests to a named calendar, also after reading outside content.
+  With the request switch off, a stored request grant no longer lifts a
+  write. (#3208, #3237)
 - The Triggers view says on a trigger's card why a background run never
   started: a spending cap reached, too little left under a cap, other runs
   holding the budget, no AI budget free, or a check before the start. (#3187)
@@ -85,10 +90,11 @@ held, and people with access see less of chats they may not read.
   plan rule keep to facts the data holds; before, thin product data produced
   claims such as "hochwertig" or "nachhaltig". Bulk writes are bounded by the
   approval's expiry. (#3149, #3166, #3186, #3216, #3158)
-- Bulk runs on the Fireworks presets are judged by NVIDIA Nemotron 3 Ultra
-  again, since the earlier judge model is no longer served there; its output
-  budget has a measured floor so the reasoning no longer cuts the verdict off.
-  (#3223, #3232)
+- Bulk runs on the Fireworks presets are judged by NVIDIA Nemotron 3 Ultra,
+  since the earlier judge model, GPT-OSS 120B, is no longer served there; it
+  is also gone from the Fireworks model picker. The judge's output budget has
+  a measured floor so the reasoning no longer cuts the verdict off. (#3223,
+  #3232)
 - Bulk runs moved from Activity & Cost to a fourth Automation section
   (`/app/hub?section=bulk`). With bulk runs off, the tab and the chat say so
   and point to Settings -> Tool permissions -> Bulk runs, and the chat no
@@ -163,8 +169,9 @@ held, and people with access see less of chats they may not read.
   the chat was gone, the delete answered 200 and the step never ran again. A
   message the user stopped while it waited no longer resends when the
   connection returns, the re-attach stream is bound to its own thread, and
-  chat stop and stream writes are placed by bubble. (#3264, #3160, #3217,
-  #3207)
+  chat stop and stream writes are placed by bubble. Deleting a chat also
+  deletes the question chats of its workflows and the debug captures of its
+  runs. (#3264, #3160, #3217, #3207, #3256)
 - "Confirm the probe and keep writing" says so when the probe is confirmed but
   the resume meets the rate limit. A judged start that finds its run moved on
   ends and links no run. A run that is gone says it is gone. (#3165, #3069,
@@ -185,7 +192,7 @@ held, and people with access see less of chats they may not read.
   ending in a 403. (#3164, #3175, #3088, #3204)
 - A provider's refusal of an OAuth grant starts the 14-day erasure it was
   built for. (#3157)
-- Two log lines on an exact instance no longer carry run text. (#3209)
+- Two log lines no longer carry run text. (#3209)
 
 ### Security
 
@@ -201,10 +208,10 @@ held, and people with access see less of chats they may not read.
   fulfillment, store checkout and the batch route, PayPal, templates, XML-RPC,
   blueprints, store launch, the store currency, WooCommerce.com, shop emails,
   code installs and activations, the abilities run, MCP and mobile app sign-in
-  routes, and every multipart body. Held writes say why they are held, to the
-  owner and the model. A bulk run no longer writes a new shortcode into a shop
-  that runs them. (#3135, #3173, #3190, #3257, #3263, #3267, #3272, #3278,
-  #3285, #3289, #3294, #3298, #3297, #3283)
+  routes, however the request body is shaped. Held writes say why they are
+  held, to the owner and the model. A bulk run no longer writes a new
+  shortcode into a shop that runs them. (#3135, #3173, #3190, #3257, #3263,
+  #3267, #3272, #3278, #3285, #3289, #3294, #3298, #3297, #3283)
 - A person with access no longer reaches words of a chat they may not read:
   plan words are judged by every chat that wrote the plan or its workflow,
   runs record those chats on what they write, `save_workflow`,
@@ -222,8 +229,8 @@ held, and people with access see less of chats they may not read.
   sign-in token goes only to a Google endpoint, and a write to a Google target
   the owner did not name shows only its mark. (#3236, #3218, #3215)
 - A judged record is framed with a nonce no value can know, run ids the
-  workflow lookup cannot carry fail closed, and write fields and header names
-  are read as WordPress parses them. (#3238, #3246, #3254, #3259)
+  workflow lookup cannot carry fail closed, and write requests are read as
+  WordPress reads them. (#3238, #3246, #3254, #3259)
 - A manifest name is checked and nested pipeline lists are capped in the
   runner. (#3151)
 
