@@ -249,7 +249,7 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('refuses a body it cannot read to its end, and says so instead of naming a token', async () => {
+  it('refuses a body or an address it cannot read to its end, says so instead of naming a token, and says how to send it again', async () => {
     for (const body of [
       query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { name(note: "x\\y") } }""") { bulkOperation { id } } }`),
       query(`{ shop { name(note: "${'\\u005C' + 'u005C'.repeat(30) + 'u0041'}") } }`),
