@@ -1675,7 +1675,7 @@ describe('judgeWorstCaseUsd — an upper bound on what one call can cost', () =>
 });
 
 describe('what a verdict\'s text may not add (PRD shopify-preset §20.2 item 5)', () => {
-  const woo = { listForm: 'woocommerce' as const, storeHost: 'shop.example.com', startDomains: [] as string[], wooTarget: true };
+  const woo = { listForm: 'woocommerce' as const, storeHost: 'shop.example.com', startDomains: [] as string[], runsShortcodes: true };
 
   it('runs an HTML field of the list form through the markup check, the start list included', () => {
     const before = { description: '<p>Old</p>' };
@@ -1699,7 +1699,7 @@ describe('what a verdict\'s text may not add (PRD shopify-preset §20.2 item 5)'
       expect(emptiesDescription(listForm, { descriptionHtml: '' }, { descriptionHtml: '' })).toBe(false);
       expect(emptiesDescription(listForm, { descriptionHtml: '<p>Neu</p>' }, before)).toBe(false);
       expect(emptiesDescription(listForm, { seo_title: '' }, { seo_title: 'S' })).toBe(false);
-      const shop = { listForm, storeHost: 'acme.myshopify.com', startDomains: [] as string[], wooTarget: false };
+      const shop = { listForm, storeHost: 'acme.myshopify.com', startDomains: [] as string[], runsShortcodes: false };
       expect(verdictTextRefusal({ descriptionHtml: null, title: null }, before, shop)).toBeNull();
     }
     // A field of the same name elsewhere is no Shopify description: a data-store column, a WooCommerce field, an image.
@@ -1740,7 +1740,7 @@ describe('what a verdict\'s text may not add (PRD shopify-preset §20.2 item 5)'
   });
 
   it('holds a data-store run (no host, no list form) to hidden characters only: no plain-text markup rule there', () => {
-    const store = { listForm: null, storeHost: null, startDomains: [] as string[], wooTarget: false };
+    const store = { listForm: null, storeHost: null, startDomains: [] as string[], runsShortcodes: false };
     expect(verdictTextRefusal({ note: 'a <b> c' }, { note: 'x' }, store)).toBeNull();
     expect(verdictTextRefusal({ note: 'a\u200Bb' }, { note: 'x' }, store)).toBe('hidden_char');
   });
@@ -1749,7 +1749,7 @@ describe('what a verdict\'s text may not add (PRD shopify-preset §20.2 item 5)'
   // fields take HTML: every text field is plain there, so a verdict steered by a target cannot add
   // a script or a link to the host's data.
   it('refuses markup a verdict adds on an external run without a list form, in any field', () => {
-    const formless = { listForm: null, storeHost: 'shop.example.com', startDomains: [] as string[], wooTarget: false };
+    const formless = { listForm: null, storeHost: 'shop.example.com', startDomains: [] as string[], runsShortcodes: false };
     expect(verdictTextRefusal({ description: '<p>Old</p><script>x()</script>' }, { description: '<p>Old</p>' }, formless)).toBe('markup_in_text');
     expect(verdictTextRefusal({ description: '<p>Old <a href="https://other.example/">x</a></p>' }, { description: '<p>Old</p>' }, formless)).toBe('markup_in_text');
     expect(verdictTextRefusal({ name: 'Mug <b>new</b>' }, { name: 'Mug' }, formless)).toBe('markup_in_text');

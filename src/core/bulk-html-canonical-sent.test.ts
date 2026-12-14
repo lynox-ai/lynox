@@ -179,7 +179,7 @@ describe('a shortcode the canonical form would change is refused, not rewritten 
     const { form } = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after }, 'PUT', () => null);
     // The preview's rule for a planner's after-state (bulk-preview.ts `planMarkupRefusal`).
     // A shortcode the field holds: a new one is refused as added on a WooCommerce run.
-    const reason = verdictTextRefusal(after, { description: '[button url="/a?x=1&y=2"]Alt[/button]' }, { listForm: form, storeHost: HOST, startDomains: [], wooTarget: true });
+    const reason = verdictTextRefusal(after, { description: '[button url="/a?x=1&y=2"]Alt[/button]' }, { listForm: form, storeHost: HOST, startDomains: [], runsShortcodes: true });
     expect(reason).toBe('shortcode_changed');
     const { id, seq } = listed(after);
     expect(ledger.recordRead(id, seq, { invalid: reason! })).toBe(true);
@@ -256,7 +256,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   }
 
   it('shows only the field the check refuses, not the one whose shortcode the field already holds', async () => {
-    expect(verdictTextRefusal(verdict, before, { listForm: 'woocommerce', storeHost: HOST, startDomains: [], wooTarget: true })).toBe('shortcode_changed');
+    expect(verdictTextRefusal(verdict, before, { listForm: 'woocommerce', storeHost: HOST, startDomains: [], runsShortcodes: true })).toBe('shortcode_changed');
     const { id, seq } = await judge(verdict);
     const shown = ledger.getPreview(id).find((p) => p.seq === seq)!;
     expect([shown.change, shown.error]).toEqual(['invalid', 'shortcode_changed']);
@@ -478,7 +478,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
     expect(at(`${sc}<script>x()</script>`)).toBe('element_not_allowed');
     expect(at(`<p>a\u202Eb</p>${sc}`)).toBe('hidden_char');
     // Across fields: the other field's reason wins, whichever field comes first.
-    const run = { listForm: 'woocommerce' as const, storeHost: HOST, startDomains: [] as string[], wooTarget: true };
+    const run = { listForm: 'woocommerce' as const, storeHost: HOST, startDomains: [] as string[], runsShortcodes: true };
     // The description holds the shortcode: a new one would be refused as added before any other field.
     const held = { ...before, description: `${sc}<p>alt</p>` };
     expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, held, run)).toBe('new_link_domain');

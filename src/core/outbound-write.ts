@@ -1419,6 +1419,24 @@ interface WriteRequestReading {
 const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
 
 /**
+ * Whether a bulk target's address is one a WordPress site may serve, read as
+ * {@link readWriteRequest} reads a path: {@link WORDPRESS_SHAPED} on the path as sent and as
+ * {@link normalizeWritePath} gives it, under any REST prefix, any WooCommerce namespace and in any
+ * case. A path whose routing is not known here counts. A key that is no https address (a row of the
+ * workspace, a Shopify GID) does not.
+ */
+export function isWordPressShapedKey(key: string): boolean {
+  let parsed: URL;
+  try { parsed = new URL(key); } catch { return false; }
+  if (parsed.protocol !== 'https:') return false;
+  const { path, ambiguous } = normalizeWritePath(parsed.pathname);
+  if (ambiguous) return true;
+  let decoded: string;
+  try { decoded = decodeURIComponent(parsed.pathname); } catch { return true; }
+  return path === '/' || WORDPRESS_SHAPED.test(decoded) || WORDPRESS_SHAPED.test(path);
+}
+
+/**
  * Read a write request the way a server that receives it may: one reading, shared by every
  * caller of {@link OUTBOUND_EFFECT_FIELDS}, so the http tool and a bulk run cannot read the same
  * request two ways. Over-reads on purpose, never under-reads:

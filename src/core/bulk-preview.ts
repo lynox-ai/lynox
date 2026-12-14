@@ -31,7 +31,7 @@ import {
   listQueryParams, listReadContract, maxListPages,
 } from './bulk-list.js';
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
-import { shownLinkDomain, verdictTextRefusalOf, wooTargetOf } from './bulk-judge.js';
+import { shownLinkDomain, runsShortcodesOf, verdictTextRefusalOf } from './bulk-judge.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
 import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyProductHandleOf, shopifyReadWithoutHandle, shopifyTargetBeforeImage } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
@@ -115,7 +115,7 @@ function planMarkupRefusal(
   // scanned for credentials as planned, as text; the domain is checked again as the link check
   // read it, which decodes percent-escapes and folds case (`shownLinkDomain`).
   const listForm = list?.source.form ?? null;
-  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, wooTarget: wooTargetOf(listForm, key) });
+  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, runsShortcodes: runsShortcodesOf(listForm, key) });
   return refusal === null ? null : { invalid: refusal.reason, linkDomain: shownLinkDomain(refusal, holdsSecret) };
 }
 

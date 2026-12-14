@@ -28,7 +28,7 @@ import {
 } from './llm-helper.js';
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
-import { outboundEffectField } from './outbound-write.js';
+import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
 import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { checkSeoAfter } from './seo-text.js';
@@ -38,7 +38,7 @@ import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bu
 import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
 import { CONTEXT_CUT, standsInContext } from './bulk-literal.js';
 import {
-  BULK_HALT_REASONS, canonicalJson, externalHostOf, isWooProductKey,
+  BULK_HALT_REASONS, canonicalJson, externalHostOf,
   type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail,
 } from './bulk-ledger.js';
 import type { BulkPreviewOutcome } from './bulk-preview.js';
@@ -687,18 +687,19 @@ export interface VerdictTextRun {
   listForm: BulkListSourceForm | null;
   storeHost: string | null;
   startDomains: readonly string[];
-  /** Whether the target is a WooCommerce product ({@link wooTargetOf}): its shop runs shortcodes. */
-  wooTarget: boolean;
+  /** Whether the target's shop runs shortcodes ({@link runsShortcodesOf}). */
+  runsShortcodes: boolean;
 }
 
 /**
- * Whether a target is a WooCommerce product: one of a WooCommerce list, or one whose address is a
- * product's, as a run without a list writes it. Its shop runs shortcodes in what it shows of the
- * product, in more fields than the two that hold HTML (an order's purchase note too), so every text
- * field of it may add none.
+ * Whether a target's shop runs shortcodes in what it shows: a target of a WooCommerce list, or one
+ * whose address a WordPress site may serve, as a run without a list writes it — a product, its
+ * variation, under any WooCommerce namespace or REST prefix, and WordPress's own posts and pages.
+ * WordPress runs shortcodes in more fields than those that hold HTML (an order's purchase note
+ * too), so every text field of such a target may add none.
  */
-export function wooTargetOf(listForm: BulkListSourceForm | null, key: string): boolean {
-  return listForm === 'woocommerce' || isWooProductKey(key);
+export function runsShortcodesOf(listForm: BulkListSourceForm | null, key: string): boolean {
+  return listForm === 'woocommerce' || isWordPressShapedKey(key);
 }
 
 /**
@@ -793,7 +794,7 @@ export function verdictTextRefusalOf(
       // A list run always has its host; without one, links cannot be resolved: refused.
       if (run.storeHost === null) return { reason: 'not_canonical' };
       const checked = checkMarkup({
-        before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains, runsShortcodes: run.wooTarget,
+        before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains, runsShortcodes: run.runsShortcodes,
       });
       if (!checked.ok && checked.reason === 'shortcode_changed') shortcode = { reason: checked.reason };
       else if (!checked.ok) {
@@ -805,7 +806,7 @@ export function verdictTextRefusalOf(
     }
     if ((run.listForm !== null || run.storeHost !== null) && !plainTextMarkupOf(was, value).ok) return { reason: 'markup_in_text' };
     // Sent as it is: the raw value is what the shop runs.
-    if (run.wooTarget && shortcodeAddedBy(value, was ?? '') !== null) return { reason: 'shortcode_added' };
+    if (run.runsShortcodes && shortcodeAddedBy(value, was ?? '') !== null) return { reason: 'shortcode_added' };
     const held = hiddenCounts(was ?? '');
     for (const [cp, n] of hiddenCounts(value)) {
       if (n > (held.get(cp) ?? 0)) return { reason: 'hidden_char' };
@@ -852,8 +853,8 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const callSchema = judgeCallSchema(view.rule);
   const maxOutputTokens = judgeOutputBudget(model.modelId, callSchema);
   const external = externalHostOf(run.targetSystem) !== null;
-  // Whether a target is a WooCommerce product is asked per target, where its address is known.
-  const textRun: Omit<VerdictTextRun, 'wooTarget'> = { listForm: run.listForm, storeHost: externalHostOf(run.targetSystem), startDomains: run.startDomains };
+  // Whether a target's shop runs shortcodes is asked per target, where its address is known.
+  const textRun: Omit<VerdictTextRun, 'runsShortcodes'> = { listForm: run.listForm, storeHost: externalHostOf(run.targetSystem), startDomains: run.startDomains };
   const cols = external ? null : deps.columns?.(run.targetCollection ?? '') ?? null;
   if (!external && cols === null) return halt(BULK_HALT_REASONS.unavailable);
 
@@ -1069,7 +1070,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         record({ invalid: 'verdict_without_after' });
         return;
       }
-      const refusal = verdictTextRefusalOf(verdict, beforeRow, { ...textRun, wooTarget: wooTargetOf(textRun.listForm, target.key) });
+      const refusal = verdictTextRefusalOf(verdict, beforeRow, { ...textRun, runsShortcodes: runsShortcodesOf(textRun.listForm, target.key) });
       if (refusal !== null) {
         const textRefused = refusal.reason;
         if (textRefused !== 'shortcode_changed') {
