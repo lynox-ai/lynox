@@ -457,7 +457,8 @@ const BULK_RESUME_WRITE = new Set([
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable', 'bulkRunsOff',
 ]);
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
- *  refuses), or a target lies outside what it may write (it would halt there again). */
+ *  refuses), or a target lies outside what it may write (it would halt there again), or a target
+ *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
 const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";

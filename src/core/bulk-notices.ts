@@ -317,7 +317,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   // owner text: a run halted because its store connection is being erased.
   connectionErasing: 'The store connection is being erased. The run cannot go on.',
   // True for a run and for an undo alike, which go on differently: the page says how.
-  shownFormOnly: 'WooCommerce returns a field of one target only in its display form, so lynox sends nothing for it. What you can do now is shown on the run page.',
+  shownFormOnly: 'WooCommerce returns a field of one target only in its display form, so lynox sends nothing for it. More on this is shown on the run page.',
   // True for a run and for an undo alike, which go on differently: the page says how (U-232).
   storeRequestRefused: 'lynox did not send a request of this run to the store: lynox does not let a request of this form through to Shopify. The run\'s page says how to go on.',
   consentOutdated: 'This Shopify connection does not yet let lynox change these fields. Reconnect Shopify (Settings → API connections), then ask lynox in the chat to plan the run again.',
@@ -361,7 +361,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.forbiddenRead]: 'Das Zielsystem hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum. Fehlen dem Zugang Rechte, verbinde ihn neu. Dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
-    [BULK_HALT_REASONS.shownFormOnly]: 'Ein Feld eines Ziels gibt WooCommerce nur in Anzeigeform heraus, darum sendet lynox dafür nichts. Was du jetzt tun kannst, steht auf der Laufseite.',
+    [BULK_HALT_REASONS.shownFormOnly]: 'Ein Feld eines Ziels gibt WooCommerce nur in Anzeigeform heraus, darum sendet lynox dafür nichts. Mehr dazu steht auf der Laufseite.',
     [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
     [BULK_HALT_REASONS.costCap]: 'Der Lauf hat seine KI-Kostengrenze erreicht.',
     [BULK_HALT_REASONS.spendLimit]: 'Das tägliche oder monatliche KI-Budget ist erreicht.',

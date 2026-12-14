@@ -1002,6 +1002,11 @@
 	const resumeHopeless = $derived(hopelessReason !== null && resumeKind !== null && resumeKind !== 'none' && resumeKind !== 'nothing');
 	const failureMarkedCount = $derived(targets.filter(bulkShowsFailure).length);
 	const resumeText = $derived(run ? bulkResumeText(run, managed, i18n, failureMarkedCount) : null);
+	/** The section under a halt that no going on moves has nothing to show: its box is left out
+	 *  (`bulkResumeNoneShown`), and no step before, support link or kept line stands in it. Then it
+	 *  draws no line of its own under the halt's sentence. */
+	const resumeSectionEmpty = $derived(resumeKind === 'none' && !bulkResumeNoneShown(run?.haltKey ?? null)
+		&& !(resumeText?.before && !resumeHopeless) && !(supportMail && !resumeHopeless) && !resumeText?.kept);
 	const resumeWords = $derived(run ? bulkResumeWords(run, i18n) : null);
 	const rolledBack = $derived(run ? bulkRolledBackParts(run, view) : null);
 	const sentUnknownText = $derived(run ? bulkSentUnknownText(run, view) : null);
@@ -1868,7 +1873,7 @@
 				</div>
 				{/if}
 			{:else if resumeKind !== null && resumeText}
-				<div class="space-y-3 border-t border-border pt-4">
+				<div class={resumeSectionEmpty ? '' : 'space-y-3 border-t border-border pt-4'} data-testid="bulk-resume-section">
 					<!-- After a start check that can never pass, nothing promises writing on: the halt's cause,
 					     the reason, and the buttons stay. -->
 					{#if resumeText.before && !resumeHopeless}
