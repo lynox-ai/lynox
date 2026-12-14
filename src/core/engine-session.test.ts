@@ -5091,20 +5091,26 @@ describe('the follow-up chip call after a run', () => {
     // run's helper spend, chip call included, which the chip call already added to that run's row.
     const { engine, session, chipSignal, release } = await sessionWithChipsOut();
     const LAST_RUN_HELPER_USD = 0.5;
-    (session as unknown as { agent: ChipAgent }).agent.getHelperCostUsd = () => LAST_RUN_HELPER_USD;
+    const CHIP_ESTIMATE_USD = 0.1;
+    // The cancelled chip call books its estimate only when it comes back, inside the wait; the
+    // last run's row takes it. A snapshot taken before the wait would count it a second time.
+    let chipBack = false;
+    (session as unknown as { agent: ChipAgent }).agent.getHelperCostUsd = () =>
+      chipBack ? LAST_RUN_HELPER_USD : LAST_RUN_HELPER_USD - CHIP_ESTIMATE_USD;
     const rh = engine.getRunHistory()!;
     const updates = (rh.updateRun as unknown as { mock: { calls: unknown[][] } }).mock.calls;
     const before = updates.length;
     const next = session.run('second');
     await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
     session.abort();
+    chipBack = true;
     release();
     await expect(next).rejects.toBeInstanceOf(RunAbortedError);
     const stopped = updates.slice(before)
       .map((c) => c[1] as { costUsd?: number; status?: string })
       .find((u) => u?.status === 'aborted' || u?.status === 'failed');
     expect(stopped, 'the stopped run is recorded').toBeDefined();
-    expect(stopped!.costUsd ?? 0, 'none of the last run\'s helper spend').toBeLessThan(LAST_RUN_HELPER_USD);
+    expect(stopped!.costUsd ?? 0, 'none of the last run\'s helper spend, the chip estimate included').toBe(0);
   });
 
   it('without a stop, the new run goes on once the chips have cleared, and only then', async () => {
