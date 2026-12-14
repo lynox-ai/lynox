@@ -82,7 +82,7 @@ describe('a verdict\'s HTML fields by list form', () => {
 describe('a target whose shop runs shortcodes, with a list or without one', () => {
   const at = (path: string): string => `https://${STORE}${path}`;
 
-  it('is told by a WooCommerce list or by an address a WordPress site serves, in any namespace, prefix or case', () => {
+  it('is told by a WooCommerce list, or by an address under a WordPress or WooCommerce namespace behind any prefix, or any namespace under wp-json or index.php, in any case', () => {
     expect(runsShortcodesOf('woocommerce', at('/x'))).toBe(true);
     for (const path of [
       '/wp-json/wc/v3/products/7', '/wp-json/wc/v3/products/7/variations/9', '/wp-json/wc/v2/products/7',
