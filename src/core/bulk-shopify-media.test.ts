@@ -216,9 +216,11 @@ describe('the grants for a media run', () => {
     const read = withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [image(1)] });
     expect(await client(read).graphqlRead(ENDPOINT, { form: 'shopify_media_read', gid: image(2) })).toEqual({ kind: 'not_granted' });
     expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/GIDs of the form the run writes/);
-    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(/after-states that form can write/);
-    // A valid GID of the other form: the refusal names the run's form, not the GID's type.
-    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(/GIDs of the form the run writes/);
+    // The whole refusal, word for word: it names the run's form, never a GID's type.
+    const refusal = new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(refusal);
+    // A valid GID of the other form is refused with the same words.
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(refusal);
   });
 });
 

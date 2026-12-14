@@ -1117,7 +1117,7 @@ export function withShopifyApply(contract: CapabilityContract, host: string, app
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
     mintShopify(contract, host, [], []);
-    throw new Error('a Shopify write is only granted for GIDs of the form the run writes and after-states that form can write');
+    throw new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
   }
   return mintShopify(contract, host, reads as string[], writes as string[]);
 }
