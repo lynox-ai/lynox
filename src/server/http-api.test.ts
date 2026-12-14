@@ -17891,9 +17891,59 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
-    it('shows the unmeasured-form note with an external apply run only — not with a local run, not with an undo', async () => {
+    it('refuses to resume a run whose form became unmeasured after an approval that did not confirm it, and resumes it with the confirmation and records who gave it', async () => {
+      const host = 'shop.example.com';
+      const key = `https://${host}/products/1`;
+      const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: [{ key, after: { price: '1' } }], contract: mintBulkContract(host, [key]) });
+      if (!planned.ok) throw new Error('not planned');
+      const id = planned.status.id;
+      expect(bulkLedger.resumePreview(id).ok).toBe(true);
+      expect(bulkLedger.recordRead(id, 0, { before: { price: '2' } })).toBe(true);
+      expect(bulkLedger.finishPreview(id)).toBe(true);
+      expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 }).ok).toBe(true);
+      // The fixture shop's form is unmeasured here; an approval given while it was measured carries
+      // no confirmation, only how it was authenticated.
+      bulkDb.getDb().prepare('UPDATE bulk_runs SET approved_by = ? WHERE id = ?').run(JSON.stringify({ auth: 'cookie' }), id);
+      bulkLedger.halt(id, BULK_HALT_REASONS.writeFormUnconfirmed);
+      const { ApiStore } = await import('../core/api-store.js');
+      const store = new ApiStore();
+      store.register({
+        id: 'shop', name: 'Shop', base_url: `https://${host}/`, description: 'Shop',
+        auth: { type: 'bearer', vault_keys: ['SHOP_TOKEN'] },
+        custom_endpoint_ack: { accepted: true, hosts: [host], accepted_at: '2026-09-30T00:00:00.000Z' },
+      });
+      mockGetApiStore.mockReturnValue(store);
+      mockSecretResolve.mockImplementation((k: string) => (k === 'SHOP_TOKEN' ? 'not-a-real-token-only-a-fixture' : null));
+      // Paid back, so the block's later requests keep their share of the shared rate window.
+      const resume = (extra: Record<string, unknown>): Promise<Response> =>
+        payBack(() => jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify({ checksum: bulkLedger.computeChecksum(id), ...extra }) }));
+      const approvedBy = (): string => (bulkDb.getDb().prepare('SELECT approved_by FROM bulk_runs WHERE id = ?').get(id) as { approved_by: string }).approved_by;
+      try {
+        for (const extra of [{}, { unmeasuredConfirmed: false }, { unmeasuredConfirmed: 'true' }]) {
+          const refused = await resume(extra);
+          expect(refused.status, JSON.stringify(extra)).toBe(409);
+          const body = await refused.json() as { error: string; code: string };
+          expect(body.code).toBe('unmeasured_unconfirmed');
+          expect(body.error).toContain('continue the run with "unmeasuredConfirmed": true');
+          expect(body.error).toContain(BULK_UNMEASURED_CONFIRMATION);
+        }
+        expect(bulkLedger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.writeFormUnconfirmed);
+        expect(JSON.parse(approvedBy())).toEqual({ auth: 'cookie' });
+        const ok = await resume({ unmeasuredConfirmed: true });
+        expect(ok.status).toBe(200);
+        expect(bulkLedger.getStatus(id)!.haltReason).toBeNull();
+        // The approval's own record stays; the confirmation and the auth it came through join it.
+        expect(JSON.parse(approvedBy())).toEqual({ auth: 'cookie', unmeasuredConfirmed: true, resumeConfirmedBy: 'bearer' });
+      } finally {
+        mockGetApiStore.mockReturnValue(null);
+        mockSecretResolve.mockReset();
+        mockSecretResolve.mockReturnValue(null);
+      }
+    });
+
+    it('shows the unmeasured-form note with an external apply run, and with an undo only where no approval of its chain confirmed the form — not with a local run', async () => {
       const local = await (await jsonFetch(`/api/bulk/runs/${planRun()}`)).json() as Record<string, unknown>;
-      expect(local).toMatchObject({ writeForm: null, writeFormNote: null, writeFormConfirmation: null });
+      expect(local).toMatchObject({ writeForm: null, writeFormNote: null, writeFormConfirmation: null, writeFormAsks: false });
       // A run awaiting approval whose targets add no hidden character: counted, as none.
       expect(local['hiddenAddsTargets']).toBe(0);
 
@@ -17903,14 +17953,23 @@ describe('LynoxHTTPApi', () => {
       if (!planned.ok) throw new Error('not planned');
       const id = planned.status.id;
       const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
-      expect(shown).toMatchObject({ writeForm: 'unmeasured', writeFormNote: BULK_UNMEASURED_NOTE, writeFormConfirmation: BULK_UNMEASURED_CONFIRMATION });
+      expect(shown).toMatchObject({ writeForm: 'unmeasured', writeFormNote: BULK_UNMEASURED_NOTE, writeFormConfirmation: BULK_UNMEASURED_CONFIRMATION, writeFormAsks: true });
       // Planned, not read yet: neither approved nor confirmed here, so not counted.
       expect(shown).toMatchObject({ phase: 'planned', hiddenAddsTargets: null });
-      // The same run read as an undo: it restores under its source's confirmation, so neither
-      // the note nor the statement applies.
+      // The same run read as an undo with no source: no approval of its chain confirmed the form, so
+      // it is asked, with the note and the statement.
       bulkDb.getDb().prepare(`UPDATE bulk_runs SET kind = 'undo' WHERE id = ?`).run(id);
-      const asUndo = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
-      expect(asUndo).toMatchObject({ kind: 'undo', writeForm: 'unmeasured', writeFormNote: null, writeFormConfirmation: null });
+      // Paid back, so the later tests keep their share of the shared rate window.
+      const asUndo = await payBack(async () => (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>;
+      expect(asUndo).toMatchObject({ kind: 'undo', writeForm: 'unmeasured', writeFormNote: BULK_UNMEASURED_NOTE, writeFormConfirmation: BULK_UNMEASURED_CONFIRMATION, writeFormAsks: true });
+      // Its source an apply run whose approval confirmed the form: it writes under that confirmation,
+      // so neither the note nor the statement applies, and it is not asked.
+      const source = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: [{ key, after: { price: '2' } }], contract: mintBulkContract(host, [key]) });
+      if (!source.ok) throw new Error('not planned');
+      bulkDb.getDb().prepare('UPDATE bulk_runs SET approved_by = ? WHERE id = ?').run(JSON.stringify({ auth: 'cookie', unmeasuredConfirmed: true }), source.status.id);
+      bulkDb.getDb().prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(source.status.id, id);
+      const confirmedUndo = await payBack(async () => (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>;
+      expect(confirmedUndo).toMatchObject({ kind: 'undo', writeForm: 'unmeasured', writeFormNote: null, writeFormConfirmation: null, writeFormAsks: false });
     });
 
     it('gives the unmeasured note the same text at one target to write and at two', async () => {
