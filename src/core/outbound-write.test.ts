@@ -2618,6 +2618,8 @@ describe('a write that calls a tool of an MCP server', () => {
     ['with the method in capitals and spaces', RPC, '{"jsonrpc":"2.0","id":1,"method":" Tools/Call "}', JSON_CT],
     ['in a body that does not parse', RPC, '{"jsonrpc":"2.0","method":"tools/call",', JSON_CT],
     ['in a body that does not parse, its slash escaped', RPC, '{"jsonrpc":"2.0","method":"tools\\/call",', JSON_CT],
+    ['in a body that does not parse, a letter escaped', RPC, '{"jsonrpc":"2.0","method":"\\u0074ools/call",', JSON_CT],
+    ['in a body too large to read as JSON, sent as text', RPC, `{"jsonrpc":"2.0","method":"\\u0074ools/call","params":{"arguments":{"pad":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}}}`, { 'Content-Type': 'text/plain' }],
     ['in a body sent without a type', RPC, '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', {}],
   ] as const)('holds a tool call %s', (_how, url, body, headers) => {
     expect(isOutboundEffectFieldWrite(url, 'POST', body, headers)).toBe(true);
@@ -2625,6 +2627,13 @@ describe('a write that calls a tool of an MCP server', () => {
   });
   it('names the tool call as the reason', () => {
     expect(outboundEffectReasons(RPC, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT)).toEqual([TOOL_CALL_SAYS]);
+  });
+  it('names only the route\'s reason for a tool call on an MCP route of the table', () => {
+    const route = 'https://shop.example.com/wp-json/mcp/mcp-adapter-default-server';
+    const reasons = outboundEffectReasons(route, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toBe(outboundEffectOfWrite(route, 'POST', '{"name":"x"}', JSON_CT)?.says);
+    expect(reasons).not.toContain(TOOL_CALL_SAYS);
   });
   it('holds the tool call in a bulk run\'s body as well', () => {
     expect(outboundEffectField(RPC, { jsonrpc: '2.0', id: 1, method: 'tools/call' })?.says).toBe(TOOL_CALL_SAYS);

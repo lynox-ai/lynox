@@ -1369,7 +1369,8 @@ export function outboundEffectReasons(
       || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
     if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
   }
-  if (reading.toolCall && !reasons.includes(TOOL_CALL_SAYS)) reasons.push(TOOL_CALL_SAYS);
+  // A route of the table that serves the tools already says what a tool call there does.
+  if (reading.toolCall && reasons.length === 0) reasons.push(TOOL_CALL_SAYS);
   if (reading.unclear) {
     const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
     if (!reasons.includes(unclear)) reasons.push(unclear);
@@ -1434,8 +1435,14 @@ function callsMcpTool(json: unknown): boolean {
     && typeof value['method'] === 'string' && value['method'].trim().toLowerCase() === 'tools/call';
   return Array.isArray(json) ? json.some(one) : one(json);
 }
-/** `tools/call` in a body that was not parsed, its slash as written or escaped. */
-const NAMES_TOOL_CALL = /tools(?:\/|\\\/|\\u002f)call/i;
+/**
+ * Whether a body that was not parsed names `tools/call`, read with its JSON string escapes
+ * resolved (`\uXXXX`, and a backslash before any other character), as a lenient server decodes it.
+ */
+function namesToolCall(text: string): boolean {
+  const unescaped = text.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(.)/gs, '$1');
+  return /tools\/call/i.test(unescaped);
+}
 
 /**
  * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
@@ -1552,7 +1559,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     }
     // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
     if (jsonAlone && parses) continue;
-    if (!parses) toolCall ||= NAMES_TOOL_CALL.test(text);
+    if (!parses) toolCall ||= namesToolCall(text);
     if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
     for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
@@ -1654,7 +1661,7 @@ export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
 };
 
 /** The fixed text a write that calls a tool of an MCP server gets ({@link WriteRequestReading.toolCall}). */
-export const TOOL_CALL_SAYS = 'A tool call to an MCP server runs a tool the server offers, which on a WordPress site can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer';
+export const TOOL_CALL_SAYS = 'A tool call to an MCP server runs a tool the server offers, with an effect lynox cannot read: on a WordPress site it can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer';
 
 /**
  * The entries of {@link OUTBOUND_EFFECT_FIELDS} on a reading's routes, in table order. A path that
