@@ -6,7 +6,8 @@ import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
 import { forChatReader, taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
-import { sourceChatsOf } from './private-thread.js';
+import { sourceChatsOf, RUN_WORDS_UNNOTED } from './private-thread.js';
+import { diagnoseWorkflowTool } from './diagnose-workflow.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
@@ -217,6 +218,65 @@ describe('what the run of a plan writes records the chats of that plan', () => {
       .catch((e: unknown) => `threw: ${String(e)}`);
     expect(renamed).toMatch(/cannot be read/);
     expect(history.getTriggers().find((t) => t.id === 't-open')?.title).toBe('Words of t-open');
+  });
+
+  describe('a workflow run the run of a plan reads with diagnose_workflow_run', () => {
+    beforeEach(() => {
+      // Started from a chat the reader may not read.
+      history.insertPipelineRun({ id: 'r-closed-chat', manifestName: 'Run from the closed chat', status: 'failed', manifestJson: '{}', error: 'step one threw', originThreadId: 'c-owner-closed' });
+      // Started from an open chat, of a saved workflow a chat the reader may not read wrote.
+      history.insertPlannedPipeline({ id: 'wf-closed', name: 'Workflow from the closed chat', goal: '', steps: [{ id: 'write', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-12-01T00:00:00.000Z', template: true }, null, undefined, 'c-owner-closed');
+      history.insertPipelineRun({ id: 'r-closed-workflow', manifestName: 'Workflow from the closed chat', status: 'failed', manifestJson: '{}', error: 'step one threw', workflowId: 'wf-closed', originThreadId: 'c-open' });
+      // Started from an open chat, of no workflow.
+      history.insertPipelineRun({ id: 'r-open', manifestName: 'Run from the open chat', status: 'failed', manifestJson: '{}', error: 'step one threw', originThreadId: 'c-open' });
+      // Under a parent run that is not recorded: its workflows cannot be found.
+      history.insertPipelineRun({ id: 'r-orphan', manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'step one threw', parentRunId: 'a-run-not-recorded' });
+    });
+    /** In the run of `planId` (or outside one), diagnoses `runId` as the owner, then writes a plan with `title`. */
+    const diagnoseThenWrite = (planId: string | undefined, runId: string, title: string): Promise<{ read: string; id: string }> => {
+      const run = async (): Promise<{ read: string; id: string }> => {
+        const read = await diagnoseWorkflowTool.handler({ run_id: runId }, agent(OWNER_PRINCIPAL, 'c-run'));
+        const out = await taskCreateTool.handler({ title, description: 'What the run read, copied', schedule: '0 9 * * 2' }, agent(OWNER_PRINCIPAL, 'c-run'));
+        return { read, id: createdId(out, title) };
+      };
+      return planId === undefined ? run() : runAsRunOfPlan(planId, run);
+    };
+
+    it('hides the plan an open plan\'s run writes after reading a run from a chat the reader may not read, from that reader; the owner reads it whole', async () => {
+      const { read, id } = await diagnoseThenWrite('t-open', 'r-closed-chat', 'Written after the closed run');
+      expect(read).toContain('step one threw');
+      expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+      const ida = lineOf(await taskListTool.handler({}, agent(IDA)), id);
+      expect(ida).toContain(`${id} ${NOTICE}`);
+      expect(ida).not.toContain('Written after the closed run');
+      expect(lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), id)).toContain('Written after the closed run');
+    });
+
+    it('hides it too for a run from an open chat of a workflow a chat the reader may not read wrote', async () => {
+      const { read, id } = await diagnoseThenWrite('t-open', 'r-closed-workflow', 'Written after the closed workflow');
+      expect(read).toContain('step one threw');
+      expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+      expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain(`${id} ${NOTICE}`);
+      expect(lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), id)).toContain('Written after the closed workflow');
+    });
+
+    it('CONTROL: notes only the open chat of a run from one, so the plan written after stays readable', async () => {
+      const { id } = await diagnoseThenWrite('t-open', 'r-open', 'Written after the open run');
+      expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-run']);
+      expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain('Written after the open run');
+    });
+
+    it('CONTROL: notes nothing outside a plan\'s run', async () => {
+      const { read, id } = await diagnoseThenWrite(undefined, 'r-closed-chat', 'Written in a chat after the closed run');
+      expect(read).toContain('step one threw');
+      expect(history.getContentChats('trigger', id)).toEqual(['c-run']);
+    });
+
+    it('refuses the record in a run where the workflows of the run cannot be found, and gives it outside a run', async () => {
+      const inRun = await runAsRunOfPlan('t-open', () => diagnoseWorkflowTool.handler({ run_id: 'r-orphan' }, agent(OWNER_PRINCIPAL, 'c-run')));
+      expect(inRun).toBe(RUN_WORDS_UNNOTED);
+      expect(await diagnoseWorkflowTool.handler({ run_id: 'r-orphan' }, agent(OWNER_PRINCIPAL, 'c-run'))).toContain('step one threw');
+    });
   });
 });
 
