@@ -311,6 +311,12 @@ vi.mock('../core/shopify-graphql.js', async (importActual) => {
   return { ...actual, shopifyGraphqlEndpoint: (host: string) => (noApiVersion.on ? null : actual.shopifyGraphqlEndpoint(host)) };
 });
 
+const mockReportShopifyShop = vi.fn(async (..._a: unknown[]) => true);
+vi.mock('../core/shopify-shop-report.js', async (importActual) => ({
+  ...(await importActual<typeof import('../core/shopify-shop-report.js')>()),
+  reportShopifyShop: (...a: unknown[]) => mockReportShopifyShop(...a),
+}));
+
 const mockExchangeToken = vi.fn();
 vi.mock('../core/oauth-token-exchange.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/oauth-token-exchange.js')>()),
@@ -26688,6 +26694,23 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       const { cookie, store } = await arrange();
       expect((await call(signed(good()), cookie)).status).toBe(200);
       expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('a completed store connect reports the bound shop to the control plane, once, under the connection id', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      mockReportShopifyShop.mockClear();
+      const { cookie } = await arrange();
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(mockReportShopifyShop).toHaveBeenCalledTimes(1);
+      expect(mockReportShopifyShop).toHaveBeenCalledWith('acme.myshopify.com', PROFILE);
+    });
+
+    it('a callback refused for another shop reports nothing (kills: report before the bind check)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      mockReportShopifyShop.mockClear();
+      const { cookie } = await arrange({ base: 'https://other.myshopify.com', oauthExtra: { preset_params: { shop: 'other' } }, grant: boundToAcme });
+      expect((await call(signed(good({ shop: 'other.myshopify.com' })), cookie)).status).toBe(409);
+      expect(mockReportShopifyShop).not.toHaveBeenCalled();
     });
 
     it('a callback for a shop other than the one the connection is bound to stores no token and leaves the profile as it is (kills: comparison removed)', async () => {

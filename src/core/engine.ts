@@ -3008,6 +3008,15 @@ export class Engine {
       }));
     }
 
+    // The control plane learns which Shopify shop each store connection holds: once now, for the
+    // connections made before this report existed, and again whenever one is removed. Outside a
+    // provisioned instance there is no control plane to tell, and nothing is sent.
+    if (controlPlaneFromEnv() !== null && this._apiStore !== null) {
+      const { reportShopifyShops, reportShopifyShopRemoved } = await import('./shopify-shop-report.js');
+      this._apiStore.onProfileRemoved = (profile) => { void reportShopifyShopRemoved(profile); };
+      void reportShopifyShops(this._apiStore.knownProfiles());
+    }
+
     // Fire orchestrator lifecycle hooks (for Pro extensions)
     for (const hook of this._hooks) {
       if (hook.onInit) {

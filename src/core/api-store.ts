@@ -1790,6 +1790,12 @@ export function lockedTurnBriefing(briefing: string): string {
 export class ApiStore {
   private readonly profiles = new Map<string, ApiProfile>();
   /**
+   * Told of each profile {@link remove} took out, with the profile as it was stored. Set by the
+   * engine on a provisioned instance, which tells the control plane a store connection is gone.
+   * It runs after the removal and must not throw.
+   */
+  onProfileRemoved: ((profile: ApiProfile) => void) | null = null;
+  /**
    * Profiles the boot read but did not register: refused by `_admit`, or registered and then
    * unregistered by a profile loaded after them. They stay stored ("Nothing was deleted"), and
    * their names come back the moment they are corrected and admitted. The checks whether another
@@ -3358,6 +3364,7 @@ export class ApiStore {
     if (engineLess !== null) throw new SaveRefused(engineLess);
     // Before the profile goes, while it still names its slots. A write that throws keeps it in place.
     this._markLapsedReaders(id, apisDir);
+    const gone = this.onProfileRemoved === null ? undefined : this.knownProfiles().find((p) => p.id === id);
     const removed = this._removeStored(id, apisDir, options?.record);
     // Gone from the store, so no longer a profile any check has to see. Not before: a removal
     // that throws leaves the stored profile in place, and it stays known.
@@ -3369,6 +3376,7 @@ export class ApiStore {
       for (const [source, e] of this.unreadable) {
         if (e.deleteId === id && (!source.startsWith('file ') || !this._fileStillThere(source, apisDir))) this.unreadable.delete(source);
       }
+      if (gone !== undefined) this.onProfileRemoved?.(gone);
     }
     return removed;
   }
