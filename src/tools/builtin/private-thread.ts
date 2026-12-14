@@ -66,6 +66,30 @@ export function noteWorkflowWordsRead(agent: Pick<IAgent, 'toolContext'>, workfl
 export const WORKFLOW_WORDS_UNNOTED = 'Error: the chats this workflow comes from cannot be read, so its words are not given in this run.';
 
 /**
+ * {@link notePlanWordsRead} for a workflow run whose record the run is given: its steps' errors and
+ * the name of its workflow. Its chats are the ones that decide whether a person with access reads it
+ * (`runUnreadableFor`): the chat it was started from, and the chats of every workflow above it
+ * (`planReaderChats`). Throws when those cannot be read, a run whose workflows cannot be found
+ * included, so the record is not given rather than given unnoted.
+ */
+export function noteRunWordsRead(agent: Pick<IAgent, 'toolContext'>, runId: string): void {
+  noteRunReadChats(() => {
+    const history = agent.toolContext.runHistory;
+    if (!history) throw new Error('the run this run reads cannot be judged, so its words are not given');
+    const workflows = history.getPipelineRunWorkflows([runId]).get(runId);
+    if (workflows === null) throw new Error('the workflows of the run this run reads cannot be found, so its words are not given');
+    const origin = history.getPipelineRunOrigins([runId]).get(runId);
+    return [
+      ...(origin !== undefined ? [origin] : []),
+      ...(workflows ?? []).flatMap((id) => planReaderChats({ effect: 'run_workflow', pipeline_id: id }, history)),
+    ];
+  });
+}
+
+/** What `diagnose_workflow_run` answers where the chats of the run it would show cannot be noted. */
+export const RUN_WORDS_UNNOTED = 'Error: the chats this workflow run comes from cannot be read, so its record is not given in this run.';
+
+/**
  * The answer a memory-writing tool gives in a private chat, or `null` when the chat is not
  * private.
  *

@@ -1,6 +1,6 @@
 import type { ToolEntry } from '../../types/index.js';
 import { CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
-import { chatThreadOf } from './private-thread.js';
+import { chatThreadOf, noteRunWordsRead, RUN_WORDS_UNNOTED } from './private-thread.js';
 import { stripHidden } from '../../core/hidden-text.js';
 import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '../../orchestrator/run-source.js';
 import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
@@ -171,6 +171,9 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
     if (runUnreadableFor(reader, { history: runHistory, containment: tc.containment, threads: tc.threadStore }, run.id)) {
       return `Error: ${RUN_NOT_SHARED_REFUSAL}`;
     }
+    // Within the run of a plan, which runs as the owner, what the run writes after this carries the
+    // chats that decide who reads this run's record (`noteRunWordsRead`).
+    try { noteRunWordsRead(agent, run.id); } catch { return RUN_WORDS_UNNOTED; }
     // A run started from a contained chat carries that chat's data: this chat is contained
     // too before anything of the run is shown, or nothing is shown.
     const origin = runHistory.getPipelineRunOrigin(run.id);
