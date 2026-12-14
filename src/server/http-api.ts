@@ -89,6 +89,7 @@ import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
 import { SessionStore } from '../core/session-store.js';
 import { sessionInitialTier, type Session } from '../core/session.js';
+import { FOLLOW_UP_TIMEOUT_MS, FOLLOW_UP_TOOL_NAME } from '../core/follow-up-fallback.js';
 import { RunAbortedError, TOOL_AUDIT_INPUT_MAX_CHARS } from '../core/agent.js';
 import { StreamIncompleteError } from '../core/stream-incomplete.js';
 import { WEB_UI_SYSTEM_PROMPT_SUFFIX } from '../core/prompts.js';
@@ -967,6 +968,12 @@ const VOICE_HOLD_REFUSAL =
 const SPEAK_USD_PER_CHAR = 13 / 1_000_000;
 /** Usage Dashboard summary cache: 30 s per (period, windowStart). Long enough to dedupe tab re-opens, short enough to feel live. */
 const USAGE_SUMMARY_TTL_MS = 30_000;
+/**
+ * How long the run stream stays open after `done` for the follow-up chips (`_sendLateFollowUps`).
+ * The chip call has the same bound of its own (`FOLLOW_UP_TIMEOUT_MS`); this one holds whatever
+ * that call does.
+ */
+const LATE_FOLLOW_UPS_CAP_MS = FOLLOW_UP_TIMEOUT_MS;
 /**
  * TTL for the capture report. It is a full rescan of the retained telemetry window —
  * measured ~370 ms at the default 2 × 32 MiB cap and linear beyond it — on the same event
@@ -3730,6 +3737,36 @@ export class LynoxHTTPApi {
   /** The route a request matches, as registered (`/api/x/:id`), or null for none. */
   private _routeTemplateOf(method: string, pathname: string): string | null {
     return this._matchRoute(method, pathname)?.path ?? null;
+  }
+
+  /**
+   * Send the follow-up chips of a run that has ended, after its `done`, then end the stream.
+   * The Web UI has freed the input on `done` and is still reading. Every failure, a closed
+   * connection and the cap below end the stream without an event: no chips, no error. Capped
+   * on this side too, not only by the call's own timeout, so the open stream after `done` has
+   * a hard bound whatever the call does.
+   */
+  private async _sendLateFollowUps(session: Session, res: ServerResponse): Promise<void> {
+    const gone = new AbortController();
+    const onClose = (): void => { gone.abort(); };
+    res.once('close', onClose);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const capped = new Promise<null>((resolve) => {
+        // run-group-starter: a time limit on one stream's tail, cleared in `finally`; it reports no spend.
+        timer = setTimeout(() => { gone.abort(); resolve(null); }, LATE_FOLLOW_UPS_CAP_MS);
+      });
+      const out = await Promise.race([session.followUpsAfterRun(gone.signal), capped]);
+      if (out !== null && !gone.signal.aborted && !res.writableEnded && !res.destroyed) {
+        res.write(`event: tool_call\ndata: ${JSON.stringify({ type: 'tool_call', name: FOLLOW_UP_TOOL_NAME, input: out })}\n\n`);
+      }
+    } catch {
+      // Chips are a convenience; the stream still ends below.
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      res.off('close', onClose);
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
   }
 
   /**
@@ -7005,6 +7042,11 @@ export class LynoxHTTPApi {
       // takeover draining) closed the response before anyone listened: its close is past, so
       // the drop is taken now, once the slot it marks exists.
       if (res.destroyed) onStreamDropped();
+      // The Web UI asks for the follow-up chips after `done` (`follow_ups_after_done`): it frees the
+      // input on `done` and keeps reading. Every other client of this route reads to EOF and gets
+      // the stream ended right after `done`, with no chip call.
+      const lateFollowUps = (body as Record<string, unknown> | null)?.['follow_ups_after_done'] === true;
+      let followUpsOwed = false;
       try {
         // Reserve a concurrency slot + register the abort handle so the run can
         // be aborted by id from any connection (DELETE /api/runs/:runId) —
@@ -7049,7 +7091,9 @@ export class LynoxHTTPApi {
           }
           // `notice`: the result is lynox's own sentence, not the model's (set by the engine only).
           res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget() })}\n\n`);
-          res.end();
+          // The chips follow below, once this run's slot is free (`_sendLateFollowUps`).
+          if (lateFollowUps) followUpsOwed = true;
+          else res.end();
         }
       } catch (err: unknown) {
         // A run aborted via takeover (stop button / stale-run reclaim) does NOT
@@ -7118,6 +7162,9 @@ export class LynoxHTTPApi {
         // persists regardless).
         this.engine?.getRunBufferManager()?.remove(runId);
       }
+      // After the finally: the run is over, its slot is free, and a new message on this
+      // session can start at once (it cancels this call first, `Session.run`).
+      if (followUpsOwed) await this._sendLateFollowUps(session, res);
     }, OWN));
 
     // GET /runs/active — client-queryable live-run state for the nav indicator.

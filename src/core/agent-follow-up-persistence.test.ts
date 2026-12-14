@@ -1,22 +1,18 @@
 /**
- * Follow-up chip recovery — does the spliced pair actually SURVIVE?
+ * Follow-up chips — does the chip pair actually SURVIVE persistence?
  *
- * The recovery adds a `tool_use`/`tool_result` pair to the turn so the chips
- * render on reload. That only works if the pair is written to the ThreadStore,
- * and it very nearly was not: the eager checkpoint (`_checkpoint()`, fired right
- * after the assistant message is pushed) ran BEFORE the recovery, and
- * `thread-store.appendMessages` is INSERT-only. So mutating the already-written
- * assistant message was a no-op on disk while the pushed `tool_result` still
- * landed — chips gone on reload, orphan `tool_result` row in the thread. Caught
- * in review, before it shipped.
+ * The chips are fetched AFTER the run (`Agent.followUpsAfterRun`, called by the Session once the
+ * run's own messages are persisted) and added as their OWN `tool_use`/`tool_result` pair, so they
+ * render on reload. That only works if the pair is written as new messages:
+ * `thread-store.appendMessages` is INSERT-only, so splicing the call onto the already-written
+ * reply would be a no-op on disk while the pushed `tool_result` still landed — chips gone on
+ * reload, orphan `tool_result` row in the thread.
  *
- * These drive the REAL agent loop (`send()`, not the private recovery method)
- * against a persistence sink with the same INSERT-only semantics as the store:
- * a checkpoint freezes what exists AT THAT MOMENT and never revisits it. That is
- * the property the ordering bug violated, so a test that snapshots any other way
- * cannot see it.
+ * These drive the REAL agent loop (`send()`) and then the chip call, against a persistence sink
+ * with the same INSERT-only semantics as the store: a checkpoint freezes what exists AT THAT
+ * MOMENT and never revisits it. `afterRun` checkpoints once more, as `Session.followUpsAfterRun`
+ * does after a call that returned chips.
  */
-
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@anthropic-ai/sdk', () => {
@@ -108,6 +104,13 @@ function toolUseIds(rows: readonly Msg[]): string[] {
     : []);
 }
 
+/** The chip call after the run, then the Session's persist (`Session.followUpsAfterRun`). */
+async function afterRun(agent: Agent, store: ReturnType<typeof makeStore>): Promise<unknown> {
+  const out = await agent.followUpsAfterRun();
+  if (out !== null) store.checkpointFrom((agent as unknown as { messages: Msg[] }).messages);
+  return out;
+}
+
 /**
  * A model that calls the tool ITSELF and keeps going, then finishes with prose.
  *
@@ -155,6 +158,7 @@ describe('follow-up recovery stays silent for a compliant model', () => {
     };
     agent.followUpFallback = true;
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     // Two turns, no third: the recovery is what a third would be. Without the
     // gate every compliant model pays for a forced call on every single turn —
     // and persists a duplicate chip pair on top of its own.
@@ -205,18 +209,29 @@ const RECOVERED = {
 };
 
 describe('follow-up recovery survives persistence', () => {
-  it('the spliced tool_use reaches the store — chips still render after a reload', async () => {
+  it('the chip tool_use reaches the store — chips still render after a reload', async () => {
     const { agent, store } = buildAgent(RECOVERED);
     await agent.send('was steht an?');
-    // The bug this pins: with the recovery running AFTER the eager checkpoint,
-    // this array holds the assistant text without the tool_use, so the reload
-    // path finds no suggest_follow_ups call and renders no chips.
+    const replyRows = store.rows.length;
+    await afterRun(agent, store);
+    // A splice onto the persisted reply would leave the store without the tool_use, so the
+    // reload path would find no suggest_follow_ups call and render no chips.
     expect(toolUseNames(store.rows)).toContain('suggest_follow_ups');
+    expect(store.rows.length, 'as two NEW rows after the reply').toBe(replyRows + 2);
+    expect(toolUseNames(store.rows.slice(0, replyRows)), 'the reply row stays as written').not.toContain('suggest_follow_ups');
+  });
+
+  it('makes no chip call inside the run: the run ends on the reply', async () => {
+    const { agent, store, streamCalls } = buildAgent(RECOVERED);
+    await agent.send('was steht an?');
+    expect(streamCalls(), 'only the turn itself').toBe(1);
+    expect(toolUseNames(store.rows)).not.toContain('suggest_follow_ups');
   });
 
   it('never persists an ORPHAN tool_result — every result has its use on disk', async () => {
     const { agent, store } = buildAgent(RECOVERED);
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     const results = toolResultIds(store.rows);
     expect(results.length).toBeGreaterThan(0);
     // The same ordering bug wrote the tool_result (a new message) while dropping
@@ -228,12 +243,14 @@ describe('follow-up recovery survives persistence', () => {
   it('persists the suggestions themselves, not just the call shape', async () => {
     const { agent, store } = buildAgent(RECOVERED);
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     expect(JSON.stringify(store.rows)).toContain('Budget senden');
   });
 
   it('leaves a clean thread when the recovery yields nothing', async () => {
     const { agent, store } = buildAgent({ content: [{ type: 'text', text: 'no' }], usage: USAGE });
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     expect(toolUseNames(store.rows)).not.toContain('suggest_follow_ups');
     expect(toolResultIds(store.rows)).toHaveLength(0);
   });
@@ -257,6 +274,7 @@ describe('follow-up recovery survives persistence', () => {
     };
     const { agent, store, streamCalls } = buildAgent(RECOVERED, COMPLIANT_TURN);
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     // One call: the turn. A second would be a forced tool call billed to the
     // user for suggestions the model had already produced.
     expect(streamCalls()).toBe(1);
@@ -274,17 +292,18 @@ describe('follow-up recovery leaves the context meter honest', () => {
   it('keeps the assistant reply inside the delta the meter estimates', async () => {
     // Large enough that dropping it is unmistakable at any chars-per-token.
     const REPLY = 'Der Bericht: ' + 'x'.repeat(20_000);
-    const { agent } = buildAgent(RECOVERED, {
+    const { agent, store } = buildAgent(RECOVERED, {
       content: [{ type: 'text', text: REPLY }],
       stop_reason: 'end_turn',
       usage: USAGE,
     });
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     // Anchor = the API-reported prompt of 700 tokens. The delta must still hold
-    // the 20k-char reply (≥ ~5k tokens). Read AFTER the recovery spliced a
-    // tool_use onto that reply and pushed a tool_result behind it: an anchor
-    // taken from the post-recovery `messages.length` points past the reply, and
-    // the meter under-reports the turn it just made by the whole answer.
+    // the 20k-char reply (≥ ~5k tokens). Read AFTER the chip pair was appended
+    // behind that reply: an anchor taken from the post-chip `messages.length`
+    // points past the reply, and the meter under-reports the turn it just made
+    // by the whole answer.
     const occupancy = agent.getEstimatedOccupancyTokens();
     expect(occupancy).toBeGreaterThan(700 + 4000);
     // Bounded above as well: the char-estimate FALLBACK (used when no real usage
@@ -335,6 +354,7 @@ describe('the compliant-shape gate does not pay twice', () => {
     };
     agent.followUpFallback = true;
     await agent.send('was steht an?');
+    await afterRun(agent, store);
     // No paid second call…
     expect(calls).toBe(1);
     // …and exactly one chip-bearing block on disk, not two.

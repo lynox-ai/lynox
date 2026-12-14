@@ -2188,7 +2188,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// afterwards (`changeset_ready` → fetchChangeset), so the run may skip the checks before
 	// a file write. A client that does not show the review leaves it out.
 	// `client_key`: the message's key, so a send repeated after its answer was lost is not run again.
-	const payload: Record<string, unknown> = { task, protocol: 2, shows_changeset_review: true, client_key: turnKey };
+	// `follow_ups_after_done`: the server sends the follow-up chips after `done`, and this
+	// client frees the input on `done` and keeps reading for them (`drainLateFollowUps`).
+	const payload: Record<string, unknown> = { task, protocol: 2, shows_changeset_review: true, client_key: turnKey, follow_ups_after_done: true };
 	if (files && files.length > 0) {
 		payload['files'] = files;
 	}
@@ -2695,9 +2697,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// blind.
 	let sawTerminal = false;
 	let sawErrorEvent = false;
+	// What is left of the stream once `done` is read: the follow-up chips may still come
+	// (`follow_ups_after_done`). The turn ends here; `drainLateFollowUps` reads the rest.
+	let lateTail: string[] | null = null;
 
 	try {
-		while (true) {
+		reading: while (true) {
 			const { done, value } = await reader.read();
 			if (done) break;
 
@@ -2707,7 +2712,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 
 			let eventType = '';
 			let eventSeq = 0;
-			for (const line of lines) {
+			for (let li = 0; li < lines.length; li++) {
+				const line = lines[li]!;
 				if (line.startsWith('id: ')) {
 					// PR-D: resumable-stream seq. Captured here so a future
 					// re-subscribe (PR-E) can resume with `?since=lastAppliedSeq`.
@@ -2731,6 +2737,10 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 							if (eventSeq > 0) lastAppliedSeq = eventSeq;
 						}
 					} catch { /* skip malformed SSE events */ }
+					if (sawTerminal) {
+						lateTail = [...lines.slice(li + 1), buffer];
+						break reading;
+					}
 					eventType = '';
 					eventSeq = 0;
 				}
@@ -2749,8 +2759,23 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		// /runs/active and either takes over the live run or leaves the turn
 		// failed for the user's explicit tap-to-retry (chat.send_failed).
 	} finally {
+		// After `done` the reader is handed to `drainLateFollowUps` below, which closes it.
 		// `cancel` returns a promise: a rejection is caught by `.catch`, a synchronous throw by `try`.
-		try { void reader.cancel().catch(() => { /* already closed */ }); } catch { /* already closed */ }
+		if (lateTail === null) {
+			try { void reader.cancel().catch(() => { /* already closed */ }); } catch { /* already closed */ }
+		}
+	}
+	if (lateTail !== null) {
+		const bubble = turn.assistantMsg;
+		void drainLateFollowUps(reader, decoder, lateTail, (suggestions) => {
+			// The bubble by object: the thread may have been opened again since (a new list), or
+			// another one opened; then the chips arrive with the stored turn on reload instead.
+			const at = bubble ? messages.indexOf(bubble) : -1;
+			const target = at >= 0 ? messages[at] : undefined;
+			if (!target || target.role !== 'assistant') return;
+			target.followUps = suggestions;
+			persistChat();
+		});
 	}
 
 	// Stream ended without a terminal done/error while still marked streaming.
@@ -3016,6 +3041,50 @@ function syncSpawnContext(msg: ChatMessage): void {
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
+/**
+ * Read what a run stream still carries after `done`: the follow-up chips, sent by the server
+ * once the run is over (`follow_ups_after_done`). Only the main agent's `suggest_follow_ups`
+ * call counts; anything else is ignored. The stream ends without one when there are no chips,
+ * and every read error ends it the same way. Closes the reader.
+ */
+export async function drainLateFollowUps(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	decoder: TextDecoder,
+	tail: string[],
+	apply: (suggestions: FollowUpSuggestion[]) => void,
+): Promise<void> {
+	let pending = tail.join('\n');
+	let eventType = '';
+	const take = (line: string): void => {
+		if (line.startsWith('event: ')) { eventType = line.slice(7); return; }
+		if (!line.startsWith('data: ') || !eventType) return;
+		const type = eventType;
+		eventType = '';
+		if (type !== 'tool_call') return;
+		try {
+			const data = JSON.parse(line.slice(6)) as Record<string, unknown>;
+			if (data['name'] !== 'suggest_follow_ups' || isChildEvent(data['subAgentId'], data['subAgent'])) return;
+			const fu = followUpsFromToolInput(data['input']);
+			if (fu.length > 0) apply(fu);
+		} catch { /* a malformed event is no chips */ }
+	};
+	try {
+		while (true) {
+			const lines = pending.split('\n');
+			pending = lines.pop() ?? '';
+			for (const line of lines) take(line);
+			const { done, value } = await reader.read();
+			if (done) break;
+			pending += decoder.decode(value, { stream: true });
+		}
+		for (const line of pending.split('\n')) take(line);
+	} catch {
+		/* the stream broke: no chips */
+	} finally {
+		try { void reader.cancel().catch(() => { /* already closed */ }); } catch { /* already closed */ }
+	}
+}
+
 function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap

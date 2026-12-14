@@ -324,9 +324,19 @@ export function translateMessages(
             function: { name: b.name ?? '', arguments: JSON.stringify(b.input ?? {}) },
           }));
 
+        const text = textParts.join('\n');
+        // Two assistant messages in a row — the reply, then the follow-up chip pair appended after
+        // the run (`Agent.followUpsAfterRun`) — become one: some OpenAI-compat endpoints refuse an
+        // assistant message after another. Only behind a text-only one, so no tool call moves.
+        const prev = result.at(-1);
+        if (prev?.role === 'assistant' && prev.tool_calls === undefined && (typeof prev.content === 'string' || prev.content === null)) {
+          prev.content = [prev.content, text].filter((t) => t !== null && t !== '').join('\n') || null;
+          if (toolCalls.length > 0) prev.tool_calls = toolCalls;
+          continue;
+        }
         result.push({
           role: 'assistant',
-          content: textParts.join('\n') || null,
+          content: text || null,
           ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
         });
       }

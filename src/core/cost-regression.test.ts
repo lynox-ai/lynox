@@ -519,7 +519,10 @@ function measureStaticPrefixTokens(): number {
 // A run that holds bulk_plan gets `data_store_insert` with one more sentence (`insertMatchedToBulk`,
 // ~69 tokens). bulk_plan is flag-gated and not measured here, so neither is that sentence: a default
 // tenant does not pay it.
-const STATIC_PREFIX_BUDGET = 24233;
+// 2026-12-14: −245 (24233 → 23988, measured) — the Web UI suffix is empty: the chips no longer
+// come from the turn model but from one call after the run (`followUpsAfterRun`), so the turn's
+// prompt no longer asks for `suggest_follow_ups` or for the reply before it.
+const STATIC_PREFIX_BUDGET = 23988;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

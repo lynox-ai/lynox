@@ -8,6 +8,7 @@ import { getErrorMessage } from './utils.js';
 import { extractErrorDetail } from './error-detail.js';
 import { LynoxError } from './errors.js';
 import type {
+  FollowUpSuggestion,
   LynoxUserConfig,
   ToolEntry,
   BatchRequest,
@@ -42,7 +43,7 @@ import { hashPrompt } from './prompt-hash.js';
 import { calculateCost } from './pricing.js';
 import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
-import { currentRunScopeHandle, openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
+import { currentRunScopeHandle, openPendingRunGroup, openRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
 import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
@@ -393,10 +394,9 @@ export interface SessionOptions {
   tenantId?: string | undefined;
   messages?: BetaMessageParam[] | undefined;
   systemPromptSuffix?: string | undefined;
-  /** Web UI: recover the end-of-turn follow-up chips when the model ignores the
-   *  `suggest_follow_ups` instruction. Set alongside the Web-UI prompt suffix —
-   *  the suffix asks for the chips, this catches the models that do not deliver.
-   *  See `Agent.followUpFallback`. */
+  /** Web UI: the follow-up chips come from a separate call after the run
+   *  ({@link Session.followUpsAfterRun}) and the turn's model is not offered
+   *  `suggest_follow_ups`. See `Agent.followUpFallback`. */
   followUpFallback?: boolean | undefined;
   /** See `Agent.captureFallback` — the turn-end fact recovery. Opt-in for the
    *  same reason: only a surface that can SHOW a proposal should make one. */
@@ -587,6 +587,14 @@ export class Session {
    *  (Tier-2 resumable re-attach uses it as the replay `?since=`). Stashed for
    *  the run's duration; cleared in the run() finally. */
   private _onPersistCheckpoint: (() => void) | null = null;
+  /**
+   * The chip call of the last run while it is out ({@link followUpsAfterRun}). The next run
+   * aborts it and waits for it to clear before it touches the history, so the chips can never
+   * land in the middle of a new turn.
+   */
+  private _lateFollowUps: { abort: AbortController; done: Promise<void> } | null = null;
+  /** The group of the last user run, for the chip call made after it. */
+  private _lastRunGroup: string | null = null;
   private runToolCallSeq = 0;
   /** Per-run sequence numbers for calls booked onto a run that is NOT this
    *  Session's own — today that means spawned children, each numbering its own
@@ -1063,6 +1071,37 @@ export class Session {
     if (this.agent) this.agent.userTimezone = tz ?? undefined;
   }
 
+  /**
+   * The follow-up chips for the run that just ended, fetched after it (`Agent.followUpsAfterRun`)
+   * and persisted as their own message pair. `signal` cancels the call (a closed connection);
+   * the next {@link run} on this session cancels it as well and waits until it has cleared.
+   * Returns `null` when there are no chips, which is also the outcome of every failure.
+   */
+  async followUpsAfterRun(signal?: AbortSignal): Promise<{ suggestions: FollowUpSuggestion[] } | null> {
+    const agent = this.agent;
+    if (!agent || this._lateFollowUps !== null) return null;
+    const abort = new AbortController();
+    let cleared!: () => void;
+    const entry = { abort, done: new Promise<void>((resolve) => { cleared = resolve; }) };
+    this._lateFollowUps = entry;
+    try {
+      const chipSignal = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
+      // In the group of the run the chips belong to: their spend is that run's, and is reported
+      // as such, although the call starts after the run's own scope has closed.
+      const group = this._lastRunGroup;
+      const out = await (group !== null
+        ? openRunGroup(group, () => agent.followUpsAfterRun(chipSignal))
+        : agent.followUpsAfterRun(chipSignal));
+      if (out !== null) this._persistMessages();
+      return out;
+    } catch {
+      return null;
+    } finally {
+      if (this._lateFollowUps === entry) this._lateFollowUps = null;
+      cleared();
+    }
+  }
+
   // ── Core execution ──
 
   /**
@@ -1079,6 +1118,13 @@ export class Session {
     // cannot be what lets a run past. The compaction summary run passes because the run it
     // serves did: the same principal, in the same conversation.
     if (!this._mayWriteHere(runOptions?.principal ?? this._principal)) return Promise.reject(new ForeignThreadRunRefusedError());
+    // The previous run's chips are still being fetched: stop that call and start once it has
+    // cleared, so it cannot append to the history this run is building.
+    const late = this._lateFollowUps;
+    if (late !== null) {
+      late.abort.abort();
+      return late.done.then(() => this.run(task, runOptions));
+    }
     if (runOptions?.internal === true) return this._run(task, runOptions);
     if (runOptions?.runGroupId !== undefined && !RUN_GROUP_ID_FORMAT.test(runOptions.runGroupId)) {
       return Promise.reject(new Error('Session.run: `runGroupId` must match RUN_GROUP_ID_FORMAT when supplied.'));
@@ -1570,6 +1616,8 @@ export class Session {
     // (a manual compaction) has none. Held in a local for the two reports below, so a second
     // run on this session cannot change what this one reports.
     const runGroup = settleRunGroup(runOptions?.runGroupId ?? this.currentRunId ?? randomUUID());
+    // The chip call after a user run reports in that run's group (`followUpsAfterRun`).
+    if (runOptions?.internal !== true) this._lastRunGroup = runGroup;
 
     // Thread run ID and session ID to agent so spawn tool and memory extraction can use them
     this.agent.currentRunId = this.currentRunId ?? undefined;
@@ -2373,6 +2421,7 @@ export class Session {
    */
   abort(): void {
     this._stopBeforeSend = true;
+    this._lateFollowUps?.abort.abort();
     this.agent?.abort();
     // `?.members`, not `.members`: the chain guards the agent and the scope is only
     // guaranteed for `Agent` itself. This method runs inside a bare `setTimeout` callback
@@ -2387,6 +2436,8 @@ export class Session {
   }
 
   reset(): void {
+    // The chips of the conversation being dropped must not land in the new one.
+    this._lateFollowUps?.abort.abort();
     if (this.agent) {
       this.agent.reset();
     }
@@ -2447,6 +2498,9 @@ export class Session {
    * Used by CLI /compact command and auto-compaction.
    */
   async compact(focus?: string, opts?: { confirmScope?: boolean; trigger?: 'auto' | 'manual' }): Promise<CompactionResult> {
+    // The last run's chips must not land in the middle of a compaction: stop the call and let it clear.
+    const late = this._lateFollowUps;
+    if (late !== null) { late.abort.abort(); await late.done; }
     // Phase 2 Context Hygiene: do NOT clear the blob store here. Blobs retained
     // at earlier compactions are CARRIED FORWARD so a `recall_tool_result` still
     // works two+ compactions later (the old clear-on-every-compaction hard-
@@ -2780,6 +2834,8 @@ export class Session {
   }
 
   loadMessages(messages: BetaMessageParam[]): void {
+    // The chips of the history being replaced must not land in the loaded one.
+    this._lateFollowUps?.abort.abort();
     if (this.agent) {
       this.agent.loadMessages(messages);
     }

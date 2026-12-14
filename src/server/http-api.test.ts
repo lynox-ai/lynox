@@ -64,6 +64,7 @@ import { currentRunGroup } from '../core/run-group.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, closeLoadedContext } from '../core/chat-context.js';
 import { withCurrentTimePrefix } from '../core/prompts.js';
 import { buildCaptureExcerpt, lastOperatorTurn } from '../core/capture-fallback.js';
+import { FOLLOW_UP_TIMEOUT_MS } from '../core/follow-up-fallback.js';
 
 // === Mock dependencies ===
 
@@ -329,6 +330,7 @@ const mockSessionInstance = {
   getLastRunNotice: vi.fn().mockReturnValue(undefined),
   getLastRunBudget: vi.fn().mockReturnValue(undefined),
   getAgent: vi.fn().mockReturnValue(null),
+  followUpsAfterRun: vi.fn().mockResolvedValue(null),
   sessionId: 'mock-session-id',
 };
 const mockGetOrCreate = vi.fn().mockReturnValue(mockSessionInstance);
@@ -2434,13 +2436,14 @@ describe('LynoxHTTPApi', () => {
     // call nothing asked for. Pinned here because this is the one place that
     // sets them — and the recovery's own tests all passed while this line was
     // absent.
-    it('opts the Web-UI surface into BOTH the follow-up suffix and its recovery', async () => {
+    it('opts the Web-UI surface into the follow-up chips, and its prompt no longer asks the model for them', async () => {
       mockGetOrCreate.mockClear();
       const res = await jsonFetch('/api/sessions', { method: 'POST', body: '{}' });
       expect(res.status).toBe(201);
       const opts = mockGetOrCreate.mock.calls.at(-1)?.[2] as
         { systemPromptSuffix?: string; followUpFallback?: boolean } | undefined;
-      expect(opts?.systemPromptSuffix).toContain('suggest_follow_ups');
+      // The chips come from one call after the run; the turn model is not asked for them.
+      expect(opts?.systemPromptSuffix ?? '').not.toContain('suggest_follow_ups');
       expect(opts?.followUpFallback).toBe(true);
     });
 
@@ -3168,6 +3171,95 @@ describe('LynoxHTTPApi', () => {
       expect(text).toContain('event: text');
       expect(text).toContain('Hello world');
       expect(text).toContain('event: done');
+    });
+
+    describe('follow-up chips after `done` (`follow_ups_after_done`)', () => {
+      const CHIPS = { suggestions: [{ label: 'Weiter', task: 'Mach weiter.' }] };
+      const runWith = (body: Record<string, unknown>): Promise<Response> =>
+        jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'hi', ...body }) });
+      /** The SSE event names in the order they were sent. */
+      const eventsOf = (text: string): string[] =>
+        text.split('\n').filter((l) => l.startsWith('event: ')).map((l) => l.slice(7));
+
+      it('without the field the stream ends at `done` and no chip call is made — API clients, Telegram, MCP', async () => {
+        const res = await runWith({});
+        const text = await res.text();
+        expect(eventsOf(text).at(-1)).toBe('done');
+        expect(mockSessionInstance.followUpsAfterRun).not.toHaveBeenCalled();
+      });
+
+      it('sends the chips AFTER `done` as the tool_call a model-made call would be, then ends', async () => {
+        mockSessionInstance.followUpsAfterRun.mockResolvedValueOnce(CHIPS);
+        const res = await runWith({ follow_ups_after_done: true });
+        const text = await res.text();
+        const names = eventsOf(text);
+        expect(names.slice(-2)).toEqual(['done', 'tool_call']);
+        const data = text.split('\n').filter((l) => l.startsWith('data: ')).at(-1)!;
+        expect(JSON.parse(data.slice(6))).toEqual({ type: 'tool_call', name: 'suggest_follow_ups', input: CHIPS });
+        expect(mockSessionInstance.followUpsAfterRun).toHaveBeenCalledTimes(1);
+      });
+
+      it('asks for them only once the run slot is free: a new message is not refused as busy', async () => {
+        let release!: (v: null) => void;
+        mockSessionInstance.followUpsAfterRun.mockImplementationOnce(() => new Promise<null>((r) => { release = r; }));
+        const first = await runWith({ follow_ups_after_done: true });
+        const reader = first.body!.getReader();
+        let seen = '';
+        while (!seen.includes('event: done')) seen += new TextDecoder().decode((await reader.read()).value);
+        await vi.waitFor(() => expect(mockSessionInstance.followUpsAfterRun).toHaveBeenCalled());
+        const second = await runWith({});
+        expect(second.status, 'the chip call holds no run slot').toBe(200);
+        await second.text();
+        release(null);
+        await reader.cancel();
+      });
+
+      it('sends no event and still ends the stream when there are no chips or the call fails', async () => {
+        mockSessionInstance.followUpsAfterRun.mockResolvedValueOnce(null);
+        const none = await (await runWith({ follow_ups_after_done: true })).text();
+        expect(eventsOf(none).at(-1)).toBe('done');
+        mockSessionInstance.followUpsAfterRun.mockRejectedValueOnce(new Error('boom'));
+        const failed = await (await runWith({ follow_ups_after_done: true })).text();
+        expect(eventsOf(failed).at(-1)).toBe('done');
+        expect(failed).not.toContain('boom');
+      });
+
+      it('makes no chip call after a run that failed', async () => {
+        mockSessionRun.mockRejectedValueOnce(new Error('provider down'));
+        const text = await (await runWith({ follow_ups_after_done: true })).text();
+        expect(eventsOf(text).at(-1)).toBe('error');
+        expect(mockSessionInstance.followUpsAfterRun).not.toHaveBeenCalled();
+      });
+
+      it('ends the stream at its cap with no chips and cancels the call, however long it would take', async () => {
+        let signal: AbortSignal | undefined;
+        mockSessionInstance.followUpsAfterRun.mockImplementationOnce((s?: AbortSignal) => { signal = s; return new Promise(() => { /* never */ }); });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+        try {
+          const res = await runWith({ follow_ups_after_done: true });
+          const body = res.text();
+          await vi.waitFor(() => expect(signal).toBeDefined());
+          expect(signal!.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(FOLLOW_UP_TIMEOUT_MS);
+          const text = await body;
+          expect(eventsOf(text).at(-1)).toBe('done');
+          expect(signal!.aborted, 'the call is cancelled with the stream').toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('cancels the call when the client goes away', async () => {
+        let signal: AbortSignal | undefined;
+        mockSessionInstance.followUpsAfterRun.mockImplementationOnce((s?: AbortSignal) => { signal = s; return new Promise(() => { /* never */ }); });
+        const res = await runWith({ follow_ups_after_done: true });
+        const reader = res.body!.getReader();
+        let seen = '';
+        while (!seen.includes('event: done')) seen += new TextDecoder().decode((await reader.read()).value);
+        await vi.waitFor(() => expect(signal).toBeDefined());
+        await reader.cancel();
+        await vi.waitFor(() => expect(signal!.aborted).toBe(true));
+      });
     });
 
     // The changeset backup is taken before a write tool runs, so a write that failed leaves a
