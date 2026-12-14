@@ -404,18 +404,27 @@ export function pausedDoneWorkflow(
       return null;
     }
   };
+  // Why a new plan of a person with access on it would be refused, asked once.
+  let asked: 'foreign' | 'unreadable' | 'chat_unreadable' | null | undefined;
+  const scheduleRefusal = (): 'foreign' | 'unreadable' | 'chat_unreadable' | null => {
+    if (asked === undefined) {
+      try {
+        asked = reader.scheduleRefusal?.(id) ?? null;
+      } catch {
+        asked = 'unreadable';
+      }
+    }
+    return asked;
+  };
+  // A workflow written in a chat they may not read stays refused to them whatever its marks say, a
+  // takeover by the owner included, so that case comes before the marks are read.
+  if (scheduleRefusal() === 'chat_unreadable') return { kind: 'chat_unreadable', workflowId: id, name: null };
   // For a person with access, a case where a new plan of theirs would be refused comes before
   // "create a new one" (U-489). An ended mark keeps its own case: the owner takes the workflow
   // over first, and after that the person may plan on it.
   const refusedOr = (other: PausedDoneWorkflow): PausedDoneWorkflow => {
-    let kind: 'foreign' | 'unreadable' | 'chat_unreadable' | null;
-    try {
-      kind = reader.scheduleRefusal?.(id) ?? null;
-    } catch {
-      kind = 'unreadable';
-    }
-    if (kind === 'chat_unreadable') return { kind, workflowId: id, name: null };
-    if (kind !== null) return { kind, workflowId: id, name: nameOf() };
+    const kind = scheduleRefusal();
+    if (kind !== null && kind !== 'chat_unreadable') return { kind, workflowId: id, name: nameOf() };
     // Then what the workflow is: a new plan on it would be refused for that, whoever sets it up (U-522).
     // A definition that cannot be read leaves the case as it was: the create path decides then.
     let refusal: NewPlanRefusalKind | null;

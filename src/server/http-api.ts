@@ -612,7 +612,8 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
  * `{ name }` when its workflow's takeover comes first (`name` null when its definition names none),
  * `null` when no workflow needs one. `{ name, refused }` only for a person with access whose new plan
  * on that workflow would be refused (`foreign`: another live person's; `unreadable`: its marks cannot
- * be read), whatever a takeover would say (U-489). Absent for
+ * be read, or it comes from a chat they may not read, then with no name), whatever a takeover would
+ * say (U-489). Absent for
  * any other plan, with the pause off, and when the case could not be read.
  */
 export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null } {

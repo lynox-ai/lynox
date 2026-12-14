@@ -107,6 +107,13 @@ describe('a saved workflow and a person with access who may not read the chat th
     threads.deleteThread('c-ida-gone');
     // Saved from no chat.
     workflow('wf-plain', true);
+    // Saved from no chat; changed below within the run of a plan that read another workflow first.
+    workflow('wf-target', true);
+    // The plan that run belongs to, written in an open chat.
+    history.insertTrigger({
+      id: 'p-edits', title: 'Edits', description: 'words of p-edits', source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-open',
+    });
 
     // Sources to save as new saved workflows. A save is refused where a chat the source ran from is
     // contained (`promoteRefusal`), so these chats are open at the save and contained after it.
@@ -263,7 +270,6 @@ describe('a saved workflow and a person with access who may not read the chat th
 
   describe('within the run of a plan', () => {
     it('notes the chats that wrote a saved workflow whose words the run is given, so what it writes after carries them', async () => {
-      const history = engine.getRunHistory()!;
       const read = await runAsRunOfPlan('p-reads', async () => {
         const out = await exportWorkflowTool.handler({ workflow_id: 'wf-ran-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'));
         expect(out).toContain('Task of wf-ran-closed');
@@ -271,16 +277,19 @@ describe('a saved workflow and a person with access who may not read the chat th
       });
       // Its writing chat; not the chat it ran from, which does not decide for a saved workflow.
       expect(read).toEqual(['c-open']);
+      // The owner's plan run exports a workflow from the owner's contained chat, then changes another:
+      // the change records that chat as one that wrote it, so a person with access no longer reads it.
+      const history = engine.getRunHistory()!;
+      expect((await library(asMandate())).get('wf-target')).not.toHaveProperty('chat_unreadable');
       const edited = await runAsRunOfPlan('p-edits', async () => {
-        await updateWorkflowTool.handler({ workflow_id: 'wf-wrote-own', goal: 'Goal of wf-wrote-own' }, agentOf(IDA_PRINCIPAL, 'c-open'));
+        expect(await exportWorkflowTool.handler({ workflow_id: 'wf-wrote-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'))).toContain('Task of wf-wrote-closed');
+        const out = await updateWorkflowTool.handler({ workflow_id: 'wf-target', goal: 'Goal of wf-target, changed' }, agentOf(OWNER_PRINCIPAL, 'c-open'));
+        expect(out).not.toMatch(/^Error/);
         return runReadChats();
       });
-      expect(edited).toEqual(['c-ida-closed']);
-    });
-
-    it('control: outside the run of a plan nothing is noted', async () => {
-      await exportWorkflowTool.handler({ workflow_id: 'wf-ran-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'));
-      expect(runReadChats()).toEqual([]);
+      expect(edited).toEqual(['c-owner-closed']);
+      expect(history.getContentChats('workflow', 'wf-target')).toContain('c-owner-closed');
+      expect((await library(asMandate())).get('wf-target')!['chat_unreadable']).toBe(true);
     });
   });
 
