@@ -39,7 +39,7 @@ import type { CapabilityContract } from '../types/capability-contract.js';
 import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
 import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
-import { containRunFromRun, containRunFromThread } from './containment.js';
+import { assertRunTarget, containRunFromRun, containRunFromThread, runTargetLock, type RunTargetLock } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isSharedSuffix } from './public-suffix.js';
 import { UNKNOWN_GRANT } from './conversation-grants.js';
@@ -605,6 +605,10 @@ export const BULK_HALT_REASONS = {
   shopifyNoApiVersion: 'a setting for Shopify is missing in lynox; lynox has to fix this',
   // The store connection is being erased (`containment-erasure.ts`): nothing more goes out through it.
   connectionErasing: 'the store connection is being erased, so nothing more is sent through it',
+  // A contained run writes only to the store of its one connection, at the host recorded when it was
+  // contained (`runTargetLock`, containment.ts): not to the workspace, a data store or another host,
+  // and not at all with two connections or a host this engine does not know. Nothing more is sent.
+  containedTarget: 'this run holds data a store chat read, and such a run writes only to the store that data came from, through one connection. This run\'s target or connections do not allow that, so lynox sends nothing more for it',
   // Fixed like every reason: the fields are named in the outcome's summary, not here.
   consentOutdated: 'the Shopify connection does not yet let lynox change a field this run writes; nothing was written in this call',
   // Asked is what the person confirmed when connecting (`shopifyProductWriteAccess`).
@@ -1931,6 +1935,9 @@ export class BulkLedger {
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       // Contained before the row it governs, in the same transaction (`containment.ts`).
       containRunFromThread(db, this.mirror, params.planningThread, id);
+      // The target lock, before the run's own row: a contained run writes only to the store of its
+      // one connection, so a plan the lock refuses leaves nothing (`assertRunTarget`).
+      assertRunTarget(db, id, params.targetSystem);
       insertRun.run(
         // Keyed: a plain hash over (key, after) pairs would let a copy of the file confirm
         // guessed keys — the very values `target_key` is encrypted to protect.
@@ -2113,6 +2120,9 @@ export class BulkLedger {
       if (reading.n > 0) return null;
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
+      // The target lock, before the run's own row: a contained run writes only to the store of its
+      // one connection, so a plan the lock refuses leaves nothing (`assertRunTarget`).
+      assertRunTarget(db, id, targetSystem);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
            principal, mandate_id, judge_rule, judge_rule_hash)
@@ -2181,6 +2191,9 @@ export class BulkLedger {
       if (reading.n > 0) return null;
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
+      // The target lock, before the run's own row: a contained run writes only to the store of its
+      // one connection, so a plan the lock refuses leaves nothing (`assertRunTarget`).
+      assertRunTarget(db, id, targetSystem);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
            principal, mandate_id, list_source, list_state, judge_rule, judge_rule_hash)
@@ -6305,6 +6318,17 @@ export class BulkLedger {
        WHERE id = ? AND phase IN (${from.map(() => '?').join(',')})${leaseWhere(lease)}`,
     ).run(to, haltReason, runId, ...from, ...leaseArgs(lease)).changes === 1;
     return this.fenced(hit, lease, 'phase');
+  }
+
+  /**
+   * What the run may write to by its containment (`runTargetLock`, containment.ts). The cause of a
+   * refusal goes to the log, with the run's id: the owner's sentence (`containedTarget`) does not
+   * name it, and without it a refusal could not be told apart in operation.
+   */
+  targetLock(runId: string, targetSystem: string): RunTargetLock {
+    const lock = runTargetLock(this.engineDb.getDb(), runId, targetSystem);
+    if (lock.kind === 'refused') process.stderr.write(`[lynox] bulk: run ${runId} may not write to its target: it is contained, and the target lock refuses it (cause: ${lock.cause})\n`);
+    return lock;
   }
 
   /** Stop the run where it is: the phase stays, the reason is set. With the loop's run lease

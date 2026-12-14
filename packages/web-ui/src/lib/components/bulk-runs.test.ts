@@ -579,6 +579,7 @@ describe('going on from a run that halted', () => {
 	it('notes beside a run no restart moves on what does help, by its halt', () => {
 		expect(bulkRestartNoneNote('shopifySelfHosted')).toBe('bulk.restart.none_self_hosted');
 		expect(bulkRestartNoneNote('shopifyNoApiVersion')).toBeNull();
+		expect(bulkRestartNoneNote('containedTarget')).toBeNull();
 		for (const k of ['contract', 'listOrder', 'formCost', 'shopifyReadOff', null]) expect(bulkRestartNoneNote(k), String(k)).toBe('bulk.restart.none');
 		expect([DE.t('bulk.restart.none_self_hosted'), EN.t('bulk.restart.none_self_hosted')])
 			.toEqual(['Weder neu starten noch neu planen hilft hier.', 'Neither restarting nor planning the run again helps here.']);
@@ -591,7 +592,7 @@ describe('going on from a run that halted', () => {
 		// Over the source lines, not the table above: an English text in double quotes is no entry there.
 		const asksInChat = (k: string): boolean => source.split('\n').some((l) => (l.trimStart().startsWith(`'bulk.halt.${k}':`) || l.trimStart().startsWith(`'bulk.halt.${k}_`)) && l.includes('im Chat'));
 		expect(none).toContain('listTooLarge');
-		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing')) {
+		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing' && key !== 'containedTarget')) {
 			expect(bulkRestartNoneNote(k), k).toBe(asksInChat(k) ? null : 'bulk.restart.none');
 		}
 		expect(none.filter(asksInChat)).toEqual(['listTooLarge']);

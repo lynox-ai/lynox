@@ -106,7 +106,7 @@ function bulkRun(id: string, connectionId: string, phase: string, system: 'exter
     .run(id, system, phase, system === 'local' ? 1 : 0);
   db.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, before) VALUES (?, 1, 'products/1', 'update', 'before')").run(id);
   for (const tid of bulkTriggerIds(id)) db.prepare('INSERT INTO triggers (id, title) VALUES (?, ?)').run(tid, tid);
-  containment.contain({ kind: 'bulk_run', id }, { kind: 'api', connectionId });
+  containment.contain({ kind: 'bulk_run', id }, { kind: 'api', connectionId }, 'acme.myshopify.com');
 }
 
 /** A loop holds the run's trigger (`which`) until `untilMs`. */

@@ -331,6 +331,9 @@ const BULK_RESTART_AS_IS = new Set([
 const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff', 'shopifySelfHosted', 'shopifyNoApiVersion',
 	// The store connection is being erased: nothing more goes out through it.
 	'connectionErasing',
+	// A run holding a store chat's data whose target or connections the lock refuses: going on meets
+	// the same refusal.
+	'containedTarget',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -341,7 +344,7 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
  *  its forms, so the note would say it twice. */
 export function bulkRestartNoneNote(haltKey: string | null): 'bulk.restart.none' | 'bulk.restart.none_self_hosted' | null {
 	if (haltKey === 'shopifySelfHosted') return 'bulk.restart.none_self_hosted';
-	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing' || haltKey === 'listTooLarge') return null;
+	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing' || haltKey === 'containedTarget' || haltKey === 'listTooLarge') return null;
 	return 'bulk.restart.none';
 }
 
@@ -385,7 +388,7 @@ const BULK_STORE_CAUSES_GOING_ON: ReadonlySet<string> = new Set([
 ]);
 /** A store's own causes no going on gets past: the page says the cause in every phase and offers
  *  nothing to go on with. */
-const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing']);
+const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget']);
 /** Halts a run meets in planning and again while writing, with one sentence for both that offers
  *  nothing to go on with: in every phase the page says it, never the engine's reason. A metafield's
  *  definition is checked when the run is planned and again before each pass writes. */
@@ -479,7 +482,7 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again), or a target
  *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'shownFormOnly']);
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */

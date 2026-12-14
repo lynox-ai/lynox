@@ -78,7 +78,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       raw.close();
       const e = new EngineDb(path, '');
       try {
-        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(97);
+        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(98);
         expect(e.getDb().prepare('SELECT * FROM content_chats').all()).toEqual([]);
       } finally {
         e.close();

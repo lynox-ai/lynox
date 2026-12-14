@@ -88,9 +88,9 @@ describe('GET /api/threads and /api/threads/:id carry `contained` (real engine)'
     ts.createThread('g-other', { title: 'other' });
     // The overview lists only chats with messages.
     for (const id of ['g-contained', 'g-free', 'g-other']) ts.updateThread(id, { message_count: 1 });
-    containment.contain({ kind: 'thread', id: 'g-contained' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 'g-contained' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     // A bulk run of the same id is not the thread.
-    containment.contain({ kind: 'bulk_run', id: 'g-other' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'bulk_run', id: 'g-other' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
 
     expect(await one('g-contained')).toBe(true);
     expect(await one('g-free')).toBe(false);

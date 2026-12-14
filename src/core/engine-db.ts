@@ -1982,6 +1982,43 @@ const MIGRATIONS: string[] = [
   // and wherever a read gave no title: such a target is told apart by its number.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (97);
    ALTER TABLE bulk_targets ADD COLUMN target_handle TEXT;`,
+  // v98: the store host each `contained` row (v40) was attached at, as the credential funnel checked
+  // it (`containment.ts`): a contained bulk run writes only to the store of its one connection, and a
+  // connection is its id together with this host. Its own table, since `contained` is written once
+  // and keyed without a host: the host is in the key here, so a container can hold one connection
+  // at two hosts (a profile connected to another store since), which counts as two connections.
+  // Written with its `contained` row in one transaction and never changed (the trigger refuses every
+  // UPDATE); refused like `contained` while the connection is being erased (v93), by a trigger made
+  // after the existing rows are copied, so a connection whose erasure is open still gets theirs.
+  // Existing rows: a run gets the host its own target names (the host the funnel matched when it
+  // contained the run); every other row gets `?`, the host this engine does not know, so a chat of
+  // before this version reads on but feeds no run. Only the owner's erasure empties the table
+  // (`deleteAllData` enumerates every table).
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (98);
+   CREATE TABLE IF NOT EXISTS contained_store_host (
+     container_kind TEXT NOT NULL CHECK (container_kind IN ('thread', 'bulk_run')),
+     container_id   TEXT NOT NULL,
+     kind           TEXT NOT NULL,
+     connection_id  TEXT NOT NULL,
+     host           TEXT NOT NULL,
+     first_at       TEXT NOT NULL,
+     PRIMARY KEY (container_kind, container_id, kind, connection_id, host)
+   );
+   CREATE TRIGGER IF NOT EXISTS contained_store_host_written_once BEFORE UPDATE ON contained_store_host
+   BEGIN SELECT RAISE(ABORT, 'contained rows are written once'); END;
+   INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
+     SELECT c.container_kind, c.container_id, c.kind, c.connection_id, substr(r.target_system, 6), c.first_at
+       FROM contained c JOIN bulk_runs r ON r.id = c.container_id
+      WHERE c.container_kind = 'bulk_run' AND substr(r.target_system, 1, 5) = 'http:' AND length(r.target_system) > 5;
+   INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
+     SELECT c.container_kind, c.container_id, c.kind, c.connection_id, '?', c.first_at
+       FROM contained c
+      WHERE NOT EXISTS (SELECT 1 FROM contained_store_host h
+                         WHERE h.container_kind = c.container_kind AND h.container_id = c.container_id
+                           AND h.kind = c.kind AND h.connection_id = c.connection_id);
+   CREATE TRIGGER IF NOT EXISTS contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
+   WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
+   BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

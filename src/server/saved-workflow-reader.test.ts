@@ -80,8 +80,8 @@ describe('a saved workflow and a person with access who may not read the chat th
     threads.createThread('c-ida-gone', { title: 'e', created_by: IDA });
     // Open chats the owner's chats become contained in after a workflow from them was saved.
     for (const id of ['c-later-wrote', 'c-later-ran', 'c-later-from']) threads.createThread(id, { title: id, created_by: 'owner' });
-    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
-    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
 
     const workflow = (id: string, template: boolean, chat?: string): void => {
       history.insertPlannedPipeline({
@@ -321,7 +321,7 @@ describe('a saved workflow and a person with access who may not read the chat th
       return id;
     };
 
-    const contain = (id: string): void => { engine.getToolContext().containment!.contain({ kind: 'thread', id }, { kind: 'api', connectionId: 'shop-x' }); };
+    const contain = (id: string): void => { engine.getToolContext().containment!.contain({ kind: 'thread', id }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com'); };
 
     it('carries the chats that wrote the source', async () => {
       const copy = await saveAs('src-wrote-closed', 'c-open');

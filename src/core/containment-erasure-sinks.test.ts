@@ -84,7 +84,7 @@ function erasureWith(registry: ContainedSinkRegistry | null = sinks()): Containm
 /** A chat contained for `connectionId`, with a run, a spawned run and a question. */
 function containedChat(t: string, connectionId: string): { run: string; child: string; prompt: string } {
   threads.createThread(t, { title: t });
-  containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId });
+  containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId }, 'acme.myshopify.com');
   const run = history.insertRun({ sessionId: t, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
   const child = history.insertRun({ spawnParentId: run, taskText: MARK, modelTier: 'sonnet', modelId: 'm' });
   history.getDb().prepare('UPDATE runs SET cost_usd = 0.5 WHERE id = ?').run(run);
@@ -319,7 +319,7 @@ describe('a run that stops part way is finished from its record', () => {
       if (stage !== 'own' || later) return;
       later = true;
       // The trigger refuses a new contained row while the mark is set.
-      expect(() => containment.contain({ kind: 'thread', id: 't-late' }, { kind: 'api', connectionId: X })).toThrow(/being erased/);
+      expect(() => containment.contain({ kind: 'thread', id: 't-late' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com')).toThrow(/being erased/);
     };
     const id = await begin(e);
     expect(later).toBe(true);

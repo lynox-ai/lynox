@@ -187,8 +187,8 @@ afterEach(() => {
 
 describe('containThreadFrom', () => {
   it('copies every connection of the source onto the reader and sets its flag', () => {
-    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' });
-    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-b' });
+    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-b' }, 'acme.myshopify.com');
     const t = fakeThreads(['reader']);
     containThreadFrom({ containment, threadStore: t.store }, 'src', 'reader');
     expect(rowsOf('reader')).toEqual([{ kind: 'api', connection_id: 'shop-a' }, { kind: 'api', connection_id: 'shop-b' }]);
@@ -199,7 +199,7 @@ describe('containThreadFrom', () => {
   });
 
   it('throws when the flag does not read back, there is no thread store, no store, no reader, or nothing to copy', () => {
-    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'src' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const t = fakeThreads(['reader']);
     t.frozen.on = true;
     expect(() => containThreadFrom({ containment, threadStore: t.store }, 'src', 'reader')).toThrow(/did not hold/);
@@ -228,7 +228,7 @@ function readerAgent(threads: ReturnType<typeof fakeThreads>['store'] | null, th
 
 describe('diagnose_workflow_run on a run a contained chat started', () => {
   beforeEach(() => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
   });
 
   it('contains the reading chat before it answers, a spawned child\'s chat included', async () => {
@@ -266,7 +266,7 @@ describe('diagnose_workflow_run on a run a contained chat started', () => {
 
 describe('the "Fixen" chat context on a run a contained chat started', () => {
   beforeEach(() => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
   });
 
   it('contains the session\'s chat before the context is loaded', () => {
@@ -316,7 +316,7 @@ describe('the CLI briefing', () => {
   });
 
   it('skips the runs of a contained chat and keeps the others', () => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const out = brief(containment);
     expect(out).toContain('tidy the readme');
     expect(out).not.toContain('list the store orders');
@@ -380,7 +380,7 @@ describe('run_workflow without a run history', () => {
   };
 
   it('is refused in a contained chat before anything runs, and goes on elsewhere (control)', async () => {
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const steps = [{ id: 's', task: 't' }];
     expect(await runWorkflowTool.handler({ steps }, agentIn('chat-shop', false))).toMatch(/^Error: Not run: this chat has read data through a store connection/);
     // Past the check, to the next refusal: no tools to give the steps.
@@ -391,9 +391,9 @@ describe('run_workflow without a run history', () => {
 
 describe('the contained threads among many, in one read (the thread list)', () => {
   it('names exactly the contained threads, not a bulk run of the same id', () => {
-    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-acme' });
-    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-other' });
-    containment.contain({ kind: 'bulk_run', id: 't-b' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 't-a' }, { kind: 'api', connectionId: 'shop-other' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'bulk_run', id: 't-b' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect([...containment.containedThreadIds(['t-a', 't-b', 't-c'])].sort()).toEqual(['t-a']);
     expect([...containedThreads(containment, ['t-a', 't-c'])]).toEqual(['t-a']);
     expect(containment.containedThreadIds([]).size).toBe(0);
@@ -420,7 +420,7 @@ describe('a chat opened from a contained one (contained-origin)', () => {
     const engineDb = new EngineDb(join(dir, 'engine.db'), '');
     try {
       const containment = new Containment(engineDb.getDb(), null);
-      containment.contain({ kind: 'thread', id: 'old-chat' }, { kind: 'api', connectionId: 'shop-a' });
+      containment.contain({ kind: 'thread', id: 'old-chat' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
       // Every store this kind could read throws: the text comes from none of them.
       const boom = new Proxy({}, { get: () => { throw new Error('read'); } });
       const threads = fakeThreads(['new-chat']);

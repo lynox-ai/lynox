@@ -117,6 +117,8 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       // warning was sent, and a pause there says so.
       plan_advance_warnings: OPERATING,
       contained: MARKER,
+      // The store host each `contained` row was attached at; ids and hosts, no content.
+      contained_store_host: MARKER,
       // Ids, states and counts of an erasure of one store connection's data, and while one runs
       // the mark that fences that connection on this instance; no content.
       containment_erasures: OPERATING,

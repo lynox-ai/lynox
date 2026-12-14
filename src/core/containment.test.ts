@@ -14,7 +14,8 @@ import { EngineDb } from './engine-db.js';
 import { BulkLedger, type PlannedTarget } from './bulk-ledger.js';
 import { runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
-import { Containment, chatIsContained, containedRefusal, containedThreadStates, threadIsContained } from './containment.js';
+import { Containment, ContainedRunTargetError, chatIsContained, containedRefusal, containedThreadStates, threadIsContained } from './containment.js';
+import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { createToolContext } from './tool-context.js';
 import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 
@@ -45,7 +46,7 @@ const rows = (db: Database.Database = engineDb.getDb()): { container_kind: strin
 describe('the contained table (v40)', () => {
   it('exists on a fresh database', () => {
     expect(rows()).toEqual([]);
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect(rows()).toEqual([{ container_kind: 'thread', container_id: 't1', kind: 'api', connection_id: 'shop-acme' }]);
   });
 
@@ -59,10 +60,10 @@ describe('the contained table (v40)', () => {
     raw.close();
     const e = new EngineDb(path, '');
     try {
-      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(97);
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(98);
       expect(e.exactMarkerSet()).toBe(true);
       const c = new Containment(e.getDb(), null);
-      c.contain({ kind: 'bulk_run', id: 'r1' }, { kind: 'api', connectionId: 'shop-acme' });
+      c.contain({ kind: 'bulk_run', id: 'r1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
       expect(c.isContained({ bulkRunId: 'r1' })).toBe(true);
       expect(() => e.getDb().prepare("UPDATE contained SET connection_id = 'x'").run()).toThrow(/written once/);
     } finally {
@@ -71,22 +72,22 @@ describe('the contained table (v40)', () => {
   });
 
   it('keeps the first stamp: a second contain is no new row, and no UPDATE gets through', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     // Backdated around the trigger, as an old row would be: the trigger is dropped and put back.
     const db = engineDb.getDb();
     db.exec("DROP TRIGGER contained_written_once; UPDATE contained SET first_at = '2026-01-01 00:00:00'; CREATE TRIGGER contained_written_once BEFORE UPDATE ON contained BEGIN SELECT RAISE(ABORT, 'contained rows are written once'); END;");
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect(db.prepare('SELECT COUNT(*) AS n FROM contained').get()).toEqual({ n: 1 });
     expect(db.prepare('SELECT first_at FROM contained').get()).toEqual({ first_at: '2026-01-01 00:00:00' });
     expect(() => db.prepare("UPDATE contained SET first_at = datetime('now')").run()).toThrow(/written once/);
     expect(() => db.prepare("UPDATE contained SET container_id = 't2'").run()).toThrow(/written once/);
     // A second connection of the same thread is a row of its own.
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-other' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-other' }, 'acme.myshopify.com');
     expect(rows().map((r) => r.connection_id)).toEqual(['shop-acme', 'shop-other']);
   });
 
   it('the store has no way to remove or change a row, and no source file deletes or updates one', () => {
-    expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['canContain', 'constructor', 'contain', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'isContained', 'namesConnection', 'threadStates']);
+    expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['attachRefusal', 'canContain', 'constructor', 'contain', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'isContained', 'namesConnection', 'threadStates']);
     const SRC = fileURLToPath(new URL('..', import.meta.url));
     const sources = (d: string): string[] => readdirSync(d).flatMap((n) => {
       const p = join(d, n);
@@ -99,6 +100,14 @@ describe('the contained table (v40)', () => {
     expect(writers).toEqual(['core/containment.ts']);
     const own = readFileSync(join(SRC, 'core/containment.ts'), 'utf-8');
     expect(own).not.toMatch(/\b(DELETE\s+FROM|UPDATE)\s+contained\b/i);
+    // The hosts beside it (v98): written by INSERT, here and by the migration that gave the rows
+    // from before it theirs.
+    const hostWriters = sources(SRC)
+      .filter((p) => /\b(DELETE\s+FROM|UPDATE|INSERT\s+(OR\s+\w+\s+)?INTO)\s+contained_store_host\b/i.test(readFileSync(p, 'utf-8')))
+      .map((p) => relative(SRC, p).replace(/\\/g, '/'))
+      .sort();
+    expect(hostWriters).toEqual(['core/containment.ts', 'core/engine-db.ts']);
+    for (const f of hostWriters) expect(readFileSync(join(SRC, f), 'utf-8')).not.toMatch(/\b(DELETE\s+FROM|UPDATE)\s+contained_store_host\b/i);
     // history.db's copy (`history-markers.ts`): written by INSERT in that module alone.
     const mirrorWriters = sources(SRC)
       .filter((p) => /\b(DELETE\s+FROM|UPDATE|INSERT\s+(OR\s+\w+\s+)?INTO)\s+(contained_threads|exact_marker_mirror)\b/i.test(readFileSync(p, 'utf-8')))
@@ -110,8 +119,8 @@ describe('the contained table (v40)', () => {
 
 describe('isContained reads fail-closed', () => {
   it('a thread or a run with a row is contained, one without is not (control)', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
-    containment.contain({ kind: 'bulk_run', id: 'r1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'bulk_run', id: 'r1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect(containment.isContained({ threadId: 't1' })).toBe(true);
     expect(containment.isContained({ bulkRunId: 'r1' })).toBe(true);
     expect(containment.isContained({ threadId: 't2' })).toBe(false);
@@ -154,7 +163,7 @@ describe('threadStates tells a record from a failed read', () => {
   const throwingDb = { prepare: () => { throw new Error('disk I/O error'); } } as never;
 
   it('a read that works: recorded threads contained, nothing unknown', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     const s = containment.threadStates(['t1', 't2']);
     expect(sorted(s.contained)).toEqual(['t1']);
     expect(sorted(s.unknown)).toEqual([]);
@@ -169,7 +178,7 @@ describe('threadStates tells a record from a failed read', () => {
   });
 
   it('a history copy whose read throws: a thread engine.db records stays known, any other is unknown', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     const throwingMirror = { has: () => { throw new Error('x'); }, threadIds: () => { throw new Error('x'); } };
     const s = new Containment(engineDb.getDb(), throwingMirror as never).threadStates(['t1', 't2']);
     expect(sorted(s.contained)).toEqual(['t1']);
@@ -202,7 +211,7 @@ describe('threadStates tells a record from a failed read', () => {
   });
 
   it('enforcement is the union: containedThreadIds holds both, in every branch', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     const stores = [containment, new Containment(throwingDb, null), new Containment(null, null)];
     for (const tier of [undefined, 'managed']) {
       if (tier !== undefined) vi.stubEnv('LYNOX_BILLING_TIER', tier);
@@ -224,7 +233,7 @@ function agentIn(thread: { current?: string; origin?: string }, store: Containme
 
 describe('the memory guards read the record', () => {
   it('refuse in a contained chat and in a child spawned from it, and not in another chat (control)', async () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect(containedRefusal(agentIn({ current: 't1' }))).toMatch(/^Not stored: this chat has read data through a store connection/);
     // A spawn_agent child or a workflow step: no thread of its own, the chat it runs for.
     expect(containedRefusal(agentIn({ origin: 't1' }))).not.toBeNull();
@@ -242,7 +251,7 @@ describe('the memory guards read the record', () => {
   it('remember, memory_store and memory_update answer with it before they look at anything else', async () => {
     const { rememberTool, memoryBlockEditTool } = await import('../tools/builtin/knowledge.js');
     const { memoryStoreTool, memoryUpdateTool } = await import('../tools/builtin/memory.js');
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     // The thread's private flag is off: the guard reads the containment record, not the flag.
     const threadStore = { getThread: () => ({ skip_extraction: 0 }) };
     for (const thread of [{ current: 't1' }, { origin: 't1' }]) {
@@ -278,49 +287,100 @@ describe('the memory guards read the record', () => {
 
 describe('a bulk run is contained at its insert', () => {
   let ledger: BulkLedger;
-  beforeEach(() => { ledger = new BulkLedger(engineDb, null); });
+  let mirrorDb: Database.Database;
+  /** With history.db's copy: a chat contained here first gets the host the funnel checked. */
+  let chats: Containment;
+  beforeEach(() => {
+    mirrorDb = new Database(':memory:');
+    mirrorDb.exec(HISTORY_MARKERS_DDL);
+    const mirror = new ContainmentMirror(mirrorDb);
+    chats = new Containment(engineDb.getDb(), mirror);
+    ledger = new BulkLedger(engineDb, mirror);
+  });
+  afterEach(() => { mirrorDb.close(); });
 
+  const ACME = 'acme.myshopify.com';
+  const X = { kind: 'api', connectionId: 'shop-acme' } as const;
   const targets = (): PlannedTarget[] => [0, 1].map((i) => ({ key: `k${String(i)}`, before: { absent: false, value: `v${String(i)}` }, after: `w${String(i)}` }));
+  const external = (planningThread: string, host: string = ACME) => ledger.recordExternalPlan({
+    createdBy: planningThread, planningThread, principal: OWNER_PRINCIPAL, host,
+    targets: [{ key: `https://${host}/admin/api/2025-10/products/1.json`, after: { status: 'draft' } }],
+    contract: { version: 1, grants: [] } as never,
+  });
+  const hostRows = (): unknown[] => engineDb.getDb()
+    .prepare('SELECT container_kind, container_id, kind, connection_id, host FROM contained_store_host ORDER BY container_kind, container_id, connection_id, host').all();
+  const runCount = (): unknown => engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get();
 
-  it('planned in a contained chat: contained for the same connections, in one transaction with the run', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-other' });
-    const run = ledger.recordDryRun({ createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() });
-    expect(rows().filter((r) => r.container_kind === 'bulk_run')).toEqual([
-      { container_kind: 'bulk_run', container_id: run.id, kind: 'api', connection_id: 'shop-acme' },
-      { container_kind: 'bulk_run', container_id: run.id, kind: 'api', connection_id: 'shop-other' },
-    ]);
+  it('planned in a chat contained for its store: contained for that connection at that host, in one transaction with the run', () => {
+    chats.contain({ kind: 'thread', id: 't1' }, X, ACME);
+    const out = external('t1');
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(rows().filter((r) => r.container_kind === 'bulk_run')).toEqual([{ container_kind: 'bulk_run', container_id: id, kind: 'api', connection_id: 'shop-acme' }]);
+    expect(hostRows().filter((r) => (r as { container_kind: string }).container_kind === 'bulk_run'))
+      .toEqual([{ container_kind: 'bulk_run', container_id: id, kind: 'api', connection_id: 'shop-acme', host: ACME }]);
     // Control: a run planned in another chat is not contained.
     const free = ledger.recordDryRun({ createdBy: 't2', planningThread: 't2', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() });
     expect(containment.isContained({ bulkRunId: free.id })).toBe(false);
   });
 
+  it.each([
+    ['the workspace', 'target', (): unknown => ledger.recordDryRun({ createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() })],
+    ['a data store', 'target', (): unknown => ledger.recordDryRun({ createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'mem', targets: targets(), targetCollection: 'c' })],
+    ['another store host', 'target', (): unknown => external('t1', 'other.myshopify.com')],
+  ])('the target lock refuses a plan of a contained chat into %s, and nothing of it stays', (_what, cause, plan) => {
+    chats.contain({ kind: 'thread', id: 't1' }, X, ACME);
+    let thrown: unknown;
+    try { plan(); } catch (err) { thrown = err; }
+    expect(thrown).toBeInstanceOf(ContainedRunTargetError);
+    expect((thrown as ContainedRunTargetError).targetCause).toBe(cause);
+    expect(runCount()).toEqual({ n: 0 });
+    expect(rows().filter((r) => r.container_kind === 'bulk_run')).toEqual([]);
+    expect(hostRows().filter((r) => (r as { container_kind: string }).container_kind === 'bulk_run')).toEqual([]);
+  });
+
+  it('refuses a plan of a chat contained for two connections, or at the host this engine does not know', () => {
+    chats.contain({ kind: 'thread', id: 't2' }, X, ACME);
+    chats.contain({ kind: 'thread', id: 't2' }, { kind: 'api', connectionId: 'shop-other' }, ACME);
+    expect(() => external('t2')).toThrow(expect.objectContaining({ targetCause: 'connections' }) as Error);
+    // Without history.db's copy no chat gets a real host.
+    containment.contain({ kind: 'thread', id: 't3' }, X, ACME);
+    expect(() => external('t3')).toThrow(expect.objectContaining({ targetCause: 'unknown_host' }) as Error);
+    expect(runCount()).toEqual({ n: 0 });
+  });
+
   it('a containment that cannot be read plans no run at all', () => {
     engineDb.getDb().exec('DROP TRIGGER contained_written_once; DROP TABLE contained;');
     expect(() => ledger.recordDryRun({ createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() })).toThrow();
-    expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    expect(runCount()).toEqual({ n: 0 });
   });
 
-  it('the external plans too, list or targets', () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
-    const out = ledger.recordExternalPlan({
-      createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, host: 'acme.myshopify.com',
-      targets: [{ key: 'https://acme.myshopify.com/admin/api/2025-10/products/1.json', after: { status: 'draft' } }],
-      contract: { version: 1, grants: [] } as never,
+  it('the list plans too', () => {
+    chats.contain({ kind: 'thread', id: 't1' }, X, ACME);
+    const out = ledger.recordExternalListPlan({
+      createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, host: ACME,
+      source: { form: 'shopify_products', after: { status: 'draft' } } as never,
+      readContract: { version: 1, grants: [] } as never,
     });
     if (!out.ok) throw new Error(out.reason);
     expect(containment.isContained({ bulkRunId: out.status.id })).toBe(true);
+    expect(() => ledger.recordExternalListPlan({
+      createdBy: 't1', planningThread: 't1', principal: OWNER_PRINCIPAL, host: 'other.myshopify.com',
+      source: { form: 'shopify_products', after: { status: 'draft' } } as never,
+      readContract: { version: 1, grants: [] } as never,
+    })).toThrow(ContainedRunTargetError);
   });
 
   it('bulk_plan from a spawned child, which has no thread of its own and plans with created_by NULL, contains the run through the chat it runs for', async () => {
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    const HOST = 'shop.commerce.example';
+    chats.contain({ kind: 'thread', id: 't1' }, X, HOST);
     const toolContext = createToolContext({});
-    toolContext.containment = containment;
+    toolContext.containment = chats;
     toolContext.bulkLedger = ledger;
     const child = { currentThreadId: undefined, originThreadId: 't1', toolContext, principal: OWNER_PRINCIPAL };
     const answer = await bulkPlanAnswer({
-      // The list form the planner knows today; the host does not matter to the containment.
-      target_system: 'http', target_host: 'shop.commerce.example',
+      // The list form the planner knows today, at the host the chat read.
+      target_system: 'http', target_host: HOST,
       source_list: { path: '/wp-json/wc/v3/products', after: { status: 'draft' } },
     }, child as never);
     expect(answer).toMatch(/^List dry run recorded/);
@@ -329,10 +389,24 @@ describe('a bulk run is contained at its insert', () => {
     expect(containment.isContained({ bulkRunId: run.id })).toBe(true);
   });
 
-  it('an undo run inherits its source run\'s containment; an undo of an uncontained run is not contained (control)', async () => {
-    const undoOf = async (planningThread: string | undefined): Promise<{ runId: string; undoId: string }> => {
+  it('bulk_plan answers a plan the lock refuses with its own refusal, and records nothing', async () => {
+    chats.contain({ kind: 'thread', id: 't1' }, X, 'shop.commerce.example');
+    const toolContext = createToolContext({});
+    toolContext.containment = chats;
+    toolContext.bulkLedger = ledger;
+    const child = { currentThreadId: undefined, originThreadId: 't1', toolContext, principal: OWNER_PRINCIPAL };
+    const answer = await bulkPlanAnswer({
+      target_system: 'http', target_host: 'other.commerce.example',
+      source_list: { path: '/wp-json/wc/v3/products', after: { status: 'draft' } },
+    }, child as never);
+    expect(answer).toMatch(/^Error: Not planned: this plan holds data a store chat read/);
+    expect(runCount()).toEqual({ n: 0 });
+  });
+
+  it('an undo run inherits its source run\'s containment and hosts; an undo of an uncontained run is not contained (control)', async () => {
+    const undoOf = async (containAt: string | null): Promise<{ runId: string; undoId: string }> => {
       const state = new Map<string, string>([['k0', 'v0'], ['k1', 'v1']]);
-      const runId = ledger.recordDryRun({ createdBy: planningThread, planningThread, principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() }).id;
+      const runId = ledger.recordDryRun({ createdBy: undefined, planningThread: undefined, principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: targets() }).id;
       const approved = ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, maxTargets: 2 });
       if (!approved.ok) throw new Error(approved.reason);
       const writer: TargetWriter = {
@@ -340,17 +414,21 @@ describe('a bulk run is contained at its insert', () => {
         write: async (k, a) => { state.set(k, a.absent ? '' : String(a.value)); return 'ok'; },
       };
       await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => writer });
+      // Contained after it wrote, as an attach would contain it: what the undo copies.
+      if (containAt !== null) containment.contain({ kind: 'bulk_run', id: runId }, X, containAt);
       const undo = ledger.planUndo(runId);
       if (!undo.ok) throw new Error(undo.reason);
       return { runId, undoId: undo.status.id };
     };
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
-    const contained = await undoOf('t1');
+    const contained = await undoOf(ACME);
     expect(containment.isContained({ bulkRunId: contained.runId })).toBe(true);
     expect(rows().filter((r) => r.container_id === contained.undoId)).toEqual([
       { container_kind: 'bulk_run', container_id: contained.undoId, kind: 'api', connection_id: 'shop-acme' },
     ]);
-    const free = await undoOf(undefined);
+    expect(hostRows().filter((r) => (r as { container_id: string }).container_id === contained.undoId)).toEqual([
+      { container_kind: 'bulk_run', container_id: contained.undoId, kind: 'api', connection_id: 'shop-acme', host: ACME },
+    ]);
+    const free = await undoOf(null);
     expect(containment.isContained({ bulkRunId: free.undoId })).toBe(false);
   });
 });
@@ -369,7 +447,7 @@ describe('the end-of-turn capture reads the record', () => {
     const gate = (): unknown => (parent as unknown as { _captureGate(): { suppressed: string | null } })._captureGate().suppressed;
     expect(gate()).toBeNull();
     // The child's request contains the chat it was spawned from: the parent's thread.
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect(parent.skipMemoryExtraction).toBe(false);
     expect(gate()).toBe('extraction_off');
   });
@@ -387,7 +465,7 @@ describe('the end-of-turn capture reads the record', () => {
     const cancelled = maybeUpdate.mock.calls[0]?.[4] as () => boolean;
     expect(cancelled()).toBe(false);
     // A spawned child's request contains the chat while the extraction is out.
-    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     expect(agent.skipMemoryExtraction).toBe(false);
     expect(cancelled()).toBe(true);
   });

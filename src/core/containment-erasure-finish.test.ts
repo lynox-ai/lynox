@@ -105,14 +105,14 @@ function erasureWith(reg: ContainedSinkRegistry = registry(), apiStore: () => Er
 /** A chat contained for `connectionId`, with a run, and a bulk run contained for it, its target, probe and triggers. */
 function containedWork(t: string, connectionId: string, bulkRun: string): { run: string } {
   threads.createThread(t, { title: t });
-  containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId });
+  containment.contain({ kind: 'thread', id: t }, { kind: 'api', connectionId }, 'acme.myshopify.com');
   const run = history.insertRun({ sessionId: t, taskText: `${CONTENT}-${t}`, modelTier: 'sonnet', modelId: 'm' });
   const db = engine.getDb();
   db.prepare("INSERT INTO bulk_runs (id, created_at, rule_hash, target_system, undo, phase) VALUES (?, '2026-12-01 00:00:00', 'h', 'external', 'restorable', 'previewed')").run(bulkRun);
   db.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, before) VALUES (?, 1, 'products/1', 'update', ?)").run(bulkRun, `${BULK_CONTENT}-${bulkRun}`);
   db.prepare("INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, 'PUT', 'products', ?, '2026-12-01')").run(`${bulkRun}.example`, bulkRun);
   for (const tid of bulkTriggerIds(bulkRun)) db.prepare('INSERT INTO triggers (id, title) VALUES (?, ?)').run(tid, tid);
-  containment.contain({ kind: 'bulk_run', id: bulkRun }, { kind: 'api', connectionId });
+  containment.contain({ kind: 'bulk_run', id: bulkRun }, { kind: 'api', connectionId }, 'acme.myshopify.com');
   db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'owner', 'http:get', ?, 'done', 'c', ?)").run(`GET https://${t}.myshopify.com/x`, run);
   // The bulk path's own trail: recorded under the bulk run's id, not a chat run's.
   db.prepare("INSERT INTO audit_log (ts, actor_kind, action, target, phase, correlation_id, run_id) VALUES ('2026-12-01', 'mandate', 'bulk:read', ?, 'done', 'c', ?)").run(`GET https://${bulkRun}.example/products`, bulkRun);

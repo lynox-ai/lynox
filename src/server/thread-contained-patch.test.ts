@@ -83,7 +83,7 @@ describe('PATCH /api/threads/:id on a contained chat (real engine)', () => {
     ts.createThread('t-free', { title: 'free' });
     ts.updateThread('t-contained', { skip_extraction: true });
     ts.updateThread('t-free', { skip_extraction: true });
-    containment.contain({ kind: 'thread', id: 't-contained' }, { kind: 'api', connectionId: 'shop-acme' });
+    containment.contain({ kind: 'thread', id: 't-contained' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
 
     expect(await patch('t-contained', { skip_extraction: false, title: 'renamed' })).toBe(409);
     // The page tells this refusal apart from any other by its code.
