@@ -2449,6 +2449,8 @@ describe('applying a Shopify run', () => {
         expect(ledger.shopifyApplyOf(id)).toBeNull();
         // Still a Shopify run: it covers no write key, rather than an ordinary run's.
         expect(ledger.writeKeysOfRun(id)).toEqual({ host: HOST, form: null, method: null, kinds: [] });
+        // Its values are still checked as a product's: the description stays an HTML field.
+        expect(ledger.htmlFieldsOf(id)).toContain('descriptionHtml');
         // Switching the store's bulk reads off stops it like every Shopify run.
         vi.stubEnv(FLAG, '');
         expect(ledger.isWriteSwitchedOff(id)).toBe(true);

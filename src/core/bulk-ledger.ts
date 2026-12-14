@@ -3734,13 +3734,15 @@ export class BulkLedger {
    * form its family was planned from — for an undo, and an undo of an undo, the run the family
    * started from (`source_run_id`, upward). A product of a Shopify run holds its description as
    * HTML whatever the list form says, and whether one is found (sec-core F6): the form may add HTML
-   * fields, never take that one away.
+   * fields, never take that one away. A Shopify run whose form cannot be told assumes no form for
+   * its writes, but its values are still checked as a product's: the check stays the stricter one.
    */
   htmlFieldsOf(runId: string): readonly string[] {
     const run = this.runRow(runId);
     if (!run) return [];
     const fields = new Set(htmlFieldsOfListForm(this.listFormOfFamily(run)));
-    if (this.shopifyFormOfRun(run) === 'shopify_product') for (const f of htmlFieldsOfListForm('shopify')) fields.add(f);
+    const form = this.shopifyFormOfRun(run);
+    if (form === 'shopify_product' || (form === null && this.isShopifyRun(run))) for (const f of htmlFieldsOfListForm('shopify')) fields.add(f);
     return [...fields];
   }
 
