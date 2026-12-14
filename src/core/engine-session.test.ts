@@ -830,6 +830,29 @@ describe('Engine + Session (Orchestrator)', () => {
       expect(tm.getBriefingSummary.mock.calls[1]![1]).toBeUndefined();
     });
 
+    it('reports to `named` exactly the plans the overview names whole: every plan for the owner, only the readable ones for another reader', async () => {
+      const { engine } = await createEngineAndSession();
+      const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
+      const ctx = (engine as unknown as { _toolContext: { runHistory: unknown; threadStore: unknown } })._toolContext;
+      // `t-gone` was written from a chat that is gone: hidden from a person with access. `t-open` records no chat.
+      ctx.runHistory = {
+        getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-gone' ? ['c-gone'] : []),
+        getWorkflowExact: (): undefined => undefined,
+        getWorkflowOriginChats: (): string[] => [],
+      };
+      ctx.threadStore = { getThread: (): null => null };
+      const open = { id: 't-open', effect: 'run_agent', title: 'Open plan' };
+      const gone = { id: 't-gone', effect: 'run_agent', title: 'Gone plan' };
+      tm.getBriefingSummary.mockImplementation((_s: unknown, titleOf?: (t: unknown) => string) => [open, gone].map((t) => (titleOf ? titleOf(t) : t.title)).join('|'));
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      const forEva: unknown[] = [];
+      expect(engine.getTaskBriefing(undefined, EVA, (t) => { forEva.push(t.id); })).toBe(`Open plan|${WORKER_NOTICES.en.unsharedChatPlan}`);
+      expect(forEva).toEqual(['t-open']);
+      const forOwner: unknown[] = [];
+      expect(engine.getTaskBriefing(undefined, undefined, (t) => { forOwner.push(t.id); })).toBe('Open plan|Gone plan');
+      expect(forOwner).toEqual(['t-open', 't-gone']);
+    });
+
     it('leaves the overview out for a reader whose plans cannot be judged', async () => {
       const { engine } = await createEngineAndSession();
       const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
