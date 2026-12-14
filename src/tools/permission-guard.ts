@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
-import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifyWrite } from '../core/shopify-graphql.js';
+import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
 import type { AutonomyLevel, ProviderConfigSnapshot, ToolEntry, WarningPayload } from '../types/index.js';
@@ -1031,8 +1031,9 @@ export type ShopifyReadPhase =
   | { readonly phase: 'list'; readonly afterId: number; readonly form?: 'shopify_products_list'; readonly filters: ShopifyListFilters }
   /** A list of the products' images: it has no filters. */
   | { readonly phase: 'list'; readonly afterId: number; readonly form: 'shopify_media_list' }
-  /** Each target is read by the document its GID's type names: a product's or an image's. */
-  | { readonly phase: 'read'; readonly targets: readonly string[] }
+  /** Each target is read by the document of the form its run writes with: a product's or an
+   *  image's. A GID that is not of that form's type is no read of it. */
+  | { readonly phase: 'read'; readonly form: ShopifySingleDocumentWriteForm; readonly targets: readonly string[] }
   /** Each product target's metafields `fields`, read by one document. */
   | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[] }
   /** The definition of each metafield `fields` names, in `custom` and of products only. */
@@ -1051,11 +1052,11 @@ function definitionReadBodies(fields: readonly string[]): (string | null)[] {
  * to the pinned endpoint whose body is, byte for byte, one the
  * engine builds here from its own documents — the list page after `afterId` in the list phase
  * (of products within the run's filters, or of their images), one read per target GID in the
- * preview (a product's or an image's, by the GID's type). Nothing else reaches that endpoint
+ * preview (a product's or an image's, by the run's form). Nothing else reaches that endpoint
  * under it, no `GET` included. The documents and variables are built here, never taken from the
  * caller: it names a phase, a host and the ledger's values, and a value that does not fit (a
  * host that is not exactly a store host, a cursor that is not a safe integer, filters the value
- * rule refuses, a key that is neither a product's nor an image's GID) throws. So does a contract
+ * rule refuses, a key that is not a GID of the form's type) throws. So does a contract
  * that grants a write verb: a run whose contract names one is read everywhere else as a run that
  * writes (`writeMethodOf`, the probe), and a contract whose hosts are not exactly `host`: the
  * grant's host is the contract's own. The returned contract is a frozen copy; only it carries
@@ -1074,7 +1075,7 @@ export function withShopifyRead(contract: CapabilityContract, host: string, read
 function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
   switch (read.phase) {
     case 'list': return [read.form === 'shopify_media_list' ? shopifyMediaListBody(read.afterId) : shopifyListBody(read.afterId, read.filters)];
-    case 'read': return read.targets.map(shopifyTargetReadBody);
+    case 'read': return read.targets.map((t) => shopifyTargetReadBody(read.form, t));
     case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields));
     case 'definitions': return definitionReadBodies(read.fields);
   }
@@ -1086,6 +1087,8 @@ function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
  * and each field's definition is read again before the first write.
  */
 export interface ShopifyApplyPhase {
+  /** The form the run writes with: every write must be of it, and its reads are this form's. */
+  readonly form: ShopifyWriteForm;
   readonly reads: readonly string[];
   readonly writes: readonly ShopifyWrite[];
   /** A metafield run: its fields, and the targets it has no write for because an earlier write left
@@ -1104,13 +1107,13 @@ export interface ShopifyApplyPhase {
  * value that does not fit.
  */
 export function withShopifyApply(contract: CapabilityContract, host: string, apply: ShopifyApplyPhase): CapabilityContract {
-  const metafields = apply.metafields;
-  // A metafield write only with its fields named, and named fields only for metafield writes: a
-  // product read must never stand in for the read a metafield write is checked against.
-  const formsFit = apply.writes.every((w) => (w.form === 'shopify_product_metafields') === (metafields !== undefined));
-  const reads = metafields === undefined
-    ? apply.reads.map(shopifyTargetReadBody)
-    : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)];
+  const { form, metafields } = apply;
+  // Every write of the run's one form, and fields named exactly for the metafield form: a product
+  // read must never stand in for the read a metafield write is checked against.
+  const formsFit = apply.writes.every((w) => w.form === form) && (form === 'shopify_product_metafields') === (metafields !== undefined);
+  const reads = form === 'shopify_product_metafields'
+    ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)])
+    : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
     mintShopify(contract, host, [], []);

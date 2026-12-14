@@ -284,10 +284,15 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (unbound !== null) return unbound;
   }
   if (shopify && list.state === 'pending') return await readShopifyList(list);
+  // Each target is read by the document of the run's form, never by the type its GID names.
+  const shopifyRead: ShopifyReadPhase | null = metafieldFields !== null
+    ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
+    : shopifyForm === 'shopify_product' || shopifyForm === 'shopify_media_alt'
+      ? { phase: 'read', form: shopifyForm, targets: ledger.externalTargetKeys(runId) }
+      : null;
+  if (shopify && shopifyRead === null) return halt(BULK_HALT_REASONS.unavailable);
   client = shopify
-    ? deps.clientFor(run, undefined, metafieldFields !== null
-      ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
-      : { phase: 'read', targets: ledger.externalTargetKeys(runId) })
+    ? deps.clientFor(run, undefined, shopifyRead ?? undefined)
     : deps.clientFor(run, list?.state === 'pending' ? listQueryParams(list.source) : undefined);
   if (!client) return halt(BULK_HALT_REASONS.unavailable);
   const targetClient = client;

@@ -13,7 +13,7 @@ const HOST = 'acme.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
 const P1 = 'gid://shopify/Product/101';
 const AFTER = { title: 'Neu' };
-const PHASE: ShopifyApplyPhase = { reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER }] };
+const PHASE: ShopifyApplyPhase = { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER }] };
 const store: CapabilityContract = {
   version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [],
   hostPatterns: [HOST], pathPatterns: [], paramConstraints: {},
@@ -225,7 +225,7 @@ describe('bulkRunContract', () => {
   });
 
   it('grants a read phase no write', () => {
-    const c = bulkRunContract(store, `http:${HOST}`, { shopifyRead: { phase: 'read', targets: [P1] } });
+    const c = bulkRunContract(store, `http:${HOST}`, { shopifyRead: { phase: 'read', form: 'shopify_product', targets: [P1] } });
     expect(post(c, shopifyProductReadBody(P1))).toBe(true);
     expect(post(c, shopifyProductWriteBody(P1, AFTER))).toBe(false);
   });

@@ -15,7 +15,7 @@ const base: CapabilityContract = {
   hostPatterns: [HOST], pathPatterns: [], paramConstraints: {},
 };
 const JSON_TYPE = { 'content-type': 'application/json' };
-const preview = withShopifyRead(base, HOST, { phase: 'read', targets: [P1, P2] });
+const preview = withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1, P2] });
 const listing = withShopifyRead(base, HOST, { phase: 'list', afterId: 500, filters: {} });
 const READ_P1 = shopifyProductReadBody(P1)!;
 const LIST_500 = shopifyListBody(500, {})!;
@@ -94,7 +94,7 @@ describe('withShopifyRead — what it refuses', () => {
 
   it('decides there finally, even under a contract whose methods name GET and paths name the endpoint', () => {
     const wide: CapabilityContract = { ...base, httpMethods: ['GET'], pathPatterns: ['/admin/api/*/*', '/admin/products'] };
-    const graphqlGrant = withShopifyRead(wide, HOST, { phase: 'read', targets: [P1] });
+    const graphqlGrant = withShopifyRead(wide, HOST, { phase: 'read', form: 'shopify_product', targets: [P1] });
     // The same contract without the grant does let a GET to the endpoint through: the grant is what refuses it.
     expect(contractGrants('http_request', { method: 'GET', url: ENDPOINT }, wide)).toBe(true);
     for (const url of [ENDPOINT, `https://${HOST}/admin/api/2026-10/GraphQL.json`, `https://${HOST}/admin/api/2026-10/graphql`]) {
@@ -108,7 +108,7 @@ describe('withShopifyRead — what it refuses', () => {
 
   it('is never minted from a contract that grants a write verb', () => {
     for (const httpMethods of [['GET', 'PATCH'], ['POST'], ['put']]) {
-      expect(() => withShopifyRead({ ...base, httpMethods }, HOST, { phase: 'read', targets: [P1] })).toThrow(/no write verb/);
+      expect(() => withShopifyRead({ ...base, httpMethods }, HOST, { phase: 'read', form: 'shopify_product', targets: [P1] })).toThrow(/no write verb/);
     }
   });
 
@@ -117,7 +117,7 @@ describe('withShopifyRead — what it refuses', () => {
   it('decides a write itself, whatever its method list holds later', () => {
     const methods = ['GET'];
     const open: CapabilityContract = { ...base, httpMethods: methods, pathPatterns: ['/admin/products'] };
-    const grant = withShopifyRead(open, HOST, { phase: 'read', targets: [P1] });
+    const grant = withShopifyRead(open, HOST, { phase: 'read', form: 'shopify_product', targets: [P1] });
     const write = { method: 'POST', url: `https://${HOST}/admin/products`, headers: JSON_TYPE, body: '{}' };
     expect(contractGrants('http_request', write, grant)).toBe(false);
     methods.push('POST');
@@ -141,8 +141,10 @@ describe('withShopifyRead — what it mints from', () => {
     }
     expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: Number.MAX_SAFE_INTEGER + 2, filters: {} })).toThrow(/safe cursor/);
     expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: -1, filters: {} })).toThrow(/safe cursor/);
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', targets: [P1, 'gid://shopify/Collection/1'] })).toThrow(/product or image GIDs/);
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', targets: ['gid://shopify/Product/99999999999999999'] })).toThrow(/product or image GIDs/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1, 'gid://shopify/Collection/1'] })).toThrow(/product or image GIDs/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: ['gid://shopify/Product/99999999999999999'] })).toThrow(/product or image GIDs/);
+    // Read by the run's form, not by the GID's type: a product's GID is no read of an image run.
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [P1] })).toThrow(/product or image GIDs/);
   });
 
   it('only on the contract\'s one host', () => {
