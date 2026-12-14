@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { LLMProvider } from '../../types/models.js';
-import { MODEL_CAPABILITIES, MODEL_MAP, VERTEX_MODEL_MAP, MISTRAL_MODEL_MAP, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS } from '../../types/models.js';
+import { MODEL_CAPABILITIES, MODEL_MAP, VERTEX_MODEL_MAP, MISTRAL_MODEL_MAP, resolveBalancedModel, setBalancedModelResolver, getModelId } from '../../types/models.js';
 import { LLM_CATALOG, getCatalogForProvider, getCatalogEntryByKey, catalogEntryKey, resolveCatalogKey, vaultSlotForEndpoint, endpointNeedsCredential, providerIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet, formatContextWindow, HELD_BACK_ANTHROPIC_MODELS, HELD_BACK_MODEL_IDS, heldBackModelNamed } from './catalog.js';
 import type { TierSet } from '../../types/config.js';
 import type { CatalogProviderEntry } from './catalog.js';
@@ -123,13 +123,14 @@ describe('LLM_CATALOG', () => {
 
   it('anthropic models pin Sonnet/Opus/Haiku with provider-specific IDs', () => {
     const entry = getCatalogForProvider('anthropic')!;
-    // Two balanced Sonnets (4.6 default + opt-in Sonnet 5), three deep
-    // (Opus 4.6 default + Opus 5 + Fable 5), one fast. The 5.5 models are held back.
+    // Three balanced Sonnets (4.6 default + opt-in Sonnet 5 and 5.5), four deep
+    // (Opus 4.6 default + Opus 5 + opt-in Opus 5.5 + Fable 5), one fast.
     const tiers = entry.models.map((m) => m.tier).sort();
-    expect(tiers).toEqual(['balanced', 'balanced', 'deep', 'deep', 'deep', 'fast']);
+    expect(tiers).toEqual(['balanced', 'balanced', 'balanced', 'deep', 'deep', 'deep', 'deep', 'fast']);
+    // Listed in this order: each 5.5 right after its 5 predecessor.
     expect(entry.models.map((m) => m.id)).toEqual([
-      'claude-sonnet-4-6', 'claude-sonnet-5',
-      'claude-opus-4-6', 'claude-opus-5', 'claude-fable-5',
+      'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-sonnet-5-5',
+      'claude-opus-4-6', 'claude-opus-5', 'claude-opus-5-5', 'claude-fable-5',
       'claude-haiku-4-5-20251001',
     ]);
     const byId = Object.fromEntries(entry.models.map((m) => [m.id, m]));
@@ -149,6 +150,14 @@ describe('LLM_CATALOG', () => {
     expect(byId['claude-sonnet-4-6']?.pricing).toEqual({ input: 3, output: 15 });
     expect(byId['claude-sonnet-5']?.pricing).toEqual({ input: 2, output: 10 });
     expect(byId['claude-sonnet-5']?.context_window).toBe(1_000_000);
+    expect(byId['claude-sonnet-5-5']?.tier).toBe('balanced');
+    expect(byId['claude-sonnet-5-5']?.label).toBe('Sonnet 5.5');
+    expect(byId['claude-sonnet-5-5']?.pricing).toEqual({ input: 2, output: 10 });
+    expect(byId['claude-sonnet-5-5']?.context_window).toBe(1_000_000);
+    expect(byId['claude-opus-5-5']?.tier).toBe('deep');
+    expect(byId['claude-opus-5-5']?.label).toBe('Opus 5.5');
+    expect(byId['claude-opus-5-5']?.pricing).toEqual({ input: 4, output: 20 });
+    expect(byId['claude-opus-5-5']?.context_window).toBe(1_000_000);
     expect(byId['claude-opus-4-6']?.pricing).toEqual({ input: 5, output: 25 });
     expect(byId['claude-haiku-4-5-20251001']?.pricing).toEqual({ input: 1, output: 5 });
     expect(byId['claude-sonnet-4-6']?.notes).toContain('Recommended');
@@ -366,8 +375,18 @@ describe('LLM_CATALOG.main_chat_models (standard-mode picker options)', () => {
       { id: 'claude-haiku-4-5-20251001', tier: 'fast' },
       { id: 'claude-sonnet-4-6', tier: 'balanced', balanced_model: 'claude-sonnet-4-6' },
       { id: 'claude-sonnet-5', tier: 'balanced', balanced_model: 'claude-sonnet-5' },
+      { id: 'claude-sonnet-5-5', tier: 'balanced', balanced_model: 'claude-sonnet-5-5' },
       { id: 'claude-opus-4-6', tier: 'deep' },
     ]);
+  });
+
+  it('anthropic offers Sonnet 5.5 as a balanced option but no Opus 5.5 option, since deep routes through MODEL_MAP', () => {
+    const opts = getCatalogForProvider('anthropic')!.main_chat_models ?? [];
+    expect(opts.filter((o) => o.id === 'claude-sonnet-5-5')).toEqual([
+      { id: 'claude-sonnet-5-5', tier: 'balanced', balanced_model: 'claude-sonnet-5-5' },
+    ]);
+    expect(opts.map((o) => o.id)).not.toContain('claude-opus-5-5');
+    expect(opts.filter((o) => o.tier === 'deep').map((o) => o.id)).toEqual([MODEL_MAP.deep]);
   });
 
   it('offers no held-back model in any picker list of any provider', () => {
@@ -381,17 +400,22 @@ describe('LLM_CATALOG.main_chat_models (standard-mode picker options)', () => {
     }
   });
 
-  it('keeps the held-back 5.5 models with their tier and prices', () => {
-    const byId = Object.fromEntries(HELD_BACK_ANTHROPIC_MODELS.map((m) => [m.id, m]));
-    expect(Object.keys(byId)).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5']);
-    expect(byId['claude-sonnet-5-5']).toMatchObject({ tier: 'balanced', label: 'Sonnet 5.5', pricing: { input: 2, output: 10 }, context_window: 1_000_000 });
-    expect(byId['claude-opus-5-5']).toMatchObject({ tier: 'deep', label: 'Opus 5.5', pricing: { input: 4, output: 20 }, context_window: 1_000_000 });
-    expect([...HELD_BACK_MODEL_IDS]).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5']);
+  it('holds back no model, and offers both 5.5 models in the Anthropic catalog again', () => {
+    expect(HELD_BACK_ANTHROPIC_MODELS).toEqual([]);
+    expect([...HELD_BACK_MODEL_IDS]).toEqual([]);
+    const ids = getCatalogForProvider('anthropic')!.models.map((m) => m.id);
+    expect(ids).toContain('claude-sonnet-5-5');
+    expect(ids).toContain('claude-opus-5-5');
   });
 
-  it('reads a stored Sonnet 5.5 balanced_model back as Sonnet 4.6 and leaves MODEL_MAP unchanged', () => {
-    expect(SERVED_BALANCED_SONNET_IDS.has('claude-sonnet-5-5')).toBe(false);
-    expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5-5' })).toBe('claude-sonnet-4-6');
+  it('selecting Sonnet 5.5 as balanced_model routes balanced to it and leaves MODEL_MAP unchanged', () => {
+    expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5-5' })).toBe('claude-sonnet-5-5');
+    try {
+      setBalancedModelResolver('claude-sonnet-5-5');
+      expect(getModelId('balanced', 'anthropic')).toBe('claude-sonnet-5-5');
+    } finally {
+      setBalancedModelResolver(null);
+    }
     expect(MODEL_MAP).toEqual({
       deep: 'claude-opus-4-6',
       balanced: 'claude-sonnet-4-6',
@@ -842,45 +866,53 @@ describe('providerIdentity', () => {
 describe('heldBackModelNamed', () => {
   const OPUS55 = { provider: 'anthropic', model_id: 'claude-opus-5-5' };
   const SONNET55 = { provider: 'anthropic', model_id: 'claude-sonnet-5-5' };
+  // The shipped list is empty; the mechanism is tested against an injected one.
+  const HELD: ReadonlySet<string> = new Set(['claude-sonnet-5-5', 'claude-opus-5-5']);
 
   it('names a held-back model newly set as a tier slot', () => {
-    expect(heldBackModelNamed({ tier_set: { deep: OPUS55 } }, {})).toBe('claude-opus-5-5');
-    expect(heldBackModelNamed({ tier_set: { balanced: SONNET55 } }, { tier_set: { balanced: { provider: 'anthropic', model_id: 'claude-sonnet-4-6' } } })).toBe('claude-sonnet-5-5');
+    expect(heldBackModelNamed({ tier_set: { deep: OPUS55 } }, {}, HELD)).toBe('claude-opus-5-5');
+    expect(heldBackModelNamed({ tier_set: { balanced: SONNET55 } }, { tier_set: { balanced: { provider: 'anthropic', model_id: 'claude-sonnet-4-6' } } }, HELD)).toBe('claude-sonnet-5-5');
   });
 
   it('names a held-back model newly set as the background model', () => {
-    expect(heldBackModelNamed({ background_model: SONNET55 }, { background_model: null })).toBe('claude-sonnet-5-5');
+    expect(heldBackModelNamed({ background_model: SONNET55 }, { background_model: null }, HELD)).toBe('claude-sonnet-5-5');
   });
 
   it('lets a held-back model already stored in the same slot or as the background model pass', () => {
-    expect(heldBackModelNamed({ tier_set: { deep: OPUS55 } }, { tier_set: { deep: OPUS55 } })).toBeUndefined();
-    expect(heldBackModelNamed({ background_model: SONNET55 }, { background_model: SONNET55 })).toBeUndefined();
+    expect(heldBackModelNamed({ tier_set: { deep: OPUS55 } }, { tier_set: { deep: OPUS55 } }, HELD)).toBeUndefined();
+    expect(heldBackModelNamed({ background_model: SONNET55 }, { background_model: SONNET55 }, HELD)).toBeUndefined();
   });
 
   it('names a held-back model moved to another slot than the one it is stored in', () => {
-    expect(heldBackModelNamed({ tier_set: { balanced: OPUS55 } }, { tier_set: { deep: OPUS55 } })).toBe('claude-opus-5-5');
+    expect(heldBackModelNamed({ tier_set: { balanced: OPUS55 } }, { tier_set: { deep: OPUS55 } }, HELD)).toBe('claude-opus-5-5');
   });
 
   it('names a held-back model in every spelling the registry resolves to it, by the registry\'s own id', () => {
     for (const spelling of ['claude-opus-5-5[1m]', 'claude-opus-5-5@20261201', 'claude-opus-5-5-20261201']) {
-      expect(heldBackModelNamed({ tier_set: { deep: { provider: 'anthropic', model_id: spelling } } }, {}), spelling).toBe('claude-opus-5-5');
+      expect(heldBackModelNamed({ tier_set: { deep: { provider: 'anthropic', model_id: spelling } } }, {}, HELD), spelling).toBe('claude-opus-5-5');
     }
-    expect(heldBackModelNamed({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5[1m]' } }, {})).toBe('claude-sonnet-5-5');
+    expect(heldBackModelNamed({ background_model: { provider: 'anthropic', model_id: 'claude-sonnet-5-5[1m]' } }, {}, HELD)).toBe('claude-sonnet-5-5');
   });
 
   it('names a stored held-back model sent back on another provider or endpoint', () => {
     const proxied = { provider: 'custom', model_id: 'claude-opus-5-5', api_base_url: 'https://proxy.example/v1' };
-    expect(heldBackModelNamed({ tier_set: { deep: proxied } }, { tier_set: { deep: OPUS55 } })).toBe('claude-opus-5-5');
-    expect(heldBackModelNamed({ background_model: proxied }, { background_model: OPUS55 })).toBe('claude-opus-5-5');
+    expect(heldBackModelNamed({ tier_set: { deep: proxied } }, { tier_set: { deep: OPUS55 } }, HELD)).toBe('claude-opus-5-5');
+    expect(heldBackModelNamed({ background_model: proxied }, { background_model: OPUS55 }, HELD)).toBe('claude-opus-5-5');
   });
 
   it('names a stored held-back model sent back on another provider with the same endpoint', () => {
-    expect(heldBackModelNamed({ tier_set: { deep: { provider: 'vertex', model_id: 'claude-opus-5-5' } } }, { tier_set: { deep: OPUS55 } })).toBe('claude-opus-5-5');
+    expect(heldBackModelNamed({ tier_set: { deep: { provider: 'vertex', model_id: 'claude-opus-5-5' } } }, { tier_set: { deep: OPUS55 } }, HELD)).toBe('claude-opus-5-5');
   });
 
   it('names nothing for offered models, cleared slots or an update without models', () => {
-    expect(heldBackModelNamed({ tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5' }, fast: null } }, {})).toBeUndefined();
-    expect(heldBackModelNamed({ background_model: null }, { background_model: SONNET55 })).toBeUndefined();
-    expect(heldBackModelNamed({}, { tier_set: { deep: OPUS55 } })).toBeUndefined();
+    expect(heldBackModelNamed({ tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5' }, fast: null } }, {}, HELD)).toBeUndefined();
+    expect(heldBackModelNamed({ background_model: null }, { background_model: SONNET55 }, HELD)).toBeUndefined();
+    expect(heldBackModelNamed({}, { tier_set: { deep: OPUS55 } }, HELD)).toBeUndefined();
+  });
+
+  it('names nothing with the default list, which is empty: a 5.5 slot or background model passes', () => {
+    expect(heldBackModelNamed({ tier_set: { deep: OPUS55 } }, {})).toBeUndefined();
+    expect(heldBackModelNamed({ tier_set: { balanced: SONNET55 } }, {})).toBeUndefined();
+    expect(heldBackModelNamed({ background_model: SONNET55 }, { background_model: null })).toBeUndefined();
   });
 });

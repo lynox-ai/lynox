@@ -587,6 +587,20 @@ vi.mock('../core/session-store.js', () => ({
   }),
 }));
 
+// The catalog's held-back list is empty; the hold-back tests inject their own ids through this
+// mutable set, so every other test sees the real (empty) list. The loader's per-id check is
+// routed through the same set, so the real checkCandidateConfig agrees with the route.
+const heldIds = vi.hoisted(() => ({ ids: new Set<string>() as ReadonlySet<string> }));
+vi.mock(import('../core/llm/catalog.js'), async (importOriginal) => {
+  const orig = await importOriginal();
+  return {
+    ...orig,
+    heldBackModelOf: (id: string) => orig.heldBackModelOf(id, heldIds.ids),
+    heldBackModelNamed: (update: Parameters<typeof orig.heldBackModelNamed>[0], stored: Parameters<typeof orig.heldBackModelNamed>[1]) =>
+      orig.heldBackModelNamed(update, stored, heldIds.ids),
+  };
+});
+
 vi.mock('../core/config.js', async (importOriginal) => ({
   loadConfig: vi.fn().mockReturnValue({ default_tier: 'deep' }),
   // The REAL bound check, like the escaper below: the write gate under test is
@@ -9541,7 +9555,7 @@ describe('LynoxHTTPApi', () => {
       expect(lastCall![0]['balanced_model']).toBe('claude-sonnet-5');
     });
 
-    describe('held-back models (Sonnet 5.5, Opus 5.5) and the balanced_model blocklist', () => {
+    describe('Sonnet 5.5 as balanced_model', () => {
       // This file shares ONE per-IP rate window; the requests below are paid back so a test
       // thousands of lines away does not tip into a 429 (same snapshot/restore as elsewhere).
       const rateCounts = (): Map<string, { count: number }> =>
@@ -9550,8 +9564,135 @@ describe('LynoxHTTPApi', () => {
       beforeAll(() => { windowBefore = new Map([...rateCounts()].map(([k, v]) => [k, v.count])); });
       afterAll(() => { for (const [k, e] of rateCounts()) e.count = windowBefore.get(k) ?? 0; });
 
+      it('PUT accepts Sonnet 5.5 as balanced_model and persists it', async () => {
+        const res = await jsonFetch('/api/config', {
+          method: 'PUT',
+          body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
+        });
+        expect(res.status).toBe(200);
+        const { saveUserConfig } = await import('../core/config.js');
+        const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
+        expect(lastCall).toBeDefined();
+        expect(lastCall![0]['balanced_model']).toBe('claude-sonnet-5-5');
+      });
+
+      it('PUT rejects Opus 5.5 as balanced_model with 400, names Sonnet 5.5 among the allowed ids, and writes nothing', async () => {
+        const { saveUserConfig } = await import('../core/config.js');
+        const before = (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+        const res = await jsonFetch('/api/config', {
+          method: 'PUT',
+          body: JSON.stringify({ balanced_model: 'claude-opus-5-5' }),
+        });
+        expect(res.status).toBe(400);
+        const body = await res.json() as { error: string };
+        expect(body.error).toContain('claude-sonnet-5-5');
+        expect((saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(before);
+      });
+
+      // The operator model blocklist (prefixes) can cover a served Sonnet.
       type Mocked = { mockReturnValue: (v: unknown) => void };
       const DEFAULT_LOADED = { default_tier: 'deep' };
+      const DEFAULT_USER = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
+
+      it('PUT refuses a change to a blocklisted Sonnet with 400 and its reason, and writes nothing', async () => {
+        const { loadConfig, saveUserConfig } = await import('../core/config.js');
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-5'] });
+        try {
+          const before = (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+          const res = await jsonFetch('/api/config', {
+            method: 'PUT',
+            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
+          });
+          expect(res.status).toBe(400);
+          const body = await res.json() as { error: string };
+          expect(body.error).toContain('"claude-sonnet-5-5"');
+          expect(body.error).toContain('operator model blocklist');
+          expect((saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(before);
+        } finally {
+          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
+        }
+      });
+
+      it('PUT lets the UI re-send a stored balanced_model that a later blocklist covers, and saves the other fields', async () => {
+        const { loadConfig, readUserConfig, saveUserConfig } = await import('../core/config.js');
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-5'] });
+        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, balanced_model: 'claude-sonnet-5-5' });
+        try {
+          const res = await jsonFetch('/api/config', {
+            method: 'PUT',
+            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5', default_tier: 'balanced' }),
+          });
+          expect(res.status).toBe(200);
+          const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
+          expect(lastCall![0]['default_tier']).toBe('balanced');
+        } finally {
+          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
+          (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
+        }
+      });
+
+      it('PUT with nothing stored lets the UI re-send the resolved Sonnet 4.6 under a blocklist that covers it, and saves the other field', async () => {
+        // GET shows resolveBalancedModel(...) = Sonnet 4.6 when nothing is stored, and the
+        // UI sends that value back on every Anthropic save.
+        const { loadConfig, saveUserConfig } = await import('../core/config.js');
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-4'] });
+        try {
+          const res = await jsonFetch('/api/config', {
+            method: 'PUT',
+            body: JSON.stringify({ balanced_model: 'claude-sonnet-4-6', default_tier: 'balanced' }),
+          });
+          expect(res.status).toBe(200);
+          const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
+          expect(lastCall![0]['default_tier']).toBe('balanced');
+        } finally {
+          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
+        }
+      });
+
+      it('PUT lets the UI re-send a blocklisted balanced_model the loader takes from the env layer', async () => {
+        // LYNOX_BALANCED_MODEL is merged by loadConfig (mocked here with its output); the
+        // stored file holds no balanced_model.
+        const { loadConfig } = await import('../core/config.js');
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', balanced_model: 'claude-sonnet-5-5', blocked_model_ids: ['claude-sonnet-5'] });
+        try {
+          const res = await jsonFetch('/api/config', {
+            method: 'PUT',
+            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
+          });
+          expect(res.status).toBe(200);
+        } finally {
+          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
+        }
+      });
+
+      it('PUT accepts a change to a Sonnet the blocklist does not cover', async () => {
+        const { loadConfig, saveUserConfig } = await import('../core/config.js');
+        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-opus-', 'claude-sonnet-4-6'] });
+        try {
+          const res = await jsonFetch('/api/config', {
+            method: 'PUT',
+            body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }),
+          });
+          expect(res.status).toBe(200);
+          const lastCall = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1);
+          expect(lastCall![0]['balanced_model']).toBe('claude-sonnet-5-5');
+        } finally {
+          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
+        }
+      });
+    });
+
+    describe('held-back models (an injected list: Sonnet 5.5, Opus 5.5)', () => {
+      // Same rate-window payback as the describe above.
+      const rateCounts = (): Map<string, { count: number }> =>
+        (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
+      let windowBefore = new Map<string, number>();
+      beforeAll(() => { windowBefore = new Map([...rateCounts()].map(([k, v]) => [k, v.count])); });
+      afterAll(() => { for (const [k, e] of rateCounts()) e.count = windowBefore.get(k) ?? 0; });
+      beforeEach(() => { heldIds.ids = new Set(['claude-sonnet-5-5', 'claude-opus-5-5']); });
+      afterEach(() => { heldIds.ids = new Set(); });
+
+      type Mocked = { mockReturnValue: (v: unknown) => void };
       const DEFAULT_USER = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
       const saveCount = async (): Promise<number> => {
         const { saveUserConfig } = await import('../core/config.js');
@@ -9561,48 +9702,6 @@ describe('LynoxHTTPApi', () => {
         const { saveUserConfig } = await import('../core/config.js');
         return (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1)![0];
       };
-
-      it('PUT refuses Sonnet 5.5 as balanced_model with 400 and writes nothing', async () => {
-        const before = await saveCount();
-        const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5-5' }) });
-        expect(res.status).toBe(400);
-        const body = await res.json() as { error: string };
-        expect(body.error).toContain('claude-sonnet-5');
-        expect(body.error).not.toContain('claude-sonnet-5-5');
-        expect(await saveCount()).toBe(before);
-      });
-
-      it('PUT refuses Opus 5.5 as balanced_model with 400 and writes nothing', async () => {
-        const before = await saveCount();
-        const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-opus-5-5' }) });
-        expect(res.status).toBe(400);
-        expect(await saveCount()).toBe(before);
-      });
-
-      it('GET reads a stored Sonnet 5.5 balanced_model back as Sonnet 4.6, so the picker shows what runs', async () => {
-        const { readUserConfig } = await import('../core/config.js');
-        (readUserConfig as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce({
-          default_tier: 'balanced', thinking_mode: 'adaptive', balanced_model: 'claude-sonnet-5-5',
-        });
-        const res = await jsonFetch('/api/config');
-        expect(res.status).toBe(200);
-        const body = await res.json() as Record<string, unknown>;
-        expect(body['balanced_model']).toBe('claude-sonnet-4-6');
-      });
-
-      it('PUT saves the other fields when the UI re-sends the Sonnet 4.6 that GET showed for a stored Sonnet 5.5', async () => {
-        const { readUserConfig } = await import('../core/config.js');
-        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, balanced_model: 'claude-sonnet-5-5' });
-        try {
-          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-4-6', default_tier: 'balanced' }) });
-          expect(res.status).toBe(200);
-          const saved = await lastSave();
-          expect(saved['default_tier']).toBe('balanced');
-          expect(saved['balanced_model']).toBe('claude-sonnet-4-6');
-        } finally {
-          (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
-        }
-      });
 
       it('PUT refuses Opus 5.5 newly set as a tier slot with 400 naming it, and writes nothing', async () => {
         const before = await saveCount();
@@ -9640,75 +9739,26 @@ describe('LynoxHTTPApi', () => {
           (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
         }
       });
+    });
 
-      // The operator model blocklist (prefixes) can cover a served Sonnet.
-      it('PUT refuses a change to a blocklisted Sonnet with 400 and its reason, and writes nothing', async () => {
-        const { loadConfig } = await import('../core/config.js');
-        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-5'] });
-        try {
-          const before = await saveCount();
-          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5' }) });
-          expect(res.status).toBe(400);
-          const body = await res.json() as { error: string };
-          expect(body.error).toContain('"claude-sonnet-5"');
-          expect(body.error).toContain('operator model blocklist');
-          expect(await saveCount()).toBe(before);
-        } finally {
-          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
-        }
-      });
+    describe('the shipped held-back list (empty)', () => {
+      // Same rate-window payback as the describes above.
+      const rateCounts = (): Map<string, { count: number }> =>
+        (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
+      let windowBefore = new Map<string, number>();
+      beforeAll(() => { windowBefore = new Map([...rateCounts()].map(([k, v]) => [k, v.count])); });
+      afterAll(() => { for (const [k, e] of rateCounts()) e.count = windowBefore.get(k) ?? 0; });
 
-      it('PUT lets the UI re-send a stored balanced_model that a later blocklist covers, and saves the other fields', async () => {
-        const { loadConfig, readUserConfig } = await import('../core/config.js');
-        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-5'] });
-        (readUserConfig as unknown as Mocked).mockReturnValue({ ...DEFAULT_USER, balanced_model: 'claude-sonnet-5' });
-        try {
-          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5', default_tier: 'balanced' }) });
-          expect(res.status).toBe(200);
-          expect((await lastSave())['default_tier']).toBe('balanced');
-        } finally {
-          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
-          (readUserConfig as unknown as Mocked).mockReturnValue(DEFAULT_USER);
-        }
-      });
-
-      it('PUT with nothing stored lets the UI re-send the resolved Sonnet 4.6 under a blocklist that covers it, and saves the other field', async () => {
-        // GET shows resolveBalancedModel(...) = Sonnet 4.6 when nothing is stored, and the
-        // UI sends that value back on every Anthropic save.
-        const { loadConfig } = await import('../core/config.js');
-        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-sonnet-4'] });
-        try {
-          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-4-6', default_tier: 'balanced' }) });
-          expect(res.status).toBe(200);
-          expect((await lastSave())['default_tier']).toBe('balanced');
-        } finally {
-          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
-        }
-      });
-
-      it('PUT lets the UI re-send a blocklisted balanced_model the loader takes from the env layer', async () => {
-        // LYNOX_BALANCED_MODEL is merged by loadConfig (mocked here with its output); the
-        // stored file holds no balanced_model.
-        const { loadConfig } = await import('../core/config.js');
-        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', balanced_model: 'claude-sonnet-5', blocked_model_ids: ['claude-sonnet-5'] });
-        try {
-          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5' }) });
-          expect(res.status).toBe(200);
-        } finally {
-          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
-        }
-      });
-
-      it('PUT accepts a change to a Sonnet the blocklist does not cover', async () => {
-        const { loadConfig } = await import('../core/config.js');
-        (loadConfig as unknown as Mocked).mockReturnValue({ default_tier: 'deep', blocked_model_ids: ['claude-opus-', 'claude-sonnet-4-6'] });
-        try {
-          const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ balanced_model: 'claude-sonnet-5' }) });
-          expect(res.status).toBe(200);
-          expect((await lastSave())['balanced_model']).toBe('claude-sonnet-5');
-        } finally {
-          (loadConfig as unknown as Mocked).mockReturnValue(DEFAULT_LOADED);
-        }
+      it('PUT accepts Opus 5.5 as a tier slot with the shipped (empty) held-back list', async () => {
+        const { saveUserConfig } = await import('../core/config.js');
+        const saves = (): number => (saveUserConfig as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+        const before = saves();
+        const res = await jsonFetch('/api/config', {
+          method: 'PUT',
+          body: JSON.stringify({ tier_set: { deep: { provider: 'anthropic', model_id: 'claude-opus-5-5' } } }),
+        });
+        expect(res.status).toBe(200);
+        expect(saves()).toBe(before + 1);
       });
     });
 

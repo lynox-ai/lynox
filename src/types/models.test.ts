@@ -638,13 +638,13 @@ describe('resolveBalancedModel + balanced-tier Sonnet override', () => {
   it('returns claude-sonnet-5 when balanced_model selects it', () => {
     expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5' })).toBe('claude-sonnet-5');
   });
-  it('reads a stored claude-sonnet-5-5 back as Sonnet 4.6 while it is held back', () => {
-    expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5-5' })).toBe('claude-sonnet-4-6');
+  it('returns claude-sonnet-5-5 when balanced_model selects it', () => {
+    expect(resolveBalancedModel({ balanced_model: 'claude-sonnet-5-5' })).toBe('claude-sonnet-5-5');
   });
-  it('setBalancedModelResolver ignores the held-back Sonnet 5.5, so balanced stays on Sonnet 4.6', () => {
+  it('setBalancedModelResolver accepts Sonnet 5.5 and routes only balanced to it', () => {
     setBalancedModelResolver('claude-sonnet-5-5');
-    expect(getActiveBalancedModel()).toBe('claude-sonnet-4-6');
-    expect(getModelId('balanced', 'anthropic')).toBe('claude-sonnet-4-6');
+    expect(getActiveBalancedModel()).toBe('claude-sonnet-5-5');
+    expect(getModelId('balanced', 'anthropic')).toBe('claude-sonnet-5-5');
     expect(getModelId('deep', 'anthropic')).toBe('claude-opus-4-6');
     expect(getModelId('fast', 'anthropic')).toBe('claude-haiku-4-5-20251001');
   });
