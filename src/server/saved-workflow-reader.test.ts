@@ -109,6 +109,7 @@ describe('a saved workflow and a person with access who may not read the chat th
     workflow('wf-plain', true);
     // Saved from no chat; changed below within the run of a plan that read another workflow first.
     workflow('wf-target', true);
+    workflow('wf-target-outside', true);
     // The plan that run belongs to, written in an open chat.
     history.insertTrigger({
       id: 'p-edits', title: 'Edits', description: 'words of p-edits', source: 'cron', effect: 'run_agent',
@@ -290,6 +291,23 @@ describe('a saved workflow and a person with access who may not read the chat th
       expect(edited).toEqual(['c-owner-closed']);
       expect(history.getContentChats('workflow', 'wf-target')).toContain('c-owner-closed');
       expect((await library(asMandate())).get('wf-target')!['chat_unreadable']).toBe(true);
+    });
+
+    it('notes the chats that wrote the workflow a person with access changes in a run, and the change goes through', async () => {
+      const edited = await runAsRunOfPlan('p-edits', async () => {
+        const out = await updateWorkflowTool.handler({ workflow_id: 'wf-wrote-own', goal: 'Goal of wf-wrote-own, changed' }, agentOf(IDA_PRINCIPAL, 'c-open'));
+        expect(out).not.toMatch(/^Error/);
+        return runReadChats();
+      });
+      expect(edited).toEqual(['c-ida-closed']);
+    });
+
+    it('control: outside the run of a plan nothing is noted, so a change after an export records only its own chat', async () => {
+      expect(await exportWorkflowTool.handler({ workflow_id: 'wf-wrote-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'))).toContain('Task of wf-wrote-closed');
+      const out = await updateWorkflowTool.handler({ workflow_id: 'wf-target-outside', goal: 'Goal of wf-target-outside, changed' }, agentOf(OWNER_PRINCIPAL, 'c-open'));
+      expect(out).not.toMatch(/^Error/);
+      expect(engine.getRunHistory()!.getContentChats('workflow', 'wf-target-outside')).toEqual(['c-open']);
+      expect((await library(asMandate())).get('wf-target-outside')).not.toHaveProperty('chat_unreadable');
     });
   });
 
