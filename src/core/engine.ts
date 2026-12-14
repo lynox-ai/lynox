@@ -1551,7 +1551,7 @@ export class Engine {
       // is brought up to date from engine.db.
       restoreUnknownHosts(containmentMirror, db.getDb());
       syncContainmentMirror(containmentMirror, db.getDb());
-      const containment = new Containment(db.getDb(), containmentMirror);
+      const containment = new Containment(db.getDb(), containmentMirror, () => this._runExecutor);
       this._toolContext.containment = containment;
       // And the erasure of one store connection's contained data (v93), resumed below at boot.
       this._toolContext.containmentErasure = new ContainmentErasure({

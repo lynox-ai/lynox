@@ -60,7 +60,7 @@ describe('the contained table (v40)', () => {
     raw.close();
     const e = new EngineDb(path, '');
     try {
-      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(98);
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(99);
       expect(e.exactMarkerSet()).toBe(true);
       const c = new Containment(e.getDb(), null);
       c.contain({ kind: 'bulk_run', id: 'r1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
@@ -87,7 +87,7 @@ describe('the contained table (v40)', () => {
   });
 
   it('the store has no way to remove or change a row, and no source file deletes or updates one', () => {
-    expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['attachRefusal', 'canContain', 'constructor', 'contain', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'isContained', 'namesConnection', 'threadStates']);
+    expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['attachRefusal', 'canContain', 'constructor', 'contain', 'containFromStamp', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'holdsStamp', 'isContained', 'markOpen', 'namesConnection', 'scrubStoreHost', 'threadStates', 'writerStamp']);
     const SRC = fileURLToPath(new URL('..', import.meta.url));
     const sources = (d: string): string[] => readdirSync(d).flatMap((n) => {
       const p = join(d, n);
@@ -101,13 +101,22 @@ describe('the contained table (v40)', () => {
     const own = readFileSync(join(SRC, 'core/containment.ts'), 'utf-8');
     expect(own).not.toMatch(/\b(DELETE\s+FROM|UPDATE)\s+contained\b/i);
     // The hosts beside it (v98): written by INSERT, here and by the migration that gave the rows
-    // from before it theirs.
+    // from before it theirs. One DELETE, in the erasure's scrub alone, which replaces a real host
+    // by the unknown one; never an UPDATE.
     const hostWriters = sources(SRC)
       .filter((p) => /\b(DELETE\s+FROM|UPDATE|INSERT\s+(OR\s+\w+\s+)?INTO)\s+contained_store_host\b/i.test(readFileSync(p, 'utf-8')))
       .map((p) => relative(SRC, p).replace(/\\/g, '/'))
       .sort();
     expect(hostWriters).toEqual(['core/containment.ts', 'core/engine-db.ts']);
-    for (const f of hostWriters) expect(readFileSync(join(SRC, f), 'utf-8')).not.toMatch(/\b(DELETE\s+FROM|UPDATE)\s+contained_store_host\b/i);
+    for (const f of hostWriters) expect(readFileSync(join(SRC, f), 'utf-8')).not.toMatch(/\bUPDATE\s+contained_store_host\b/i);
+    expect(readFileSync(join(SRC, 'core/engine-db.ts'), 'utf-8')).not.toMatch(/\bDELETE\s+FROM\s+contained_store_host\b/i);
+    const deletes = [...own.matchAll(/\bDELETE\s+FROM\s+contained_store_host\b/gi)].map((m) => m.index);
+    expect(deletes).toHaveLength(1);
+    const scrubAt = own.indexOf('async scrubStoreHost(');
+    const scrubEnd = own.indexOf('private markOpen(', scrubAt);
+    expect(scrubAt).toBeGreaterThan(-1);
+    expect(deletes[0]).toBeGreaterThan(scrubAt);
+    expect(deletes[0]).toBeLessThan(scrubEnd);
     // history.db's copy (`history-markers.ts`): written by INSERT in that module alone.
     const mirrorWriters = sources(SRC)
       .filter((p) => /\b(DELETE\s+FROM|UPDATE|INSERT\s+(OR\s+\w+\s+)?INTO)\s+(contained_threads|exact_marker_mirror)\b/i.test(readFileSync(p, 'utf-8')))

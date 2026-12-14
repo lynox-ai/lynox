@@ -76,11 +76,11 @@ describe('the host record (v98)', () => {
     expect(hosts('thread', 't2')).toEqual([STORE_HOST_UNKNOWN]);
   });
 
-  it('refuses every host row for a connection whose erasure is open, the unknown host included, as `contained` does; another connection is not held back', () => {
+  it('refuses a real host row for a connection whose erasure is open, as `contained` does, and lets only the unknown host through (v99, the scrub); another connection is not held back', () => {
     db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
     expect(() => db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't1', 'api', 'shop-x', 'acme.myshopify.com', datetime('now'))").run()).toThrow(/being erased/);
-    expect(() => db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't1', 'api', 'shop-x', '?', datetime('now'))").run()).toThrow(/being erased/);
-    expect(hosts('thread', 't1')).toEqual([]);
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't1', 'api', 'shop-x', '?', datetime('now'))").run();
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_UNKNOWN]);
     db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't1', 'api', 'shop-y', 'acme.myshopify.com', datetime('now'))").run();
   });
 
