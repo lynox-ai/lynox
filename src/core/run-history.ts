@@ -2581,6 +2581,18 @@ export class RunHistory {
    * the thread row from this getter at run-end makes it self-healing: any
    * historically-wrong value is corrected on the thread's next run.
    */
+  /**
+   * Add `usd` to a finished run's stored cost, in one statement so a concurrent write of the same
+   * row cannot lose either. For spend that comes after the run's own record: the follow-up chip
+   * call (`Session.followUpsAfterRun`). Returns whether a row took it; a run that is missing or
+   * still running takes nothing.
+   */
+  addRunCost(id: string, usd: number): boolean {
+    if (!Number.isFinite(usd) || usd <= 0) return false;
+    const info = this.db.prepare(`UPDATE runs SET cost_usd = cost_usd + ? WHERE id = ? AND status != 'running'`).run(usd, id);
+    return info.changes > 0;
+  }
+
   getThreadTotals(sessionId: string): { cost_usd: number; tokens_in: number; tokens_out: number } {
     const row = this.db.prepare(`
       SELECT COALESCE(SUM(cost_usd), 0) as cost_usd,

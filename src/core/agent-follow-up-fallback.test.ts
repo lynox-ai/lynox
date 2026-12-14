@@ -53,7 +53,7 @@ import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import {
   FOLLOW_UP_EXCERPT_CHARS, FOLLOW_UP_MAX_TASK_CHARS, FOLLOW_UP_MAX_LABEL_CHARS, FOLLOW_UP_MAX_SUGGESTIONS,
-  FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_FALLBACK_SYSTEM, FOLLOW_UP_FALLBACK_BULK_OFF,
+  FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_FALLBACK_SYSTEM, FOLLOW_UP_FALLBACK_BULK_OFF, FOLLOW_UP_TIMEOUT_MS,
 } from './follow-up-fallback.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
 import type { StreamEvent } from '../types/index.js';
@@ -365,6 +365,41 @@ describe('follow-up recovery — the spend is visible', () => {
     await recover(inner, ANSWER);
     // The tokens were spent regardless of whether chips came out of them.
     expect(mockDebit).toHaveBeenCalled();
+  });
+
+  it('shows exactly what it debits: the run\'s stored cost gets the same amount the tenant pays', async () => {
+    // The Session adds the agent's helper total to the run's row after the call
+    // (`Session.followUpsAfterRun`); that total and the debit must be one number.
+    const { inner } = makeAgent();
+    mockDebit.mockClear();
+    const before = inner._helperCostUsd;
+    await recover(inner, ANSWER);
+    expect(mockDebit).toHaveBeenCalledTimes(1);
+    const debited = mockDebit.mock.calls[0]![2] as number;
+    expect(debited).toBeGreaterThan(0);
+    expect(inner._helperCostUsd - before).toBe(debited);
+  });
+
+  it('a provider that never answers is cut off at FOLLOW_UP_TIMEOUT_MS: no chips, nothing appended', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let seen: AbortSignal | undefined;
+      const reply = vi.fn((_params: unknown, opt: { signal?: AbortSignal } | undefined) => {
+        seen = opt?.signal;
+        return new Promise((_resolve, reject) => { seen?.addEventListener('abort', () => { reject(new Error('aborted')); }); });
+      });
+      const { inner } = makeAgent({ reply });
+      const before = inner.messages.length;
+      const out = recover(inner, ANSWER);
+      await vi.advanceTimersByTimeAsync(FOLLOW_UP_TIMEOUT_MS - 1);
+      expect(seen?.aborted, 'not before the limit').toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen?.aborted, 'cancelled at the limit').toBe(true);
+      await expect(out).resolves.toBeNull();
+      expect(inner.messages.length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -5,10 +5,10 @@ import type { MessageLanguage } from './message-language.js';
 import { THINKING_ONLY_PLACEHOLDER } from './render-projection.js';
 
 /**
- * End-of-turn follow-up chips: what to do when the model does not ask for them.
+ * End-of-turn follow-up chips, written by one call after the run.
  *
- * The Web-UI prompt instructs every turn to end with a `suggest_follow_ups`
- * call, but that is a VOLUNTARY instruction and compliance is poor and
+ * The Web-UI prompt used to instruct every turn to end with a `suggest_follow_ups`
+ * call, but that was a VOLUNTARY instruction and compliance was poor and
  * model-specific. Wire-replayed against the real prod request (full system
  * prompt, all 43 tool schemas), `mistral-medium-2604` — the balanced AND deep
  * slot on Mistral since 2026-07-21 — called it 0/21 times; glm-5p2 managed 1/3.
@@ -18,8 +18,10 @@ import { THINKING_ONLY_PLACEHOLDER } from './render-projection.js';
  *
  * More prompt pressure does not buy compliance — a hardened prompt block scored
  * 0/5, seeding a prior turn that used the tool 0/5, rewriting the tool
- * description 1/5. Hence `Agent._recoverFollowUps`, which re-asks with a forced
- * `tool_choice`. This module holds its pure parts. Everything else that needs
+ * description 1/5. And a model that did call it could call it before its reply,
+ * which then went missing. Hence `Agent.followUpsAfterRun`: the turn model is not
+ * offered the tool, and once the run is over one call with a forced `tool_choice`
+ * writes the chips. This module holds its pure parts. Everything else that needs
  * this measurement should link here rather than restate it.
  */
 
@@ -30,9 +32,9 @@ export const FOLLOW_UP_TOOL_NAME = 'suggest_follow_ups';
  *  chips, small enough that a recovered turn stays cheap. */
 export const FOLLOW_UP_EXCERPT_CHARS = 2000;
 
-/** Wall-clock ceiling for the recovery call. It runs before the turn's text is
- *  handed back, so a hanging provider must not hold the answer hostage — chips
- *  are worth a second, never a stall. */
+/** Wall-clock ceiling for the chip call. It runs after the reply, while the run's stream
+ *  stays open for it, so a hanging provider must not hold that stream — chips are worth a
+ *  second, never a stall. */
 export const FOLLOW_UP_TIMEOUT_MS = 8000;
 
 /** Layout contract of the chip row: label length and how many fit. */
@@ -43,8 +45,8 @@ export const FOLLOW_UP_MAX_SUGGESTIONS = 4;
  * Upper bound on the `task` string. The chip DISPLAYS `label` but SENDS `task`
  * as a full agent turn, and `task` is never shown — so an unbounded value is
  * both a cost lever and a place to hide instructions behind a short, innocuous
- * label. The cap does not make the hiding impossible (see the module note in
- * `Agent._recoverFollowUps`), it bounds it.
+ * label. The cap does not make the hiding impossible (see the note in
+ * `Agent.followUpsAfterRun`), it bounds it.
  */
 export const FOLLOW_UP_MAX_TASK_CHARS = 400;
 

@@ -425,6 +425,26 @@ describe('RunHistory', () => {
     h.close();
   });
 
+  it('addRunCost adds to a finished run\'s cost, and a running or missing run takes nothing', () => {
+    // The follow-up chip call costs after the run's own record was written (`Session.followUpsAfterRun`).
+    const h = createHistory();
+    const done = h.insertRun({ sessionId: 'thread-1', taskText: 'turn', modelTier: 'balanced', modelId: 'm' });
+    h.updateRun(done, { costUsd: 0.01, durationMs: 1, status: 'completed' });
+    expect(h.addRunCost(done, 0.002)).toBe(true);
+    expect(h.addRunCost(done, 0.003)).toBe(true);
+    expect(h.getThreadTotals('thread-1').cost_usd).toBeCloseTo(0.015, 9);
+
+    const running = h.insertRun({ sessionId: 'thread-1', taskText: 'live', modelTier: 'balanced', modelId: 'm' });
+    expect(h.addRunCost(running, 1)).toBe(false);
+    expect(h.addRunCost('no-such-run', 1)).toBe(false);
+    expect(h.addRunCost(done, 0)).toBe(false);
+    expect(h.addRunCost(done, Number.NaN)).toBe(false);
+    expect(h.addRunCost(done, -1)).toBe(false);
+    h.updateRun(running, { costUsd: 0, durationMs: 1, status: 'completed' });
+    expect(h.getThreadTotals('thread-1').cost_usd).toBeCloseTo(0.015, 9);
+    h.close();
+  });
+
   it('getThreadTotals sums cost + tokens across ALL runs in a session (the per-thread SSOT)', () => {
     const h = createHistory();
     const r1 = h.insertRun({ sessionId: 'thread-1', taskText: 'turn 1', modelTier: 'balanced', modelId: 'm' });

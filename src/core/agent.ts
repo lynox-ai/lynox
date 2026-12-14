@@ -1224,7 +1224,7 @@ export class Agent implements IAgent {
   /**
    * The language the user wrote this turn's message in, as the session read it for the turn's
    * marker (`Session._writtenIn`), or `null` where it named none. Set by the Session before each
-   * run; the follow-up recovery names it ({@link _recoverFollowUps}).
+   * run; the follow-up chip call names it ({@link followUpsAfterRun}).
    */
   writtenIn: MessageLanguage | null = null;
   /**
@@ -2436,7 +2436,7 @@ export class Agent implements IAgent {
   /**
    * Post-turn fact extraction — the mechanism the durable-knowledge flip removed.
    *
-   * Shaped after `_recoverFollowUps`, for the reason that method exists: an
+   * Shaped after the follow-up chip call (`followUpsAfterRun`), for the reason it exists: an
    * end-of-turn duty carried by the prompt alone is measured at ~2-4% compliance,
    * on every model tried, and more prompt pressure does not move it. A cheap
    * forced call does.
@@ -3018,7 +3018,8 @@ export class Agent implements IAgent {
   }
 
   /**
-   * Dollars this run spent on IN-RUN HELPER calls — today the follow-up-chip recovery.
+   * Dollars this run spent on HELPER calls — the follow-up chip call, which runs after the
+   * run (`followUpsAfterRun`); the Session adds that one to the run's stored cost itself.
    *
    * These are billed to the tenant (`debitInRunHelperCost`) but produce no tokens in
    * `Session.usage`, which is where the run's `costUsd` is derived from. So without this the
@@ -3098,7 +3099,8 @@ export class Agent implements IAgent {
     if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
       throw new Error('This run has a spending bound, but the agent has no cost guard to hold it to.');
     }
-    // Per RUN, not per session: `Session` reads it once after this returns.
+    // Per RUN, not per session: `Session` reads it once after this returns, and once more after
+    // the chip call (`Session.followUpsAfterRun`).
     this._helperCostUsd = 0;
     this._stoppedCallSessionUsd = 0;
     this._askedNobodyInRun = undefined;

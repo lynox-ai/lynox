@@ -9,8 +9,9 @@ import type { FollowUpSuggestion } from '../types/index.js';
  * can never append to a history something else is changing. A new run, a reset, a load, a stop
  * and a compaction each cancel it first.
  *
- * The sessions are built with `Object.create`: the chip call reads `agent`, the two fields it
- * owns, and `_persistMessages`; a new run reads `_mayWriteHere` and goes to `_run`.
+ * The sessions are built with `Object.create`: the chip call reads `agent`, the fields it owns,
+ * the compaction state, and `_persistMessages`. A new run and a compaction, which wait for the
+ * call to clear, need a real session: `engine-session.test.ts` has those.
  */
 type Chips = { suggestions: FollowUpSuggestion[] } | null;
 const CHIPS: Chips = { suggestions: [{ label: 'Weiter', task: 'Mach weiter.' }] };
@@ -19,7 +20,6 @@ interface Fake {
   session: Session;
   agentCall: ReturnType<typeof vi.fn>;
   persist: ReturnType<typeof vi.fn>;
-  innerRun: ReturnType<typeof vi.fn>;
   /** The signal the agent's chip call got, once it was made. */
   signal: () => AbortSignal | undefined;
 }
@@ -29,15 +29,15 @@ function fake(answer: (signal: AbortSignal | undefined) => Promise<Chips>): Fake
   let seen: AbortSignal | undefined;
   const agentCall = vi.fn((signal?: AbortSignal) => { seen = signal; return answer(signal); });
   const persist = vi.fn();
-  const innerRun = vi.fn(async () => 'next run');
   const s = Object.create(Session.prototype) as Record<string, unknown>;
-  s['agent'] = { followUpsAfterRun: agentCall, loadMessages: vi.fn(), reset: vi.fn(), abort: vi.fn(), abortScope: { members: new Set() } };
+  s['agent'] = { followUpsAfterRun: agentCall, getHelperCostUsd: () => 0, loadMessages: vi.fn(), reset: vi.fn(), abort: vi.fn(), abortScope: { members: new Set() } };
   s['_lateFollowUps'] = null;
   s['_lastRunGroup'] = null;
+  s['_lastRunId'] = null;
+  s['_isCompacting'] = false;
+  s['_compactionInFlight'] = null;
   s['_persistMessages'] = persist;
-  s['_mayWriteHere'] = () => true;
-  s['_run'] = innerRun;
-  return { session: s as unknown as Session, agentCall, persist, innerRun, signal: () => seen };
+  return { session: s as unknown as Session, agentCall, persist, signal: () => seen };
 }
 
 /** A chip call that ends only when its signal is aborted, and then with no chips. */
@@ -93,30 +93,13 @@ describe('Session.followUpsAfterRun', () => {
 });
 
 describe('what cancels a chip call that is still out', () => {
-  it('a new run cancels it and starts only once it has cleared', async () => {
-    let finish!: () => void;
-    const f = fake((signal) => new Promise((resolve) => {
-      // Cancelled, the call still takes a moment to come back; the run must wait for that.
-      signal?.addEventListener('abort', () => { finish = () => { resolve(null); }; });
-    }));
-    const chips = f.session.followUpsAfterRun();
-    await vi.waitFor(() => expect(f.signal()).toBeDefined());
-
-    const next = f.session.run('next', { internal: true });
-    expect(f.signal()!.aborted, 'the call is cancelled').toBe(true);
-    await Promise.resolve();
-    expect(f.innerRun, 'and the run waits until it has cleared').not.toHaveBeenCalled();
-
-    finish();
-    await expect(next).resolves.toBe('next run');
-    expect(f.innerRun).toHaveBeenCalledTimes(1);
-    await expect(chips).resolves.toBeNull();
-    expect(f.persist).not.toHaveBeenCalled();
-  });
-
-  it('a run with no chip call out starts at once', async () => {
+  it('makes no call while a compaction rebuilds the history', async () => {
     const f = fake(async () => CHIPS);
-    await expect(f.session.run('next', { internal: true })).resolves.toBe('next run');
+    (f.session as unknown as { _isCompacting: boolean })._isCompacting = true;
+    await expect(f.session.followUpsAfterRun()).resolves.toBeNull();
+    (f.session as unknown as { _isCompacting: boolean })._isCompacting = false;
+    (f.session as unknown as { _compactionInFlight: Promise<void> })._compactionInFlight = new Promise(() => {});
+    await expect(f.session.followUpsAfterRun()).resolves.toBeNull();
     expect(f.agentCall).not.toHaveBeenCalled();
   });
 

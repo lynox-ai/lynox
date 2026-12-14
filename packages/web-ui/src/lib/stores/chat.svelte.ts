@@ -3036,11 +3036,6 @@ function syncSpawnContext(msg: ChatMessage): void {
 	});
 }
 
-/** `deferErrorDisposition`: do NOT decide the turn's fate on an `error` event —
- *  show it, but leave "is this turn dead" to the caller, which asks the server.
- *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
- *  transcript after the stream; `reattachRun` reconciles to the persisted
- *  transcript after the stream's `done`. */
 /**
  * Read what a run stream still carries after `done`: the follow-up chips, sent by the server
  * once the run is over (`follow_ups_after_done`). Only the main agent's `suggest_follow_ups`
@@ -3085,6 +3080,11 @@ export async function drainLateFollowUps(
 	}
 }
 
+/** `deferErrorDisposition`: do NOT decide the turn's fate on an `error` event —
+ *  show it, but leave "is this turn dead" to the caller, which asks the server.
+ *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
+ *  transcript after the stream; `reattachRun` reconciles to the persisted
+ *  transcript after the stream's `done`. */
 function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
