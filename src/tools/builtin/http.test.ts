@@ -10204,6 +10204,9 @@ describe('write approvals for the write the question showed (270)', () => {
         ['a mutation passed on with a line break escaped right before the field', doc(RUN('mutation {\\ntranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
         // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0074`, the literal makes it a `t`.
         ['an escaped backslash before an escape that writes the u of the next one', String.raw`{"query":"mutation { bulkOperationRunMutation(mutation: \"mutation { transla\\\u00750074ionsRegister(resourceId: \\\"x\\\") { userErrors { message } } }\", stagedUploadPath: \"tmp/1/x.jsonl\") { bulkOperation { id } } }"}`],
+        // Read as a substring, not as a whole name: a name glued to a letter, a digit or an underscore is refused too.
+        ['the field name glued to an underscore', doc('mutation { x_translationsRegister(resourceId: "x") { userErrors { message } } }')],
+        ['the field name glued to a digit', doc('mutation { a: 9translationsRemove(resourceId: "x") { userErrors { message } } }')],
         // The store may read a backslash before a letter that starts no escape by dropping it.
         ['a mutation passed on with a backslash a lenient decoder drops inside the field name', doc(RUN('mutation { tran\\slationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
         // A found word wins over a block string this check cannot read: the refusal names it.
