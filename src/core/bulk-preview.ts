@@ -285,10 +285,15 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (unbound !== null) return unbound;
   }
   if (shopify && list.state === 'pending') return await readShopifyList(list);
+  // Each target is read by the document of the run's form, never by the type its GID names.
+  const shopifyRead: ShopifyReadPhase | null = metafieldFields !== null
+    ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
+    : shopifyForm === 'shopify_product' || shopifyForm === 'shopify_media_alt'
+      ? { phase: 'read', form: shopifyForm, targets: ledger.externalTargetKeys(runId) }
+      : null;
+  if (shopify && shopifyRead === null) return halt(BULK_HALT_REASONS.unavailable);
   client = shopify
-    ? deps.clientFor(run, undefined, metafieldFields !== null
-      ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
-      : { phase: 'read', targets: ledger.externalTargetKeys(runId) })
+    ? deps.clientFor(run, undefined, shopifyRead ?? undefined)
     : deps.clientFor(run, list?.state === 'pending' ? listQueryParams(list.source) : undefined);
   if (!client) return halt(BULK_HALT_REASONS.unavailable);
   const targetClient = client;
@@ -379,7 +384,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     }
     if (read.kind === 'ok' && endpoint !== null) {
       // A product or an image is read under its GID, and must answer as that target; its fields made flat.
-      const image = shopifyTargetBeforeImage(shopifyForm ?? 'shopify_product', read.value, target.key);
+      // A run without a form was halted before its reads; none is assumed here either.
+      if (shopifyForm === null) return halt(BULK_HALT_REASONS.unavailable);
+      const image = shopifyTargetBeforeImage(shopifyForm, read.value, target.key);
       // Stored beside the title only, so an image (no title) keeps none either.
       const handleOf = (): string | undefined => shopifyForm === 'shopify_media_alt' ? undefined : shopifyProductHandleOf(read.value) ?? undefined;
       if ('invalid' in image) {

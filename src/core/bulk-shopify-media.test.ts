@@ -58,10 +58,13 @@ describe('the media documents and bodies', () => {
       variables: { n: SHOPIFY_MEDIA_LIST_PAGE_SIZE, q: 'id:>40', m: SHOPIFY_MEDIA_PER_PRODUCT },
     });
     expect(shopifyMediaListBody(-1)).toBeNull();
-    expect(JSON.parse(shopifyTargetReadBody(image(7))!)).toEqual({ query: SHOPIFY_READ_DOCUMENTS.shopify_media_read, variables: { id: image(7) } });
-    expect(JSON.parse(shopifyTargetReadBody(product(7))!).query).toBe(SHOPIFY_READ_DOCUMENTS.shopify_product_read);
-    expect(shopifyTargetReadBody(video(7))).toBeNull();
-    expect(shopifyTargetReadBody('gid://shopify/MediaImage/0')).toBeNull();
+    expect(JSON.parse(shopifyTargetReadBody('shopify_media_alt', image(7))!)).toEqual({ query: SHOPIFY_READ_DOCUMENTS.shopify_media_read, variables: { id: image(7) } });
+    expect(JSON.parse(shopifyTargetReadBody('shopify_product', product(7))!).query).toBe(SHOPIFY_READ_DOCUMENTS.shopify_product_read);
+    // By the run's form, never by the type the GID names: a GID of the other form reads nothing.
+    expect(shopifyTargetReadBody('shopify_product', image(7))).toBeNull();
+    expect(shopifyTargetReadBody('shopify_media_alt', product(7))).toBeNull();
+    expect(shopifyTargetReadBody('shopify_media_alt', video(7))).toBeNull();
+    expect(shopifyTargetReadBody('shopify_media_alt', 'gid://shopify/MediaImage/0')).toBeNull();
   });
 
   it('writes an image\'s alt, a cleared one as the empty string, and nothing else', () => {
@@ -210,11 +213,14 @@ describe('the grants for a media run', () => {
     expect(await client(list).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).not.toEqual({ kind: 'not_granted' });
     expect(await client(list).graphqlRead(ENDPOINT, { form: 'shopify_products_list', afterId: 0, filters: {} })).toEqual({ kind: 'not_granted' });
     expect(await client(products).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).toEqual({ kind: 'not_granted' });
-    const read = withShopifyRead(base, HOST, { phase: 'read', targets: [image(1)] });
+    const read = withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [image(1)] });
     expect(await client(read).graphqlRead(ENDPOINT, { form: 'shopify_media_read', gid: image(2) })).toEqual({ kind: 'not_granted' });
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', targets: [video(1)] })).toThrow(/product or image GIDs/);
-    expect(() => withShopifyApply(base, HOST, { reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(/after-states their form can write/);
-    expect(() => withShopifyApply(base, HOST, { reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(/after-states their form can write/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/GIDs of the form the run writes/);
+    // The whole refusal, word for word: it names the run's form, never a GID's type.
+    const refusal = new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(refusal);
+    // A valid GID of the other form is refused with the same words.
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(refusal);
   });
 });
 
@@ -351,6 +357,16 @@ afterEach(() => {
 });
 
 describe('reading a store\'s images', () => {
+  it('asks for the read of its targets by the run\'s image form, never as a product\'s', async () => {
+    fill(1);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    const asked: (ShopifyReadPhase | 'none')[] = [];
+    await runBulkPreview(id, deps({ clientFor: (_run, _q, read) => { asked.push(read ?? 'none'); return null; } }));
+    expect(asked).toEqual([{ phase: 'read', form: 'shopify_media_alt', targets: [image(11), image(12)] }]);
+  });
+
   it('lists the images of each product, not its video, each page under a grant for the media list\'s one body', async () => {
     fill(2);
     const id = startedList();
@@ -376,7 +392,7 @@ describe('reading a store\'s images', () => {
     fill(1);
     s.products.get(10)![0]!.alt = 'New alt';
     const id = await previewed();
-    expect(minted.at(-1)).toEqual({ phase: 'read', targets: [image(11), image(12)] });
+    expect(minted.at(-1)).toEqual({ phase: 'read', form: 'shopify_media_alt', targets: [image(11), image(12)] });
     expect(targets(id).map((t) => t.change)).toEqual(['unchanged', 'update']);
     expect(ledger.loadTarget(id, targets(id)[1]!.seq)!.after).toEqual({ absent: false, value: { alt: 'New alt' } });
     const before = engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { before: string }[];

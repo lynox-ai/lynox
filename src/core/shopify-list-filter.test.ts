@@ -453,7 +453,7 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-judge-rule.ts | if (form === \'shopify_media\') return [];',
     // Whether a judge on this form decides metafields: only the metafield form's does.
     'core/bulk-judge-rule.ts | return form === \'shopify_metafields\';',
-    'core/bulk-ledger.ts | if (this.shopifyFormOfRun(run) === \'shopify_product\') for (c',
+    'core/bulk-ledger.ts | if (form === \'shopify_product\' || (form === null && this.isS',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
     // The write form of each stored form: the image list writes images, the metafield list a

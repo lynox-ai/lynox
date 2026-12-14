@@ -43,7 +43,7 @@ const base: CapabilityContract = {
   version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [],
   hostPatterns: [HOST], pathPatterns: [], paramConstraints: {},
 };
-const apply = withShopifyApply(base, HOST, { reads: [P1], writes: [W1] });
+const apply = withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1], writes: [W1] });
 
 let sent: { method: string; body: string | undefined }[];
 let attached: string[];

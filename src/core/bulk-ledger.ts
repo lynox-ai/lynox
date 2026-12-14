@@ -2785,7 +2785,7 @@ export class BulkLedger {
     // Only a run that writes its plan: an undo writes back the before-image it read.
     if (runRow?.kind !== 'apply') return { seqs: [], of: 0, read: false, products: false, seen: 0 };
     const judged = (runRow.judge_rule ?? null) !== null;
-    let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
+    let products = runRow !== undefined && this.isShopifyRun(runRow);
     const htmlFields = this.htmlFieldsOf(runId);
     const claimTypes = this.claimTypesOf(runRow);
     const rows = this.engineDb.getDb().prepare(
@@ -3228,8 +3228,11 @@ export class BulkLedger {
   private writeKeysOf(run: RunRow): BulkWriteKeys {
     const host = externalHostOf(run.target_system);
     if (host === null) return { host: null, form: null, method: null, kinds: [] };
-    const form = this.shopifyFormOfRun(run);
-    if (form !== null) return { host, form, method: SHOPIFY_PROBE_METHOD, kinds: [form] };
+    if (this.isShopifyRun(run)) {
+      const form = this.shopifyFormOfFamily(run);
+      // A Shopify run whose form cannot be told writes nothing, so it covers nothing either.
+      return form === null ? { host, form: null, method: null, kinds: [] } : { host, form, method: SHOPIFY_PROBE_METHOD, kinds: [form] };
+    }
     return { host, form: null, method: parseContractMethods(run.contract_json), kinds: [...new Set(parseContractPaths(run.contract_json).map(resourceKindOf))] };
   }
 
@@ -3630,19 +3633,27 @@ export class BulkLedger {
    * store host that names one verb is an ordinary one.
    */
   private shopifyFormOfRun(run: RunRow): ShopifyWriteForm | null {
+    return this.isShopifyRun(run) ? this.shopifyFormOfFamily(run) : null;
+  }
+
+  /**
+   * Whether a run is a Shopify run: on a store host, and its contract names no single write verb
+   * (see {@link shopifyFormOfRun}). Asked apart from its form: a Shopify run whose form cannot be
+   * told is still one, so it is switched off, counted and probed as one, and writes nothing.
+   */
+  private isShopifyRun(run: RunRow): boolean {
     const host = externalHostOf(run.target_system);
-    if (host === null || !isShopifyStoreHostName(host)) return null;
-    return parseContractMethods(run.contract_json) === null ? this.shopifyFormOfFamily(run) : null;
+    return host !== null && isShopifyStoreHostName(host) && parseContractMethods(run.contract_json) === null;
   }
 
   /**
    * The form a Shopify run's targets are written with, from the list its family was planned from:
-   * the run's own list source, or for an undo the one of the run it takes back. A store's images
-   * are written with `shopify_media_alt`; anything else on a store host with `shopify_product`.
+   * the run's own list source, or for an undo the one of the run it takes back. Null where no list
+   * form of a store is found: no form is assumed, so no read or write is built for such a run.
    */
-  private shopifyFormOfFamily(run: RunRow): ShopifyWriteForm {
+  private shopifyFormOfFamily(run: RunRow): ShopifyWriteForm | null {
     const form = this.listFormOfFamily(run);
-    return form !== null && isShopifyListForm(form) ? shopifyWriteFormOfList(form) : 'shopify_product';
+    return form !== null && isShopifyListForm(form) ? shopifyWriteFormOfList(form) : null;
   }
 
   /**
@@ -3773,13 +3784,15 @@ export class BulkLedger {
    * form its family was planned from — for an undo, and an undo of an undo, the run the family
    * started from (`source_run_id`, upward). A product of a Shopify run holds its description as
    * HTML whatever the list form says, and whether one is found (sec-core F6): the form may add HTML
-   * fields, never take that one away.
+   * fields, never take that one away. A Shopify run whose form cannot be told assumes no form for
+   * its writes, but its values are still checked as a product's: the check stays the stricter one.
    */
   htmlFieldsOf(runId: string): readonly string[] {
     const run = this.runRow(runId);
     if (!run) return [];
     const fields = new Set(htmlFieldsOfListForm(this.listFormOfFamily(run)));
-    if (this.shopifyFormOfRun(run) === 'shopify_product') for (const f of htmlFieldsOfListForm('shopify')) fields.add(f);
+    const form = this.shopifyFormOfRun(run);
+    if (form === 'shopify_product' || (form === null && this.isShopifyRun(run))) for (const f of htmlFieldsOfListForm('shopify')) fields.add(f);
     return [...fields];
   }
 
@@ -3861,7 +3874,7 @@ export class BulkLedger {
    *  approved or resumed, and its apply halts before it writes, so that switching the reads off
    *  stops its writes as well. An undo is exempt: it only takes back what an approved run wrote. */
   private isShopifyRunSwitchedOff(run: RunRow): boolean {
-    return run.kind === 'apply' && this.shopifyFormOfRun(run) !== null && !shopifyBulkReadEnabled();
+    return run.kind === 'apply' && this.isShopifyRun(run) && !shopifyBulkReadEnabled();
   }
 
   /** {@link isShopifyRunSwitchedOff} by id, for the apply effect: asked on every pass. */
@@ -3876,8 +3889,10 @@ export class BulkLedger {
   private writeFormOfRun(run: RunRow): 'measured' | 'unmeasured' | null {
     const host = externalHostOf(run.target_system);
     if (host === null || run.list_state === 'pending') return null;
-    const form = this.shopifyFormOfRun(run);
-    if (form !== null) return this.shopifyRunMeasured(run, form) ? 'measured' : 'unmeasured';
+    if (this.isShopifyRun(run)) {
+      const form = this.shopifyFormOfFamily(run);
+      return form !== null && this.shopifyRunMeasured(run, form) ? 'measured' : 'unmeasured';
+    }
     return writeFormOf(host, parseContractPaths(run.contract_json), parseContractMethods(run.contract_json));
   }
 
@@ -4755,16 +4770,23 @@ export class BulkLedger {
    * the read of each writing target, and the write of the after-state each holds
    * (`withShopifyApply`). Null for a run that is not a Shopify run — one whose target system is not
    * a store host, or one with a writing target whose GID is not of its form's type (a product's, or
-   * an image's). An undo's rows hold the source's before-images as their after-states, and its
-   * form is its source's, so the same holds for it.
+   * an image's), or one whose form cannot be told (no store list form in its family): no form is
+   * assumed for it, so nothing is granted and its apply halts. An undo's rows hold the source's
+   * before-images as their after-states, and its form is its source's, so the same holds for it.
    */
   shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields?: { fields: string[]; unguarded: string[] } } | null {
     const run = this.runRow(runId);
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;
     const form = this.shopifyFormOfFamily(run);
-    if (form === 'shopify_product_metafields') return this.shopifyMetafieldApplyOf(runId, run);
-    const gidNumber = form === 'shopify_media_alt' ? mediaImageGidNumber : productGidNumber;
+    // One case per form and none for anything else: a form added to the union is a type error here.
+    let gidNumber: (gid: string) => number | null;
+    switch (form) {
+      case null: return null;
+      case 'shopify_product_metafields': return this.shopifyMetafieldApplyOf(runId, run);
+      case 'shopify_media_alt': gidNumber = mediaImageGidNumber; break;
+      case 'shopify_product': gidNumber = productGidNumber; break;
+    }
     const rows = this.engineDb.getDb().prepare(
       `SELECT seq, target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
     ).all(runId) as { seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null; to_send: number }[];
@@ -5489,7 +5511,7 @@ export class BulkLedger {
       // a write never sends one seo field without the other.
       const run = this.runRow(runId);
       // Stored canonical in its HTML fields (1130), as the markup check read it.
-      const after = this.canonicalAfterOf(runId, run !== undefined && this.shopifyFormOfRun(run) !== null && !before.absent && isPlainRecord(before.value) && isPlainRecord(verdict.after)
+      const after = this.canonicalAfterOf(runId, run !== undefined && this.isShopifyRun(run) && !before.absent && isPlainRecord(before.value) && isPlainRecord(verdict.after)
         ? shopifyPairedAfter(verdict.after, before.value)
         : verdict.after, before.absent ? null : before.value);
       // The rule bounds the verdict as the model wrote it; the canonical form, which is what is
