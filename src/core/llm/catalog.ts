@@ -275,9 +275,10 @@ const ANTHROPIC_MODELS: ReadonlyArray<CatalogModel> = [
 ];
 
 /**
- * Anthropic models this version knows and prices but does not offer: they are not in the
- * catalog, so no picker lists them, and PUT /api/config refuses them as a tier slot or as the
- * background model. Empty while every known Anthropic model is offered. Holding one back
+ * Anthropic models taken out of the catalog on purpose: no picker lists them, and PUT
+ * /api/config refuses them as a tier slot or as the background model. Empty: no model is
+ * withheld through this list. A known model that was never added to the catalog is not
+ * covered here and is not refused by this check. Holding one back
  * means moving its entry here from ANTHROPIC_MODELS and, for a balanced Sonnet, also dropping
  * it from SERVED_BALANCED_SONNET_IDS (types/models.ts), so `balanced_model` refuses it too.
  * Its prices stay in MODEL_CAPABILITIES, so a run that already used it is still costed.
