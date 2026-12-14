@@ -1108,6 +1108,14 @@ const WP_TEMPLATES = /\/wp\/v2\/templates(?:\/.*)?$/;
  * with, and with trailing dots, which IIS drops.
  */
 const WP_XMLRPC = /\/xmlrpc\.php\.*(?:\/.*)?$/;
+/** WordPress's abilities route, every route under it (`wp-abilities/v1`). */
+const WP_ABILITIES = /\/wp-abilities\/v\d+(?:\/.*)?$/;
+/**
+ * The routes that serve the site's abilities over MCP, every route under them: the MCP adapter
+ * plugin's default route and its own namespace, and WooCommerce's own route, which served them
+ * before WooCommerce 11.3.
+ */
+const WP_MCP = /\/(?:mcp\/mcp-adapter-[a-z0-9-]+|mcp-adapter\/v\d+\/[^/]+|woocommerce\/mcp)(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1230,6 +1238,9 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // launch setup switches on. Every write under either counts.
   { path: WOO('blueprint(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s blueprint route can import a step that sets the site\'s options, the sender of every shop email included, installs and activates plugins and themes whose code then runs with every right the site has, or changes the site\'s database' },
   { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders' },
+  // WooCommerce's mobile app routes sign the app in to the shop: they issue an application
+  // password for the user and revoke it. Every write under them counts.
+  { path: WOO('mobile-app(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s mobile app route can issue a new password with which another device signs in as the user this request is signed in with' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
@@ -1248,6 +1259,13 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // is on by default. Its post methods write and publish a post of any type, a shop email included,
   // which this reading does not follow into the XML body: every write there counts. A read, by GET,
   // keeps its flow.
+  // WordPress's abilities route runs an ability a plugin registered, and WooCommerce registers
+  // abilities that change an order's status, add a note for the customer, and create, update or
+  // delete a product, its stock fields included (src/Internal/Abilities). A read-only ability runs
+  // by GET and keeps its flow; every other run counts, whichever plugin registered the ability, and
+  // so does every write to a route that serves the abilities over MCP.
+  { path: WP_ABILITIES, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
+  { path: WP_MCP, fields: 'any', effect: 'third_party_mail', says: 'An MCP route on the site can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
   { path: WP_XMLRPC, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
@@ -1351,6 +1369,8 @@ export function outboundEffectReasons(
       || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
     if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
   }
+  // A route of the table that serves the tools already says what a tool call there does.
+  if (reading.toolCall && reasons.length === 0) reasons.push(TOOL_CALL_SAYS);
   if (reading.unclear) {
     const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
     if (!reasons.includes(unclear)) reasons.push(unclear);
@@ -1399,13 +1419,121 @@ interface WriteRequestReading {
    * reads as an entry that cannot be read.
    */
   readonly metaValues: readonly unknown[];
+  /**
+   * It calls a tool of an MCP server, on any host: a JSON-RPC request with the method
+   * `tools/call`, alone or in a batch, or a body not read that names that method. A WordPress
+   * site serves its abilities over MCP on routes a plugin may name freely, and a tool there runs
+   * the same abilities as the abilities route; elsewhere a tool's effect is not known either.
+   * Another JSON-RPC method keeps its flow.
+   */
+  readonly toolCall: boolean;
+}
+
+/**
+ * The text of a body as a server that detects JSON's encoding reads it: UTF-32 or UTF-16 by the
+ * NUL bytes among its first bytes, otherwise UTF-8 (without a byte order mark). The body leaves as
+ * UTF-8, so text written with NUL between its characters arrives as UTF-16 or UTF-32; a UTF-16 or
+ * UTF-32 byte order mark (bytes FE and FF) cannot arrive that way, a UTF-8 one can.
+ */
+function decodedJsonText(text: string): string {
+  const bytes = Buffer.from(text, 'utf8');
+  const at = (i: number): number => bytes[i] ?? -1;
+  const utf32 = (from: number, bigEndian: boolean): string => {
+    let out = '';
+    for (let i = from; i + 3 < bytes.length; i += 4) {
+      const code = bigEndian ? bytes.readUInt32BE(i) : bytes.readUInt32LE(i);
+      out += code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    }
+    return out;
+  };
+  const utf16 = (from: number, bigEndian: boolean): string => {
+    const even = Buffer.from(bytes.subarray(from, from + ((bytes.length - from) & ~1)));
+    return (bigEndian ? even.swap16() : even).toString('utf16le');
+  };
+  if (at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf) return text.slice(1);
+  if (bytes.length >= 4) {
+    if (at(0) === 0) return at(1) !== 0 ? utf16(0, true) : utf32(0, true);
+    if (at(1) === 0) return at(2) !== 0 || at(3) !== 0 ? utf16(0, false) : utf32(0, false);
+  } else if (bytes.length === 2) {
+    if (at(0) === 0) return utf16(0, true);
+    if (at(1) === 0) return utf16(0, false);
+  }
+  return text;
+}
+
+/** A JSON string token, whole: on text that parses as JSON, matched from the start, these align. */
+const JSON_STRING_TOKEN = /"(?:[^"\\]+|\\.)*"/g;
+
+/**
+ * A key or value folded as a server that matches keys without regard to case folds it: Unicode
+ * simple folding also takes the long s and the Kelvin sign for `s` and `k`.
+ */
+const foldedName = (value: string): string => value.toUpperCase().toLowerCase();
+
+/**
+ * Whether JSON that parses calls a tool: a key spelled `jsonrpc` in any case, and a key spelled
+ * `method` in any case whose value is `tools/call` in any case ({@link foldedName}). Every key counts, a repeated one
+ * and one at any depth too, since a server may keep a repeated key's first value or match a key
+ * without regard to case; a batch is covered with it.
+ */
+function jsonCallsTool(json: string): boolean {
+  let rpc = false;
+  const methods: string[] = [];
+  const tokens = [...json.matchAll(JSON_STRING_TOKEN)];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const colonAt = /\s*:\s*/y;
+    colonAt.lastIndex = token.index + token[0].length;
+    const colon = colonAt.exec(json);
+    if (colon === null) continue;
+    const key = foldedName(JSON.parse(token[0]) as string);
+    if (key === 'jsonrpc') rpc = true;
+    const next = tokens[i + 1];
+    if (key === 'method' && next !== undefined && next.index === token.index + token[0].length + colon[0].length) {
+      methods.push(JSON.parse(next[0]) as string);
+    }
+  }
+  return rpc && methods.some((method) => foldedName(method.trim()) === 'tools/call');
+}
+
+/**
+ * Whether a body that does not parse names `tools/call`: its NUL bytes dropped and its JSON string
+ * escapes resolved (`\uXXXX`, and a backslash before any other character), as a lenient server
+ * decodes it. In doubt, a body that names it is held.
+ */
+function namesToolCall(text: string): boolean {
+  const unescaped = text.replace(/\0/g, '').replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(.)/gs, '$1');
+  return /tools\/call/i.test(unescaped);
+}
+
+/**
+ * Whether a body calls a tool of an MCP server ({@link WriteRequestReading.toolCall}): JSON that
+ * parses as sent, or once decoded by its encoding, by its keys; a body that parses neither way by
+ * what it names, read both ways. A body decoded by its encoding is read with its NUL bytes dropped
+ * as well, as a server that drops them reads it. A reading that fails holds.
+ */
+function bodyCallsTool(text: string): boolean {
+  const parses = (candidate: string): boolean => {
+    try { JSON.parse(candidate); return true; } catch { return false; }
+  };
+  try {
+    if (parses(text)) return jsonCallsTool(text);
+    const decoded = decodedJsonText(text);
+    const stripped = text.replace(/\0/g, '');
+    if (stripped !== decoded && stripped !== text && parses(stripped) && jsonCallsTool(stripped)) return true;
+    if (decoded !== text && parses(decoded)) return jsonCallsTool(decoded);
+    return namesToolCall(text) || namesToolCall(decoded);
+  } catch {
+    return true;
+  }
 }
 
 /**
  * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
  * WooCommerce namespace, or WooCommerce.com's or the email editor's (`wccom-site/v3`,
  * `woocommerce-email-editor/v1`): a path a WordPress site serves, under its own REST prefix or a
- * renamed one. Each namespace the field table names is here, so a path of it that does not
+ * renamed one, and the routes that run the site's abilities (`wp-abilities/v1`, the MCP adapter's
+ * and WooCommerce's MCP routes). Each namespace the field table names is here, so a path of it that does not
  * normalize cleanly is held wherever it is served. A version counts where a slash, a space or a
  * line break follows it or the path ends: WordPress matches a route up to a final line break. A
  * `&` or `=` right after it does not count, and WordPress does not reach that route either, since
@@ -1416,7 +1544,7 @@ interface WriteRequestReading {
  * endpoint (`xmlrpc.php`, with trailing dots) counts where a slash, a space or a line break follows it
  * or the path ends.
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor|wp-abilities|mcp-adapter)\/v\d+(?:[/\s]|$)|\/(?:woocommerce\/mcp|mcp\/mcp-adapter-[a-z0-9-]+)(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every
@@ -1437,7 +1565,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [] }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1455,6 +1583,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const fields = new Set<string>();
   const jsonBodies: unknown[] = [];
   const metaValues: unknown[] = [];
+  let toolCall = false;
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
@@ -1509,6 +1638,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
     const large = text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES;
     let parses = false;
+    toolCall ||= bodyCallsTool(text);
     if (!large || jsonAlone) {
       try { jsonBodies.push(JSON.parse(text) as unknown); parses = true; } catch { /* not JSON: read as a form below */ }
     }
@@ -1539,7 +1669,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const legacyApi = namesLegacyApi(url, parsed, body);
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues };
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall };
 }
 
 /**
@@ -1613,6 +1743,9 @@ export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   part_unread: 'a part of this request cannot be read here, so what it sets is not known',
 };
 
+/** The fixed text a write that calls a tool of an MCP server gets ({@link WriteRequestReading.toolCall}). */
+export const TOOL_CALL_SAYS = 'A tool call to an MCP server runs a tool the server offers, with an effect lynox cannot read: on a WordPress site it can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer';
+
 /**
  * The entries of {@link OUTBOUND_EFFECT_FIELDS} on a reading's routes, in table order. A path that
  * does not normalize cleanly counts for the entries bound to its host, as in
@@ -1640,6 +1773,7 @@ function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null
     const metaField = reading.everyField ? 'meta_data' : reading.metaValues.map((v) => metaDataField(v, fields, meta)).find((f) => f !== null);
     if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
   }
+  if (reading.toolCall) return { field: 'method', effect: 'third_party_mail', says: TOOL_CALL_SAYS };
   if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS[reading.unclearWhy ?? 'route'] };
   return null;
 }
