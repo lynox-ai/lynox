@@ -1254,6 +1254,20 @@ export class Session {
       lateChips.abort.abort();
       await lateChips.done;
     }
+    // The agent's helper total as this run finds it. It is zeroed only when the agent gets the
+    // turn (`Agent.send`), so until then it still holds the last run's helper spend, chip call
+    // included, which is already on that run's row. A run stopped before the send records only
+    // what was added since (`helperCostOfRun`).
+    const helperAgentAtStart = this.agent;
+    const helperUsdAtStart = this.agent?.getHelperCostUsd?.() ?? 0;
+    /** This run's own helper spend, for its row. */
+    const helperCostOfRun = (sent: boolean): number => {
+      const now = this.agent?.getHelperCostUsd?.() ?? 0;
+      // Sent: the agent zeroed its total at the send, so all of it is this run's. Rebuilt since
+      // (`_recreateAgent`): the new agent's total is this run's too.
+      if (sent || this.agent !== helperAgentAtStart) return now;
+      return Math.max(0, now - helperUsdAtStart);
+    };
 
     // A config change may have moved the cost ceiling: clamp the session's tier again,
     // through the same chokepoint the constructor uses and from what the session was asked
@@ -2226,7 +2240,7 @@ export class Session {
           tokensCacheWrite: failedCacheWrite,
           // Display, like the success path: the helper already debited itself, so this
           // number must include it while `onAfterRun` below must not.
-          costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
+          costUsd: failedCostUsd + helperCostOfRun(sentToAgent),
           // The tool calls this run made before it failed. The success path has
           // always stamped this; the failure path did not, so a failed run
           // reported 0 tools no matter how much work it had done. That reads as

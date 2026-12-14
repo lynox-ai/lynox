@@ -2571,17 +2571,6 @@ export class RunHistory {
   }
 
   /**
-   * Canonical per-thread totals — the SINGLE source of truth for a thread's
-   * cumulative cost/tokens. Sums every recorded run for the session (LLM +
-   * voice + spawned sub-runs, excluding only in-flight `running` rows), so it
-   * matches the per-thread group total shown in Run History.
-   *
-   * `threads.total_cost_usd` used to be OVERWRITTEN with the last run's cost
-   * each turn (session.ts) — a 20-run thread showed one turn's spend. Stamping
-   * the thread row from this getter at run-end makes it self-healing: any
-   * historically-wrong value is corrected on the thread's next run.
-   */
-  /**
    * Add `usd` to a finished run's stored cost, in one statement so a concurrent write of the same
    * row cannot lose either. For spend that comes after the run's own record: the follow-up chip
    * call (`Session.followUpsAfterRun`). Returns whether a row took it; a run that is missing or
@@ -2593,6 +2582,17 @@ export class RunHistory {
     return info.changes > 0;
   }
 
+  /**
+   * Canonical per-thread totals — the SINGLE source of truth for a thread's
+   * cumulative cost/tokens. Sums every recorded run for the session (LLM +
+   * voice + spawned sub-runs, excluding only in-flight `running` rows), so it
+   * matches the per-thread group total shown in Run History.
+   *
+   * `threads.total_cost_usd` used to be OVERWRITTEN with the last run's cost
+   * each turn (session.ts) — a 20-run thread showed one turn's spend. Stamping
+   * the thread row from this getter at run-end makes it self-healing: any
+   * historically-wrong value is corrected on the thread's next run.
+   */
   getThreadTotals(sessionId: string): { cost_usd: number; tokens_in: number; tokens_out: number } {
     const row = this.db.prepare(`
       SELECT COALESCE(SUM(cost_usd), 0) as cost_usd,

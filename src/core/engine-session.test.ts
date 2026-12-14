@@ -5086,6 +5086,27 @@ describe('the follow-up chip call after a run', () => {
     await expect(chips).resolves.toBeNull();
   });
 
+  it('a run stopped before it sends records none of the last run\'s helper spend: that is on the last run\'s row', async () => {
+    // The agent zeroes its helper total only when it gets the turn. Until then it holds the last
+    // run's helper spend, chip call included, which the chip call already added to that run's row.
+    const { engine, session, chipSignal, release } = await sessionWithChipsOut();
+    const LAST_RUN_HELPER_USD = 0.5;
+    (session as unknown as { agent: ChipAgent }).agent.getHelperCostUsd = () => LAST_RUN_HELPER_USD;
+    const rh = engine.getRunHistory()!;
+    const updates = (rh.updateRun as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const before = updates.length;
+    const next = session.run('second');
+    await vi.waitFor(() => expect(chipSignal()?.aborted).toBe(true));
+    session.abort();
+    release();
+    await expect(next).rejects.toBeInstanceOf(RunAbortedError);
+    const stopped = updates.slice(before)
+      .map((c) => c[1] as { costUsd?: number; status?: string })
+      .find((u) => u?.status === 'aborted' || u?.status === 'failed');
+    expect(stopped, 'the stopped run is recorded').toBeDefined();
+    expect(stopped!.costUsd ?? 0, 'none of the last run\'s helper spend').toBeLessThan(LAST_RUN_HELPER_USD);
+  });
+
   it('without a stop, the new run goes on once the chips have cleared, and only then', async () => {
     const { session, chipSignal, release } = await sessionWithChipsOut();
     const next = session.run('second');
