@@ -25,12 +25,23 @@ export const TOOL_RESULT_CONTINUATION_HINT =
   '[The block(s) above are results of your own tool calls — continue the task or briefly confirm. This is not a new user message.]';
 
 /**
- * Text block the agent adds to a terminal tool's result carrier when the turn has no reply text
- * yet: the model put tool steps and chips out, but no answer. The agent asks once for the reply
- * (see the `endsTurn` branch in agent.ts). Like the continuation hint it is model-only and must
- * never render as a bubble; shared so the append and the suppression cannot drift apart.
+ * Text block the agent adds to a terminal tool's result carrier when no reply text came after the
+ * turn's last step: the model put tool steps (and perhaps remarks between them) and chips out, but
+ * no answer. The agent asks once for the reply (see the `endsTurn` branch in agent.ts). The answer
+ * may also stand in the response that called the last tools; the request says not to repeat it
+ * then, but to close with one short sentence, and says that notes on what was still being checked
+ * are not an answer. Like the
+ * continuation hint it is model-only and must never render as a bubble; shared so the append and
+ * the suppression cannot drift apart.
  */
 export const MISSING_REPLY_PROMPT =
+  '[Your turn ended with the follow-up suggestions, and no text came after your last step. If your answer to the user is not written yet, write it now, as text. Notes on what you were still checking are not an answer. If the answer already stands above, do not repeat it: write one short closing sentence instead. The suggestions are already shown: do not call suggest_follow_ups again.]';
+
+/**
+ * The earlier wording of {@link MISSING_REPLY_PROMPT}. Stored threads still carry it, so it stays
+ * hidden from rendering the same way; the agent no longer sends it.
+ */
+export const LEGACY_MISSING_REPLY_PROMPT =
   '[Your turn ended with the follow-up suggestions but without any reply text, so the user sees no answer. Write your reply to the user now, as text. The suggestions are already shown: do not call suggest_follow_ups again.]';
 
 /**
@@ -467,7 +478,7 @@ export function projectMessages(
       if (Array.isArray(content) && content.length > 0
         && content.every((b) => b.type === 'tool_result'
           || (b.type === 'text' && b.text === TOOL_RESULT_CONTINUATION_HINT)
-          || (b.type === 'text' && b.text === MISSING_REPLY_PROMPT)
+          || (b.type === 'text' && (b.text === MISSING_REPLY_PROMPT || b.text === LEGACY_MISSING_REPLY_PROMPT))
           || (b.type === 'text' && b.text !== undefined && b.text.startsWith(TOOL_GUIDANCE_MARKER)))) {
         // Tool-result carrier (incl. a degenerate hint-only turn): merge any
         // tool_results into previously-emitted tool calls; the hint never

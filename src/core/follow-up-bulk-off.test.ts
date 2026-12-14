@@ -42,7 +42,7 @@ vi.mock('./metered-request.js', async () => {
 import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
-import { dropBulkOffFollowUpInput, dropBulkOffFollowUps, turnAssistantText, turnHasReplyText } from './follow-up-fallback.js';
+import { dropBulkOffFollowUpInput, dropBulkOffFollowUps, turnAssistantText, turnHasReplyText, turnHasReplyTextAfterLastToolResult, lastToolBatchNames } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
 import { MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, THINKING_ONLY_PLACEHOLDER } from './render-projection.js';
 
@@ -207,6 +207,104 @@ describe('turnHasReplyText', () => {
       chipsOnly,
     ];
     expect(turnHasReplyText(earlierTurn)).toBe(false);
+  });
+});
+
+describe('turnHasReplyTextAfterLastToolResult', () => {
+  const chipsOnly = { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'f1', name: 'suggest_follow_ups', input: {} }] };
+  const question = { role: 'user' as const, content: 'wann wurde das eingeführt?' };
+  const search = (id: string, remark: string) => ({
+    role: 'assistant' as const,
+    content: [{ type: 'text' as const, text: remark }, { type: 'tool_use' as const, id, name: 'web_research', input: {} }],
+  });
+  const result = (id: string) => ({ role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: id, content: 'nichts' }] });
+
+  it('stops the walk at the last tool result: remarks before it are not a reply', () => {
+    const turn = [question, search('t1', 'Die erste Suche hat nichts geliefert.'), result('t1'), search('t2', 'Ich prüfe deshalb weiter.'), result('t2'), chipsOnly];
+    expect(turnHasReplyTextAfterLastToolResult(turn)).toBe(false);
+    // The whole-turn reading still sees text, which is why it alone missed this form.
+    expect(turnHasReplyText(turn)).toBe(true);
+  });
+
+  it('counts text in the terminal response itself, and an answer after the last tool result', () => {
+    const terminal = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Hier ist die Antwort.' }, ...chipsOnly.content] };
+    expect(turnHasReplyTextAfterLastToolResult([question, search('t1', 'Ich suche.'), result('t1'), terminal])).toBe(true);
+    expect(turnHasReplyTextAfterLastToolResult([question, { role: 'assistant' as const, content: 'Die Antwort.' }])).toBe(true);
+  });
+
+  it('reads across a continuation the engine sent, and not past a message the user typed', () => {
+    const acrossContinuation = [
+      question,
+      search('t1', 'Ich suche.'),
+      result('t1'),
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Der Anfang der Antwort' }] },
+      { role: 'user' as const, content: MAX_TOKENS_CONTINUATION_PROMPT },
+      chipsOnly,
+    ];
+    expect(turnHasReplyTextAfterLastToolResult(acrossContinuation, new Set([MAX_TOKENS_CONTINUATION_PROMPT]))).toBe(true);
+    // Without the continuation set the same string reads as a typed message and ends the walk.
+    expect(turnHasReplyTextAfterLastToolResult(acrossContinuation)).toBe(false);
+    const earlierTurn = [
+      { role: 'user' as const, content: 'eins' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Antwort eins' }] },
+      { role: 'user' as const, content: 'zwei' },
+      chipsOnly,
+    ];
+    expect(turnHasReplyTextAfterLastToolResult(earlierTurn)).toBe(false);
+    const typedAsBlocks = [
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Antwort eins' }] },
+      { role: 'user' as const, content: [{ type: 'text' as const, text: 'zwei' }] },
+      chipsOnly,
+    ];
+    expect(turnHasReplyTextAfterLastToolResult(typedAsBlocks)).toBe(false);
+  });
+
+  it('does not count whitespace or the placeholder of a thinking-only response as a reply', () => {
+    expect(turnHasReplyTextAfterLastToolResult([
+      question,
+      search('t1', 'Ich suche.'),
+      result('t1'),
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: THINKING_ONLY_PLACEHOLDER }] },
+      { role: 'user' as const, content: THINKING_ONLY_CONTINUATION_PROMPT },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: '  \n ' }, ...chipsOnly.content] },
+    ], new Set([THINKING_ONLY_CONTINUATION_PROMPT]))).toBe(false);
+  });
+});
+
+describe('lastToolBatchNames', () => {
+  const chipsOnly = { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'f1', name: 'suggest_follow_ups', input: {} }] };
+
+  it('names the tools of the batch whose results are the last of the turn', () => {
+    expect(lastToolBatchNames([
+      { role: 'user' as const, content: 'richte das ein' },
+      { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 't1', name: 'web_research', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't1', content: 'x' }] },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Frage:' }, { type: 'tool_use' as const, id: 't2', name: 'ask_user', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't2', content: 'B' }] },
+      chipsOnly,
+    ])).toEqual(['ask_user']);
+  });
+
+  it('is empty when the turn has no tool result, and does not reach into an earlier turn', () => {
+    expect(lastToolBatchNames([{ role: 'user' as const, content: 'hi' }, chipsOnly])).toEqual([]);
+    expect(lastToolBatchNames([
+      { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 't1', name: 'ask_user', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't1', content: 'B' }] },
+      { role: 'assistant' as const, content: 'Danke.' },
+      { role: 'user' as const, content: 'nächste Frage' },
+      chipsOnly,
+    ])).toEqual([]);
+  });
+
+  it('reads across a continuation the engine sent', () => {
+    expect(lastToolBatchNames([
+      { role: 'user' as const, content: 'hi' },
+      { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 't1', name: 'ask_secret', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 't1', content: 'ok' }] },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: THINKING_ONLY_PLACEHOLDER }] },
+      { role: 'user' as const, content: THINKING_ONLY_CONTINUATION_PROMPT },
+      chipsOnly,
+    ], new Set([THINKING_ONLY_CONTINUATION_PROMPT]))).toEqual(['ask_secret']);
   });
 });
 
