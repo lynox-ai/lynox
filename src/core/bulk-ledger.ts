@@ -3714,25 +3714,14 @@ export class BulkLedger {
   }
 
   /**
-   * {@link shopifyApplyOf} for a metafield run: each target read over every bound field, each
-   * field's definition read again before the first write, and per target the writes its row holds
-   * — a set of the fields with a value, as the bound type and with the digest the run expects
-   * (the preview's read, or for an undo its source's own write), and, on an undo only, a removal
-   * of the fields that were empty before. Null for a run without a binding (fail-closed). A
-   * target whose row a write cannot be built from — a field not bound, a digest not known, an
-   * empty value on a run that is not an undo — is left out, like a write the markup check
-   * refuses: no grant is minted for it, and the apply halts at it (`contract`). The one exception
-   * is an undo target whose source write was not read back: no digest guards a write there, and
-   * it is listed as `unguarded`, which the apply counts as a conflict.
-   */
-  /**
    * What a translation run may send: each target's read, and for each target to change, its one
-   * text — registered against the digest its read found for the text translated, or removed where
-   * the after-state leaves no translation (an undo of a text that had none). A target whose key is
+   * text — registered against the digest its read found for the text translated, or, on an undo
+   * only, removed where the after-state leaves no translation (the source wrote a text that had
+   * none). A run that is not an undo never removes: its target is left out. A target whose key is
    * no translation target grants nothing for the run; one whose text or digest does not fit is left
    * out, so its write is refused before it is sent and the apply halts (`contract`).
    */
-  private shopifyTranslationApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
+  private shopifyTranslationApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
     const rows = this.engineDb.getDb().prepare(
       `SELECT target_key, change, before, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
     ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null }[];
@@ -3750,14 +3739,27 @@ export class BulkLedger {
       if (after === undefined || before.absent || Object.keys(after).length !== 1 || !Object.hasOwn(after, field)) continue;
       const value = after[field];
       const digest = before.digests?.[field];
-      if (value === null) writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
-      else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
+      if (value === null) {
+        if (run.kind === 'undo') writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
+      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
         writes.push({ form: 'shopify_product_translation', op: 'register', gid: target.gid, after: { [field]: value }, locale: target.locale, digests: { [field]: digest } });
       }
     }
     return { form: 'shopify_product_translation', reads, writes, markupRuleChanged: false };
   }
 
+  /**
+   * {@link shopifyApplyOf} for a metafield run: each target read over every bound field, each
+   * field's definition read again before the first write, and per target the writes its row holds
+   * — a set of the fields with a value, as the bound type and with the digest the run expects
+   * (the preview's read, or for an undo its source's own write), and, on an undo only, a removal
+   * of the fields that were empty before. Null for a run without a binding (fail-closed). A
+   * target whose row a write cannot be built from — a field not bound, a digest not known, an
+   * empty value on a run that is not an undo — is left out, like a write the markup check
+   * refuses: no grant is minted for it, and the apply halts at it (`contract`). The one exception
+   * is an undo target whose source write was not read back: no digest guards a write there, and
+   * it is listed as `unguarded`, which the apply counts as a conflict.
+   */
   private shopifyMetafieldApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields: { fields: string[]; unguarded: string[] } } | null {
     const types = this.metafieldTypesOfRow(run);
     if (types === null) return null;
@@ -4835,7 +4837,7 @@ export class BulkLedger {
       case null: return null;
       case 'shopify_product_metafields': return this.shopifyMetafieldApplyOf(runId, run);
       // Its writes are granted here; its apply still halts before them (`translationWriteAccess`, bulk-apply.ts).
-      case 'shopify_product_translation': return this.shopifyTranslationApplyOf(runId);
+      case 'shopify_product_translation': return this.shopifyTranslationApplyOf(runId, run);
       case 'shopify_media_alt': gidNumber = mediaImageGidNumber; break;
       case 'shopify_product': gidNumber = productGidNumber; break;
     }

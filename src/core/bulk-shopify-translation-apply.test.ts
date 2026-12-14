@@ -80,6 +80,14 @@ describe('a translation run in the ledger', () => {
     expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
   });
 
+  it('grants no removal to a run that is not an undo: a translation is only removed by taking a write back', () => {
+    const id = approved();
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ?').run(engineDb.enc(JSON.stringify({ tr_title: null })), id);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ?')
+      .run(engineDb.enc(JSON.stringify({ absent: false, value: { tr_title: 'Ancien' }, digests: { tr_title: 'a'.repeat(64) } })), id);
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
+  });
+
   it('halts before a writer is built, with every scope granted and the current text confirmed', async () => {
     const id = approved();
     const writerFor = vi.fn(() => null);

@@ -307,10 +307,17 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // before its targets, so a run into a locale the store does not hold reads no product either.
   if (translation && unread.length > 0) {
     const locale = list?.source.locale;
-    const wait = budget.take(host, now());
-    if (wait > 0) return pending(now() + wait, 'Bulk preview waiting for the host budget.');
-    const got = await targetClient.graphqlRead(endpoint!, { form: 'shopify_shop_locales' }, deps.signal);
-    if (got.kind === 'rate_limited' || got.kind === 'retry_after') return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview waiting for the API rate limit.');
+    // A read that failed on the way (a 5xx, a timeout) is tried again within this tick, a few times
+    // as a target's read would be, then halts as failures in a row: never left pending for good.
+    let got: ExternalRead | null = null;
+    for (let tries = 0; got === null || got.kind === 'failed'; tries++) {
+      if (got !== null && tries >= HALT_CONSECUTIVE) return halt(BULK_HALT_REASONS.consecutiveFailures);
+      const wait = budget.take(host, now());
+      if (wait > 0) return pending(now() + wait, 'Bulk preview waiting for the host budget.');
+      got = await targetClient.graphqlRead(endpoint!, { form: 'shopify_shop_locales' }, deps.signal);
+      if (got.kind === 'failed' && deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
+      if (got.kind === 'rate_limited' || got.kind === 'retry_after') return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview waiting for the API rate limit.');
+    }
     const stop = haltFor(got);
     if (stop !== null) return halt(stop);
     const standing = got.kind === 'ok' && locale !== undefined ? shopifyLocaleStanding(got.value, locale) : 'unreadable';

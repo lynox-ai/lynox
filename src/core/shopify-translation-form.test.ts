@@ -13,6 +13,7 @@ import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_F
 import { seoFieldsOfListForm } from './seo-text.js';
 import { htmlFieldsOfListForm } from './bulk-html.js';
 import type { ExternalClient } from './bulk-external.js';
+import { BULK_HALT_REASONS } from './bulk-ledger.js';
 import { contractGrants, withShopifyApply, withShopifyRead } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 
@@ -85,7 +86,9 @@ describe('the apply of a translation run', () => {
 
   it('writes only the write its grant holds for the target, and only its very value', async () => {
     const graphqlWrite = vi.fn(() => Promise.resolve({ kind: 'ok' as const, value: {} }));
-    const graphqlRead = vi.fn(() => Promise.resolve({ kind: 'ok' as const, value: { translatableResource: { resourceId: P1, translatableContent: [{ key: 'title', digest: D1 }], translations: [] } } }));
+    const graphqlRead = vi.fn((_e: string, read: { form: string }) => Promise.resolve({ kind: 'ok' as const, value: read.form === 'shopify_shop_locales'
+      ? { shopLocales: [{ locale: 'de', primary: true, published: true }, { locale: 'fr', primary: false, published: true }] }
+      : { translatableResource: { resourceId: P1, translatableContent: [{ key: 'title', digest: D1 }], translations: [] } } }));
     const io = shopifyTranslationTargetIo({ graphqlWrite, graphqlRead } as unknown as ExternalClient, ENDPOINT, [register, remove]);
     expect(await io.write(T1, { tr_title: 'Autre' })).toEqual({ kind: 'refused' });
     expect(await io.write(T1, { tr_title: 'Titre', tr_meta_title: 'x' })).toEqual({ kind: 'refused' });
@@ -96,6 +99,18 @@ describe('the apply of a translation run', () => {
     expect(graphqlWrite.mock.calls.map((c) => (c as unknown[])[1])).toEqual([register, remove]);
     expect(await io.read(T1)).toEqual({ kind: 'ok', value: { tr_title: null } });
     expect(graphqlRead).toHaveBeenCalledWith(ENDPOINT, { form: 'shopify_translation_read', gid: P1, locale: 'fr' });
+    // The locales are read once, before the first write, and not again.
+    expect(graphqlRead.mock.calls.filter((c) => (c as unknown[])[1] !== undefined && ((c as unknown[])[1] as { form: string }).form === 'shopify_shop_locales')).toHaveLength(1);
+  });
+
+  it('halts before its first write once its locale has become the primary one or is gone', async () => {
+    for (const locales of [[{ locale: 'fr', primary: true, published: true }], [{ locale: 'de', primary: true, published: true }]]) {
+      const graphqlWrite = vi.fn();
+      const graphqlRead = vi.fn(() => Promise.resolve({ kind: 'ok' as const, value: { shopLocales: locales } }));
+      const io = shopifyTranslationTargetIo({ graphqlWrite, graphqlRead } as unknown as ExternalClient, ENDPOINT, [register]);
+      await expect(io.write(T1, { tr_title: 'Titre' })).rejects.toMatchObject({ name: 'BulkWriterHalt', reason: BULK_HALT_REASONS.contract });
+      expect(graphqlWrite).not.toHaveBeenCalled();
+    }
   });
 });
 

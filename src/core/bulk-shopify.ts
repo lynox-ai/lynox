@@ -25,7 +25,7 @@ import {
 import { BULK_HALT_REASONS, type BulkMetafieldBinding } from './bulk-ledger.js';
 import { isFeatureEnabled } from './features.js';
 import { presetStoreHost, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
-import { shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer } from './shopify-translation-shape.js';
+import { shopifyLocaleStanding, shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer } from './shopify-translation-shape.js';
 import { shopifyTranslationTargetKey, shopifyTranslationTargetOf } from './shopify-graphql.js';
 import type { ApiProfile } from './api-store.js';
 import { MANDATE_TAG_PREFIX, isMandateTag } from './request-principal.js';
@@ -116,7 +116,7 @@ export const SHOPIFY_TRANSLATION_SCOPES: readonly string[] = Object.freeze(['wri
  * - `not_granted`: all were asked for, but the store's app did not grant one.
  * - `consent_not_covering`: asked and granted, but the text the person confirmed does not name the
  *   writing of translations. A grant with more than was shown writes nothing.
- * Checked when a run is planned and on every apply call, an undo's included.
+ * Checked on every apply call, an undo's included, before its writer is built (bulk-apply.ts).
  */
 export type ShopifyTranslationWriteAccess = 'writable' | 'not_asked' | 'not_granted' | 'consent_not_covering';
 
@@ -791,6 +791,19 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
   // The digest of the text translated, as the last read of each target answered it: kept with the
   // read-back, so an undo registers its text against the digest the run left.
   const digests = new Map<string, Readonly<Record<string, string | null>>>();
+  // Before the first write the store's locales are read again, as the preview read them: a locale
+  // that has become the primary one, or is gone, halts the run before anything is sent (unmeasured,
+  // M7: whether the store itself refuses a write into its primary locale).
+  let localesHeld = false;
+  const localesHold = async (locale: string): Promise<ExternalRead | null> => {
+    if (localesHeld) return null;
+    const got = await client.graphqlRead(endpoint, { form: 'shopify_shop_locales' });
+    if (got.kind !== 'ok') return got;
+    const standing = shopifyLocaleStanding(got.value, locale);
+    if (standing !== 'published' && standing !== 'unpublished') throw new BulkWriterHalt(BULK_HALT_REASONS.contract);
+    localesHeld = true;
+    return null;
+  };
   for (const w of writes) {
     if (w.form !== 'shopify_product_translation') continue;
     const field = Object.keys(w.after)[0];
@@ -811,9 +824,11 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
       return { kind: 'ok', value: image.value };
     },
     digestsOf: (key) => digests.get(key),
-    write(key, value, onSend, onRefused) {
+    async write(key, value, onSend, onRefused) {
       const w = byKey.get(key);
-      if (w === undefined || !isPlainObject(value) || !sameJson(value, w.after)) return Promise.resolve({ kind: 'refused' });
+      if (w === undefined || !isPlainObject(value) || !sameJson(value, w.after) || w.form !== 'shopify_product_translation') return { kind: 'refused' };
+      const unanswered = await localesHold(w.locale);
+      if (unanswered !== null) return unanswered;
       return client.graphqlWrite(endpoint, w, undefined, onSend, onRefused);
     },
   };

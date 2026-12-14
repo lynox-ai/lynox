@@ -48,6 +48,8 @@ interface Store {
   products: Map<number, { content: Record<string, { value: string; digest: string }>; translations: Record<string, Record<string, { value: string; outdated: boolean }>> }>;
   locales: { locale: string; primary: boolean; published: boolean }[];
   requests: { query: string; variables: Record<string, unknown> }[];
+  /** An answer of the store's own to one request, in place of the usual one; null for the usual one. */
+  answer?: (query: string) => Response | null;
 }
 let s: Store;
 
@@ -67,6 +69,8 @@ function serve(): () => void {
     const query = body.query ?? '';
     const variables = body.variables ?? {};
     s.requests.push({ query, variables });
+    const own = s.answer?.(query) ?? null;
+    if (own !== null) return own;
     const ok = (data: unknown): Response => new Response(JSON.stringify({ data }), { status: 200 });
     if (query.includes('shopLocales')) return ok({ shopLocales: s.locales });
     if (query.startsWith('mutation')) return ok(mutate(query, variables));
@@ -223,6 +227,20 @@ describe('a translation run\'s preview', () => {
     expect(status).toBe('done');
   });
 
+  it('reads the locales again after a failure on the way, and halts after three in a row', async () => {
+    fill();
+    let failures = 1;
+    s.answer = (query) => query.includes('shopLocales') && failures-- > 0 ? new Response('', { status: 503 }) : null;
+    expect((await previewed({ tr_title: 'Titre' })).status).toBe('done');
+    failures = 3;
+    s.requests.length = 0;
+    const { id, status } = await previewed({ tr_title: 'Titre' });
+    expect(status).toBe('halted');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.consecutiveFailures);
+    expect(s.requests.filter((r) => r.query.includes('shopLocales'))).toHaveLength(3);
+    expect(s.requests.filter((r) => 'id' in r.variables)).toEqual([]);
+  });
+
   it('halts on a locales answer in another shape', async () => {
     fill();
     s.locales = [{ locale: 'fr', primary: 'no', published: true } as unknown as Store['locales'][number]];
@@ -301,6 +319,25 @@ describe('applying a translation run, and taking it back', () => {
     ]);
   });
 
+  it('removes no translation that someone changed since the run wrote it: a conflict, the change kept', async () => {
+    const undo = plannedUndo(await written());
+    s.products.get(20)!.translations['fr']!['title'] = { value: 'Titre corrigé', outdated: false };
+    await apply(undo, 'bulk_undo');
+    expect(french(20)).toEqual({ title: 'Titre corrigé' });
+    expect(mutations().filter((m) => m.query.includes('translationsRemove'))).toEqual([]);
+  });
+
+  it('halts before its first write once the run\'s locale has become the store\'s primary one', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Titre' });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.locales = [{ locale: 'fr', primary: true, published: true }];
+    s.requests.length = 0;
+    await apply(id);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.contract);
+    expect(mutations()).toEqual([]);
+  });
+
   it('removes a translation it added even after the text translated changed: a removal names no digest', async () => {
     const undo = plannedUndo(await written());
     s.products.get(20)!.content['title'] = { value: 'Neue Seife', digest: digest('e') };
@@ -308,7 +345,7 @@ describe('applying a translation run, and taking it back', () => {
     expect(french(20)).toEqual({});
   });
 
-  it('writes nothing, the run nor its undo, once no confirmed customer text covers translations', async () => {
+  it('writes no undo once no confirmed customer text covers translations, not even one that only restores', async () => {
     const id = await written();
     const undo = plannedUndo(id);
     consent.versions.splice(0, consent.versions.length);
