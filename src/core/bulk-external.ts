@@ -153,13 +153,14 @@ export function externalTargetKey(host: string, raw: string): string | null {
 
 /**
  * The WooCommerce resources whose REST answer depends on the context it is read in: a product
- * (`wc/v2`, `wc/v3`; under a site in a subfolder too) and a product review (`wc/v3`). Read in the
- * default `view` context, WooCommerce sends their text as a page shows it (a product's
- * `description`, `short_description` and `purchase_note` through `wpautop` and `do_shortcode`, a
- * review through `wpautop`); in `edit` context as stored. Case does not matter: WordPress matches
- * its REST routes without it.
+ * (`wc/v2`, `wc/v3`) and a product review (`wc/v3`). Read in the default `view` context,
+ * WooCommerce sends their text as a page shows it (a product's `description`,
+ * `short_description` and `purchase_note` through `wpautop` and `do_shortcode`, a review through
+ * `wpautop`); in `edit` context as stored. The route is matched after any prefix, so a site in a
+ * subfolder and a REST prefix other than `wp-json` are named as well. Case does not matter:
+ * WordPress matches its REST routes without it.
  */
-const WOO_CONTEXT_READ_PATH = /\/wp-json\/wc\/v[23]\/products\/(?:reviews\/)?\d+\/?$/i;
+const WOO_CONTEXT_READ_PATH = /\/wc\/v[23]\/products\/(?:reviews\/)?\d+\/?$/i;
 
 /**
  * The address a read of `key` is sent to: a target {@link WOO_CONTEXT_READ_PATH} names is read
@@ -194,11 +195,12 @@ function pathNamed(url: URL, pattern: RegExp): boolean {
  * `wc/v1` answers its `description` and `purchase_note` through `wpautop` and `do_shortcode` and
  * its `short_description` through the shop's display filter; a variation under `wc/v2` or `wc/v3`
  * answers its `description` through `wc_format_content`. Read either way, an undo would write the
- * page's form of the text back into the field.
+ * page's form of the text back into the field. Matched after any prefix, as
+ * {@link WOO_CONTEXT_READ_PATH} is.
  */
 const WOO_SHOWN_ONLY_FIELDS: readonly { path: RegExp; fields: readonly string[] }[] = [
-  { path: /\/wp-json\/wc\/v1\/products\/\d+\/?$/i, fields: ['description', 'short_description', 'purchase_note'] },
-  { path: /\/wp-json\/wc\/v[23]\/products\/\d+\/variations\/\d+\/?$/i, fields: ['description'] },
+  { path: /\/wc\/v1\/products\/\d+\/?$/i, fields: ['description', 'short_description', 'purchase_note'] },
+  { path: /\/wc\/v[23]\/products\/\d+\/variations\/\d+\/?$/i, fields: ['description'] },
 ];
 
 /** The first field of `after` a WooCommerce target answers only as shown ({@link WOO_SHOWN_ONLY_FIELDS}), or null. */
@@ -561,6 +563,10 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     // the one place every body leaves, whichever source the run was planned from, and an undo's.
     // Read from the body as it goes out, the way the http tool reads one (`isOutboundEffectFieldWrite`).
     if (isOutboundEffectFieldWrite(url, gated, payload, BULK_SENT_HEADERS)) return { kind: 'not_granted' };
+    // A field WooCommerce answers only as shown (`shownOnlyFieldOf`) is refused when the run is
+    // planned; here as well, so a run planned before that refusal, and an undo of one, cannot
+    // write the page's form of the text into the field either.
+    if (!isReadMethod(gated) && graphql === undefined && isPlainObject(body) && shownOnlyFieldOf(url, body) !== null) return { kind: 'not_granted' };
     const hostname = new URL(url).hostname;
     // On a connected account a run writes only in a measured form; any other write is not
     // granted, whatever the run's approval said. A GraphQL read is no write. A write of the

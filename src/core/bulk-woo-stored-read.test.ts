@@ -34,6 +34,7 @@ import { detectSecretInContent } from '../tools/builtin/http.js';
 const HOST = 'shop.example.com';
 const PRODUCT = '/wp-json/wc/v3/products/7';
 const REVIEW = '/wp-json/wc/v3/products/reviews/5';
+const VARIATION = '/wp-json/wc/v3/products/7/variations/9';
 const at = (path: string): string => `https://${HOST}${path}`;
 
 /** A masked shortcode, `[` doubled on both sides: shown as text, never run. Built from parts so no
@@ -66,6 +67,7 @@ function shop(): Shop {
     stored: new Map([
       [PRODUCT, { id: 7, name: 'Teeschale', description: STORED_DESCRIPTION, short_description: STORED_SHORT, regular_price: '12.00' }],
       [REVIEW, { id: 5, review: STORED_REVIEW, rating: 5 }],
+      [VARIATION, { id: 9, description: STORED_SHORT, regular_price: '9.00' }],
     ]),
     requests: [],
   };
@@ -91,7 +93,7 @@ function serve(s: Shop): () => void {
 
 function client(): ExternalClient {
   return externalClient({
-    contract: mintBulkContract(HOST, [at(PRODUCT), at(REVIEW)]),
+    contract: mintBulkContract(HOST, [at(PRODUCT), at(REVIEW), at(VARIATION)]),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (_u, headers) => { headers['authorization'] = 'Bearer not-a-real-token-only-a-fixture'; return { id: 'fixture', grantId: 'grant-1' }; },
@@ -155,7 +157,7 @@ describe('the address a read is sent to', () => {
   it('reads a WooCommerce product and review in edit context, in every spelling of its route', () => {
     for (const path of [
       '/wp-json/wc/v3/products/7', '/wp-json/wc/v2/products/7', '/wp-json/wc/v3/products/7/', '/shop/wp-json/wc/v3/products/7',
-      '/WP-JSON/WC/V3/Products/7', '/wp-json/wc/v3/products/%37', '/wp-json/wc/v3/products/reviews/5',
+      '/WP-JSON/WC/V3/Products/7', '/wp-json/wc/v3/products/%37', '/wp-json/wc/v3/products/reviews/5', '/api/wc/v3/products/7',
     ]) {
       expect(storedReadAddressOf(at(path))).toBe(`${at(path)}?context=edit`);
     }
@@ -229,12 +231,13 @@ describe('a field WooCommerce answers only as shown', () => {
   it('refuses a wc/v1 product\'s description, short description and purchase note, and passes its other fields', () => {
     for (const field of ['description', 'short_description', 'purchase_note']) {
       expect(invalidOf('/wp-json/wc/v1/products/7', { [field]: 'Neu' })).toBe('shown_form_only');
+      expect(invalidOf('/api/wc/v1/products/7', { [field]: 'Neu' })).toBe('shown_form_only');
     }
     expect(invalidOf('/wp-json/wc/v1/products/7', { name: 'Neu', regular_price: '9.00' })).toBeNull();
   });
 
   it('refuses a variation\'s description under wc/v2 and wc/v3, in every spelling of the route, and passes its price', () => {
-    for (const path of ['/wp-json/wc/v2/products/7/variations/9', '/wp-json/wc/v3/products/7/variations/9', '/shop/WP-JSON/wc/v3/products/7/variations/9/', '/wp-json/wc/v3/products/7/variations/%39']) {
+    for (const path of ['/wp-json/wc/v2/products/7/variations/9', '/wp-json/wc/v3/products/7/variations/9', '/shop/WP-JSON/wc/v3/products/7/variations/9/', '/wp-json/wc/v3/products/7/variations/%39', '/api/wc/v3/products/7/variations/9']) {
       expect(invalidOf(path, { description: 'Neu', regular_price: '9.00' })).toBe('shown_form_only');
     }
     expect(invalidOf('/wp-json/wc/v3/products/7/variations/9', { regular_price: '9.00' })).toBeNull();
@@ -245,10 +248,27 @@ describe('a field WooCommerce answers only as shown', () => {
     expect(shownOnlyFieldOf(at(PRODUCT), { description: 'Neu' })).toBeNull();
   });
 
-  it('refuses a judged run on a variation\'s description when it is planned, and a verdict that sets it', () => {
+  it('refuses a judged run on a variation\'s description when it is planned, and the check each verdict passes refuses the field', () => {
     const rule = normalizeJudgeRule({ rule: 'Rewrite the description.', schema: { description: { type: 'string', maxLength: 500 } } });
     expect(invalidOf('/wp-json/wc/v3/products/7/variations/9', judgeTemplate(rule))).toBe('shown_form_only');
     // The judge checks each verdict with the same function before it is recorded.
     expect(refuseExternalAfter(at('/wp-json/wc/v3/products/7/variations/9'), { description: 'Neu' }, detectSecretInContent)).toBe('shown_form_only');
+  });
+
+  it('never sends a write that sets the field, whatever planned it: a run from before the refusal, or its undo', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      expect((await c.write(at(VARIATION), 'PATCH', { description: 'Neu' })).kind).toBe('not_granted');
+      expect((await c.write(at(VARIATION), 'PATCH', { regular_price: '8.00', description: '<p>Kurz c</p>' })).kind).toBe('not_granted');
+      expect(s.requests).toEqual([]);
+      expect(s.stored.get(VARIATION)!['description']).toBe(STORED_SHORT);
+      // CONTROL: the same address takes a write that leaves the field alone.
+      expect((await c.write(at(VARIATION), 'PATCH', { regular_price: '8.00' })).kind).toBe('ok');
+      expect(s.stored.get(VARIATION)!['regular_price']).toBe('8.00');
+    } finally {
+      restore();
+    }
   });
 });

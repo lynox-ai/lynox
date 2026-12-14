@@ -2850,7 +2850,7 @@ export function bulkInvalidText(
 		return i18n.tf('bulk.invalid.cut_off_html', { where: i18n.t(`bulk.invalid.${where}`) });
 	}
 	// Recorded only for a WooCommerce address whose field no read returns as stored: the sentence names WooCommerce.
-	if (reason === 'shown_form_only') return i18n.t('bulk.invalid.shown_form_only');
+	if (reason === 'shown_form_only') return i18n.tf('bulk.invalid.shown_form_only', { where: i18n.t('bulk.invalid.where_woocommerce') });
 	if (reason === 'effect_field') {
 		const app = bulkEffectApp(context?.host ?? null, context?.target);
 		return i18n.tf('bulk.invalid.effect_field', { in_app: i18n.t(app === null ? 'bulk.invalid.in_app_unknown' : `bulk.invalid.in_app_${app}`) });

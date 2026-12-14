@@ -2727,8 +2727,8 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 	it('words a WooCommerce field lynox cannot read as stored, with or without a list, never as a code', () => {
 		for (const listForm of ['woocommerce', null]) {
 			const site = ctx({ listForm, host: 'shop.example.com' });
-			expect(bulkInvalidText('shown_form_only', false, true, DE, site)).toBe('WooCommerce gibt dieses Feld nur so heraus, wie es auf der Seite erscheint, nicht so, wie es gespeichert ist. lynox könnte die Änderung darum nicht genau zurücknehmen und schreibt das Feld in einem Bulk-Lauf nicht. Ändere es selbst in WooCommerce.');
-			expect(bulkInvalidText('shown_form_only', false, true, EN, site)).toBe('WooCommerce only returns this field as the page shows it, not as it is stored. lynox could therefore not take the change back exactly, so a bulk run does not write the field. Change it yourself in WooCommerce.');
+			expect(bulkInvalidText('shown_form_only', false, true, DE, site)).toBe('WooCommerce gibt dieses Feld nur so heraus, wie es auf der Seite erscheint, nicht so, wie es gespeichert ist. lynox könnte die Änderung darum nicht genau zurücknehmen und ändert dieses Ziel in einem Bulk-Lauf nicht. Bitte lynox im Chat, den Lauf ohne dieses Feld neu zu planen, oder ändere das Feld selbst in WordPress unter Produkte.');
+			expect(bulkInvalidText('shown_form_only', false, true, EN, site)).toBe('WooCommerce only returns this field as the page shows it, not as it is stored. So lynox could not take the change back exactly, and a bulk run does not change this target. Ask lynox in the chat to plan the run again without this field, or change the field yourself in WordPress under Products.');
 		}
 	});
 
