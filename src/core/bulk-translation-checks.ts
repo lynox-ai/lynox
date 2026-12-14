@@ -167,6 +167,9 @@ const CURRENCY_UNITS = new Set(['chf', '\u20ac', '$', '\u00a3']);
 const SCALE_UNITS = new Set(['e3', 'e6', 'e9']);
 const MEASURES: ReadonlySet<string> = new Set(Object.values(UNIT_WORDS));
 
+/** Words that make the measure after a currency one per (`CHF 24.90 pro kg`, `12 € le kg`). */
+const PER_WORDS = new Set(['pro', 'je', 'par', 'le', 'la', '\u00e0', 'per', 'al']);
+
 /** Signs that are a unit on their own after a number. */
 const UNIT_SIGNS = new Set(['%', '\u20ac', '$', '\u00a3', '"']);
 
@@ -268,8 +271,10 @@ interface NumberToken { key: string; start: number; end: number }
  * with any spaces and at most three of `-`, `/`, `(`, `[` between (`500-mg`, `60 (UI)`); a unit
  * after a `/` is a measure per (`24.90/kg` is no `24.90 kg`). A currency before the number, as far
  * away, is its unit and wins over one after it, and a measure per after a currency is part of it
- * (`€ 12 / kg` is `12 €/kg`). A currency, or `in`, with a number right after it belongs to that
- * number (`3 - CHF 12`, `2-in-1`). A scale word takes the measure after it along (`5 mille kilos`).
+ * (`€ 12 / kg` is `12 €/kg`, as is `12 € le kg`). A currency that a mark parts from the number
+ * before it, with the next number right after it, belongs to that next number (`3 - CHF 12`), and so
+ * does `in` (`2-in-1`). A currency or a scale word takes the measure after it along (`CHF 2
+ * Millionen`, `5 mille kilos`).
  * A sign right before a value is part of it unless a number stands before it (`10-20 cm` is two
  * numbers); a `-` or `+` also not when a word touches it (`USB-3`). A `.` or `,` right before a value
  * with no word or number before it is its decimal mark (`,5 l` is half a litre).
@@ -282,7 +287,7 @@ function numberTokensOf(text: string): NumberToken[] {
   let previousEnd = -2;
 
   /** Where the window after `from` ends: any spaces, and at most three of `-`, `/`, `(`, `[`. */
-  const windowEnd = (from: number): { end: number; per: boolean } => {
+  const windowEnd = (from: number): { end: number; per: boolean; marks: number } => {
     let k = from;
     let marks = 0;
     let per = false;
@@ -297,7 +302,15 @@ function numberTokensOf(text: string): NumberToken[] {
       }
       break;
     }
-    return { end: k, per };
+    return { end: k, per, marks };
+  };
+
+  /** Whether a number starts right after `from`, across spaces only. */
+  const numberNext = (from: number): boolean => {
+    let k = from;
+    while (GAPS.has(at(k) ?? '')) k += 1;
+    if (SIGNS.has(at(k) ?? '')) k += 1;
+    return isDigit(at(k));
   };
 
   /** Whether a number starts right after `from`, across the window or a sign. */
@@ -321,8 +334,9 @@ function numberTokensOf(text: string): NumberToken[] {
 
   /** The unit after `from`, across the window: a sign, `°` and its letters, or a word (`pour cent`
    *  and `per cento` as one), with whether a `/` stood before it. */
-  const unitAfter = (from: number): { unit: string; end: number; per: boolean } | null => {
-    const { end: k, per } = windowEnd(from);
+  const unitAfter = (from: number, afterCurrency = false): { unit: string; end: number; per: boolean } | null => {
+    const { end: k, per: slash, marks } = windowEnd(from);
+    let per = slash;
     const next = at(k);
     let unit = '';
     let end = k;
@@ -349,10 +363,25 @@ function numberTokensOf(text: string): NumberToken[] {
           end = e;
         }
       }
+      if (unit === '' && afterCurrency && PER_WORDS.has(word)) {
+        let e = end;
+        while (GAPS.has(at(e) ?? '')) e += 1;
+        const w = e;
+        while (isWordChar(at(e))) e += 1;
+        const measure = e > w ? unitOf(chars.slice(w, e).join('')) : '';
+        if (MEASURES.has(measure) && !CURRENCY_UNITS.has(measure)) {
+          unit = measure;
+          per = true;
+          end = e;
+        }
+      }
       if (unit === '') unit = unitOf(chars.slice(k, end).join(''));
     }
     if (unit === '') return null;
-    if ((CURRENCY_UNITS.has(unit) || joins) && numberFollows(end)) return null;
+    // A currency that a mark parts from the number before it and that the next number follows across
+    // spaces belongs to that number (`3 - CHF 12`); `in` with a number after it joins (`2-in-1`).
+    if (CURRENCY_UNITS.has(unit) && !per && marks > 0 && numberNext(end)) return null;
+    if (joins && numberFollows(end)) return null;
     return { unit: per ? `/${unit}` : unit, end, per };
   };
 
@@ -433,11 +462,13 @@ function numberTokensOf(text: string): NumberToken[] {
         i = after.end;
       }
     }
+    // A currency or a scale word takes along the measure after it (`CHF 2 Millionen`, `5 mille
+    // litres`, `5 Millionen CHF`), or a measure per (`€ 12 / kg`, `CHF 24.90 pro kg`).
     if (CURRENCY_UNITS.has(unit) || SCALE_UNITS.has(unit)) {
-      const after = unitAfter(i);
-      if (after !== null && !CURRENCY_UNITS.has(after.unit)
-        && (SCALE_UNITS.has(unit) ? !after.per && MEASURES.has(after.unit) : after.per)) {
-        unit = SCALE_UNITS.has(unit) ? `${unit} ${after.unit}` : `${unit}${after.unit}`;
+      const after = unitAfter(i, CURRENCY_UNITS.has(unit));
+      if (after !== null && (after.per
+        || (MEASURES.has(after.unit) && !(CURRENCY_UNITS.has(unit) && CURRENCY_UNITS.has(after.unit))))) {
+        unit = after.per ? `${unit}${after.unit}` : `${unit} ${after.unit}`;
         i = after.end;
       }
     }

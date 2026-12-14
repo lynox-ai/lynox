@@ -370,6 +370,22 @@ describe('translationRefusal: the number reading, case by case from the reviews'
     expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - CHF 12')).toBeNull();
   });
 
+  it('leaves a currency right after a number to that number', () => {
+    expect(translationRefusal('title', 'Preis 12 € (2 Stück)', 'Lot de 12 à 2 €')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis 12 CHF / 3 Stück', 'Lot de 12 à 3 CHF')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 €')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 %')).toBeNull();
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - 12 CHF')).toBeNull();
+  });
+
+  it('reads the measure after a currency before its number', () => {
+    expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 milliards')).toBe('new_number');
+    expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 par g')).toBe('new_number');
+    expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 le kg')).toBeNull();
+    expect(translationRefusal('title', 'Umsatz 5 Millionen CHF', 'Chiffre 5 millions $')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 millions')).toBeNull();
+  });
+
   it('reads a price per measure as its own unit', () => {
     expect(translationRefusal('title', 'Käse CHF 12/kg', 'Fromage CHF 12/g')).toBe('new_number');
     expect(translationRefusal('title', 'Käse 24.90 CHF/kg', 'Fromage 24.90 CHF/g')).toBe('new_number');
