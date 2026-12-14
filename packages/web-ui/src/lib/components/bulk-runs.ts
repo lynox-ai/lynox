@@ -455,7 +455,15 @@ const BULK_RESUME_WRITE = new Set([
 	'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'markupAddedByShop',
 	'storeAccessEnded', 'storeClientMisnamed',
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable', 'bulkRunsOff',
+	// A form that became unmeasured after an approval that did not confirm it: writing on with the
+	// owner's confirmation gets past it (the page asks for it, `bulkResumeNeedsConfirm`).
+	'writeFormUnconfirmed',
 ]);
+/** Whether writing on a run asks the owner to confirm an unmeasured form first: the run halted
+ *  because its form became unmeasured after an approval that did not confirm it. */
+export function bulkResumeNeedsConfirm(run: Pick<BulkRunDetailData, 'haltKey'>): boolean {
+	return run.haltKey === 'writeFormUnconfirmed';
+}
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again). */
 const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing']);

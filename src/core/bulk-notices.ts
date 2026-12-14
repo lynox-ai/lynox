@@ -273,6 +273,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   contract: 'A target is outside what the run may write.',
   // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
   markupRuleChanged: 'lynox now checks HTML in descriptions more strictly than at the preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.',
+  writeFormUnconfirmed: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. Confirm that when you continue the run.',
   costCap: 'The run reached its AI spend limit.',
   spendLimit: 'The daily or monthly AI budget has been reached.',
   creditRefused: 'AI call refused: no credit, or the connection to lynox was interrupted.',
@@ -360,6 +361,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
     [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
+    [BULK_HALT_REASONS.writeFormUnconfirmed]: 'Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft. Bestätige das beim Fortsetzen.',
     [BULK_HALT_REASONS.costCap]: 'Der Lauf hat seine KI-Kostengrenze erreicht.',
     [BULK_HALT_REASONS.spendLimit]: 'Das tägliche oder monatliche KI-Budget ist erreicht.',
     [BULK_HALT_REASONS.creditRefused]: 'KI-Aufruf abgelehnt: kein Guthaben, oder die Verbindung zu lynox war unterbrochen.',
@@ -614,6 +616,7 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
     [BULK_HALT_REASONS.shopifyNotCleared]: 'Sobald lynox Shopify freigegeben hat, kann der Inhaber den Lauf fortsetzen.',
     [BULK_HALT_REASONS.shopifyUnconfirmed]: 'Der Inhaber kann den Lauf in ein paar Minuten fortsetzen.',
     [BULK_HALT_REASONS.containmentUnwritable]: 'Der Inhaber kann den Lauf später fortsetzen.',
+    [BULK_HALT_REASONS.writeFormUnconfirmed]: 'Der Inhaber kann das beim Fortsetzen bestätigen.',
   },
   en: {
     [`apply|${BULK_HALT_REASONS.unavailable}`]: 'The owner can continue the run; if it halts again right away, the target system is not reachable yet.',
@@ -622,6 +625,7 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
     [BULK_HALT_REASONS.shopifyNotCleared]: 'Once lynox has cleared Shopify, the owner can continue the run.',
     [BULK_HALT_REASONS.shopifyUnconfirmed]: 'The owner can continue the run in a few minutes.',
     [BULK_HALT_REASONS.containmentUnwritable]: 'The owner can continue the run later.',
+    [BULK_HALT_REASONS.writeFormUnconfirmed]: 'The owner can confirm that when continuing the run.',
   },
 });
 
@@ -651,7 +655,7 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
       const apply = say.halted('apply', reason);
       return [goingOn(judge, firstSentence(judge).length, `judge|${reason}`), goingOn(apply, firstSentence(apply).length, `apply|${reason}`)];
     }
-    case R.shopifyNotSetUp: case R.shopifyNotCleared: case R.shopifyUnconfirmed: case R.containmentUnwritable: {
+    case R.shopifyNotSetUp: case R.shopifyNotCleared: case R.shopifyUnconfirmed: case R.containmentUnwritable: case R.writeFormUnconfirmed: {
       // The way is the last sentence; what comes before it (who sets it up) holds for every reader.
       const apply = say.halted('apply', reason);
       return [goingOn(apply, apply.lastIndexOf('. ') + 1, reason)];

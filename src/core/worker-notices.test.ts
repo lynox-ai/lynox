@@ -784,6 +784,10 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
       de: goesOn('lynox konnte nicht festhalten, dass dieser Lauf den Shop liest; gesendet wurde nichts.', 'Der Inhaber kann den Lauf später fortsetzen.'),
       en: goesOn('lynox could not record that this run reads the store; nothing was sent.', 'The owner can continue the run later.'),
     },
+    writeFormUnconfirmed: {
+      de: goesOn('Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft.', 'Der Inhaber kann das beim Fortsetzen bestätigen.'),
+      en: goesOn('When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked.', 'The owner can confirm that when continuing the run.'),
+    },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as
   // "you" or name a step (awaitingStart, discarded, listTooLarge, markupAddedByShop, the rollbacks
