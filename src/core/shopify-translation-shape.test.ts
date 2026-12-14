@@ -1,0 +1,145 @@
+/**
+ * The translation form's assumptions about Shopify (one file, unmeasured) and the bodies built from
+ * them: the read of a product's translatable texts, the read of the store's locales, and the two
+ * writes, register and remove. Each assumption is pinned here by name, so a measurement that
+ * differs changes this file and the shape module, nothing else.
+ */
+import { describe, it, expect } from 'vitest';
+import {
+  SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_DIGEST, SHOPIFY_TRANSLATION_KEYS, SHOPIFY_TRANSLATION_LOCALE,
+  SHOPIFY_TRANSLATION_MAX_LENGTH, SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT,
+  SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, shopifyTranslationField, shopifyTranslationKeyOf,
+} from './shopify-translation-shape.js';
+import {
+  shopifyProductWriteVariables, shopifyShopLocalesReadBody, shopifyTranslationReadBody, shopifyTranslationRegisterBody,
+  shopifyTranslationRemoveBody, shopifyTranslationTargetKey, shopifyTranslationTargetOf,
+} from './shopify-graphql.js';
+
+const P1 = 'gid://shopify/Product/101';
+const D1 = '0123456789abcdef'.repeat(4);
+const body = (b: string | null): { query: string; variables: Record<string, unknown> } => JSON.parse(b!) as { query: string; variables: Record<string, unknown> };
+const ALL_DOCUMENTS = [SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, SHOPIFY_TRANSLATION_REMOVE_DOCUMENT];
+
+describe('the assumptions, each unmeasured', () => {
+  it('writes the title and the two SEO texts, never the handle and not the description', () => {
+    expect(SHOPIFY_TRANSLATION_KEYS).toEqual(['title', 'meta_title', 'meta_description']);
+    expect(Object.isFrozen(SHOPIFY_TRANSLATION_KEYS)).toBe(true);
+    expect(Object.keys(SHOPIFY_TRANSLATION_MAX_LENGTH).sort()).toEqual([...SHOPIFY_TRANSLATION_KEYS].sort());
+  });
+
+  it('takes a digest of 64 lower-case hex digits (M1, M2) and no other shape', () => {
+    expect(SHOPIFY_TRANSLATION_DIGEST.test(D1)).toBe(true);
+    for (const d of [D1.toUpperCase(), D1.slice(1), `${D1}0`, `${D1.slice(1)}g`, '']) expect(SHOPIFY_TRANSLATION_DIGEST.test(d), d).toBe(false);
+  });
+
+  it('takes a locale of two or three letters with an optional region or script (M1)', () => {
+    for (const l of ['fr', 'it', 'pt-BR', 'zh-Hant', 'fil']) expect(SHOPIFY_TRANSLATION_LOCALE.test(l), l).toBe(true);
+    for (const l of ['FR', 'f', 'fr_FR', 'fr-fr', 'fr-', 'fr-BRA', 'fr/it', 'fr#x', ' fr', '']) expect(SHOPIFY_TRANSLATION_LOCALE.test(l), l).toBe(false);
+  });
+
+  it('each document holds one operation, no fragment, only scalar variables', () => {
+    for (const doc of ALL_DOCUMENTS) {
+      expect(doc.match(/\b(?:query|mutation|subscription)\b/g), doc).toHaveLength(1);
+      expect(doc).not.toMatch(/\bfragment\b/);
+      expect(doc).not.toContain('...');
+      const declared = /^(?:query|mutation)(?:\(([^)]*)\))?/.exec(doc)![1] ?? '';
+      for (const decl of declared.split(',').filter((d) => d.trim() !== '')) expect(decl.trim(), doc).toMatch(/^\$\w+: (?:ID!|String!)$/);
+    }
+  });
+
+  it('reads with queries only, and writes one text of one locale without any market', () => {
+    for (const doc of [SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_SHOP_LOCALES_DOCUMENT]) {
+      expect(doc.startsWith('query')).toBe(true);
+      expect(doc).not.toMatch(/\bmutation\b/);
+    }
+    expect(SHOPIFY_TRANSLATION_REGISTER_DOCUMENT).toContain('translationsRegister(resourceId: $id, translations: [{key: $k, value: $v, locale: $l, translatableContentDigest: $d}])');
+    expect(SHOPIFY_TRANSLATION_REMOVE_DOCUMENT).toContain('translationsRemove(resourceId: $id, translationKeys: [$k], locales: [$l])');
+    for (const doc of [SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, SHOPIFY_TRANSLATION_REMOVE_DOCUMENT]) {
+      expect(doc).not.toMatch(/market/i);
+      expect(doc).toContain('userErrors { field message code }');
+    }
+  });
+});
+
+describe('the translation field', () => {
+  it('names a key with its prefix and reads back only a key a run writes', () => {
+    expect(shopifyTranslationField('title')).toBe('tr_title');
+    expect(shopifyTranslationKeyOf('tr_meta_description')).toBe('meta_description');
+    for (const field of ['tr_handle', 'tr_body_html', 'tr_', 'title', 'tr_Title', 'xtr_title', 'dg_title']) expect(shopifyTranslationKeyOf(field), field).toBeNull();
+  });
+
+  it('is no field of the product write, so a translation never becomes a product body', () => {
+    for (const key of SHOPIFY_TRANSLATION_KEYS) expect(shopifyProductWriteVariables({ [shopifyTranslationField(key)]: 'x' }), key).toBeNull();
+    expect(shopifyProductWriteVariables({ title: 'x', tr_title: 'y' })).toBeNull();
+  });
+});
+
+describe('the translation target', () => {
+  it('holds the product, the locale and the key, and reads back only its own form', () => {
+    const k = shopifyTranslationTargetKey(P1, 'fr', 'meta_title');
+    expect(k).toBe('gid://shopify/Product/101#fr/meta_title');
+    expect(shopifyTranslationTargetOf(k!)).toEqual({ gid: P1, locale: 'fr', key: 'meta_title' });
+  });
+
+  it('is no target for another product form, locale or key', () => {
+    expect(shopifyTranslationTargetKey('gid://shopify/MediaImage/1', 'fr', 'title')).toBeNull();
+    expect(shopifyTranslationTargetKey(P1, 'FR', 'title')).toBeNull();
+    expect(shopifyTranslationTargetKey(P1, 'fr', 'handle')).toBeNull();
+    for (const k of [P1, `${P1}#fr`, `${P1}#fr/handle`, `${P1}#fr/title/x`, `${P1}#fr#it/title`, `${P1}#FR/title`, 'gid://shopify/Product/0#fr/title', ` ${P1}#fr/title`, `${P1}#fr/title\n`]) {
+      expect(shopifyTranslationTargetOf(k), JSON.stringify(k)).toBeNull();
+    }
+  });
+});
+
+describe('the bodies', () => {
+  it('read a product in one locale, and the store locales', () => {
+    expect(body(shopifyTranslationReadBody(P1, 'it'))).toEqual({ query: SHOPIFY_TRANSLATION_READ_DOCUMENT, variables: { id: P1, l: 'it' } });
+    expect(shopifyTranslationReadBody('gid://shopify/Product/x', 'it')).toBeNull();
+    expect(shopifyTranslationReadBody(P1, 'it-it')).toBeNull();
+    expect(body(shopifyShopLocalesReadBody())).toEqual({ query: SHOPIFY_SHOP_LOCALES_DOCUMENT, variables: {} });
+  });
+
+  it('register one text with the digest the read found', () => {
+    expect(body(shopifyTranslationRegisterBody(P1, { tr_title: 'Bonjour' }, 'fr', { tr_title: D1 }))).toEqual({
+      query: SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, variables: { id: P1, k: 'title', v: 'Bonjour', l: 'fr', d: D1 },
+    });
+  });
+
+  it('register nothing without a digest of the assumed shape', () => {
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr', {})).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr', { tr_title: null })).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr', { tr_title: D1.slice(2) })).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr', { tr_meta_title: D1 })).toBeNull();
+  });
+
+  it('register nothing that is not exactly one text of a key a run writes, within its bound', () => {
+    const d = { tr_title: D1, tr_meta_title: D1, tr_handle: D1, tr_meta_description: D1 };
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'a', tr_meta_title: 'b' }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, {}, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_handle: 'x' }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { title: 'x' }, 'fr', { title: D1 })).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: '' }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: null }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 7 }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x'.repeat(256) }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x'.repeat(255) }, 'fr', d)).not.toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_meta_description: 'x'.repeat(321) }, 'fr', d)).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_meta_description: 'x'.repeat(320) }, 'fr', d)).not.toBeNull();
+  });
+
+  it('register nothing for another resource or locale', () => {
+    expect(shopifyTranslationRegisterBody('gid://shopify/Collection/1', { tr_title: 'x' }, 'fr', { tr_title: D1 })).toBeNull();
+    expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr-fr', { tr_title: D1 })).toBeNull();
+  });
+
+  it('remove one text only for a null value, never by writing an empty one', () => {
+    expect(body(shopifyTranslationRemoveBody(P1, { tr_meta_title: null }, 'it'))).toEqual({
+      query: SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, variables: { id: P1, k: 'meta_title', l: 'it' },
+    });
+    expect(shopifyTranslationRemoveBody(P1, { tr_meta_title: '' }, 'it')).toBeNull();
+    expect(shopifyTranslationRemoveBody(P1, { tr_meta_title: 'x' }, 'it')).toBeNull();
+    expect(shopifyTranslationRemoveBody(P1, { tr_title: null, tr_meta_title: null }, 'it')).toBeNull();
+    expect(shopifyTranslationRemoveBody(P1, { tr_handle: null }, 'it')).toBeNull();
+    expect(shopifyTranslationRemoveBody(P1, { tr_title: null }, 'IT')).toBeNull();
+  });
+});

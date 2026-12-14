@@ -11,6 +11,11 @@
  * byte (`withShopifyRead` in `permission-guard.ts`).
  */
 import { OAUTH_PRESETS } from './oauth-presets.js';
+import {
+  isShopifyTranslationDigest, isShopifyTranslationKey, isShopifyTranslationLocale, isShopifyTranslationValue,
+  SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT,
+  SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, shopifyTranslationKeyOf,
+} from './shopify-translation-shape.js';
 
 /** The read forms. Closed: a form id that is not one of these mints nothing. */
 export type ShopifyReadForm = 'shopify_products_list' | 'shopify_product_read' | 'shopify_media_list' | 'shopify_media_read' | 'shopify_metafield_definition';
@@ -619,6 +624,75 @@ export function shopifyMetafieldDeleteBody(gid: string, after: Readonly<Record<s
   const variables: Record<string, string> = { o: gid };
   keys.forEach((k, i) => { variables[`k${String(i)}`] = k; });
   return JSON.stringify({ query: SHOPIFY_METAFIELD_DELETE_DOCUMENTS[keys.length - 1], variables });
+}
+
+/** A translation target's key: the product, the locale and the text, as `gid://shopify/Product/<n>#<locale>/<key>`. */
+const TRANSLATION_TARGET = /^(gid:\/\/shopify\/Product\/[1-9][0-9]*)#([^/#]+)\/([a-z_]+)$/;
+
+/** A translation target's key, or null when one part is not one a translation run writes. One key
+ *  per text, so an undo is one write per target, and the locale is in it, so two locales never share one. */
+export function shopifyTranslationTargetKey(gid: string, locale: string, key: string): string | null {
+  if (productGidNumber(gid) === null || !isShopifyTranslationLocale(locale) || !isShopifyTranslationKey(key)) return null;
+  return `${gid}#${locale}/${key}`;
+}
+
+/** The parts of a translation target's key, or null when it is not one ({@link shopifyTranslationTargetKey}). */
+export function shopifyTranslationTargetOf(targetKey: string): { gid: string; locale: string; key: string } | null {
+  const m = TRANSLATION_TARGET.exec(targetKey);
+  if (m === null) return null;
+  const [, gid, locale, key] = m as unknown as [string, string, string, string];
+  return shopifyTranslationTargetKey(gid, locale, key) === targetKey ? { gid, locale, key } : null;
+}
+
+/** The body that reads the product `gid`'s translatable texts and their translation into `locale`; null when one does not fit. */
+export function shopifyTranslationReadBody(gid: string, locale: string): string | null {
+  if (productGidNumber(gid) === null || !isShopifyTranslationLocale(locale)) return null;
+  return JSON.stringify({ query: SHOPIFY_TRANSLATION_READ_DOCUMENT, variables: { id: gid, l: locale } });
+}
+
+/** The body that reads the store's locales. */
+export function shopifyShopLocalesReadBody(): string {
+  return JSON.stringify({ query: SHOPIFY_SHOP_LOCALES_DOCUMENT, variables: {} });
+}
+
+/** The one field of `after`, or null when it holds none or more than one, or one that is not a translation field. */
+function translationFieldOf(after: Readonly<Record<string, unknown>>): { field: string; key: string } | null {
+  const fields = Object.keys(after);
+  if (fields.length !== 1) return null;
+  const field = fields[0] as string;
+  const key = shopifyTranslationKeyOf(field);
+  return key === null ? null : { field, key };
+}
+
+/**
+ * The body that writes the one translated text of `after` into `locale` on the product `gid`, or
+ * null when it does not fit: `gid` not a product GID; `after` not exactly one translation field;
+ * its value empty, not text, or over the key's bound; `locale` not one a run writes; no digest for
+ * the field in `digests`, or one of another shape. The digest is the one the read found for the
+ * text translated: Shopify writes nothing when it no longer matches (unmeasured, M2).
+ */
+export function shopifyTranslationRegisterBody(
+  gid: string, after: Readonly<Record<string, unknown>>, locale: string, digests: Readonly<Record<string, string | null>>,
+): string | null {
+  if (productGidNumber(gid) === null || !isShopifyTranslationLocale(locale)) return null;
+  const one = translationFieldOf(after);
+  if (one === null) return null;
+  const value = after[one.field];
+  const digest = Object.hasOwn(digests, one.field) ? digests[one.field] : undefined;
+  if (!isShopifyTranslationValue(one.key, value) || !isShopifyTranslationDigest(digest)) return null;
+  return JSON.stringify({ query: SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, variables: { id: gid, k: one.key, v: value, l: locale, d: digest } });
+}
+
+/**
+ * The body that removes the one translated text of `after` (its value `null`) in `locale` from the
+ * product `gid`, for an undo of a text that had no translation before; null when it does not fit.
+ * An empty text is never written in its place: a removal is a removal.
+ */
+export function shopifyTranslationRemoveBody(gid: string, after: Readonly<Record<string, unknown>>, locale: string): string | null {
+  if (productGidNumber(gid) === null || !isShopifyTranslationLocale(locale)) return null;
+  const one = translationFieldOf(after);
+  if (one === null || after[one.field] !== null) return null;
+  return JSON.stringify({ query: SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, variables: { id: gid, k: one.key, l: locale } });
 }
 
 /**
