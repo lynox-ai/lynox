@@ -2707,10 +2707,18 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 		expect(bulkInvalidText('comment_added', false, true, DE, ctx({ listForm: 'woocommerce', host: 'shop.example.com' }))).toBe('Der neue Text legt in der Beschreibung einen neuen Block an, etwa einen neuen Absatz. lynox schreibt das in WooCommerce nicht, weil solche Blöcke beim Anzeigen eigenen Inhalt erzeugen können. Bitte lynox im Chat, den Lauf neu zu planen, und dabei nur die bestehenden Absätze zu ändern.');
 	});
 
-	it('words a new bracketed text on a WooCommerce run with both ways out, writing it by hand in WordPress (U-697)', () => {
+	it('words a new bracketed text on a WooCommerce run with both ways out, writing it by hand in WordPress under Products (U-697)', () => {
 		const woo = ctx({ listForm: 'woocommerce', host: 'shop.example.com' });
-		expect(bulkInvalidText('shortcode_added', false, true, DE, woo)).toBe('Der neue Text setzt etwas Neues in eckige Klammern, etwa [Neu]. Je nach installierten Plugins kann der Shop das beim Anzeigen als Shortcode ausführen und an dieser Stelle etwas anderes zeigen. lynox schreibt diesen Text nicht. Bitte lynox im Chat, den Lauf neu zu planen und dabei keine eckigen Klammern hinzuzufügen. Willst du dort einen Shortcode, schreib den Text von Hand in WordPress unter Produkte.');
-		expect(bulkInvalidText('shortcode_added', false, true, EN, woo)).toBe('The new text puts something new in square brackets, such as [New]. Depending on the plugins installed, the shop may run it as a shortcode when the page is shown and show something else in its place. lynox does not write this text. Ask lynox in the chat to plan the run again without adding square brackets. If you want a shortcode there, write the text by hand in WordPress under Products.');
+		expect(bulkInvalidText('shortcode_added', false, true, DE, woo)).toBe('Der neue Text setzt etwas Neues in eckige Klammern, etwa [Neu]. Je nach installierten Plugins kann die Website das beim Anzeigen als Shortcode ausführen und an dieser Stelle etwas anderes zeigen. lynox schreibt diesen Text nicht. Bitte lynox im Chat, den Lauf neu zu planen und dabei keine eckigen Klammern hinzuzufügen. Willst du dort einen Shortcode, schreib den Text von Hand in WordPress unter Produkte.');
+		expect(bulkInvalidText('shortcode_added', false, true, EN, woo)).toBe('The new text puts something new in square brackets, such as [New]. Depending on the plugins installed, the site may run it as a shortcode when the page is shown and show something else in its place. lynox does not write this text. Ask lynox in the chat to plan the run again without adding square brackets. If you want a shortcode there, write the text by hand in WordPress under Products.');
+	});
+
+	it('words a new bracketed text on a run without a WooCommerce list, a WordPress post or page among them, as written by hand in WordPress (U-697)', () => {
+		for (const listForm of [null, undefined]) {
+			const site = ctx({ listForm, host: 'blog.example.com' });
+			expect(bulkInvalidText('shortcode_added', false, true, DE, site)).toBe('Der neue Text setzt etwas Neues in eckige Klammern, etwa [Neu]. Je nach installierten Plugins kann die Website das beim Anzeigen als Shortcode ausführen und an dieser Stelle etwas anderes zeigen. lynox schreibt diesen Text nicht. Bitte lynox im Chat, den Lauf neu zu planen und dabei keine eckigen Klammern hinzuzufügen. Willst du dort einen Shortcode, schreib den Text von Hand in WordPress.');
+			expect(bulkInvalidText('shortcode_added', false, true, EN, site)).toBe('The new text puts something new in square brackets, such as [New]. Depending on the plugins installed, the site may run it as a shortcode when the page is shown and show something else in its place. lynox does not write this text. Ask lynox in the chat to plan the run again without adding square brackets. If you want a shortcode there, write the text by hand in WordPress.');
+		}
 	});
 
 	it('words the HTML check\'s refusals on a WooCommerce run as on Shopify, without the code (U-539)', () => {
