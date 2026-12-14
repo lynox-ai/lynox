@@ -232,7 +232,7 @@ describe('the chats that wrote a plan or a workflow', () => {
       expect(history.workflowTakenIn(await plan(agent({ current: 'c-clean' })))).toBe('none');
     });
 
-    it('every other caller that saves a workflow passes the chat it runs in', () => {
+    it('every other caller that saves a workflow passes the chats it writes from (`writeChatsOf`)', () => {
       // Every call in the engine's sources, its arguments nested at most one call deep. A call
       // this cannot read (deeper nesting) fails the count below rather than slipping past.
       const CALL = /\.insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;
@@ -265,7 +265,7 @@ describe('the chats that wrote a plan or a workflow', () => {
         if (EXEMPT[file] !== undefined) continue;
         // Either inline, or a `takenIn` the same file takes from `instructionTakenIn` of that agent
         // (update_workflow_steps reads it before the call marks the chat, see there).
-        const m = /, chatThreadOf\(([A-Za-z_$][\w$]*)\), (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn))\)$/.exec(call);
+        const m = /, writeChatsOf\(([A-Za-z_$][\w$]*)\), (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn))\)$/.exec(call);
         expect(m, `${file}: ${call}`).not.toBeNull();
         if (m?.[2] !== undefined) takenInCalls.set(file, { agent: m[1] ?? '', calls: (takenInCalls.get(file)?.calls ?? 0) + 1 });
       }

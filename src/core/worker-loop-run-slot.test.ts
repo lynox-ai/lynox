@@ -10,6 +10,7 @@ import { RunAbortedError } from './agent.js';
 import type { Engine } from './engine.js';
 import type { Session } from './session.js';
 import type { NotificationRouter } from './notification-router.js';
+import { currentRunOfPlan } from './plan-run-context.js';
 
 /**
  * What a run of a due trigger does around its effect, pinned before that frame is shared with
@@ -40,6 +41,8 @@ interface Proc {
   dispatches: () => number;
   finish: (result?: string) => void;
   fail: (error: Error) => void;
+  /** The plan each turn ran as part of (`currentRunOfPlan`), read when the turn started. */
+  turnPlans: () => Array<string | undefined>;
 }
 
 /** One engine whose agent turns hang until `finish`, `fail` or a stop ends them. */
@@ -57,7 +60,11 @@ function boot(): Proc {
   manager.releaseLease = (...a) => { realRelease(...a); released++; };
   const pending: Array<(r: string) => void> = [];
   const failing: Array<(e: Error) => void> = [];
-  const run = vi.fn(() => new Promise<string>((resolve, reject) => { pending.push(resolve); failing.push(reject); }));
+  const turnPlans: Array<string | undefined> = [];
+  const run = vi.fn(() => {
+    turnPlans.push(currentRunOfPlan());
+    return new Promise<string>((resolve, reject) => { pending.push(resolve); failing.push(reject); });
+  });
   releases.push(() => { for (const r of pending.splice(0)) r('released'); });
   const fail = (error: Error): void => { pending.splice(0); for (const r of failing.splice(0)) r(error); };
   // The agent's own abort: what `Agent.send` throws when its controller was aborted.
@@ -88,6 +95,7 @@ function boot(): Proc {
     dispatches: () => run.mock.calls.length,
     finish: (result = 'done') => { failing.splice(0); for (const r of pending.splice(0)) r(result); },
     fail,
+    turnPlans: () => [...turnPlans],
   };
 }
 
@@ -141,6 +149,15 @@ describe('the frame around a due trigger\'s run', () => {
     expect(p.loop.stopTask('trg-1')).toEqual({ kind: 'requested', via: 'session' });
     await vi.waitFor(() => expect(p.released()).toBe(1));
     expect(row(p)).toMatchObject({ lease_holder: null, last_run_status: 'stopped' });
+  });
+
+  it('runs the trigger\'s turn as part of the run of that plan', async () => {
+    const p = await started();
+    expect(p.turnPlans()).toEqual(['trg-1']);
+    // Outside the run there is none.
+    expect(currentRunOfPlan()).toBeUndefined();
+    p.finish();
+    await vi.waitFor(() => expect(p.released()).toBe(1));
   });
 
   it('CONTROL: the lease is held until the run ends', async () => {

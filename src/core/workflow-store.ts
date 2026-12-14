@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { dropContentChats, readContentChatRows, readContentChats, recordContentChat } from './content-chats.js';
+import { dropContentChats, readContentChatRows, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
@@ -173,7 +173,7 @@ export class WorkflowStore {
    * leaves it, so a mandate that changes someone else's workflow becomes its editor and never
    * its creator; a mandate's re-save sets the editor, anyone else's leaves it.
    *
-   * `contentChat` is the chat the save comes from, recorded with the row in the same transaction
+   * `contentChat` is the chats the save comes from, recorded with the row in the same transaction
    * (`content-chats.ts`); a save from no chat records none.
    *
    * `takenIn` is what the chat that saves had read (`instructionTakenIn`). Once a save brings
@@ -182,7 +182,7 @@ export class WorkflowStore {
    * NULL was saved before the mark existed (or by a write that knows no chat) and stays NULL
    * until a save brings a mark ({@link readsForeign}).
    */
-  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
+  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
       this._upsertRow(row, author, ts, takenIn);
       recordContentChat(this.db, 'workflow', row.id, contentChat);
@@ -249,7 +249,7 @@ export class WorkflowStore {
    * pasted text can be edited or dropped by whoever pastes it, so a mark taken from there would
    * protect nothing. A copy that must carry another's mark needs a path on the server.
    */
-  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
+  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
       this.upsert(row, author, undefined, contentChat, takenIn);
       // The copy holds the source's steps, so it keeps what the chat that wrote them had read: a

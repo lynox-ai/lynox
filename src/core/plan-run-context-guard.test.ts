@@ -30,6 +30,16 @@ function files(dir: string): string[] {
   return out;
 }
 
+// Which plan's run a write is part of decides which chats it records (`writeChatsOf`): one place
+// starts that context, the worker loop around a trigger's run, and one reads it. A second starter
+// could name a plan the run is not, and a second reader would be a second answer to "whose chats".
+const RUN_OF_PLAN_SITES: readonly RegExp[] = [/\bcurrentRunOfPlan\(/, /\brunAsRunOfPlan\(/];
+
+const RUN_OF_PLAN_PINNED: Readonly<Record<string, string>> = {
+  'core/worker-loop.ts|await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {': 'the frame around a trigger\'s run: the one starter',
+  'tools/builtin/private-thread.ts|const plan = currentRunOfPlan();': 'writeChatsOf: the one reader',
+};
+
 describe('the plan context has one reader and one writer', () => {
   it('finds the plan context read or started only where it is pinned', () => {
     const found: string[] = [];
@@ -43,5 +53,18 @@ describe('the plan context has one reader and one writer', () => {
     expect(found.filter((k) => !(k in PINNED))).toEqual([]);
     // A pin whose line is gone is a pin that guards nothing.
     expect(Object.keys(PINNED).filter((k) => !found.includes(k))).toEqual([]);
+  });
+
+  it('finds the run of a plan started or read only where it is pinned', () => {
+    const found: string[] = [];
+    for (const f of files(SRC)) {
+      const rel = relative(SRC, f);
+      if (rel === join('core', 'plan-run-context.ts')) continue;
+      for (const line of readFileSync(f, 'utf8').split('\n')) {
+        if (RUN_OF_PLAN_SITES.some((r) => r.test(line))) found.push(`${rel}|${line.trim()}`);
+      }
+    }
+    expect(found.filter((k) => !(k in RUN_OF_PLAN_PINNED))).toEqual([]);
+    expect(Object.keys(RUN_OF_PLAN_PINNED).filter((k) => !found.includes(k))).toEqual([]);
   });
 });

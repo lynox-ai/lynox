@@ -1,0 +1,177 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { RunHistory } from '../../core/run-history.js';
+import { EngineDb } from '../../core/engine-db.js';
+import { TaskManager } from '../../core/task-manager.js';
+import { taskCreateTool, taskListTool } from './task.js';
+import { writeChatsOf } from './private-thread.js';
+import type { IAgent } from '../../types/index.js';
+import { createToolContext } from '../../core/tool-context.js';
+import { testAuditLog } from '../../../tests/helpers/audit-log.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
+import { ThreadStore } from '../../core/thread-store.js';
+import { Containment } from '../../core/containment.js';
+import { WORKER_NOTICES } from '../../core/worker-notices.js';
+import { MandateEnds } from '../../core/mandate-ends.js';
+import { runAsRunOfPlan } from '../../core/plan-run-context.js';
+
+/**
+ * What the run of a plan writes: a plan or workflow it saves carries the words of the plan it runs
+ * from, so it records the chats that decide whether that plan shows its words, not the run's own
+ * thread alone (`writeChatsOf`). A person with access who may not read the plan does not read
+ * what its run wrote either; the owner reads it whole.
+ */
+
+const IDA: RequestPrincipal = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'G-IDA' };
+const NOTICE = WORKER_NOTICES.en.unsharedChatPlan;
+
+describe('what the run of a plan writes records the chats of that plan', () => {
+  let dir: string;
+  let history: RunHistory;
+  let engine: EngineDb;
+  let tm: TaskManager;
+  let threads: ThreadStore;
+  let containment: Containment;
+
+  const agent = (principal: RequestPrincipal, thread?: string): IAgent => {
+    const ctx = createToolContext({});
+    ctx.taskManager = tm;
+    ctx.runHistory = history;
+    ctx.threadStore = threads;
+    ctx.containment = containment;
+    ctx.mandateEnds = new MandateEnds(engine.getDb());
+    ctx.auditLog = testAuditLog().log;
+    return {
+      name: 't', model: 'm', memory: null, tools: [], onStream: null, activeScopes: undefined, toolContext: ctx, principal,
+      ...(thread !== undefined ? { currentThreadId: thread } : {}),
+    } as IAgent;
+  };
+  const plan = (id: string, chat: string): void => {
+    history.insertTrigger({
+      id, title: `Words of ${id}`, description: `instruction of ${id}`, source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: chat,
+    });
+  };
+  /** The id of the plan `task_create` reports it created, found by its title. */
+  const createdId = (out: string, title: string): string => {
+    expect(out).toContain('Scheduled task created');
+    const id = history.getTriggers().find((t) => t.title === title)?.id;
+    if (id === undefined) throw new Error(`no plan titled ${title}: ${out}`);
+    return id;
+  };
+  const writeIn = (planId: string | undefined, title: string, thread?: string): Promise<string> => {
+    const run = (): Promise<string> => taskCreateTool.handler({ title, description: `instruction of ${title}`, schedule: '0 9 * * 2' }, agent(OWNER_PRINCIPAL, thread));
+    return planId === undefined ? run() : runAsRunOfPlan(planId, run);
+  };
+  const lineOf = (list: string, id: string): string => list.split(/\n(?=\S)/).find((l) => l.startsWith(`${id} `)) ?? '';
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-plan-run-writes-'));
+    history = new RunHistory(join(dir, 'h.db'));
+    engine = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engine);
+    tm = new TaskManager(history);
+    threads = new ThreadStore(history.getDb());
+    containment = new Containment(engine.getDb(), null);
+    threads.createThread('c-owner-closed', { title: 'a', created_by: 'owner' });
+    threads.createThread('c-open', { title: 'b', created_by: 'owner' });
+    threads.createThread('c-run', { title: 'c', created_by: 'owner' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    plan('t-closed', 'c-owner-closed');
+    plan('t-open', 'c-open');
+  });
+  afterEach(() => {
+    try { engine.close(); } catch { /* already closed */ }
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('hides a plan the run of a plan from a chat the reader may not read wrote, from that reader; the owner reads it whole', async () => {
+    const id = createdId(await writeIn('t-closed', 'Written by the run', 'c-run'), 'Written by the run');
+    expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-owner-closed', 'c-run']);
+    const ida = lineOf(await taskListTool.handler({}, agent(IDA)), id);
+    expect(ida).toContain(`${id} ${NOTICE}`);
+    expect(ida).not.toContain('Written by the run');
+    expect(lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), id)).toContain('Written by the run');
+  });
+
+  it('hides it too when the run writes from no chat of its own, as a workflow step does', async () => {
+    const id = createdId(await writeIn('t-closed', 'Written by a step'), 'Written by a step');
+    expect(history.getContentChats('trigger', id)).toEqual(['c-owner-closed']);
+    expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain(`${id} ${NOTICE}`);
+  });
+
+  it('CONTROL: shows the reader a plan the run of a plan from a chat they may read wrote', async () => {
+    const id = createdId(await writeIn('t-open', 'Written by the open run', 'c-run'), 'Written by the open run');
+    expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-run']);
+    expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain('Written by the open run');
+  });
+
+  it('records the chat alone for a write outside a plan\'s run', async () => {
+    const id = createdId(await writeIn(undefined, 'Written in a chat', 'c-run'), 'Written in a chat');
+    expect(history.getContentChats('trigger', id)).toEqual(['c-run']);
+  });
+
+  it('refuses the write when the plan the run belongs to cannot be read, and creates nothing', async () => {
+    const before = history.getTriggers().length;
+    const out = await writeIn('t-gone', 'Written by a lost run', 'c-run').catch((e: unknown) => `threw: ${String(e)}`);
+    expect(out).toMatch(/cannot be read/);
+    expect(history.getTriggers()).toHaveLength(before);
+  });
+});
+
+describe('writeChatsOf', () => {
+  let dir: string;
+  let history: RunHistory;
+  let engine: EngineDb;
+
+  const agentOf = (thread?: string): Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'> => {
+    const ctx = createToolContext({});
+    ctx.runHistory = history;
+    return { toolContext: ctx, ...(thread !== undefined ? { currentThreadId: thread } : {}) };
+  };
+  const workflow = (id: string, chat: string, template = false): void => {
+    history.insertPlannedPipeline({
+      id, name: `Workflow ${id}`, goal: 'g', steps: [{ id: 's1', task: 'do it' }], reasoning: '', estimatedCost: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', ...(template ? { template: true } : {}),
+    }, OWNER_PRINCIPAL, undefined, chat);
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-write-chats-'));
+    history = new RunHistory(join(dir, 'h.db'));
+    engine = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engine);
+  });
+  afterEach(() => {
+    try { engine.close(); } catch { /* already closed */ }
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('adds, within the run of a plan that runs a saved workflow, the chats that wrote the workflow and those its runs started from', () => {
+    workflow('wf-1', 'c-workflow');
+    history.insertPipelineRun({ id: 'run-1', manifestName: 'Workflow wf-1', status: 'completed', manifestJson: '{}', workflowId: 'wf-1', originThreadId: 'c-started' });
+    history.insertTrigger({
+      id: 't-wf', title: 'Runs wf-1', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-1',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-plan',
+    });
+    expect(runAsRunOfPlan('t-wf', () => writeChatsOf(agentOf('c-run'))).sort()).toEqual(['c-plan', 'c-run', 'c-started', 'c-workflow']);
+  });
+
+  it('leaves out a template\'s chats, which the rule does not judge', () => {
+    workflow('wf-t', 'c-template', true);
+    history.insertTrigger({
+      id: 't-tpl', title: 'Runs wf-t', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-t',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-plan',
+    });
+    expect(runAsRunOfPlan('t-tpl', () => writeChatsOf(agentOf()))).toEqual(['c-plan']);
+  });
+
+  it('is the agent\'s chat alone outside a plan\'s run', () => {
+    expect(writeChatsOf(agentOf('c-run'))).toEqual(['c-run']);
+    expect(writeChatsOf(agentOf())).toEqual([]);
+  });
+});

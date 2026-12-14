@@ -24,7 +24,7 @@ import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
-import { chatThreadOf } from './private-thread.js';
+import { writeChatsOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 import { instructionTakenIn } from './taken-in.js';
 
@@ -817,9 +817,10 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
           : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
         ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
-        // The chat this is created from wrote the trigger's words: a person who may not read that
-        // chat does not read them (`content-chats.ts`, `planChatUnreadable`).
-        contentChat: chatThreadOf(agent),
+        // The chat this is created from wrote the trigger's words, and within a plan's run the chats
+        // of that plan too: a person who may not read them does not read the trigger's words
+        // (`content-chats.ts`, `planChatUnreadable`).
+        contentChat: writeChatsOf(agent),
         // The model formulates the title and description here, whoever's turn asked for them: a
         // turn the owner or a mandate typed still has the model write the words.
         textBy: MODEL_TEXT_AUTHOR,
@@ -1105,8 +1106,8 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           // created here does (`instructionTakenIn`, the same rule); the manager records it only
           // with a title or description change.
           untrusted: instructionTakenIn(agent),
-          // The chat a rewrite of the title or description comes from wrote the trigger's words too.
-          contentChat: chatThreadOf(agent),
+          // The chats a rewrite of the title or description comes from wrote the trigger's words too.
+          contentChat: writeChatsOf(agent),
           // The model wrote any new title or description, as on create; the manager records it
           // only with a title or description change.
           textBy: MODEL_TEXT_AUTHOR,

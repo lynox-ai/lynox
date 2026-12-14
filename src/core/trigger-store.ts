@@ -5,7 +5,7 @@ import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTr
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
-import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
+import { dropContentChats, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
 
 /**
@@ -706,7 +706,7 @@ export class TriggerStore {
     confirmedBy?: string | undefined;
     /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
      *  transaction; absent for a create no chat makes. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
     /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
      *  Absent when nothing wrote them (a workflow plan named by its workflow). */
     textBy?: string | undefined;
@@ -1019,7 +1019,7 @@ export class TriggerStore {
     editedUntrusted?: string | null | undefined;
     /** The chat the edit comes from (`content-chats.ts`). Recorded only with a title/description
      *  edit that changed the row, in the same transaction; absent for an edit no chat makes. */
-    contentChat?: string | undefined;
+    contentChat?: WritingChats;
     /** Who wrote the new title or description: `lynox` or the entering person's principal tag.
      *  Read only with a title/description edit, which always writes it. */
     textBy?: string | undefined;

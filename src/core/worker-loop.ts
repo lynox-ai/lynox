@@ -43,7 +43,7 @@ import { OWNER_PRINCIPAL, eventMandate, isMandateTag, isOwnerPrincipal, mandateN
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
 import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
-import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
+import { runAsPlanOf, runAsRunOfPlan, type StampEntry } from './plan-run-context.js';
 import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
@@ -2601,7 +2601,9 @@ export class WorkerLoop {
 
     let trail: PlanRunTrail | undefined;
     try {
-      await workerTaskStorage.run(taskCtx, async () => {
+      // Within the run of this plan, so what the run writes records the chats that wrote the plan
+      // (`writeChatsOf`).
+      await runAsRunOfPlan(task.id, () => workerTaskStorage.run(taskCtx, async () => {
         // Dispatch on the EFFECT axis (S3-behaviour-a). This switch IS the
         // money-vs-deterministic boundary: run_workflow/run_agent may mint a Run
         // (→ managed onBeforeRun gate / onAfterRun debit); backup/notify never do. The one
@@ -2801,7 +2803,7 @@ export class WorkerLoop {
         const collected = runCollectingMemberNotes(() => (entry.planOf !== undefined ? runAsPlanOf(entry.planOf, dispatch, stamp, trail?.key) : dispatch()), task.title);
         entry.memberNotes = collected.notes;
         await collected.done;
-      });
+      }));
     } catch (err: unknown) {
       // Bugsink capture for background task failures
       void import('./error-reporting.js').then(({ captureError }) => {
