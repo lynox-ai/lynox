@@ -46,7 +46,7 @@ afterEach(() => restore());
 
 function client(opts: { contract?: CapabilityContract; methods?: string[]; recordRead?: ((url: string, detail?: string) => boolean) | null } = {}): ExternalClient {
   return externalClient({
-    contract: opts.contract ?? withShopifyRead(base, HOST, { phase: 'read', targets: [P1] }),
+    contract: opts.contract ?? withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1] }),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
     attach: async (_u, headers, method, out) => {
@@ -144,7 +144,7 @@ describe('graphqlRead — the request', () => {
 
 describe('graphqlWrite on a connected account', () => {
   const AFTER = { title: 'Neu' };
-  const apply = withShopifyApply(base, HOST, { reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER }] });
+  const apply = withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER }] });
 
   it('sends the write the apply grant minted, though its form is not a measured one', async () => {
     answer = { status: 200, body: JSON.stringify({ data: { productUpdate: { product: { id: P1 }, userErrors: [] } } }) };

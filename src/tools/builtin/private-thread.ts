@@ -18,10 +18,11 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
  * ({@link chatThreadOf}), and within the run of a plan (`currentRunOfPlan`) every chat whose reader
  * decides whether that plan shows its words (`planReaderChats`). The run's own thread is not the
  * plan's chat, and a workflow step has none, so without them a plan the run writes would be judged
- * by the run alone and show a person with access what the plan it came from hides from them. A
- * saved workflow (a template) is judged without its chats, so for one this changes nothing.
- * The same holds for every other plan whose words the run was given whole (`noteRunReadChats`,
- * {@link notePlanWordsRead}): their chats are recorded too.
+ * by the run alone and show a person with access what the plan it came from hides from them. For a
+ * plan on a saved workflow those are the chats that wrote the workflow, not the ones it ran from.
+ * The same holds for every other plan or workflow whose words the run was given whole
+ * (`noteRunReadChats`, {@link notePlanWordsRead}, {@link noteWorkflowWordsRead}): their chats are
+ * recorded too.
  * Throws when the running plan or its chats cannot be read, so the write is refused rather than
  * recorded without them.
  */
@@ -50,6 +51,19 @@ export function notePlanWordsRead(agent: Pick<IAgent, 'toolContext'>, plan: Plan
     return planReaderChats(plan, history);
   });
 }
+
+/**
+ * {@link notePlanWordsRead} for a workflow whose words the run is given whole, by id: an export of
+ * it, a change to it that quotes it, or a run of it. Its chats are the ones that decide whether its
+ * words show (`planReaderChats`): those that wrote it and, for one that is not saved, those it ran
+ * from. Throws as that does.
+ */
+export function noteWorkflowWordsRead(agent: Pick<IAgent, 'toolContext'>, workflowId: string): void {
+  notePlanWordsRead(agent, { effect: 'run_workflow', pipeline_id: workflowId });
+}
+
+/** What a tool answers where the chats of a workflow it would give whole cannot be noted. */
+export const WORKFLOW_WORDS_UNNOTED = 'Error: the chats this workflow comes from cannot be read, so its words are not given in this run.';
 
 /**
  * The answer a memory-writing tool gives in a private chat, or `null` when the chat is not

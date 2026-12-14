@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal, undoScopeNote } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
-import { BulkLedger } from '../../core/bulk-ledger.js';
+import { BULK_HALT_REASONS, BulkLedger } from '../../core/bulk-ledger.js';
 import type { PreviewTarget, TargetDiff } from '../../core/bulk-ledger.js';
 import { BULK_MAX_TARGETS, readBulkImage } from '../../core/bulk-plan.js';
 import { setTenantWorkspace, clearTenantWorkspace } from '../../core/workspace.js';
@@ -575,6 +575,20 @@ describe('bulk_plan over data-store rows', () => {
     ] as const) {
       expect(formatStatus({ ...planned, ...ended, kind: 'undo' })).not.toContain('Never promise');
     }
+  });
+
+  // The write form is for the owner's surfaces only: a run halted because its form is no longer
+  // checked reads to the model as waiting on the user, without the form or the provider.
+  it('tells the model a run halted on an unconfirmed write form waits for the user, without naming the form', async () => {
+    seed();
+    writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
+    const planned = ledger.getStatus(runIdOf(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent())))!;
+    const halted = formatStatus({ ...planned, phase: 'writing', haltReason: BULK_HALT_REASONS.writeFormUnconfirmed });
+    expect(halted).toContain('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+    expect(halted).not.toContain(BULK_HALT_REASONS.writeFormUnconfirmed);
+    expect(halted).not.toMatch(/checked|provider|confirm/i);
+    // Control: another halt still reads its own reason.
+    expect(formatStatus({ ...planned, phase: 'writing', haltReason: BULK_HALT_REASONS.unavailable })).toContain(`Halted: ${BULK_HALT_REASONS.unavailable}.`);
   });
 });
 

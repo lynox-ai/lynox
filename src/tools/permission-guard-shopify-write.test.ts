@@ -16,7 +16,7 @@ const base: CapabilityContract = {
 };
 const JSON_TYPE = { 'content-type': 'application/json' };
 const AFTER_P1 = { title: 'Neu', seo_title: 'SEO neu', seo_description: 'alt bleibt' };
-const apply = withShopifyApply(base, HOST, { reads: [P1, P2], writes: [{ form: 'shopify_product', gid: P1, after: AFTER_P1 }] });
+const apply = withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1, P2], writes: [{ form: 'shopify_product', gid: P1, after: AFTER_P1 }] });
 const WRITE_P1 = shopifyProductWriteBody(P1, AFTER_P1)!;
 const post = (contract: CapabilityContract, body: unknown, extra: Record<string, unknown> = {}): boolean =>
   contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: JSON_TYPE, body, ...extra }, contract);
@@ -62,7 +62,7 @@ describe('withShopifyApply — what it refuses', () => {
   });
 
   it('a read grant admits no write, and an apply grant no list page', () => {
-    const preview = withShopifyRead(base, HOST, { phase: 'read', targets: [P1] });
+    const preview = withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1] });
     expect(post(preview, WRITE_P1)).toBe(false);
     expect(post(apply, JSON.stringify({ query: 'query($n: Int!, $q: String!) { products(first: $n, sortKey: ID, query: $q) { nodes { id } } }', variables: { n: 250, q: 'id:>0' } }))).toBe(false);
   });
@@ -76,11 +76,14 @@ describe('withShopifyApply — what it refuses', () => {
     // A description is a field of the form now (PRD shopify-preset §21): what keeps its markup in
     // bounds is the ledger's filter before the mint (`shopifyApplyOf`), tested in bulk-shopify.test.ts.
     for (const after of [{ seo_title: 'nur eins' }, { handle: 'x' }, { title: 3 }, {}, { descriptionHtml: 3 }]) {
-      expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after }] }), JSON.stringify(after)).toThrow(/can write/);
+      expect(() => withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after }] }), JSON.stringify(after)).toThrow(/can write/);
     }
-    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [{ form: 'shopify_product', gid: 'gid://shopify/MediaImage/1', after: { title: 'x' } }] })).toThrow(/can write/);
-    expect(() => withShopifyApply({ ...base, httpMethods: ['GET', 'POST'] }, HOST, { reads: [P1], writes: [] })).toThrow(/no write verb/);
-    expect(() => withShopifyApply({ ...base, origin: 'authorship' }, HOST, { reads: [P1], writes: [] })).toThrow(/reviewed/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: 'gid://shopify/MediaImage/1', after: { title: 'x' } }] })).toThrow(/can write/);
+    expect(() => withShopifyApply({ ...base, httpMethods: ['GET', 'POST'] }, HOST, { form: 'shopify_product', reads: [P1], writes: [] })).toThrow(/no write verb/);
+    expect(() => withShopifyApply({ ...base, origin: 'authorship' }, HOST, { form: 'shopify_product', reads: [P1], writes: [] })).toThrow(/reviewed/);
+    // The run's one form decides: a write of another form, or a read of a GID of another form's type, is no grant.
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: ['gid://shopify/MediaImage/1'], writes: [{ form: 'shopify_product', gid: P1, after: { title: 'x' } }] })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [P1], writes: [] })).toThrow(/can write/);
   });
 });
 
@@ -151,7 +154,7 @@ describe('withShopifyApply — the metafield form', () => {
   const SET = { form: 'shopify_product_metafields', op: 'set', gid: P1, after: { [M]: 'Oak' }, types: TYPES, digests: { [M]: DIGEST } } as const;
   const DEL = { form: 'shopify_product_metafields', op: 'delete', gid: P2, after: { [N]: null } } as const;
   const fields = [M, N];
-  const mf = withShopifyApply(base, HOST, { reads: [P1, P2], writes: [SET, DEL], metafields: { fields } });
+  const mf = withShopifyApply(base, HOST, { form: 'shopify_product_metafields', reads: [P1, P2], writes: [SET, DEL], metafields: { fields } });
 
   it('grants each target\'s metafield read, each field\'s definition read, and the bound set and delete', () => {
     expect(post(mf, shopifyMetafieldReadBody(P1, fields))).toBe(true);
@@ -182,10 +185,10 @@ describe('withShopifyApply — the metafield form', () => {
   });
 
   it('is never minted for a metafield write without its fields, nor for named fields with another form', () => {
-    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [SET] })).toThrow(/can write/);
-    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER_P1 }], metafields: { fields } })).toThrow(/can write/);
-    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [SET], metafields: { fields: ['title'] } })).toThrow(/can write/);
-    expect(() => withShopifyApply(base, HOST, { reads: [P1], writes: [{ ...SET, types: {} }], metafields: { fields } })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_product_metafields', reads: [P1], writes: [SET] })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_product', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: AFTER_P1 }], metafields: { fields } })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_product_metafields', reads: [P1], writes: [SET], metafields: { fields: ['title'] } })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_product_metafields', reads: [P1], writes: [{ ...SET, types: {} }], metafields: { fields } })).toThrow(/can write/);
   });
 });
 

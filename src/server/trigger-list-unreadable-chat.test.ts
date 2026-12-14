@@ -231,8 +231,11 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-rewritten-own')!);
   });
 
-  it('gives a person with access a plan on a saved workflow whole, though it was written in another person\'s contained chat', async () => {
-    shown((await triggers(asMandate())).get('p-saved-wrote')!);
+  it('keeps from a person with access the words of a plan on a saved workflow that was written in another person\'s contained chat; the owner reads them', async () => {
+    const row = (await triggers(asMandate())).get('p-saved-wrote')!;
+    hidden(row);
+    expect(JSON.stringify(row)).not.toContain('Name of wf-saved-wrote');
+    shown((await triggers(asOwner())).get('p-saved-wrote')!);
   });
 
   it('keeps from a person with access the title and words of a plan that runs no workflow, created in another person\'s contained chat', async () => {
@@ -405,18 +408,24 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       hidden((await triggers(asMandate())).get('p-del-once')!);
     });
 
-    it('gives the plans of a deleted saved workflow none of its chats, and a plan of an open chat\'s workflow stays whole', async () => {
+    it('gives the plans of a deleted saved workflow the chats that wrote it and not those it ran from, and a plan of an open chat\'s workflow stays whole', async () => {
       const { history, recorded } = setUp();
       saveOn(history, 'wf-del-saved', true, 'c-owner-closed');
       planOn(history, 'p-del-saved', 'wf-del-saved');
+      saveOn(history, 'wf-del-saved-ran', true, 'c-open');
+      history.insertPipelineRun({ id: 'r-del-saved-ran', manifestName: 'wf-del-saved-ran', status: 'completed', manifestJson: '{}', workflowId: 'wf-del-saved-ran', originThreadId: 'c-owner-closed' });
+      planOn(history, 'p-del-saved-ran', 'wf-del-saved-ran');
       saveOn(history, 'wf-del-open', false, 'c-open');
       planOn(history, 'p-del-open', 'wf-del-open');
       expect(history.deletePlannedPipeline('wf-del-saved')).toBe(true);
+      expect(history.deletePlannedPipeline('wf-del-saved-ran')).toBe(true);
       expect(history.deletePlannedPipeline('wf-del-open')).toBe(true);
-      expect(recorded('p-del-saved')).toEqual([]);
+      expect(recorded('p-del-saved')).toEqual(['c-owner-closed']);
+      expect(recorded('p-del-saved-ran')).toEqual(['c-open']);
       expect(recorded('p-del-open')).toEqual(['c-open']);
       const rows = await triggers(asMandate());
-      readWhole(rows.get('p-del-saved')!, 'wf-del-saved');
+      hidden(rows.get('p-del-saved')!);
+      readWhole(rows.get('p-del-saved-ran')!, 'wf-del-saved-ran');
       readWhole(rows.get('p-del-open')!, 'wf-del-open');
     });
 

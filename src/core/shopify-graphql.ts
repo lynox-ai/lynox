@@ -269,9 +269,24 @@ export function shopifyMediaReadBody(gid: string): string | null {
   return JSON.stringify({ query: SHOPIFY_READ_DOCUMENTS.shopify_media_read, variables: { id: gid } });
 }
 
-/** The body that reads a target's before-image, by the type its GID names: a product or an image. Null for any other. */
-export function shopifyTargetReadBody(gid: string): string | null {
-  return shopifyProductReadBody(gid) ?? shopifyMediaReadBody(gid);
+/**
+ * The body that reads a target's before-image, by the form its run writes with, never by the type
+ * its GID names: a product's read for the product form, an image's for the image form. Null for a
+ * GID that is not of its form's type. A form added to {@link ShopifySingleDocumentWriteForm} has
+ * no read here until it is named below: the switch has no default.
+ */
+export function shopifyTargetReadBody(form: ShopifySingleDocumentWriteForm, gid: string): string | null {
+  switch (form) {
+    case 'shopify_product': return shopifyProductReadBody(gid);
+    case 'shopify_media_alt': return shopifyMediaReadBody(gid);
+  }
+  return unknownForm(form);
+}
+
+/** The end of a switch over a closed form union: reached only by a form the switch does not name, which the type forbids. Null, never a body. */
+function unknownForm(form: never): null {
+  void form;
+  return null;
 }
 
 /** The write forms. Closed, like {@link ShopifyReadForm}. */
@@ -724,4 +739,5 @@ export function shopifyWriteRequest(write: ShopifyWrite): string | null {
         ? shopifyMetafieldSetBody(write.gid, write.after, write.types, write.digests)
         : shopifyMetafieldDeleteBody(write.gid, write.after);
   }
+  return unknownForm(write);
 }

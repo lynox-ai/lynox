@@ -553,6 +553,10 @@ export const BULK_HALT_REASONS = {
   forbiddenRead: 'the host refused to let lynox read (HTTP 403) and did not say why',
   blocked: 'the network policy does not allow this host',
   contract: 'a target lies outside the run\'s contract',
+  // Whether a form is measured is the engine's (`bulk-write-forms.ts`): an update can turn a form
+  // measured at the approval into an unmeasured one, and a run approved without the confirmation
+  // then writes no further until the owner gives it (`writeFormUnconfirmed` on the ledger).
+  writeFormUnconfirmed: 'lynox counted the write form of this run as checked with this provider when it was approved and counts it as unchecked now, and the approval did not confirm it; nothing more is written until the owner confirms it',
   // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
   // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
   markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
@@ -618,6 +622,47 @@ export const BULK_HALT_REASONS = {
   // Since 2026-12-10 `judgeModel` stands for the operator's refusal only; its stored words stay.
   judgeProvider: 'the provider or endpoint that serves this run has no judge model',
 } as const;
+
+/** How far up `source_run_id` an undo's confirmation of an unmeasured form is looked for: a chain
+ *  is one run per undo, and one longer than this is unconfirmed rather than walked on. */
+const UNMEASURED_CHAIN_MAX = 32;
+
+/** A stored `approved_by` read as the JSON object the route writes; undefined for NULL, for text
+ *  that is not JSON, and for JSON that is not an object. */
+function approvalRecordOf(approvedBy: string | null): Record<string, unknown> | undefined {
+  if (approvedBy === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(approvedBy);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a run's stored approval carries the approver's confirmation of an unmeasured form.
+ *  Fails closed: NULL, text that is not JSON, and JSON that is not an object are unconfirmed. */
+function approvalConfirmsUnmeasured(approvedBy: string | null): boolean {
+  return approvalRecordOf(approvedBy)?.['unmeasuredConfirmed'] === true;
+}
+
+/**
+ * A stored approval with the confirmation of an unmeasured form added, and `extra` beside it. What
+ * was recorded stays: an object keeps its fields (the approval's `auth` among them), and text that
+ * does not read as one is kept whole under `approvedBy`.
+ */
+function withUnmeasuredConfirmed(approvedBy: string | null, extra: Readonly<Record<string, unknown>> = {}): string {
+  const record = approvalRecordOf(approvedBy);
+  const kept = record !== undefined ? record : approvedBy === null ? {} : { approvedBy };
+  return JSON.stringify({ ...kept, unmeasuredConfirmed: true, ...extra });
+}
+
+/** Who confirmed a resume, from the JSON the route passes (`{ auth }`): its `auth` where it has
+ *  one, else the text as given, `unknown` where none was given. */
+function confirmerOf(confirmedBy: string | undefined): unknown {
+  if (confirmedBy === undefined) return 'unknown';
+  const record = approvalRecordOf(confirmedBy);
+  return record !== undefined && typeof record['auth'] === 'string' ? record['auth'] : confirmedBy;
+}
 export type BulkHaltReason = (typeof BULK_HALT_REASONS)[keyof typeof BULK_HALT_REASONS];
 
 /** Per-target failure codes. Fixed for the same reason as {@link BULK_HALT_REASONS}.
@@ -1162,6 +1207,9 @@ interface RunRow {
   started_at: string | null;
   /** The cap the run was first approved with (v88); a resume that widens `max_targets` leaves it. */
   first_approved_max: number | null;
+  /** Who approved the run, as the route recorded it: a JSON object with the auth it came through,
+   *  and `unmeasuredConfirmed` where the approver confirmed an unmeasured form; NULL when none. */
+  approved_by: string | null;
   /** When the owner confirmed having looked through this run's verdicts (v88); offered once each of
    *  its rows came on screen ({@link BulkLedger.confirmSeen}). */
   seen_confirmed_at: number | null;
@@ -2744,7 +2792,7 @@ export class BulkLedger {
     // Only a run that writes its plan: an undo writes back the before-image it read.
     if (runRow?.kind !== 'apply') return { seqs: [], of: 0, read: false, products: false, seen: 0 };
     const judged = (runRow.judge_rule ?? null) !== null;
-    let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
+    let products = runRow !== undefined && this.isShopifyRun(runRow);
     const htmlFields = this.htmlFieldsOf(runId);
     const claimTypes = this.claimTypesOf(runRow);
     const rows = this.engineDb.getDb().prepare(
@@ -3187,8 +3235,11 @@ export class BulkLedger {
   private writeKeysOf(run: RunRow): BulkWriteKeys {
     const host = externalHostOf(run.target_system);
     if (host === null) return { host: null, form: null, method: null, kinds: [] };
-    const form = this.shopifyFormOfRun(run);
-    if (form !== null) return { host, form, method: SHOPIFY_PROBE_METHOD, kinds: [form] };
+    if (this.isShopifyRun(run)) {
+      const form = this.shopifyFormOfFamily(run);
+      // A Shopify run whose form cannot be told writes nothing, so it covers nothing either.
+      return form === null ? { host, form: null, method: null, kinds: [] } : { host, form, method: SHOPIFY_PROBE_METHOD, kinds: [form] };
+    }
     return { host, form: null, method: parseContractMethods(run.contract_json), kinds: [...new Set(parseContractPaths(run.contract_json).map(resourceKindOf))] };
   }
 
@@ -3589,19 +3640,27 @@ export class BulkLedger {
    * store host that names one verb is an ordinary one.
    */
   private shopifyFormOfRun(run: RunRow): ShopifyWriteForm | null {
+    return this.isShopifyRun(run) ? this.shopifyFormOfFamily(run) : null;
+  }
+
+  /**
+   * Whether a run is a Shopify run: on a store host, and its contract names no single write verb
+   * (see {@link shopifyFormOfRun}). Asked apart from its form: a Shopify run whose form cannot be
+   * told is still one, so it is switched off, counted and probed as one, and writes nothing.
+   */
+  private isShopifyRun(run: RunRow): boolean {
     const host = externalHostOf(run.target_system);
-    if (host === null || !isShopifyStoreHostName(host)) return null;
-    return parseContractMethods(run.contract_json) === null ? this.shopifyFormOfFamily(run) : null;
+    return host !== null && isShopifyStoreHostName(host) && parseContractMethods(run.contract_json) === null;
   }
 
   /**
    * The form a Shopify run's targets are written with, from the list its family was planned from:
-   * the run's own list source, or for an undo the one of the run it takes back. A store's images
-   * are written with `shopify_media_alt`; anything else on a store host with `shopify_product`.
+   * the run's own list source, or for an undo the one of the run it takes back. Null where no list
+   * form of a store is found: no form is assumed, so no read or write is built for such a run.
    */
-  private shopifyFormOfFamily(run: RunRow): ShopifyWriteForm {
+  private shopifyFormOfFamily(run: RunRow): ShopifyWriteForm | null {
     const form = this.listFormOfFamily(run);
-    return form !== null && isShopifyListForm(form) ? shopifyWriteFormOfList(form) : 'shopify_product';
+    return form !== null && isShopifyListForm(form) ? shopifyWriteFormOfList(form) : null;
   }
 
   /**
@@ -3732,13 +3791,15 @@ export class BulkLedger {
    * form its family was planned from — for an undo, and an undo of an undo, the run the family
    * started from (`source_run_id`, upward). A product of a Shopify run holds its description as
    * HTML whatever the list form says, and whether one is found (sec-core F6): the form may add HTML
-   * fields, never take that one away.
+   * fields, never take that one away. A Shopify run whose form cannot be told assumes no form for
+   * its writes, but its values are still checked as a product's: the check stays the stricter one.
    */
   htmlFieldsOf(runId: string): readonly string[] {
     const run = this.runRow(runId);
     if (!run) return [];
     const fields = new Set(htmlFieldsOfListForm(this.listFormOfFamily(run)));
-    if (this.shopifyFormOfRun(run) === 'shopify_product') for (const f of htmlFieldsOfListForm('shopify')) fields.add(f);
+    const form = this.shopifyFormOfRun(run);
+    if (form === 'shopify_product' || (form === null && this.isShopifyRun(run))) for (const f of htmlFieldsOfListForm('shopify')) fields.add(f);
     return [...fields];
   }
 
@@ -3820,7 +3881,7 @@ export class BulkLedger {
    *  approved or resumed, and its apply halts before it writes, so that switching the reads off
    *  stops its writes as well. An undo is exempt: it only takes back what an approved run wrote. */
   private isShopifyRunSwitchedOff(run: RunRow): boolean {
-    return run.kind === 'apply' && this.shopifyFormOfRun(run) !== null && !shopifyBulkReadEnabled();
+    return run.kind === 'apply' && this.isShopifyRun(run) && !shopifyBulkReadEnabled();
   }
 
   /** {@link isShopifyRunSwitchedOff} by id, for the apply effect: asked on every pass. */
@@ -3835,9 +3896,54 @@ export class BulkLedger {
   private writeFormOfRun(run: RunRow): 'measured' | 'unmeasured' | null {
     const host = externalHostOf(run.target_system);
     if (host === null || run.list_state === 'pending') return null;
-    const form = this.shopifyFormOfRun(run);
-    if (form !== null) return this.shopifyRunMeasured(run, form) ? 'measured' : 'unmeasured';
+    if (this.isShopifyRun(run)) {
+      const form = this.shopifyFormOfFamily(run);
+      return form !== null && this.shopifyRunMeasured(run, form) ? 'measured' : 'unmeasured';
+    }
     return writeFormOf(host, parseContractPaths(run.contract_json), parseContractMethods(run.contract_json));
+  }
+
+  /**
+   * Whether the owner confirmed the unmeasured form a run writes. An apply run: its own approval
+   * carries the confirmation. An undo writes with its source's host and contract, but its form is
+   * measured on its own rows ({@link writeFormOfRun}): a Shopify undo writes back the source's
+   * before-state, which can be unmeasured where the source's write was measured (an empty
+   * description written back, say). Such an undo asks for the confirmation where no approval of its
+   * chain gave it. Its own approval carries it, or the approval of the apply run its chain starts
+   * from (followed up by `source_run_id`): a root that confirmed an unmeasured form counts as the
+   * confirmation for the undo, even where the undo's own form differs from the root's. Not an
+   * intermediate undo's: only the chain's apply run and the undo itself count. Fails closed: a
+   * source not found, a cycle, a chain longer than {@link UNMEASURED_CHAIN_MAX}, and an approval
+   * that does not read as one are unconfirmed.
+   */
+  private unmeasuredConfirmedFor(run: RunRow): boolean {
+    if (approvalConfirmsUnmeasured(run.approved_by)) return true;
+    if (run.kind !== 'undo') return false;
+    const seen = new Set<string>([run.id]);
+    let up = run.source_run_id;
+    for (let depth = 0; depth < UNMEASURED_CHAIN_MAX; depth++) {
+      if (up === null || seen.has(up)) return false;
+      seen.add(up);
+      const source = this.runRow(up);
+      if (source === undefined) return false;
+      if (source.kind === 'apply') return approvalConfirmsUnmeasured(source.approved_by);
+      up = source.source_run_id;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a run writes an unmeasured form ({@link writeFormOfRun}) that the owner has not
+   * confirmed ({@link unmeasuredConfirmedFor}). An apply run approved on a measured form that an
+   * engine update has since made unmeasured, and an undo whose own approval and whose chain's
+   * apply run both lack the confirmation: such a run writes no further until the owner confirms it
+   * on a resume. A run not approved yet has no approval to carry it, so an unmeasured apply run is
+   * unconfirmed until its approval gives it. False for a run not found.
+   */
+  writeFormUnconfirmed(runId: string): boolean {
+    const run = this.runRow(runId);
+    if (run === undefined) return false;
+    return this.writeFormOfRun(run) === 'unmeasured' && !this.unmeasuredConfirmedFor(run);
   }
 
   /**
@@ -4153,8 +4259,13 @@ export class BulkLedger {
     if (this.isShopifyRunSwitchedOff(run)) return { ok: false, reason: 'shopify_off' };
     if (contractWritesMail(run.target_system, run.contract_json)) return { ok: false, reason: 'mail_api' };
     if (params.checksum !== this.computeChecksum(runId)) return { ok: false, reason: 'checksum' };
-    // An undo restores what its source wrote; the source's approver already confirmed the form.
-    if (run.kind === 'apply' && this.writeFormOfRun(run) === 'unmeasured' && params.unmeasuredConfirmed !== true) {
+    // An unmeasured apply run is approved only with the confirmation. An undo's form is measured on
+    // its own rows, so it can be unmeasured where its source's was not (a Shopify undo writing back
+    // an empty description), or the form may have become unmeasured after its chain's apply run was
+    // approved: it needs the confirmation only where neither that apply run nor an earlier approval
+    // of its own gave it. It is never refused for good: with the confirmation it is approved.
+    if (this.writeFormOfRun(run) === 'unmeasured' && params.unmeasuredConfirmed !== true
+      && (run.kind === 'apply' || !this.unmeasuredConfirmedFor(run))) {
       return { ok: false, reason: 'unmeasured_unconfirmed' };
     }
     const writing = this.countWriting(runId);
@@ -4184,6 +4295,10 @@ export class BulkLedger {
     }
     // An atomic run capped below its size could only ever stop half written.
     if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
+    // The confirmation is kept with the approval, which is what the effect and a resume read it from
+    // ({@link writeFormUnconfirmed}): a caller that did not record it there gets it recorded.
+    const recorded = params.approvedBy ?? null;
+    const approvedBy = params.unmeasuredConfirmed === true && !approvalConfirmsUnmeasured(recorded) ? withUnmeasuredConfirmed(recorded) : recorded;
     const now = params.now ?? Date.now();
     const db = this.engineDb.getDb();
     let triggerId = '';
@@ -4210,7 +4325,7 @@ export class BulkLedger {
         `UPDATE bulk_runs SET phase = 'approved', approved_by = ?, approved_at = ?, approval_checksum = ?,
            max_targets = ?, first_approved_max = ?, expires_at = ?, halt_reason = NULL
          WHERE id = ? AND phase = 'previewed'`,
-      ).run(params.approvedBy ?? null, new Date(now).toISOString(), params.checksum, maxTargets, maxTargets,
+      ).run(approvedBy, new Date(now).toISOString(), params.checksum, maxTargets, maxTargets,
         this.approvalWindow(writing, now), runId);
       if (res.changes !== 1) return false;
       // An external run's preview is over once it is approved; its trigger must not fire
@@ -4235,13 +4350,18 @@ export class BulkLedger {
     checksum: string; maxTargets?: number | undefined;
     /** As at {@link approve}: the engine's marks, for a resume that widens a run that needs its sample seen. */
     marked?: readonly number[] | undefined;
+    /** The owner's confirmation that the run writes an unmeasured form no approval confirmed
+     *  ({@link writeFormUnconfirmed}); asked only of such a run. */
+    unmeasuredConfirmed?: boolean | undefined;
+    /** Who confirmed it, as the route records an approval (`{ auth }` as JSON). */
+    confirmedBy?: string | undefined;
     now?: number | undefined;
   }):
     { ok: true; status: BulkRunStatus; triggerId: string }
     | { ok: false; reason: 'probe_required'; probe: BulkProbeBlock }
     | { ok: false; reason: 'first_judged_run'; firstRun: BulkFirstRunBlock }
     | { ok: false; reason: 'sample_unseen'; sample: BulkSampleBlock }
-    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
+    | { ok: false; reason: 'not_found' | 'wrong_phase' | 'checksum' | 'bad_max_targets' | 'unmeasured_unconfirmed' | 'mail_api' | 'shopify_off' | 'outliers_unknown' | 'purged' | UndoRefusal } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.purged_at !== null) return { ok: false, reason: 'purged' };
@@ -4254,6 +4374,11 @@ export class BulkLedger {
     if (params.checksum !== run.approval_checksum || params.checksum !== this.computeChecksum(runId)) {
       return { ok: false, reason: 'checksum' };
     }
+    // An unmeasured form no approval confirmed (measured when the run, or an undo's chain, was
+    // approved, and unmeasured now): the owner confirms it here. Whatever the run halted on, it goes
+    // on only with that, and with it, it goes on: an undo is not left stuck for want of it.
+    const confirming = this.writeFormUnconfirmed(runId);
+    if (confirming && params.unmeasuredConfirmed !== true) return { ok: false, reason: 'unmeasured_unconfirmed' };
     // A resume may widen the cap — after a confirmed probe, the way from one target to N.
     let maxTargets = run.max_targets;
     if (params.maxTargets !== undefined) {
@@ -4301,6 +4426,12 @@ export class BulkLedger {
          WHERE id = ? AND phase IN ('approved','writing')`,
       ).run(this.approvalWindow(this.countWriting(runId), now), maxTargets, runId);
       if (res.changes !== 1) return false;
+      // The confirmation joins the approval, which keeps what it recorded: read under the lock, so
+      // a confirmation another resume added meanwhile is not lost.
+      if (confirming && fresh !== undefined && !approvalConfirmsUnmeasured(fresh.approved_by)) {
+        db.prepare('UPDATE bulk_runs SET approved_by = ? WHERE id = ?')
+          .run(withUnmeasuredConfirmed(fresh.approved_by, { resumeConfirmedBy: confirmerOf(params.confirmedBy) }), runId);
+      }
       // Not a target that failed on what it would send (`secret`): that fails the same way every
       // time, so retrying it first would halt a small run again at the same place and the rest
       // would never be written. It stays failed; the resume carries on with the others.
@@ -4646,16 +4777,23 @@ export class BulkLedger {
    * the read of each writing target, and the write of the after-state each holds
    * (`withShopifyApply`). Null for a run that is not a Shopify run — one whose target system is not
    * a store host, or one with a writing target whose GID is not of its form's type (a product's, or
-   * an image's). An undo's rows hold the source's before-images as their after-states, and its
-   * form is its source's, so the same holds for it.
+   * an image's), or one whose form cannot be told (no store list form in its family): no form is
+   * assumed for it, so nothing is granted and its apply halts. An undo's rows hold the source's
+   * before-images as their after-states, and its form is its source's, so the same holds for it.
    */
   shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields?: { fields: string[]; unguarded: string[] } } | null {
     const run = this.runRow(runId);
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;
     const form = this.shopifyFormOfFamily(run);
-    if (form === 'shopify_product_metafields') return this.shopifyMetafieldApplyOf(runId, run);
-    const gidNumber = form === 'shopify_media_alt' ? mediaImageGidNumber : productGidNumber;
+    // One case per form and none for anything else: a form added to the union is a type error here.
+    let gidNumber: (gid: string) => number | null;
+    switch (form) {
+      case null: return null;
+      case 'shopify_product_metafields': return this.shopifyMetafieldApplyOf(runId, run);
+      case 'shopify_media_alt': gidNumber = mediaImageGidNumber; break;
+      case 'shopify_product': gidNumber = productGidNumber; break;
+    }
     const rows = this.engineDb.getDb().prepare(
       `SELECT seq, target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
     ).all(runId) as { seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null; to_send: number }[];
@@ -5380,7 +5518,7 @@ export class BulkLedger {
       // a write never sends one seo field without the other.
       const run = this.runRow(runId);
       // Stored canonical in its HTML fields (1130), as the markup check read it.
-      const after = this.canonicalAfterOf(runId, run !== undefined && this.shopifyFormOfRun(run) !== null && !before.absent && isPlainRecord(before.value) && isPlainRecord(verdict.after)
+      const after = this.canonicalAfterOf(runId, run !== undefined && this.isShopifyRun(run) && !before.absent && isPlainRecord(before.value) && isPlainRecord(verdict.after)
         ? shopifyPairedAfter(verdict.after, before.value)
         : verdict.after, before.absent ? null : before.value);
       // The rule bounds the verdict as the model wrote it; the canonical form, which is what is

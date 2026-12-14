@@ -970,7 +970,7 @@ describe('reading a listed store\'s before-images', () => {
     const id = await listed(3);
     const out = await runBulkPreview(id, deps());
     expect(out.status).toBe('done');
-    expect(minted).toEqual([{ phase: 'read', targets: [gid(10), gid(20), gid(30)] }]);
+    expect(minted).toEqual([{ phase: 'read', form: 'shopify_product', targets: [gid(10), gid(20), gid(30)] }]);
     expect(s.requests.map((r) => [r.method, r.variables['id']])).toEqual([['POST', gid(10)], ['POST', gid(20)], ['POST', gid(30)]]);
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', changes: { invalid: 0 } });
     const before = engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { before: string }[];
@@ -1021,7 +1021,7 @@ describe('a listed store with an unusable id', () => {
     expect(ledger.resumePreview(id).ok).toBe(true);
     minted = [];
     expect((await runBulkPreview(id, deps())).status).toBe('done');
-    expect(minted).toEqual([{ phase: 'read', targets: [gid(10), gid(20)] }]);
+    expect(minted).toEqual([{ phase: 'read', form: 'shopify_product', targets: [gid(10), gid(20)] }]);
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', invalidReasons: { list_item_bad_id: 1 } });
   });
 });
@@ -1040,16 +1040,16 @@ describe('the worker\'s client for a Shopify run', () => {
     // (this process has no control plane, so it is a self-hosted one), and nothing is sent.
     const selfHosted = { kind: 'store_refused', reason: 'shopifySelfHosted' };
     expect(await factory(run, undefined, { phase: 'list', afterId: 0, filters: {} })!.graphqlRead(ENDPOINT, page0)).toEqual(selfHosted);
-    expect(await factory(run, undefined, { phase: 'read', targets: [gid(10)] })!.graphqlRead(ENDPOINT, read10)).toEqual(selfHosted);
+    expect(await factory(run, undefined, { phase: 'read', form: 'shopify_product', targets: [gid(10)] })!.graphqlRead(ENDPOINT, read10)).toEqual(selfHosted);
     // The stored contract alone grants no read; a grant holds its own body and no other.
     expect(await factory(run)!.graphqlRead(ENDPOINT, page0)).toEqual({ kind: 'not_granted' });
     expect(await factory(run, undefined, { phase: 'list', afterId: 5, filters: {} })!.graphqlRead(ENDPOINT, page0)).toEqual({ kind: 'not_granted' });
-    expect(await factory(run, undefined, { phase: 'read', targets: [gid(20)] })!.graphqlRead(ENDPOINT, read10)).toEqual({ kind: 'not_granted' });
+    expect(await factory(run, undefined, { phase: 'read', form: 'shopify_product', targets: [gid(20)] })!.graphqlRead(ENDPOINT, read10)).toEqual({ kind: 'not_granted' });
     expect(await factory(run, undefined, { phase: 'list', afterId: 0, filters: {} })!.graphqlRead(ENDPOINT, read10)).toEqual({ kind: 'not_granted' });
     // A grant it cannot mint — no store host, a key that is no product — is no client at all.
     expect(factory({ ...run, targetSystem: 'http:shop.example.com' }, undefined, { phase: 'list', afterId: 0, filters: {} })).toBeNull();
     expect(factory({ ...run, targetSystem: 'workspace' }, undefined, { phase: 'list', afterId: 0, filters: {} })).toBeNull();
-    expect(factory(run, undefined, { phase: 'read', targets: ['https://acme.myshopify.com/x'] })).toBeNull();
+    expect(factory(run, undefined, { phase: 'read', form: 'shopify_product', targets: ['https://acme.myshopify.com/x'] })).toBeNull();
     expect(s.requests).toEqual([]);
   });
 });
@@ -1700,16 +1700,17 @@ describe('applying a Shopify run', () => {
     expect(ledger.shopifyApplyOf(id)!.writes).toEqual([]);
   });
 
-  it('checks a product run\'s description when its list form is not found', async () => {
+  it('mints nothing for a run on a store host whose list form is not found', async () => {
     fill(1);
     const id = await previewed();
     plant(id, gid(10), { descriptionHtml: '<p>x</p><script>steal()</script>' });
     // No list form up the family, and a stored contract whose methods name one write verb: the
-    // run's own form reads as none, yet its product's description is still HTML.
+    // run's own form reads as none. No product form is assumed for it, so no read and no write is
+    // built, the description's included.
     engineDb.getDb().prepare(`UPDATE bulk_runs SET list_source = NULL, contract_json = ? WHERE id = ?`)
       .run(JSON.stringify({ httpMethods: ['GET', 'HEAD'] }), id);
     expect(ledger.htmlFieldsOf(id)).not.toContain('descriptionHtml');
-    expect(ledger.shopifyApplyOf(id)!.writes).toEqual([]);
+    expect(ledger.shopifyApplyOf(id)).toBeNull();
   });
 
   it('mints an undo\'s description only as its source\'s before-image, byte for byte', async () => {
@@ -2415,6 +2416,27 @@ describe('applying a Shopify run', () => {
       expect(ledger.shopifyApplyOf(undo)!.writes).toEqual([]);
     });
 
+    it('asks the undo of a measured run that filled an empty description for the confirmation: writing the empty description back is unmeasured', async () => {
+      fill(1);
+      s.products.get(10)!['descriptionHtml'] = '';
+      const id = await previewedWith({ descriptionHtml: '<p>Neu</p>' });
+      expect(ledger.getStatus(id)!.writeForm).toBe('measured');
+      // Approved on its measured form, without the confirmation it did not need.
+      expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+      expect((await applyLive(id)).status).toBe('done');
+      expect(s.products.get(10)!['descriptionHtml']).toBe('<p>Neu</p>');
+      const undo = plannedUndo(id);
+      // Its own rows write back the source's before-state, the empty description.
+      expect(stored(undo, 'after_planned')).toMatchObject({ descriptionHtml: '' });
+      expect(ledger.getStatus(undo)).toMatchObject({ kind: 'undo', writeForm: 'unmeasured' });
+      expect(ledger.writeFormUnconfirmed(undo)).toBe(true);
+      const checksum = ledger.computeChecksum(undo)!;
+      expect(ledger.approve(undo, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.getStatus(undo)!.phase).toBe('previewed');
+      expect(ledger.approve(undo, { checksum, unmeasuredConfirmed: true })).toMatchObject({ ok: true });
+      expect(ledger.writeFormUnconfirmed(undo)).toBe(false);
+    });
+
     it('halts a write left out of the phase with contract, before its write request leaves (#4b)', async () => {
       fill(1);
       const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
@@ -2429,6 +2451,55 @@ describe('applying a Shopify run', () => {
       // The read was granted and sent; the write was left out of the phase, not the run.
       expect(s.requests.map((r) => r.variables)).toEqual([{ id: gid(10) }]);
       expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [gid(10)], writes: [], markupRuleChanged: false });
+    });
+
+    it('assumes no form for a run whose list form cannot be told: nothing is granted, and it stays a Shopify run', async () => {
+      fill(1);
+      const setForm = (id: string, form: string | null): void => {
+        const row = engineDb.getDb().prepare('SELECT list_source FROM bulk_runs WHERE id = ?').get(id) as { list_source: string };
+        const source = JSON.parse(engineDb.dec(row.list_source)) as Record<string, unknown>;
+        engineDb.getDb().prepare('UPDATE bulk_runs SET list_source = ?, list_form = NULL WHERE id = ?')
+          .run(form === null ? null : engineDb.enc(JSON.stringify({ ...source, form })), id);
+      };
+      for (const form of ['shopify_bogus', null]) {
+        const id = await previewedWith({ title: 'Neu' });
+        approvedOne(id);
+        expect(ledger.shopifyApplyOf(id)).not.toBeNull();
+        setForm(id, form);
+        // No product form is assumed: no read, no write is built.
+        expect(ledger.shopifyApplyOf(id)).toBeNull();
+        // Still a Shopify run: it covers no write key, rather than an ordinary run's.
+        expect(ledger.writeKeysOfRun(id)).toEqual({ host: HOST, form: null, method: null, kinds: [] });
+        // Its values are still checked as a product's: the description stays an HTML field.
+        expect(ledger.htmlFieldsOf(id)).toContain('descriptionHtml');
+        // Switching the store's bulk reads off stops it like every Shopify run.
+        vi.stubEnv(FLAG, '');
+        expect(ledger.isWriteSwitchedOff(id)).toBe(true);
+        vi.stubEnv(FLAG, '1');
+        expect(ledger.isWriteSwitchedOff(id)).toBe(false);
+        // Its writes are not measured: no form says how the store saves them.
+        expect(ledger.getStatus(id)).toMatchObject({ writeForm: 'unmeasured' });
+        s.requests.length = 0;
+        // The approval covers the list source, so its own check stops the run first; nothing is sent.
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.checksum, applied: 0 });
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['title']).not.toBe('Neu');
+      }
+    });
+
+    it('halts an approved run whose form cannot be told on its contract, even under a matching checksum', async () => {
+      fill(1);
+      const id = await previewedWith({ title: 'Neu' });
+      approvedOne(id);
+      engineDb.getDb().prepare('UPDATE bulk_runs SET list_source = NULL, list_form = NULL WHERE id = ?').run(id);
+      // Sealed again over the changed row, so the checksum no longer stops it first.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+      s.requests.length = 0;
+      expect((await apply(id)).status).toBe('refused');
+      expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+      expect(s.requests).toEqual([]);
+      expect(s.products.get(10)!['title']).not.toBe('Neu');
     });
 
     describe('a run previewed under an older markup rule', () => {

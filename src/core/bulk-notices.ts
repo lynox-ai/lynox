@@ -273,6 +273,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   contract: 'A target is outside what the run may write.',
   // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
   markupRuleChanged: 'lynox now checks HTML in descriptions more strictly than at the preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.',
+  writeFormUnconfirmed: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. What it takes to go on is shown on the run page.',
   costCap: 'The run reached its AI spend limit.',
   spendLimit: 'The daily or monthly AI budget has been reached.',
   creditRefused: 'AI call refused: no credit, or the connection to lynox was interrupted.',
@@ -363,6 +364,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
     [BULK_HALT_REASONS.shownFormOnly]: 'Ein Feld eines Ziels gibt WooCommerce nur in Anzeigeform heraus, darum sendet lynox dafür nichts. Mehr dazu steht auf der Laufseite.',
     [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
+    [BULK_HALT_REASONS.writeFormUnconfirmed]: 'Bei der Freigabe galt diese Art Änderung bei diesem Anbieter als geprüft, inzwischen als ungeprüft. Was es zum Weitermachen braucht, steht auf der Laufseite.',
     [BULK_HALT_REASONS.costCap]: 'Der Lauf hat seine KI-Kostengrenze erreicht.',
     [BULK_HALT_REASONS.spendLimit]: 'Das tägliche oder monatliche KI-Budget ist erreicht.',
     [BULK_HALT_REASONS.creditRefused]: 'KI-Aufruf abgelehnt: kein Guthaben, oder die Verbindung zu lynox war unterbrochen.',
@@ -585,8 +587,11 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
  * (reconnect, fix the profile, switch writing on, continue): the owner's push keeps the sentence
  * with its way; the run's history (`record`), which a mandate reads too, keeps only the fact; the
  * push to every live grant (`mandate`) gets the fact and that only the owner can resolve it, or,
- * where the way is to continue the run, that the owner can (U-383). Null for every other halt,
- * whose sentence holds for any reader.
+ * where the way is to continue the run, that the owner can (U-383). A form no approval confirmed
+ * (`writeFormUnconfirmed`) is the exception: the history and the push to a mandate read only that
+ * the owner can confirm it, without the fact. The run's page (the detail route) still shows a
+ * mandate the run's state, the form and its halt included. Null for every other halt, whose
+ * sentence holds for any reader.
  */
 export interface BulkHaltReaders {
   readonly record: string;
@@ -617,6 +622,7 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
     [BULK_HALT_REASONS.shopifyNotCleared]: 'Sobald lynox Shopify freigegeben hat, kann der Inhaber den Lauf fortsetzen.',
     [BULK_HALT_REASONS.shopifyUnconfirmed]: 'Der Inhaber kann den Lauf in ein paar Minuten fortsetzen.',
     [BULK_HALT_REASONS.containmentUnwritable]: 'Der Inhaber kann den Lauf später fortsetzen.',
+    [BULK_HALT_REASONS.writeFormUnconfirmed]: 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.',
   },
   en: {
     [`apply|${BULK_HALT_REASONS.unavailable}`]: 'The owner can continue the run; if it halts again right away, the target system is not reachable yet.',
@@ -625,6 +631,7 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
     [BULK_HALT_REASONS.shopifyNotCleared]: 'Once lynox has cleared Shopify, the owner can continue the run.',
     [BULK_HALT_REASONS.shopifyUnconfirmed]: 'The owner can continue the run in a few minutes.',
     [BULK_HALT_REASONS.containmentUnwritable]: 'The owner can continue the run later.',
+    [BULK_HALT_REASONS.writeFormUnconfirmed]: 'The run waits for the owner. What it takes to go on is shown on the run page.',
   },
 });
 
@@ -653,6 +660,14 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
       const judge = say.halted('judge', reason);
       const apply = say.halted('apply', reason);
       return [goingOn(judge, firstSentence(judge).length, `judge|${reason}`), goingOn(apply, firstSentence(apply).length, `apply|${reason}`)];
+    }
+    case R.writeFormUnconfirmed: {
+      // The fact (which write form lynox counts as unchecked) is for the owner's surfaces only, as
+      // the run's status keeps it (`BulkRunStatus.writeForm`): the history and a mandate, which the
+      // model reads, get the way alone, never the fact. The owner's push keeps both.
+      const apply = say.halted('apply', reason);
+      const way = ownerContinues()[lang][reason] ?? '';
+      return [[apply, way, way]];
     }
     case R.shopifyNotSetUp: case R.shopifyNotCleared: case R.shopifyUnconfirmed: case R.containmentUnwritable: {
       // The way is the last sentence; what comes before it (who sets it up) holds for every reader.

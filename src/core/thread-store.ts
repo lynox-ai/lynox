@@ -124,6 +124,8 @@ export class ThreadStore {
   private readonly db: Database.Database;
   /** Threads whose next message carries the record of outside reads (`armReadOutside`). */
   private readonly _readOutsideArmed = new Set<string>();
+  /** Per thread, the files read whose record its next message carries (`armReadFile`). */
+  private readonly _readFilesArmed = new Map<string, Set<string>>();
 
   constructor(db: Database.Database) {
     this.db = db;
@@ -378,6 +380,7 @@ export class ThreadStore {
    * A thread armed with {@link armReadOutside}, or a call whose messages carry outside content,
    * writes the thread's record of outside reads (`thread_read_outside`) in the same transaction:
    * if that write fails, no message is stored and this throws {@link ReadOutsideUnrecordedError}.
+   * The same holds for the files the thread is armed with by {@link armReadFile} (`thread_read_files`).
    */
   appendMessages(threadId: string, messages: BetaMessageParam[], startSeq: number, threadUpdates?: {
     message_count?: number | undefined;
@@ -401,6 +404,8 @@ export class ThreadStore {
       : undefined;
     const recordRead = this._readOutsideArmed.has(threadId)
       || messages.some((m) => containsUntrustedMarker(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    // A copy: a file armed while this call runs stays armed for the next message.
+    const readFiles = [...(this._readFilesArmed.get(threadId) ?? [])];
 
     // Share one transaction (and one fsync under WAL) between the insert
     // batch and the rollup updateThread — better-sqlite3 includes any
@@ -421,6 +426,14 @@ export class ThreadStore {
           throw new ReadOutsideUnrecordedError(err);
         }
       }
+      if (readFiles.length > 0 && msgs.length > 0) {
+        try {
+          const insertRead = this.db.prepare('INSERT OR IGNORE INTO thread_read_files (thread_id, file_id) VALUES (?, ?)');
+          for (const id of readFiles) insertRead.run(threadId, id);
+        } catch (err) {
+          throw new ReadOutsideUnrecordedError(err);
+        }
+      }
       if (threadUpdates) this.updateThread(threadId, threadUpdates);
     });
 
@@ -429,6 +442,11 @@ export class ThreadStore {
     // later message of it tries the record again and is refused with it until one succeeds: the
     // turns of a conversation whose read is not on record are not stored (fail-closed).
     if (recordRead && messages.length > 0) this._readOutsideArmed.delete(threadId);
+    if (readFiles.length > 0 && messages.length > 0) {
+      const armed = this._readFilesArmed.get(threadId);
+      for (const id of readFiles) armed?.delete(id);
+      if (armed?.size === 0) this._readFilesArmed.delete(threadId);
+    }
   }
 
   /**
@@ -468,6 +486,22 @@ export class ThreadStore {
   readOutside(threadId: string): boolean {
     if (this._readOutsideArmed.has(threadId)) return true;
     return this.db.prepare('SELECT 1 FROM thread_read_outside WHERE thread_id = ?').get(threadId) !== undefined;
+  }
+
+  /**
+   * Arm a thread with a Google file its conversation read: its next message is written together
+   * with the record (`thread_read_files`, v82), or not at all. Only ever added.
+   */
+  armReadFile(threadId: string, fileId: string): void {
+    let armed = this._readFilesArmed.get(threadId);
+    if (armed === undefined) this._readFilesArmed.set(threadId, armed = new Set());
+    armed.add(fileId);
+  }
+
+  /** The files the thread is armed with or whose record is written. */
+  readFiles(threadId: string): Set<string> {
+    const rows = this.db.prepare('SELECT file_id FROM thread_read_files WHERE thread_id = ?').all(threadId) as Array<{ file_id: string }>;
+    return new Set([...rows.map((r) => r.file_id), ...(this._readFilesArmed.get(threadId) ?? [])]);
   }
 
   /**

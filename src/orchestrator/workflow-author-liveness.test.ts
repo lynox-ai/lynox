@@ -3,6 +3,7 @@ import type { IAgent, LynoxUserConfig, PlannedPipeline, ToolEntry } from '../typ
 import type { WorkflowAuthorship } from '../core/workflow-store.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
 import { runAsWorkerRun } from '../core/worker-run-start.js';
+import { runAsRunOfPlan, runReadChats } from '../core/plan-run-context.js';
 
 /**
  * A saved workflow a mandate made or last changed runs only while that mandate's grant is live,
@@ -70,6 +71,8 @@ let authorship: WorkflowAuthorship | undefined | 'throws';
 let live: Set<string> | null;
 /** Set mid-run by a test: the store of mandate ends throws from then on. */
 let liveThrows = false;
+/** The chats recorded as having written the workflow. */
+let wroteChats: string[] = [];
 /** What the run wrote as its run row's end (`pipeline_runs`), in order. */
 let runUpdates: Array<Record<string, unknown>> = [];
 
@@ -90,8 +93,10 @@ function engineContext(): ReturnType<typeof createToolContext> {
   // Everything else the run asks of the store answers nothing.
   ctx.runHistory = new Proxy({
     updatePipelineRun: (_id: string, u: Record<string, unknown>) => { runUpdates.push(u); },
-    // The stored row a person with access's run is judged by: saved, so no chat of it is read.
+    // The stored row a person with access's run is judged by: saved, so only the chats that wrote
+    // it are read, and none is recorded here.
     getWorkflowExact: (id: string) => (id === WF ? planned() : undefined),
+    getContentChats: (kind: string, id: string) => (kind === 'workflow' && id === WF ? wroteChats : []),
     getWorkflowAuthorship: (id: string) => {
       if (authorship === 'throws') throw new Error('engine.db is gone');
       return id === WF ? authorship : undefined;
@@ -130,6 +135,7 @@ beforeEach(() => {
   authorship = OWNERS;
   live = new Set(['grant-b']);
   liveThrows = false;
+  wroteChats = [];
   runUpdates = [];
 });
 
@@ -157,6 +163,17 @@ describe("a saved workflow a mandate shaped runs only while that mandate's grant
     // Since 1100 refused before the runner: another mandate's workflow is not this mandate's to run.
     expect(out).toBe(`Error: ${WORKFLOW_OF_ANOTHER_REFUSAL}`);
     expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it("within the run of a plan, notes the chats that wrote the workflow it runs, so what the run writes after carries them", async () => {
+    wroteChats = ['c-wrote'];
+    scriptStep();
+    const read = await runAsRunOfPlan('p-runs', async () => {
+      const out = await runWorkflowTool.handler({ workflow_id: WF }, chat());
+      expect(out).not.toMatch(/^Error/);
+      return runReadChats();
+    });
+    expect(read).toEqual(['c-wrote']);
   });
 
   it("the owner's workflow a mandate later changed depends on that mandate", async () => {

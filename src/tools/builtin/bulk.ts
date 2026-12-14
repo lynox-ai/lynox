@@ -163,6 +163,10 @@ export function formatStatus(s: BulkRunStatus): string {
   }
   if (s.haltReason === BULK_HALT_REASONS.listed) {
     lines.push('The list is read. Its targets are read only once the user starts the run again, outside this chat.');
+  } else if (s.haltReason === BULK_HALT_REASONS.writeFormUnconfirmed) {
+    // The write form is for the owner's surfaces only (`BulkRunStatus.writeForm`): the model reads
+    // that the run waits on the owner, not why.
+    lines.push('Halted: the run waits for the user to continue it on its run page, outside this chat.');
   } else if (s.haltReason) {
     lines.push(`Halted: ${s.haltReason}.`);
   }

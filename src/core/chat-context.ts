@@ -11,7 +11,7 @@ import { isStepIdShape, shownRunStepId, shownStepId, stepRunNames, storedSteps }
 import { detectSensitiveContent } from '../integrations/inbox/sensitive-content.js';
 import { followUpsOf } from '../integrations/inbox/follow-ups.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor } from './plan-chat-words.js';
+import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, workflowHiddenFromReader } from './plan-chat-words.js';
 
 const REWRITABLE: ReadonlySet<ApprovalOutcome> = new Set(APPROVAL_REWRITABLE_OUTCOMES);
 
@@ -637,6 +637,12 @@ export function resolveChatContext(
       return null;
     }
     if (wf.template !== true) return null; // only saved workflows are editable
+    // A person with access reads a saved workflow only where they may read the chats that wrote it
+    // (`workflowHiddenFromReader`, the rule the library lists it by), before its words load here.
+    const wfReader = reader?.principal ?? OWNER_PRINCIPAL;
+    if (workflowHiddenFromReader(wfReader, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, row.id)) {
+      return `[Loaded saved workflow — id: ${row.id}]\n${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
+    }
     const runNames = stepRunNames(wf.steps ?? []);
     const steps = (wf.steps ?? [])
       .map((s, i) => `  ${i + 1}. [${storedStepId(s.id, i, runNames.get(s.id))}] ${storedLine(s.task ?? '', MAX_STEP_TASK_CHARS)}`)

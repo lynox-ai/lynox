@@ -32,7 +32,7 @@ import { stepIdCollision, templateRefIssue, templateRefStep } from '../../orches
 import { isStepIdShape, runStepIds, shownStepId, stepIdIssue, stepRunNames } from '../../orchestrator/step-id.js';
 import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
-import { chatThreadOf } from './private-thread.js';
+import { chatThreadOf, noteWorkflowWordsRead, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
 import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
 import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
@@ -1300,8 +1300,9 @@ function authorshipReadOnce(runHistory: RunHistory | null | undefined, id: strin
 /** Whether the caller of `run_workflow` may not read `planned`'s words; the owner reads every workflow. */
 function workflowHiddenFrom(deps: PipelineDeps, planned: PlannedPipeline): boolean {
   const reader = deps.parentAgent.principal;
-  // A saved workflow is the tenant's and reads whole for everyone with access. Which one is saved
-  // the rule reads from the stored row itself, not from the copy loaded here, so both agree.
+  // A saved workflow is judged by the chats that wrote it, one that is not saved also by the chats it
+  // ran from. Which one is saved the rule reads from the stored row itself, not from the copy loaded
+  // here, so both agree.
   if (isOwnerPrincipal(reader)) return false;
   try {
     return planHiddenFromReader(reader, { history: deps.runHistory, containment: deps.toolContext?.containment ?? null, threads: deps.toolContext?.threadStore }, { effect: 'run_workflow', pipeline_id: planned.id });
@@ -1315,11 +1316,15 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   if (!planned) {
     return `Error: Workflow "${input.workflow_id}" not found.`;
   }
-  // A person with access does not run a workflow that is not saved and was written in or ran from a
-  // chat they may not read, or one whose writing chat is gone (`planHiddenFromReader`): its steps are
+  // A person with access does not run a workflow that was written in a chat they may not read, or
+  // one whose writing chat is gone, or one that is not saved and ran from such a chat
+  // (`planHiddenFromReader`): its steps are
   // that chat's words, and its results would carry them back. Before anything runs, is echoed or
   // marks it executed; a retry too. Fail-closed.
   if (workflowHiddenFrom(deps, planned)) return `Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`;
+  // Its steps and results come back to the run, so within the run of a plan its chats go with what
+  // the run writes after this (`noteWorkflowWordsRead`).
+  try { noteWorkflowWordsRead(deps.parentAgent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
   // Whom the run is for (1100): the workflow decides, as the library's Run does, and the caller
   // only where it is narrower (`callerWorkflowRunAs`). The owner's chat or worker session running a

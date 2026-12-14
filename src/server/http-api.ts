@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -612,7 +612,8 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
  * `{ name }` when its workflow's takeover comes first (`name` null when its definition names none),
  * `null` when no workflow needs one. `{ name, refused }` only for a person with access whose new plan
  * on that workflow would be refused (`foreign`: another live person's; `unreadable`: its marks cannot
- * be read), whatever a takeover would say (U-489). Absent for
+ * be read; `chat_unreadable`: it comes from a chat they may not read, then with no name), whatever a
+ * takeover would say (U-489). Absent for
  * any other plan, with the pause off, and when the case could not be read.
  */
 export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null } {
@@ -620,6 +621,8 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   const c = pausedDoneWorkflow(trigger, reader);
   // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489);
   // for anyone, a new plan on it would be refused for what the workflow is (U-522).
+  // A workflow from a chat the reader may not read has its own line in the view, and no name (U-705).
+  if (c.kind === 'chat_unreadable') return { paused_done_workflow: { name: null, refused: 'chat_unreadable' } };
   if (c.kind === 'foreign' || c.kind === 'unreadable' || c.kind === 'not_saved' || c.kind === 'asks_more' || c.kind === 'awaits_stamp') {
     return { paused_done_workflow: { name: c.name, refused: c.kind } };
   }
@@ -666,7 +669,7 @@ export function hostsUnconfirmed(trigger: TriggerRecord, history: Pick<RunHistor
 }
 
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
-export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
+export type PausedDoneRefused = 'foreign' | 'unreadable' | 'chat_unreadable' | NewPlanRefusalKind;
 
 /**
  * The reader for a completed paused plan's case, as `principal` reads it: for a person with access
@@ -678,11 +681,14 @@ export function pausedDoneReaderFor(
   history: RunHistory | null | undefined,
   ends: { isLive(mandateId: string): boolean } | null | undefined,
   principal: RequestPrincipal,
+  // Whether the workflow was written in a chat `principal` may not read: `POST /api/tasks` refuses a
+  // new plan on it then (`chat_unreadable_workflow`), before it asks who set it up.
+  chatUnreadable: (workflowId: string) => boolean,
 ): PausedDoneWorkflowReader | null {
   const owner = isOwnerPrincipal(principal);
   return pausedDoneReaderOf(
     history, ends,
-    owner ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history),
+    owner ? undefined : (id) => (chatUnreadable(id) ? 'chat_unreadable' : foreignWorkflowScheduleRefusalKind(principal, id, history)),
     (id) => {
       if (!history) return null;
       const planned = history.getWorkflowExact(id);
@@ -3851,9 +3857,9 @@ export class LynoxHTTPApi {
   }
 
   /**
-   * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
-   * workflow is not saved and ran from such a chat or was written in one, or a chat that wrote it is
-   * gone (`planChatUnreadable`, the rule a plan on it is hidden by). Judged by the workflow, not by
+   * Whether workflow `workflowId`, and a run of it, carries the words of a chat `principal` may not
+   * read: it was written in such a chat, or a chat that wrote it is gone, or it is not saved and ran
+   * from such a chat (`planChatUnreadable`, the rule a plan on it is hidden by). Judged by the workflow, not by
    * the run: a run a schedule started names no chat.
    * Fail-closed. False for the owner and for a run of no workflow.
    */
@@ -3890,7 +3896,7 @@ export class LynoxHTTPApi {
    * its workflow ran from (its title, the workflow's name, its instruction), so where one of those
    * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
    * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
-   * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
+   * without them (`withoutChatWords`). A saved workflow is judged by the chats that wrote it. Fail-closed: what
    * cannot be read hides the words. `known` is what the caller already read (`PlanKnown`).
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
@@ -4145,7 +4151,7 @@ export class LynoxHTTPApi {
     if (trigger === undefined || !isPaused(trigger)) return false;
     const ownerMay = action === 'enable' || action === 'complete' || action === 'delete';
     if (isOwnerPrincipal(this._principalOf(req)) && ownerMay) return false;
-    errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req))), 'paused');
+    errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req), (id) => this._runWorkflowUnreadable(this._principalOf(req), id))), 'paused');
     return true;
   }
 
@@ -10223,7 +10229,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -10288,6 +10294,18 @@ export class LynoxHTTPApi {
         const fullSteps = Array.isArray(parsed.steps) ? parsed.steps as import('../types/index.js').InlinePipelineStep[] : [];
         // A mandate learns that a workflow is not its to schedule (UX-058, U-085), never whose it is.
         const refusal = ownerViews ? null : foreignWorkflowScheduleRefusalKind(viewer, row.id, history);
+        // A workflow written from a chat this viewer may not read, or from one that is gone, is
+        // listed without its words, as a plan from such a chat is (`_planChatUnreadable`, the rule
+        // the trigger routes follow; it is read here as the saved workflow it is): that it exists, how many steps it has, its mode and state.
+        if (!ownerViews && this._planChatUnreadable(viewer, { effect: 'run_workflow', pipeline_id: row.id }, { workflow: { ...(parsed as object), id: row.id } as PlannedPipeline })) {
+          workflows.push({
+            id: row.id, name: '', description: '', step_count: Array.isArray(parsed.steps) ? parsed.steps.length : row.step_count,
+            steps: [], parameters: [], created_at: row.started_at, mode, schedulable: false, askingSteps: [],
+            awaitsStamp: history.workflowStampState({ ...(parsed as object), id: row.id } as PlannedPipeline) === 'awaits_owner_stamp',
+            chat_unreadable: true,
+          });
+          continue;
+        }
         workflows.push({
           id: row.id,
           name: typeof parsed.name === 'string' && parsed.name.length > 0 ? parsed.name : row.manifest_name,
@@ -10774,6 +10792,9 @@ export class LynoxHTTPApi {
       const { getPipeline } = await import('../tools/builtin/pipeline.js');
       const planned = getPipeline(params['id']!, history, this._principalOf(_req));
       if (!planned || planned.template !== true) { errorResponse(res, 404, 'Workflow not found'); return; }
+      // What it would bind is the workflow's parameters, its words: not for a person with access who
+      // may not read the chats that wrote it (`_planChatUnreadable`, the rule the library lists by).
+      if (this._planChatUnreadable(this._principalOf(_req), { effect: 'run_workflow', pipeline_id: planned.id }, { workflow: planned })) { errorResponse(res, 403, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, 'chat_unreadable_workflow'); return; }
       // The preview answers what a schedule would bind, so it is refused where the schedule is
       // (`POST /api/tasks`): a mandate does not get another mandate's workflow bound for it.
       const { foreignWorkflowScheduleRefusalKind, FOREIGN_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../core/plan-stamp.js');
@@ -10995,7 +11016,7 @@ export class LynoxHTTPApi {
       const loop = engine.getWorkerLoop();
       const principal = this._principalOf(req);
       const history = engine.getRunHistory();
-      const doneReader = pausedDoneReaderFor(history, engine.getMandateEnds(), principal);
+      const doneReader = pausedDoneReaderFor(history, engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id));
       // `paused` is no status value: it reads `paused_at` (`plan-pause.ts`).
       const pausedFilter = (status as string | undefined) === 'paused';
       const rows = pausedFilter
@@ -11169,6 +11190,9 @@ export class LynoxHTTPApi {
         const { getPipeline, forgetPipeline } = await import('../tools/builtin/pipeline.js');
         const planned = getPipeline(pipelineId, history, this._principalOf(_req));
         if (!planned || planned.template !== true) { errorResponse(res, 404, `Workflow "${pipelineId}" not found.`, 'missing_workflow'); return; }
+        // A plan takes the workflow's name and parameters: not for a person with access who may not
+        // read the chats that wrote it (`_planChatUnreadable`, the rule the library lists by).
+        if (this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: planned.id }, { workflow: planned })) { errorResponse(res, 403, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, 'chat_unreadable_workflow'); return; }
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
         const { foreignWorkflowScheduleRefusalKind, FOREIGN_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../core/plan-stamp.js');
@@ -11378,7 +11402,7 @@ export class LynoxHTTPApi {
         // would always miss, dropping the response to the {id, enabled} stub.
         const updated = engine.getRunHistory()?.getTrigger(params['id']!);
         // Switching a paused plan on starts nothing until it is taken over, and the answer says so.
-        const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req))) } : {};
+        const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req), (id) => this._runWorkflowUnreadable(this._principalOf(_req), id))) } : {};
         jsonResponse(res, 200, { ...(updated !== undefined ? this._triggerForReader(this._principalOf(_req), updated, triggerForRoute(updated, this._principalOf(_req))) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
         return;
       }
@@ -11865,7 +11889,7 @@ export class LynoxHTTPApi {
           return;
         }
         if (outcome.reason === 'paused') {
-          errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal)), 'paused');
+          errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal, (id) => this._runWorkflowUnreadable(principal, id))), 'paused');
           return;
         }
         errorResponse(res, 404, 'Trigger not found'); return;
@@ -11916,7 +11940,9 @@ export class LynoxHTTPApi {
       outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
-      unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve it with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
+      // Approving an unmeasured run, and continuing one whose form became unmeasured after an
+      // approval that did not confirm it: the same confirmation, sent with either.
+      unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve or continue the run with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
       undo_open: [409, 'Another run over the same targets — the run itself, an undo of it, or an undo of that — is approved or still writing. Let it finish first.'],
       source_running: [409, 'The bulk run this undo takes back is still writing. Approve the undo once that run has stopped.'],
       phase_not_kept: [409, BULK_PHASE_NOT_KEPT],
@@ -12119,6 +12145,11 @@ export class LynoxHTTPApi {
           // that writes on asks for nothing.
           : status.phase === 'writing' && status.haltReason !== null ? heldMarksOf(ledger, params['id']!) : undefined
         : undefined;
+      // Whether approving or writing on this run asks the owner's confirmation of an unmeasured
+      // form (`writeFormUnconfirmed` on the ledger): an unmeasured apply run before its approval,
+      // one whose form became unmeasured after an approval that did not confirm it, and an undo
+      // whose own approval and whose chain's apply run both lack the confirmation.
+      const writeFormAsks = ledger.writeFormUnconfirmed(params['id']!);
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -12176,10 +12207,13 @@ export class LynoxHTTPApi {
         // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
         wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
-        // An unmeasured apply run is approved only with this confirmation. An undo is not: it
-        // restores what its source wrote, under the source's confirmation.
-        writeFormNote: status.writeForm === 'unmeasured' && status.kind === 'apply' ? BULK_UNMEASURED_NOTE : null,
-        writeFormConfirmation: status.writeForm === 'unmeasured' && status.kind === 'apply' ? BULK_UNMEASURED_CONFIRMATION : null,
+        // The page asks for the confirmation up front by this: at the approval, at the probe and
+        // at writing on.
+        writeFormAsks,
+        // An unmeasured apply run is approved only with this confirmation. An undo only where it is
+        // asked: where its chain's apply run confirmed the form, it is not.
+        writeFormNote: status.writeForm === 'unmeasured' && (status.kind === 'apply' || writeFormAsks) ? BULK_UNMEASURED_NOTE : null,
+        writeFormConfirmation: status.writeForm === 'unmeasured' && (status.kind === 'apply' || writeFormAsks) ? BULK_UNMEASURED_CONFIRMATION : null,
         // A probe this run confirmed stays a step it went through, after it holds.
         probeOwn: ledger.probeOwn(params['id']!),
         // The context C goes to the judge's provider with the record (PRD shopify-preset §20.2 item 7):
@@ -12635,7 +12669,7 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { checksum: out.checksum, taken: out.taken });
     }, ownerOnly('take the marked targets out of a bulk run')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (_req, res, params, body) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (req, res, params, body) => {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
@@ -12732,7 +12766,13 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'lynox cannot show who planned this run, so it does not continue it. Have it planned again in a chat.', 'planner_unknown');
         return;
       }
-      const out = ledger.resume(params['id']!, { checksum, maxTargets: resumeMax, marked });
+      // As at the approval: the confirmation of an unmeasured form, asked only of a run whose
+      // approval did not give it, and recorded with who gave it.
+      const unmeasuredConfirmed = (body as Record<string, unknown>)['unmeasuredConfirmed'] === true;
+      const out = ledger.resume(params['id']!, {
+        checksum, maxTargets: resumeMax, marked, unmeasuredConfirmed,
+        confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }),
+      });
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('resume a bulk run')));
