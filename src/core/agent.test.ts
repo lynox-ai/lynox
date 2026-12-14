@@ -1060,6 +1060,8 @@ describe('Agent', () => {
         expect(result).toBe('Die Antwort: beide Quellen nennen 2025.');
         expect(mockProcess).toHaveBeenCalledTimes(4);  // exactly one call more than the turn made
         expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+        // The request tells the model that its remarks between the searches are not the answer.
+        expect(MISSING_REPLY_PROMPT).toContain('notes on what you were still checking are not an answer');
         // The request rides the chips' own carrier, not the carrier of a search.
         const carrier = agent.getMessages().find(m => Array.isArray(m.content)
           && m.content.some(b => b.type === 'text' && b.text === MISSING_REPLY_PROMPT));
