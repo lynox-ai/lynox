@@ -230,6 +230,10 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       ['nested, braced escape', query('mutation { bulkOperationRunQuery(query: "{ shop { storefront\\u{41}ccessTokens { edges { node { id } } } } }") { bulkOperation { id } } }')],
       ['in the variables', JSON.stringify({ query: 'query($q: String!) { shop { name } }', variables: { q: 'access_token' } })],
       ['in a key', '{"query":"{ shop { name } }","variables":{"accessToken":1}}'],
+      // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0073`, the literal makes it an `s`.
+      ['nested, an escaped backslash before an escape that writes the u of the next one',
+        String.raw`{"query":"mutation{bulkOperationRunQuery(query:\"{shop{acce\\\u00750073sToken}}\"){bulkOperation{id}}}"}`],
+      ['nested in a block string with a backslash in it', query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { acce\u0073sToken } }""") { bulkOperation { id } } }`)],
     ];
     for (const [label, body] of documents) {
       await expect(post(GRAPHQL, body), label).rejects.toThrow(/the body names an access token/);

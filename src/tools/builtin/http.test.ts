@@ -10185,9 +10185,9 @@ describe('write approvals for the write the question showed (270)', () => {
       const REGISTER = 'translationsRegister(resourceId: "gid://shopify/Product/1", translations: [{ locale: "fr", key: "title", value: "Titre", translatableContentDigest: "d" }]) { userErrors { message } }';
 
       const RUN = (mutation: string): string => `mutation { bulkOperationRunMutation(mutation: "${mutation}", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`;
-      // Each link resolves to a backslash that starts the next escape: one more link than the
-      // rounds `resolveEscapes` takes leaves an escape standing.
-      const UNSETTLED = '\\u005C' + 'u005C'.repeat(10) + 'u0041';
+      // Each decoding turns one link into a backslash that starts the next escape: more links than
+      // the layers the check decodes (16) leave an escape standing.
+      const UNSETTLED = '\\u005C' + 'u005C'.repeat(30) + 'u0041';
 
       it.each([
         ['an alias in front of the field', doc(`mutation { a: ${REGISTER} }`)],
@@ -10203,6 +10203,9 @@ describe('write approvals for the write the question showed (270)', () => {
         ['a mutation passed on with a braced escape in its string', doc(RUN('mutation { \\u{0074}ranslationsRemove(resourceId: \\"x\\") { userErrors { message } } }'))],
         ['a mutation passed on with a line break escaped right before the field', doc(RUN('mutation {\\ntranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
         ['escapes that do not settle', doc(`{ shop { name(note: "${UNSETTLED}") } }`)],
+        // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0074`, the literal makes it a `t`.
+        ['an escaped backslash before an escape that writes the u of the next one', String.raw`{"query":"mutation { bulkOperationRunMutation(mutation: \"mutation { transla\\\u00750074ionsRegister(resourceId: \\\"x\\\") { userErrors { message } } }\", stagedUploadPath: \"tmp/1/x.jsonl\") { bulkOperation { id } } }"}`],
+        ['a mutation passed on in a block string with a backslash in it', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation { a: \u0074ranslationsRegister(resourceId: "x") { userErrors { message } } }""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
       ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
@@ -10222,6 +10225,13 @@ describe('write approvals for the write the question showed (270)', () => {
       it('CONTROL: a product mutation to the store with an ordinary escape in its text is not refused for a translation', async () => {
         const { agent } = agent270();
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "Caf\\u00e9" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: a product mutation to the store with a backslash path and a long backslash run in its variables is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const body = doc('mutation($t: String!) { productUpdate(product: { id: "gid://shopify/Product/1", descriptionHtml: $t }) { userErrors { message } } }', { variables: { t: `C:\\users\\x and ${'\\'.repeat(100_000)}` } });
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
         expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
       });
 
