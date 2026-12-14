@@ -65,8 +65,11 @@
 	// so it starts folded to its head line there; the person opens it to decide. Wider screens
 	// always show it whole.
 	const NARROW = '(max-width: 639px)';
-	let narrow = $state(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches);
-	let folded = $state(true);
+	const narrowAtStart = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches;
+	let narrow = $state(narrowAtStart);
+	// Folded only when the card opens on a narrow screen: turning a phone to portrait while the
+	// card is in use must not fold away what the person is deciding.
+	let folded = $state(narrowAtStart);
 	$effect(() => {
 		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
 		const mq = window.matchMedia(NARROW);
@@ -75,7 +78,8 @@
 		return () => mq.removeEventListener('change', sync);
 	});
 	const showBody = $derived(!narrow || !folded);
-	const bodyId = `changeset-body-${Math.random().toString(36).slice(2, 10)}`;
+	const uid = $props.id();
+	const bodyId = `changeset-body-${uid}`;
 
 	let expandedFile = $state<string | null>(null);
 	let inPartialMode = $state(false);
@@ -162,8 +166,8 @@
 		{/if}
 	</div>
 
-	{#if showBody}
-	<div id={bodyId} data-testid="changeset-body">
+	<!-- Kept on the page while folded, so the fold's aria-controls points at an element. -->
+	<div id={bodyId} data-testid="changeset-body" hidden={!showBody}>
 	<!-- File list -->
 	<div class="divide-y divide-border/50">
 		{#each files as f (f.file)}
@@ -248,5 +252,4 @@
 		{/if}
 	</div>
 	</div>
-	{/if}
 </div>

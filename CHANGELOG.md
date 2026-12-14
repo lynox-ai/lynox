@@ -192,8 +192,10 @@ bulk runs, backups and restores are hardened.
   line longer than three lines is cut with "Show more". Each changed part is
   brought into sight below it, is a Tab stop before the buttons, and is
   announced by its mark and title. (#2890, #3008, #3018)
-- The review card is titled "Review changes" and says that waiting messages
-  go out once the changes are decided. Toasts appear at the top of the screen
+- The review card is titled "Review changed files", its buttons keep or
+  revert files, and it says that waiting messages go out once the files are
+  decided. On a phone it starts folded to its head line, and the end of the
+  answer above it stays in sight when it opens. Toasts appear at the top of the screen
   and above overlays, no longer covering the chat input, and the command
   palette no longer opens over an open dialog. (#2916, #2953)
 - When a send is refused, the chat now says why instead of showing a general
