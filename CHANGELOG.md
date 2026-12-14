@@ -28,13 +28,15 @@ read.
   `LYNOX_FEATURE_BULK_RETENTION` and off by default. A run that may still
   write no longer holds its family for good, and an act on a run emptied in
   the meantime is refused under the lock. (#3033, #3233, #3242)
-- A store connection can no longer be removed in Settings: the request is
-  refused with a note to ask lynox support, because removing it has to erase
-  what lynox read from the store. That erasure is built (bulk runs and their
-  triggers stopped first, then chats, run history, bulk runs, targets, host
-  probes, audit rows, profile and tokens) and stays switched off in this
-  release. A connection is bound to the shop its first connect signed for,
-  and reconnecting it to another shop is refused. (#3244, #3270, #3277)
+- A store connection can no longer be removed in Settings: removing it has
+  to erase what lynox read from the store, so the request is refused and
+  nothing changes. On a hosted instance the note points to lynox support; on
+  a self-hosted one the data stays until a later version can erase it. That
+  erasure is built (bulk runs and their triggers stopped first, then chats,
+  run history, bulk runs, targets, host probes, audit rows, profile and
+  tokens) and stays switched off in this release. A connection is bound to
+  the shop its first connect signed for, and reconnecting it to another shop
+  is refused. (#3244, #3256, #3270, #3277)
 - The Brave Search API is available as a web search backend. Set
   `BRAVE_SEARCH_API_KEY` (or enter the key in Settings); optional
   `LYNOX_SEARCH_COUNTRY` and `LYNOX_SEARCH_LANG` narrow results. A key entered
@@ -50,10 +52,10 @@ read.
 - With `LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS` (off by default, set by the
   operator), the scheduling dialog of a saved workflow can name fixed
   spreadsheets and calendars of the connected account. That workflow's own
-  run may then append plain-text values to a named spreadsheet or add an event
-  without guests to a named calendar, also after reading outside content.
-  With the request switch off, a stored request grant no longer lifts a
-  write. (#3208, #3237)
+  run may then write values as plain text to a named spreadsheet or add an
+  event without guests to a named calendar, also after reading outside
+  content. With `LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT` off, a stored grant
+  for requests no longer lifts a write either. (#3208, #3237)
 - The Triggers view says on a trigger's card why a background run never
   started: a spending cap reached, too little left under a cap, other runs
   holding the budget, no AI budget free, or a check before the start. (#3187)
