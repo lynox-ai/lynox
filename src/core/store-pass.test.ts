@@ -233,9 +233,9 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0073`, the literal makes it an `s`.
       ['nested, an escaped backslash before an escape that writes the u of the next one',
         String.raw`{"query":"mutation{bulkOperationRunQuery(query:\"{shop{acce\\\u00750073sToken}}\"){bulkOperation{id}}}"}`],
-      // The store may read a backslash before a letter that starts no escape by dropping it.
       // A found word wins over a block string this check cannot read: the refusal names it.
       ['nested in a block string with an escape in the word', query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { acce\u0073sToken } }""") { bulkOperation { id } } }`)],
+      // The store may read a backslash before a letter that starts no escape by dropping it.
       ['nested, a backslash a lenient decoder drops inside the word', '{"query":"mutation{bulkOperationRunQuery(query:\\"{shop{acce\\\\ssToken}}\\"){bulkOperation{id}}}"}'],
     ];
     for (const [label, body] of documents) {
