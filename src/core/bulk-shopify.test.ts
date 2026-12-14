@@ -2415,6 +2415,27 @@ describe('applying a Shopify run', () => {
       expect(ledger.shopifyApplyOf(undo)!.writes).toEqual([]);
     });
 
+    it('asks the undo of a measured run that filled an empty description for the confirmation: writing the empty description back is unmeasured', async () => {
+      fill(1);
+      s.products.get(10)!['descriptionHtml'] = '';
+      const id = await previewedWith({ descriptionHtml: '<p>Neu</p>' });
+      expect(ledger.getStatus(id)!.writeForm).toBe('measured');
+      // Approved on its measured form, without the confirmation it did not need.
+      expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+      expect((await applyLive(id)).status).toBe('done');
+      expect(s.products.get(10)!['descriptionHtml']).toBe('<p>Neu</p>');
+      const undo = plannedUndo(id);
+      // Its own rows write back the source's before-state, the empty description.
+      expect(stored(undo, 'after_planned')).toMatchObject({ descriptionHtml: '' });
+      expect(ledger.getStatus(undo)).toMatchObject({ kind: 'undo', writeForm: 'unmeasured' });
+      expect(ledger.writeFormUnconfirmed(undo)).toBe(true);
+      const checksum = ledger.computeChecksum(undo)!;
+      expect(ledger.approve(undo, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.getStatus(undo)!.phase).toBe('previewed');
+      expect(ledger.approve(undo, { checksum, unmeasuredConfirmed: true })).toMatchObject({ ok: true });
+      expect(ledger.writeFormUnconfirmed(undo)).toBe(false);
+    });
+
     it('halts a write left out of the phase with contract, before its write request leaves (#4b)', async () => {
       fill(1);
       const id = await previewedWith({ descriptionHtml: '<p>x</p>' });

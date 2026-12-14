@@ -3881,12 +3881,16 @@ export class BulkLedger {
 
   /**
    * Whether the owner confirmed the unmeasured form a run writes. An apply run: its own approval
-   * carries the confirmation. An undo writes with its source's host and contract, so the same
-   * form: its own approval carries it, or the approval of the apply run its chain starts from
-   * (followed up by `source_run_id`), which confirmed that form. Not an intermediate undo's: only
-   * the chain's apply run and the undo itself count. Fails closed: a source not found, a cycle, a
-   * chain longer than {@link UNMEASURED_CHAIN_MAX}, and an approval that does not read as one are
-   * unconfirmed.
+   * carries the confirmation. An undo writes with its source's host and contract, but its form is
+   * measured on its own rows ({@link writeFormOfRun}): a Shopify undo writes back the source's
+   * before-state, which can be unmeasured where the source's write was measured (an empty
+   * description written back, say). Such an undo asks for the confirmation where no approval of its
+   * chain gave it. Its own approval carries it, or the approval of the apply run its chain starts
+   * from (followed up by `source_run_id`): a root that confirmed an unmeasured form counts as the
+   * confirmation for the undo, even where the undo's own form differs from the root's. Not an
+   * intermediate undo's: only the chain's apply run and the undo itself count. Fails closed: a
+   * source not found, a cycle, a chain longer than {@link UNMEASURED_CHAIN_MAX}, and an approval
+   * that does not read as one are unconfirmed.
    */
   private unmeasuredConfirmedFor(run: RunRow): boolean {
     if (approvalConfirmsUnmeasured(run.approved_by)) return true;
@@ -4231,10 +4235,11 @@ export class BulkLedger {
     if (this.isShopifyRunSwitchedOff(run)) return { ok: false, reason: 'shopify_off' };
     if (contractWritesMail(run.target_system, run.contract_json)) return { ok: false, reason: 'mail_api' };
     if (params.checksum !== this.computeChecksum(runId)) return { ok: false, reason: 'checksum' };
-    // An unmeasured apply run is approved only with the confirmation. An undo writes with its
-    // source's host and contract: it needs one only where neither its chain's apply run nor an
-    // earlier approval of its own gave it (the form may have become unmeasured after that apply
-    // run was approved). It is never refused for good: with the confirmation it is approved.
+    // An unmeasured apply run is approved only with the confirmation. An undo's form is measured on
+    // its own rows, so it can be unmeasured where its source's was not (a Shopify undo writing back
+    // an empty description), or the form may have become unmeasured after its chain's apply run was
+    // approved: it needs the confirmation only where neither that apply run nor an earlier approval
+    // of its own gave it. It is never refused for good: with the confirmation it is approved.
     if (this.writeFormOfRun(run) === 'unmeasured' && params.unmeasuredConfirmed !== true
       && (run.kind === 'apply' || !this.unmeasuredConfirmedFor(run))) {
       return { ok: false, reason: 'unmeasured_unconfirmed' };

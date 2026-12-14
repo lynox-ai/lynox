@@ -471,8 +471,8 @@ export function bulkResumeNeedsConfirm(run: Pick<BulkRunDetailData, 'haltKey'> &
 	return run.haltKey === 'writeFormUnconfirmed' || run.writeFormAsks === true;
 }
 /** Whether approving an undo asks the owner to confirm an unmeasured form first: only where the
- *  engine says so. An undo writes with its source's form, and the confirmation its chain's run
- *  gave holds for it, which only the engine can tell. */
+ *  engine says so. An undo's form is measured on what it writes back, and the confirmation its
+ *  chain's run gave holds for it, which only the engine can tell. */
 export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> & Partial<Pick<BulkRunDetailData, 'writeFormAsks'>>): boolean {
 	return run.writeForm === 'unmeasured' && run.writeFormAsks === true;
 }
@@ -2362,8 +2362,11 @@ export function bulkHaltCause(
 		// A form no approval confirmed, where the page offers no writing on (`bulkResumeKind` null):
 		// a run approved wide on a probe of the form as it was measured needs a probe of its own of
 		// the unmeasured form now, which no page confirms for it. Its sentence names the way there
-		// is, never a confirmation the page does not offer.
-		?? (run.haltKey === 'writeFormUnconfirmed' && (run.phase === 'approved' || run.phase === 'writing') ? i18n.t('bulk.halt.writeFormUnconfirmed_replan') : undefined);
+		// is, never a confirmation the page does not offer. A run at its probe is not such a run: its
+		// probe block offers the confirmation, so the cause is the form's own sentence that asks for it.
+		?? (run.haltKey === 'writeFormUnconfirmed' && (run.phase === 'approved' || run.phase === 'writing')
+			? i18n.t(bulkAtProbe(run) ? bulkHaltKeyOf(run, 'bulk.halt.writeFormUnconfirmed') : 'bulk.halt.writeFormUnconfirmed_replan')
+			: undefined);
 	if (own !== undefined) {
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;

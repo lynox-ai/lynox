@@ -585,9 +585,10 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
  * with its way; the run's history (`record`), which a mandate reads too, keeps only the fact; the
  * push to every live grant (`mandate`) gets the fact and that only the owner can resolve it, or,
  * where the way is to continue the run, that the owner can (U-383). A form no approval confirmed
- * (`writeFormUnconfirmed`) is the exception: its fact is the owner's alone, so the history and the
- * mandate read only that the owner can confirm it. Null for every other halt, whose sentence holds
- * for any reader.
+ * (`writeFormUnconfirmed`) is the exception: the history and the push to a mandate read only that
+ * the owner can confirm it, without the fact. The run's page (the detail route) still shows a
+ * mandate the run's state, the form and its halt included. Null for every other halt, whose
+ * sentence holds for any reader.
  */
 export interface BulkHaltReaders {
   readonly record: string;

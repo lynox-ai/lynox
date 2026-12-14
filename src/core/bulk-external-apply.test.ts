@@ -5459,6 +5459,33 @@ describe('a write form that became unmeasured after its approval', () => {
     }
   });
 
+  it('asks an undo whose source names a run that does not exist for the confirmation, and approves it with one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await writtenMeasured(c, CONFIRMED_ROOT);
+      formFixture.measured = false;
+      const undoId = undoOf(runId);
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+      // A link that names no run, not NULL: only with the foreign key check off can it be stored.
+      const db = engineDb.getDb();
+      db.pragma('foreign_keys = OFF');
+      try {
+        db.prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run('no-such-run', undoId);
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+      expect((db.prepare('SELECT source_run_id FROM bulk_runs WHERE id = ?').get(undoId) as { source_run_id: string | null }).source_run_id).toBe('no-such-run');
+      expect(ledger.writeFormUnconfirmed(undoId)).toBe(true);
+      const checksum = ledger.computeChecksum(undoId)!;
+      expect(ledger.approve(undoId, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
+      expect(ledger.approve(undoId, { checksum, unmeasuredConfirmed: true }).ok).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   it('asks an undo whose chain runs in a cycle for the confirmation, and approves it with one', async () => {
     const s = shop();
     const restore = serve(s);
@@ -5473,7 +5500,15 @@ describe('a write form that became unmeasured after its approval', () => {
       expect(ledger.writeFormUnconfirmed(redo)).toBe(false);
       // The undo in between now names the undo of it as its source: no walk up reaches the apply run.
       engineDb.getDb().prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(redo, firstUndo);
-      expect(ledger.writeFormUnconfirmed(redo)).toBe(true);
+      // The walk stops where the cycle closes: it looks the undo in between up once, rather than
+      // going round until its bound (which would give the same answer, so only the lookups tell).
+      const lookups = vi.spyOn(ledger as unknown as { runRow(id: string): unknown }, 'runRow');
+      try {
+        expect(ledger.writeFormUnconfirmed(redo)).toBe(true);
+        expect(lookups.mock.calls.filter(([id]) => id === firstUndo)).toHaveLength(1);
+      } finally {
+        lookups.mockRestore();
+      }
       const checksum = ledger.computeChecksum(redo)!;
       expect(ledger.approve(redo, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
       expect(ledger.approve(redo, { checksum, unmeasuredConfirmed: true }).ok).toBe(true);
@@ -5482,31 +5517,36 @@ describe('a write form that became unmeasured after its approval', () => {
     }
   });
 
-  it('asks an undo whose chain is longer than the walk goes for the confirmation', async () => {
-    const s = shop();
-    const restore = serve(s);
-    try {
-      const c = client();
-      const runId = await writtenMeasured(c, CONFIRMED_ROOT);
-      formFixture.measured = false;
-      const undoId = undoOf(runId);
-      expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
-      // Undo runs stacked between the undo and its apply run, past the walk's bound.
-      const db = engineDb.getDb();
-      let below = runId;
-      for (let i = 0; i < 40; i++) {
-        const id = `chain-${String(i)}`;
-        db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, targets_total, targets_applied, kind, source_run_id)
-          VALUES (?, 'fixture', ?, 'restorable', 'done', 0, 0, 'undo', ?)`).run(id, `http:${HOST}`, below);
-        below = id;
+  // The walk looks up at most 32 runs above the undo: 31 undo runs in between and the apply run
+  // as the 32nd reach it; 32 in between do not.
+  for (const [between, reaches] of [[31, true], [32, false], [40, false]] as const) {
+    it(`${reaches ? 'takes' : 'asks'} an undo with ${String(between)} undo runs between it and its apply run ${reaches ? 'the confirmation of that apply run' : 'for the confirmation'}`, async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await writtenMeasured(c, CONFIRMED_ROOT);
+        formFixture.measured = false;
+        const undoId = undoOf(runId);
+        expect(ledger.writeFormUnconfirmed(undoId)).toBe(false);
+        // Undo runs stacked between the undo and its apply run.
+        const db = engineDb.getDb();
+        let below = runId;
+        for (let i = 0; i < between; i++) {
+          const id = `chain-${String(i)}`;
+          db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, targets_total, targets_applied, kind, source_run_id)
+            VALUES (?, 'fixture', ?, 'restorable', 'done', 0, 0, 'undo', ?)`).run(id, `http:${HOST}`, below);
+          below = id;
+        }
+        db.prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(below, undoId);
+        expect(ledger.writeFormUnconfirmed(undoId)).toBe(!reaches);
+        const unasked = ledger.approve(undoId, { checksum: ledger.computeChecksum(undoId)! });
+        expect(unasked.ok ? 'ok' : unasked.reason).toBe(reaches ? 'ok' : 'unmeasured_unconfirmed');
+      } finally {
+        restore();
       }
-      db.prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(below, undoId);
-      expect(ledger.writeFormUnconfirmed(undoId)).toBe(true);
-      expect(ledger.approve(undoId, { checksum: ledger.computeChecksum(undoId)! })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
-    } finally {
-      restore();
-    }
-  });
+    });
+  }
 
   for (const phase of ['approved', 'writing'] as const) {
     it(`halts a run picked up in ${phase} before it builds a writer or sends anything, and writes on once the owner confirms the form`, async () => {

@@ -335,6 +335,21 @@ describe('a run whose form became unmeasured where writing on needs a probe of i
 		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed'));
 		expect(confirmBox()).not.toBeNull();
 	});
+
+	it('says the sentence that asks for the confirmation at a run standing at its probe, whose probe block offers it', async () => {
+		// The same run, halted at the one target it wrote: the probe block stands and asks.
+		shown = {
+			...RUN, probeConfirmed: false, maxTargets: 2, writeFormAsks: true,
+			probe: { key: 'gid://shopify/Product/1', fields: ['title'], found: true },
+		};
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed'));
+		expect(target.textContent).not.toContain(t('bulk.halt.writeFormUnconfirmed_replan'));
+		expect(target.textContent).not.toContain('engine English');
+		const probeConfirm = target.querySelector<HTMLInputElement>('[data-testid="bulk-probe-unmeasured-confirm"]');
+		expect(probeConfirm).not.toBeNull();
+		expect(probeConfirm!.closest('label')?.textContent?.trim()).toBe(t('bulk.resume.unmeasured_confirm'));
+	});
 });
 
 describe('taking an undo on whose form became unmeasured after its approval', () => {
