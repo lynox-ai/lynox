@@ -234,6 +234,27 @@ read.
 - A manifest name is checked and nested pipeline lists are capped in the
   runner. (#3151)
 
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **85** to **97** and
+  `history.db` from **78** to **81**; `agent-memory.db` and `mail-state.db`
+  are unchanged. There is no down path. (#3033, #3062, #3066, #3148, #3149,
+  #3155, #3203, #3205, #3213, #3215, #3243, #3244, #3262, #3264, #3291)
+- An instance that goes back to 2.21.1 after 2.22.0 has run starts on the
+  upgraded files, but its data export is marked incomplete until 2.22.0 or
+  later runs again.
+- A later 2.21.x patch, if one is released, changes no schema: a migration in
+  it would be skipped on an instance that already ran 2.22.0.
+- A schedule set up before this release in a conversation that had read
+  outside content has no confirmed sites. Its runs now ask before every read
+  and every shell command, and a run nobody watches refuses the read. Confirm
+  it again from the trigger list ("Check sites") to let it read from the
+  sites it names. (#3153, #3262)
+- `DELETE /api/api-profiles/:id` answers 409 `store_erasure_support` for a
+  store connection and keeps it. An ambiguous short plan id is answered with
+  409 `ambiguous_id` for the owner as well, on every edit and switch. (#3244,
+  #3162)
+
 ## 2.21.1 — 2026-12-09
 
 This release ships the changes of 2.21.0: the 2.21.0 release build stopped
