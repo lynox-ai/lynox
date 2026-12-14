@@ -1,5 +1,7 @@
 import type { ToolEntry, InlinePipelineStep, PlannedPipeline } from '../../types/index.js';
 import { applyModifications, quotedId, type StepModification } from '../../orchestrator/workflow-edit.js';
+import { WORKFLOW_WORDS_NOT_SHARED_REFUSAL, workflowHiddenFromReader } from '../../core/plan-chat-words.js';
+import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { isReservedStepId, isStepIdShape, OUTSIDE_SHAPE, reservedStepIdsInWords, runStepIds, STEP_ID_MAX } from '../../orchestrator/step-id.js';
 import { getPipeline, forgetPipeline, buildManifest } from './pipeline.js';
 import { inferPipelineMode, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
@@ -8,7 +10,7 @@ import { validateContractAgainstSteps } from '../../orchestrator/contract-valida
 import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
-import { sourceChatsOf } from './private-thread.js';
+import { noteWorkflowWordsRead, sourceChatsOf, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
 import { heldTakenIn, instructionTakenIn } from './taken-in.js';
 
 interface UpdateWorkflowInput {
@@ -85,6 +87,14 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
     }
+    // A person with access does not change a workflow written in a chat they may not read: what this
+    // call returns quotes its name, step ids and tasks (`workflowHiddenFromReader`). Before anything.
+    if (workflowHiddenFromReader(agent.principal ?? OWNER_PRINCIPAL, { history: runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+      return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
+    }
+    // What this call returns quotes it, so within the run of a plan its chats go with what the run
+    // writes after this, the change itself included (`sourceChatsOf`).
+    try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
     // What the chat had read before this call (or, when it is 'none', the mark held beside a
     // workflow only this process holds). The save below records this, not the mark the next line
     // sets from the workflow's own row: a workflow saved before the mark existed would otherwise be

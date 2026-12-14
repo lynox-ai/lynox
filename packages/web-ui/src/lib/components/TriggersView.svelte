@@ -28,7 +28,7 @@
 	import { planTextHeading } from '../utils/text-heading.js';
 
 	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
-	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
+	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'chat_unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
 	type PausedDoneRefused = (typeof PAUSED_DONE_REFUSED)[number];
 
 	// An agent-trigger (cron/watch/pipeline/reminder/backup) — the `triggers`
@@ -414,7 +414,8 @@
 	// Which line a completed, paused plan gets (U-275 N6): its workflow's takeover first, by name;
 	// no workflow sentence; or, when the engine could not say, the condition as before.
 	// `foreign` / `unreadable` (U-489): the engine says so only to a person with access, whose new
-	// plan on that workflow it would refuse; the owner reads `none` there.
+	// plan on that workflow it would refuse; the owner reads `none` there. So does `chat_unreadable`
+	// (U-705): its workflow comes from a chat this person may not read.
 	// `not_saved` / `asks_more` / `awaits_stamp` (U-522): a new plan on the workflow would be refused
 	// for what it is, for anyone; a workflow that waits for the review of its steps only for the
 	// owner, as the page creates the plan for a person with access.
@@ -424,7 +425,7 @@
 		if (wf === null) return 'none';
 		const refused = wf.refused;
 		if (refused === undefined) return 'workflow';
-		if ((refused === 'foreign' || refused === 'unreadable') && ownerActs) return 'none';
+		if ((refused === 'foreign' || refused === 'unreadable' || refused === 'chat_unreadable') && ownerActs) return 'none';
 		if (refused === 'awaits_stamp' && !ownerActs) return 'none';
 		// A value a newer engine sends that this view does not know: no way it cannot name.
 		return PAUSED_DONE_REFUSED.includes(refused) ? refused : 'none';
@@ -443,6 +444,9 @@
 				return named ? tf('triggers.paused_done_hint_foreign_workflow_helper', workflow) : t('triggers.paused_done_hint_foreign_its_workflow_helper');
 			case 'unreadable':
 				return named ? tf('triggers.paused_done_hint_unreadable_workflow_helper', workflow) : t('triggers.paused_done_hint_unreadable_its_workflow_helper');
+			case 'chat_unreadable':
+				// Named by no name: the line refers to the chat the title above names (U-705).
+				return t('triggers.paused_done_hint_chat_unreadable_helper');
 			case 'not_saved':
 				// From a chat this person cannot read, their lynox does not see the workflow to save it:
 				// the way left is the owner, or a workflow of their own (U-528).

@@ -25,7 +25,7 @@ import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
 import { notePlanWordsRead, sourceChatsOf } from './private-thread.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanEffect } from '../../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, workflowHiddenFromReader, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanEffect } from '../../core/plan-chat-words.js';
 import { instructionTakenIn } from './taken-in.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
@@ -411,7 +411,10 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
   // Asked only at a completed paused workflow plan, as `owner` in taskReaderOf is: the owner may plan on any workflow.
   const owner = isOwnerPrincipal(principal);
   return pausedDoneReaderOf(history, agent.toolContext.mandateEnds,
-    (id) => (owner ? null : foreignWorkflowScheduleRefusalKind(principal, id, history)),
+    // As `task_create` refuses a new plan of theirs: first on a workflow written in a chat they may not read.
+    (id) => (owner ? null
+      : workflowHiddenFromReader(principal, { history, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, id) ? 'chat_unreadable'
+      : foreignWorkflowScheduleRefusalKind(principal, id, history)),
     // What the workflow is, by the rule `task_create` refuses by: in chat, a workflow that waits for
     // the owner's stamp is refused to anyone (U-522).
     (id) => {
@@ -898,6 +901,11 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           const stored = (): boolean => {
             try { return agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { return true; }
           };
+          // A workflow written in a chat they may not read is not theirs to plan on either, as at
+          // `POST /api/tasks` (`workflowHiddenFromReader`); before the rest, so nothing of it is read out.
+          if (planned && workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+            return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
+          }
           const refusal = planned
             ? foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory)
             : stored() ? UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL : MISSING_WORKFLOW_SCHEDULE_REFUSAL;

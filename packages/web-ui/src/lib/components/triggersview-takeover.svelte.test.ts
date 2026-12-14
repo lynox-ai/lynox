@@ -999,5 +999,23 @@ describe('a completed plan says so, and a completed paused one its workflow case
 		await render();
 		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
 		expect(text()).toBe('Ein Zugang endete. Soll der Plan wieder laufen, leg einen neuen an.');
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: null, refused: 'chat_unreadable' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
+		expect(text()).toBe('Ein Zugang endete. Soll der Plan wieder laufen, leg einen neuen an.');
+	});
+
+	it('tells a person with access that only the owner may plan on a workflow from the chat the title names (U-705)', async () => {
+		viewer = 'mandate';
+		const HELPER = { ...DONE_WF, paused_who: undefined, paused_ended: undefined, chat_unreadable: true };
+		rows = [{ ...HELPER, paused_done_workflow: { name: null, refused: 'chat_unreadable' } }];
+		await render();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('chat_unreadable');
+		// "this chat" is the one the title above names: the list holds this one row.
+		expect(target.querySelector('[data-trigger-unreadable]')?.textContent).toBe('Plan aus einem Chat, den du nicht lesen kannst');
+		expect(text()).toBe('Ein Zugang endete. Weil der Workflow dieses Plans aus diesem Chat stammt, darf nur der Inhaber einen neuen Plan darauf anlegen. Soll der Plan wieder laufen, bitte den Inhaber darum, oder lass lynox im Chat einen eigenen Workflow für diese Aufgabe schreiben.');
+		setLocale('en');
+		await remount();
+		expect(text()).toBe('An access ended. Because this plan\'s workflow comes from that chat, only the owner may create a new plan on it. If the plan should run again, ask the owner to, or have lynox write a workflow of your own for this task in chat.');
 	});
 });
