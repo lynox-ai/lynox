@@ -33,7 +33,7 @@ import {
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
 import { shownLinkDomain, verdictTextRefusalOf } from './bulk-judge.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
-import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyTargetBeforeImage } from './bulk-shopify.js';
+import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyProductHandleOf, shopifyReadWithoutHandle, shopifyTargetBeforeImage } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
 import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyMetafieldJudgeType, isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyMetafieldKeyOf } from './shopify-graphql.js';
 import type { BulkMetafieldBinding } from './bulk-ledger.js';
@@ -84,6 +84,19 @@ export function wooProductNameOf(key: string, value: unknown): string | undefine
   if (typeof raw !== 'string') return undefined;
   const name = decodeNameEntities(raw);
   return name.trim() !== '' ? name : undefined;
+}
+
+/**
+ * The slug a WooCommerce product read answered, beside its name ({@link wooProductNameOf}): what
+ * tells two products of one name apart on the run's page. Only for a WooCommerce product key and
+ * only the store's answer; a percent-encoded slug as the owner reads it in the address bar, one
+ * that does not decode as it came. Undefined for any other target or a read without one.
+ */
+export function wooProductSlugOf(key: string, value: unknown): string | undefined {
+  if (!isWooProductKey(key) || !isRecord(value) || wooProductNameOf(key, value) === undefined) return undefined;
+  const raw = value['slug'];
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  try { return decodeURIComponent(raw); } catch { return raw; }
 }
 
 /**
@@ -356,7 +369,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
           else {
             const context = contextOf(read.value);
             ledger.recordRead(runId, seq, { before: over.before, digests: image.digests }, carried(), undefined, image.title, context,
-              sourceTokensOf({ fields: image.value, title: image.title, context: context ?? null }));
+              sourceTokensOf({ fields: image.value, title: image.title, context: context ?? null }), image.handle);
           }
         }
       }
@@ -366,19 +379,22 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (read.kind === 'ok' && endpoint !== null) {
       // A product or an image is read under its GID, and must answer as that target; its fields made flat.
       const image = shopifyTargetBeforeImage(shopifyForm ?? 'shopify_product', read.value, target.key);
+      // Stored beside the title only, so an image (no title) keeps none either.
+      const handleOf = (): string | undefined => shopifyForm === 'shopify_media_alt' ? undefined : shopifyProductHandleOf(read.value) ?? undefined;
       if ('invalid' in image) {
         ledger.recordRead(runId, seq, image);
       } else if (!shopifyInFilter(read.value, list?.source.filters ?? {})) {
         // Shopify's search lists a neighbour spelling too (diacritics folded, PRD shopify-preset
         // §22.4): a product the filter does not name is left out before it is judged or written.
-        ledger.recordRead(runId, seq, { invalid: 'not_in_filter' }, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value));
+        ledger.recordRead(runId, seq, { invalid: 'not_in_filter' }, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), undefined, undefined, handleOf());
       } else {
         // The seo pair is completed before the target is classified and approved (PRD shopify-preset §16.3).
         const after = shopifyPairedAfter(target.after, image.value);
         const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
-        if (markup !== null) ledger.recordRead(runId, seq, markup, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value));
+        if (markup !== null) ledger.recordRead(runId, seq, markup, null, undefined, shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), undefined, undefined, handleOf());
+        // The handle is the product's address, not what it states: its digits are no source (`shopifyReadWithoutHandle`).
         else ledger.recordRead(runId, seq, beforeOverFields(image.value, after as ExternalImage), carried(), after === target.after ? undefined : after,
-          shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value), sourceTokensOf(read.value));
+          shopifyForm === 'shopify_media_alt' ? undefined : productTitleOf(image.value), contextOf(read.value), sourceTokensOf(shopifyReadWithoutHandle(read.value)), handleOf());
       }
       consecutive = 0;
       continue;
@@ -394,7 +410,8 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
       if (markup !== null) ledger.recordRead(runId, seq, markup);
-      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value));
+      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value),
+        wooProductSlugOf(target.key, read.value));
       consecutive = 0;
       continue;
     }

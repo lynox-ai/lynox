@@ -330,10 +330,12 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
 
 /** The note beside a run no restart moves on: plan it again, as a rule. Not for a self-hosted
  *  instance, which no plan reaches a store from, and none for a missing setting of lynox's, whose
- *  own sentence already says that going on does not help (U-232). */
+ *  own sentence already says that going on does not help (U-232). None either where the halt's own
+ *  sentences already ask to plan it again in the chat (U-685): a list too large says it in each of
+ *  its forms, so the note would say it twice. */
 export function bulkRestartNoneNote(haltKey: string | null): 'bulk.restart.none' | 'bulk.restart.none_self_hosted' | null {
 	if (haltKey === 'shopifySelfHosted') return 'bulk.restart.none_self_hosted';
-	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing') return null;
+	if (haltKey === 'shopifyNoApiVersion' || haltKey === 'connectionErasing' || haltKey === 'listTooLarge') return null;
 	return 'bulk.restart.none';
 }
 
@@ -1184,6 +1186,10 @@ export interface BulkTarget {
 	 *  read. Optional: an older engine sends none, nor does an image target, any other target or a
 	 *  product without one. Text, never markup. */
 	title?: string | undefined;
+	/** Another target of the run holds the same title: the page tells the two apart (U-685). */
+	titleShared?: true | undefined;
+	/** Beside `titleShared` only: the product's handle (a WooCommerce product's slug) as the same read answered. */
+	handle?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
@@ -1724,9 +1730,12 @@ export function bulkSharedInvalid(run: Pick<BulkRun, 'total' | 'changes'>, targe
 }
 
 /** The sentence for a reason every target of a run shares ({@link bulkSharedInvalid}), said once
- *  for all of them. */
-export function bulkSharedInvalidText(reason: string, n: number, i18n: BulkI18n): string {
-	return i18n.tf(`bulk.invalid_all.${BULK_INVALID_LOCAL[reason] ?? reason}`, { n: String(n) });
+ *  for all of them. `shopify` is the condition by which the line above the targets says
+ *  "products" ({@link bulkSkippedHead}): a sentence that has a product form takes it there, so
+ *  the page has one noun for the same things. */
+export function bulkSharedInvalidText(reason: string, n: number, i18n: BulkI18n, shopify = false): string {
+	const key = BULK_INVALID_LOCAL[reason] ?? reason;
+	return i18n.tf(`bulk.invalid_all.${key}${shopify && BULK_INVALID_PRODUCTS.has(key) ? '_products' : ''}`, { n: String(n) });
 }
 
 /** The columns a data-store run's targets change, by name, in the order they first come: only of
@@ -2746,6 +2755,8 @@ const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	after_not_text: 'after_not_text', target_too_large: 'target_too_large',
 	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
 };
+/** The shared reasons a Shopify run records too, whose sentence has a form that says "products". */
+const BULK_INVALID_PRODUCTS: ReadonlySet<string> = new Set(['target_too_large']);
 /** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
  *  bexio on its host under one of its API versions; WooCommerce where the target's path is one of
  *  its own (`/wc/`, `/wc-api`) and no WordPress route follows it, since a site may serve its REST
@@ -2815,6 +2826,8 @@ export function bulkInvalidText(
 		const field = name === undefined ? '—' : shopify ? bulkFieldNamesText(context?.host ?? null, [name], (k) => i18n.t(k)) : bulkVisibleText(name);
 		return i18n.tf(bulkSecretInContextKey(shopify, context?.dataStore === true), { field });
 	}
+	// It keeps its advice beside a note on titles no product holds: that note asks for a new run for
+	// other titles, this line to plan this run again with the title as the store shows it (U-685).
 	if (reason === 'not_in_filter' && shopify && context?.titled === true) return i18n.t('bulk.invalid.not_in_filter_title');
 	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
@@ -2862,13 +2875,33 @@ export function bulkInvalidText(
 	return support !== undefined && managed !== false ? `${text} ${i18n.t(support)}` : text;
 }
 
+/** Whether every target lynox leaves out carries its own advice to plan the run again: on a run
+ *  over products named by title, each one a product listed under another spelling. Only from the
+ *  targets loaded, and only when all the run's left-out targets are among them; otherwise the line
+ *  above them keeps the advice, said twice rather than never (U-685). */
+export function bulkRowsAdvise(
+	run: Pick<BulkRun, 'changes'>,
+	targets: readonly Pick<BulkTarget, 'change' | 'error'>[],
+	shopify: boolean,
+	titled: boolean,
+): boolean {
+	if (!shopify || !titled || run.changes.invalid === 0) return false;
+	const left = targets.filter((t) => t.change === 'invalid');
+	return left.length === run.changes.invalid && left.every((t) => t.error === 'not_in_filter');
+}
+
 /** The line above a preview's targets: how many lynox leaves out and the owner took out, and
  *  whether anything is left to approve. `nothing` disables the approval: the engine would
- *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less. */
+ *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
+ *  Where every target is left out, it asks to plan the run again, unless `advised`: a note on
+ *  the cause, or each target left out ({@link bulkRowsAdvise}), carries that advice already, and
+ *  the page says it once, where the cause is (U-685). `sharedReason` holds only where at least
+ *  two targets are left out ({@link bulkSharedInvalid}), so its sentences have no form for one. */
 export function bulkSkippedHead(
 	run: Pick<BulkRun, 'changes' | 'deselected' | 'judge'>,
 	shopify: boolean,
 	i18n: BulkI18n,
+	advised = false,
 	/** The reason every target shares stands once over the table ({@link bulkSharedInvalid}): the
 	 *  sentence then does not send the owner to each target for it. */
 	sharedReason = false,
@@ -2880,9 +2913,11 @@ export function bulkSkippedHead(
 	if (bulkWriting(run) === 0) {
 		// "All" holds only where every target is one lynox leaves out.
 		const all = n > 0 && m === 0 && run.changes.unchanged === 0;
-		const key = all && sharedReason && !shopify ? 'bulk.nothing.all_skipped_targets_shared' : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
+		// The reason every target shares stands over the table, not in the rows: the line names no rows for it.
+		const key = all && sharedReason ? `bulk.nothing.all_skipped_${noun}_shared` : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
 		const text = all ? i18n.tf(key, { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
-		return { text: text + judged, nothing: true };
+		const replan = all && !advised ? ` ${i18n.t('bulk.nothing.replan')}` : '';
+		return { text: text + replan + judged, nothing: true };
 	}
 	if (n > 0 && m > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.both_${noun}`, n), { n: String(n), m: String(m) }) + judged, nothing: false };
 	if (n > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.${noun}`, n), { n: String(n) }) + judged, nothing: false };

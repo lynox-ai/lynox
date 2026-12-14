@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
 import { getLocale, setLocale, t, tf } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkStep, bulkTableOf, bulkUndoDroppedNote, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkChangedColumns, bulkNothingToApprove, bulkSharedInvalid, bulkSharedInvalidText, bulkStep, bulkTableOf, bulkUndoDroppedNote, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // A run on a data-store table names the table, in the list and in its head, and the head names the
 // columns its targets change. A preview with nothing to approve reads so in the list and marks no
@@ -185,12 +185,14 @@ describe('a data-store run names its table', () => {
 		await detail(hopeless, mixed);
 		expect(target.querySelector('[data-testid="bulk-invalid-shared"]')).toBeNull();
 		expect(target.querySelectorAll('[data-testid="bulk-invalid-text"]')).toHaveLength(3);
-		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben. Die Gründe stehen bei jedem Ziel.');
+		// The heading says there is nothing to approve; the line sends the owner to each target and asks to plan again,
+		// as each row does for its own reason.
+		expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 3 Ziele aus. Die Gründe stehen bei jedem Ziel. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.');
 	});
 
 	it('with the shared reason over the table, the approval neither sends the owner to each target nor repeats the call to plan again', async () => {
 		await detail(hopeless, KEYS.map(badValue));
-		expect(target.textContent).toContain('lynox lässt alle 3 Ziele aus, es bleibt nichts zum Freigeben.');
+		expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 3 Ziele aus.');
 		// The call to plan again stands once, in the shared reason over the table.
 		expect(target.textContent?.split('Bitte lynox im Chat').length).toBe(2);
 		expect(target.textContent).not.toContain('Die Gründe stehen bei jedem Ziel');
@@ -199,7 +201,7 @@ describe('a data-store run names its table', () => {
 		target.innerHTML = '';
 		setLocale('en');
 		await detail(hopeless, KEYS.map(badValue));
-		expect(target.textContent).toContain('lynox skips all 3 targets, so there is nothing to approve.');
+		expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox skips all 3 targets.');
 		expect(target.textContent?.split('Ask lynox in the chat').length).toBe(2);
 		expect(target.textContent).not.toContain('The reason is shown on each target');
 	});
@@ -232,6 +234,14 @@ describe('the helpers', () => {
 		expect(bulkSharedInvalid({ total: 1, changes: changes({ invalid: 1 }) }, [badValue('B01', 0)])).toBeNull();
 		expect(bulkSharedInvalid({ total: 3, changes: changes({ invalid: 2, update: 1 }) }, [badValue('B01', 0), badValue('B02', 1), price('B03', 2)])).toBeNull();
 		expect(bulkSharedInvalid(all, KEYS.map((k, i) => ({ ...badValue(k, i), error: 'new_link_domain' })))).toBeNull();
+	});
+
+	it('a shared reason says products where the line above the targets does, and only where its sentence has that form', () => {
+		const key = { t: (k: string) => k, tf: (k: string, v: Record<string, string>) => `${k} n=${v['n'] ?? ''}` };
+		expect(bulkSharedInvalidText('target_too_large', 2, key, true)).toBe('bulk.invalid_all.target_too_large_products n=2');
+		expect(bulkSharedInvalidText('target_too_large', 2, key, false)).toBe('bulk.invalid_all.target_too_large n=2');
+		expect(bulkSharedInvalidText('target_too_large', 2, key)).toBe('bulk.invalid_all.target_too_large n=2');
+		expect(bulkSharedInvalidText('bad_value', 3, key, true)).toBe('bulk.invalid_all.bad_value n=3');
 	});
 
 	it('the changed columns come once each, in the order they first come, only of targets the run writes', () => {
@@ -267,6 +277,15 @@ describe('a data-store run names its rows and what it could not write on them', 
 		await detail(valid, KEYS.map(price).map(named));
 		expect(titles()).toEqual(['Apéro-Brot', 'Zopf gross', 'Ruchbrot']);
 		expect(keys()).toEqual(['B01', 'B02', 'B03']);
+	});
+
+	it('rows of one name are told apart by the key below each, with no handle or number beside the name', async () => {
+		// A handle on the rows, which the engine never sends for a data-store row: the page would show
+		// it beside a shared name anywhere else, so here it shows that this branch shows none.
+		await detail(valid, KEYS.map(price).map((t) => ({ ...t, title: 'Apéro-Brot', titleShared: true as const, handle: `apero-brot-${t.key}` })));
+		expect(titles()).toEqual(['Apéro-Brot', 'Apéro-Brot', 'Apéro-Brot']);
+		expect(keys()).toEqual(['B01', 'B02', 'B03']);
+		expect(target.querySelector('[data-testid="bulk-target-second"]')).toBeNull();
 	});
 
 	it('a row without a name keeps its key alone, as before', async () => {

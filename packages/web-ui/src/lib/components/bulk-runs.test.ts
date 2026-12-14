@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkOne, bulkIsolatedName,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -13,6 +13,7 @@ import {
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
 import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import type { BulkTarget } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
@@ -581,6 +582,19 @@ describe('going on from a run that halted', () => {
 		for (const k of ['contract', 'listOrder', 'formCost', 'shopifyReadOff', null]) expect(bulkRestartNoneNote(k), String(k)).toBe('bulk.restart.none');
 		expect([DE.t('bulk.restart.none_self_hosted'), EN.t('bulk.restart.none_self_hosted')])
 			.toEqual(['Weder neu starten noch neu planen hilft hier.', 'Neither restarting nor planning the run again helps here.']);
+	});
+
+	// Over the engine's own halts: the note asks to plan again in the chat only where no sentence of
+	// the halt already does (U-685), so the page never says it twice.
+	it('leaves the note out where a halt no restart moves on already asks to plan it again in the chat, and only there', () => {
+		const none = Object.keys(BULK_HALT_REASONS).filter((k) => bulkRestartKind({ phase: 'planned', haltKey: k, listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false }) === 'none');
+		// Over the source lines, not the table above: an English text in double quotes is no entry there.
+		const asksInChat = (k: string): boolean => source.split('\n').some((l) => (l.trimStart().startsWith(`'bulk.halt.${k}':`) || l.trimStart().startsWith(`'bulk.halt.${k}_`)) && l.includes('im Chat'));
+		expect(none).toContain('listTooLarge');
+		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing')) {
+			expect(bulkRestartNoneNote(k), k).toBe(asksInChat(k) ? null : 'bulk.restart.none');
+		}
+		expect(none.filter(asksInChat)).toEqual(['listTooLarge']);
 	});
 
 	// Over the engine's own set, not a list: every halt an atomic run ends in has its sentence.
@@ -2302,10 +2316,33 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(bulkSkippedHead(counts({ unchanged: 2 }, 0, judge), true, echo).text).toBe('bulk.nothing.products');
 	});
 	it('shuts the approval when nothing is left to write, and says "all" only where every target is left out', () => {
-		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5', nothing: true });
+		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5 bulk.nothing.replan', nothing: true });
+		// A note on the cause that asks to plan again already: the line does not ask as well (U-685).
+		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo, true)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5', nothing: true });
+		// A reason every target shares, over the table: the line does not send the owner to each target.
+		expect(bulkSkippedHead(counts({ invalid: 5 }), false, echo, true, true)).toEqual({ text: 'bulk.nothing.all_skipped_targets_shared n=5', nothing: true });
+		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo, true, true)).toEqual({ text: 'bulk.nothing.all_skipped_products_shared n=5', nothing: true });
+		expect(bulkSkippedHead(counts({ invalid: 5 }), false, echo, false, false)).toEqual({ text: 'bulk.nothing.all_skipped_targets n=5 bulk.nothing.replan', nothing: true });
 		expect(bulkSkippedHead(counts({ invalid: 5, unchanged: 1 }), true, echo)).toEqual({ text: 'bulk.nothing.products', nothing: true });
 		expect(bulkSkippedHead(counts({ unchanged: 2 }, 3), false, echo)).toEqual({ text: 'bulk.nothing.targets', nothing: true });
 		expect(bulkSkippedHead(counts({ delete: 1 }), false, echo).nothing).toBe(false);
+	});
+});
+
+describe('bulkRowsAdvise: every target left out carries its own advice', () => {
+	type Row = Pick<BulkTarget, 'change' | 'error'>;
+	const left = (error: string): Row => ({ change: 'invalid', error });
+	const written: Row = { change: 'update', error: null };
+	const invalid = (n: number) => ({ changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: n } });
+	it('holds on a Shopify run over named titles where every target left out is one listed under another spelling, all of them loaded', () => {
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), written, left('not_in_filter')], true, true)).toBe(true);
+	});
+	it('does not hold where one is left out for another reason, where not all are loaded, or off such a run', () => {
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), left('not_found')], true, true)).toBe(false);
+		expect(bulkRowsAdvise(invalid(3), [left('not_in_filter'), left('not_in_filter')], true, true)).toBe(false);
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), left('not_in_filter')], true, false)).toBe(false);
+		expect(bulkRowsAdvise(invalid(2), [left('not_in_filter'), left('not_in_filter')], false, true)).toBe(false);
+		expect(bulkRowsAdvise(invalid(0), [], true, true)).toBe(false);
 	});
 });
 
@@ -2590,14 +2627,14 @@ describe('the singular of a count of one', () => {
 
 	// [shopify, n, DE, EN]: every target one lynox leaves out, nothing left to approve.
 	const none: [boolean, number, string, string][] = [
-		[true, 1, 'lynox lässt das einzige Produkt aus, es bleibt nichts zum Freigeben. Der Grund steht beim Produkt. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
-			'lynox skips the only product, so there is nothing to approve. The reason is shown on the product. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
-		[true, 2, 'lynox lässt alle 2 Produkte aus, es bleibt nichts zum Freigeben. Die Gründe stehen bei jedem Produkt. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
-			'lynox skips all 2 products, so there is nothing to approve. The reason is shown on each product. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
-		[false, 1, 'lynox lässt das einzige Ziel aus, es bleibt nichts zum Freigeben. Der Grund steht beim Ziel. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
-			'lynox skips the only target, so there is nothing to approve. The reason is shown on the target. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
-		[false, 2, 'lynox lässt alle 2 Ziele aus, es bleibt nichts zum Freigeben. Die Gründe stehen bei jedem Ziel. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
-			'lynox skips all 2 targets, so there is nothing to approve. The reason is shown on each target. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
+		[true, 1, 'lynox lässt das einzige Produkt aus. Der Grund steht beim Produkt. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
+			'lynox skips the only product. The reason is shown on the product. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
+		[true, 2, 'lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
+			'lynox skips all 2 products. The reason is shown on each product. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
+		[false, 1, 'lynox lässt das einzige Ziel aus. Der Grund steht beim Ziel. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
+			'lynox skips the only target. The reason is shown on the target. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
+		[false, 2, 'lynox lässt alle 2 Ziele aus. Die Gründe stehen bei jedem Ziel. Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.',
+			'lynox skips all 2 targets. The reason is shown on each target. Ask lynox in the chat to plan the run again once you have fixed the cause.'],
 	];
 	for (const [shopify, n, deText, enText] of none) {
 		it(`says all ${String(n)} ${shopify ? 'products' : 'targets'} left out word for word`, () => {

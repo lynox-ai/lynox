@@ -189,6 +189,13 @@ async function render(): Promise<void> {
 	await settle();
 }
 
+/** Takes the page down within a test, so a second render starts from an empty target. */
+function unmountNow(): void {
+	if (component) unmount(component);
+	component = undefined;
+	target.textContent = '';
+}
+
 const buttonByText = (text: string): HTMLButtonElement | undefined =>
 	[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
 
@@ -266,12 +273,52 @@ describe('approving a preview', () => {
 			expect(target.querySelector('#bulk-approve-nothing')).not.toBeNull();
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).toContain('Gibt es nicht');
 			expect(target.querySelector('[data-testid="bulk-titles-not-found"]')?.textContent).not.toContain('Gruntee');
-			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toContain(t('bulk.invalid.not_in_filter_title'));
+			// Two causes, two pieces of advice, each where its cause is: the note asks for a new run for
+			// the missing title, the row to plan this run again with the store's spelling; the line above
+			// them asks nothing (U-685).
+			expect([...target.querySelectorAll('[data-testid="bulk-invalid-text"]')].map((p) => p.textContent)).toEqual([t('bulk.invalid.not_in_filter_title')]);
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt das einzige Produkt aus. Der Grund steht beim Produkt.');
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(2);
 			// The titles the sentences speak of stand first, so the owner can compare the spelling (U-676).
-			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+			const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 			const lines = [...block.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? '');
 			expect(lines[0]).toBe('Gelesen werden nur die Produkte mit einem dieser Titel: „Gruntee“ oder „Gibt es nicht“.');
 			expect(block.querySelector('p')?.nextElementSibling?.id).toBe('bulk-approve-nothing');
+		});
+		it('without a note on missing titles, leaves the advice to the rows where each one carries its own, and keeps it above them where one does not', async () => {
+			german();
+			const row = (seq: number, error: string): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error, deselected: false });
+			const filters = { title: ['Gruntee', 'Bio Tee'] };
+			const nothing = (n: number) => ({ total: n, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: n } });
+			const head = (): string | null | undefined => target.querySelector('#bulk-approve-nothing')?.textContent;
+			const replan = 'Bitte lynox im Chat, den Lauf neu zu planen, wenn du die Ursache behoben hast.';
+			// Every product left out is one listed under another spelling, and each row asks: the line above does not.
+			run = makeRun({ listFilters: filters, listTitlesNotFound: [], ...nothing(2) });
+			targets = [row(1, 'not_in_filter'), row(2, 'not_in_filter')];
+			await render();
+			expect(head()).toBe('lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt.');
+			expect(target.textContent!.split('den Lauf mit dem Titel neu zu planen').length - 1).toBe(2);
+			expect(target.textContent).not.toContain(replan);
+			// One of them left out for another reason: that row has no advice, so the line above keeps it.
+			unmountNow();
+			targets = [row(1, 'not_in_filter'), row(2, 'not_found')];
+			await render();
+			expect(head()).toBe(`lynox lässt alle 2 Produkte aus. Die Gründe stehen bei jedem Produkt. ${replan}`);
+			// Whether all of them are loaded is bulkRowsAdvise's to say; its own test covers a run with more.
+		});
+		it('with a reason every product shares over the table, says only how many it leaves out and lets that reason ask to plan again', async () => {
+			german();
+			// The shared reason is one a Shopify run records too, never a spelling of its own: the rows carry
+			// no advice, the reason over the table does, so the line above them asks nothing.
+			const big = (seq: number): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'target_too_large', deselected: false });
+			run = makeRun({ listFilters: { title: ['Gruntee', 'Bio Tee'] }, listTitlesNotFound: [], total: 2, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 2 } });
+			targets = [big(1), big(2)];
+			await render();
+			// The sentence over the table says products, as the line does: one noun for the same things.
+			expect(target.querySelector('[data-testid="bulk-invalid-shared"]')?.textContent).toBe('Alle 2 Produkte sind zu gross, als dass lynox sie sicher ändern könnte. lynox ändert sie nicht. Ändere sie selbst, oder bitte lynox im Chat, den Lauf neu zu planen.');
+			// The rows do not show the reason, so the line does not send the owner to them.
+			expect(target.querySelector('#bulk-approve-nothing')?.textContent).toBe('lynox lässt alle 2 Produkte aus.');
+			expect(target.textContent!.split('lynox im Chat').length - 1).toBe(1);
 		});
 		it('names no missing title where every title was found', async () => {
 			german();
@@ -397,8 +444,9 @@ describe('approving a preview', () => {
 		expect(gets.slice(asked)).toEqual([expect.stringMatching(/\/bulk\/runs\/r1$/) as unknown as string]);
 		expect(target.textContent).toContain(t('bulk.deselect.taken_out'));
 		expect(buttonByText(t('bulk.deselect.on'))).toBeDefined();
-		// Nothing left to write: the sentence and a way back, no button that cannot act and no note on a write.
-		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		// Nothing left to write: the heading says so (U-685), then the sentence and a way back, no button that cannot act and no note on a write.
+		expect([...target.querySelectorAll('h2')].map((h) => h.textContent)).not.toContain(t('bulk.approve.title'));
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')?.textContent).toBe(t('bulk.nothing.products'));
 		expect([...block.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual([t('bulk.not_now')]);
 		for (const key of ['bulk.approve.only_one', 'bulk.approve.one_first', 'bulk.approve.shopify_visible']) expect(block.textContent).not.toContain(t(key));
@@ -408,7 +456,7 @@ describe('approving a preview', () => {
 		run = makeRun({ targetSystem: 'http:api.example.com', writeForm: 'unmeasured', listFilters: { product_type: 'Tee' }, total: 1, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
 		targets = [{ seq: 1, key: 'https://api.example.com/items/1', change: 'invalid', diff: { kind: 'none' } as BulkTarget['diff'], error: 'not_found', deselected: false }];
 		await render();
-		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title_nothing'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')).not.toBeNull();
 		expect(block.querySelectorAll('input')).toHaveLength(0);
 		for (const key of ['bulk.approve.unmeasured_note', 'bulk.approve.unmeasured_confirm']) expect(block.textContent).not.toContain(t(key));

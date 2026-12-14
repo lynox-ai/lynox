@@ -237,10 +237,12 @@ describe('shopifyMetafieldBeforeImage', () => {
 
   it('takes each field in the order the document asked for it, a missing one as null with no digest', () => {
     // Sorted keys: delivery_date is m0, material m1.
-    expect(shopifyMetafieldBeforeImage({ product: { id: gid, title: 'Blue mug', m0: null, m1: { key: 'material', value: 'Cotton', compareDigest: digest('a') } } }, gid, fields)).toEqual({
+    expect(shopifyMetafieldBeforeImage({ product: { id: gid, title: 'Blue mug', handle: 'blue-mug', m0: null, m1: { key: 'material', value: 'Cotton', compareDigest: digest('a') } } }, gid, fields)).toEqual({
       value: { [DELIVERY]: null, [MATERIAL]: 'Cotton' },
       digests: { [DELIVERY]: null, [MATERIAL]: digest('a') },
       title: 'Blue mug',
+      // Beside the title, what tells it from another product of that title (U-685).
+      handle: 'blue-mug',
     });
   });
 

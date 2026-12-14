@@ -80,11 +80,11 @@ const mainText = (li: Element | undefined): string => {
 
 // The rows as the engine writes them (`graphqlRead`, bulk-external.ts; `shopifyReadRequest`).
 const WORDS: ReadonlyArray<[string, string, string]> = [
-	[`POST ${GQL} shopify_product_read gid://shopify/Product/7`, 'Angaben eines Produkts: Titel, Beschreibung, Produkttyp, Anbieter, Status, Tags, SEO-Texte', 'Product details: title, description, product type, vendor, status, tags, SEO texts'],
+	[`POST ${GQL} shopify_product_read gid://shopify/Product/7`, 'Angaben eines Produkts: Titel, Handle, Beschreibung, Produkttyp, Anbieter, Status, Tags, SEO-Texte', 'Product details: title, handle, description, product type, vendor, status, tags, SEO texts'],
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
 	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
 	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
-	[`POST ${GQL} shopify_metafield_read gid://shopify/Product/7`, 'Angaben eines Produkts und seine Metafelder: Titel, Beschreibung, Produkttyp, Anbieter, Tags, SEO-Texte, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', "Details of a product and its metafields: title, description, product type, vendor, tags, SEO texts, and for each metafield its key, its value and the value's checksum"],
+	[`POST ${GQL} shopify_metafield_read gid://shopify/Product/7`, 'Angaben eines Produkts und seine Metafelder: Titel, Handle, Beschreibung, Produkttyp, Anbieter, Tags, SEO-Texte, dazu je Metafeld Schlüssel, Wert und die Prüfsumme des Werts', "Details of a product and its metafields: title, handle, description, product type, vendor, tags, SEO texts, and for each metafield its key, its value and the value's checksum"],
 	[`POST ${GQL} shopify_metafield_definition custom.material`, 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', 'Definition of a metafield: namespace, key, type and what it applies to'],
 ];
 
@@ -242,6 +242,7 @@ function selectedFields(doc: string): string[] {
 const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	id: { de: /Kennungen|eines Produkts|eines Produktbilds/, en: /ids|Product details|of a product\b/ },
 	title: { de: /Titel/, en: /title/ },
+	handle: { de: /\bHandle\b/, en: /\bhandle\b/ },
 	descriptionHtml: { de: /Beschreibung/, en: /description/ },
 	productType: { de: /Produkttyp/, en: /product type/ },
 	vendor: { de: /Anbieter/, en: /vendor/ },

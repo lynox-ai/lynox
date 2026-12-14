@@ -82,4 +82,23 @@ describe('the note beside a run no restart moves on', () => {
 		// The halt's own sentence stands: the page did render, only the note is left out.
 		expect(target.textContent).toContain(t('bulk.halt.shopifyNoApiVersion'));
 	});
+
+	// A list too large asks to plan again in the chat in its own sentences, in every form (U-685).
+	it('asks once to plan a list too large again in the chat, by title, by Shopify group or any other list', async () => {
+		const asks = (): number => (target.textContent?.split('lynox im Chat').length ?? 1) - 1;
+		for (const [listForm, listFilters] of [['shopify_filtered', { title: 'Gift Card' }], ['shopify_filtered', { product_type: 'Tee' }], [null, null]] as const) {
+			run = { ...haltedRun('listTooLarge'), total: 0, listForm, listFilters } as BulkRunDetailData;
+			const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+			component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+			for (let i = 0; i < 10; i++) {
+				await new Promise((r) => setTimeout(r, 0));
+				await tick();
+				flushSync();
+			}
+			expect(target.querySelector('[data-testid="bulk-restart-none"]'), String(listForm)).toBeNull();
+			expect(asks(), JSON.stringify(listFilters)).toBe(1);
+			unmount(component);
+			component = undefined;
+		}
+	});
 });
