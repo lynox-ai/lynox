@@ -16662,6 +16662,33 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('names a data-store row by the cell its before-image shows, to the owner and a mandate alike, and to no reader the route refuses', async () => {
+      // The name is the row's first text column, here an e-mail address: the same value the
+      // before-image already shows the same reader, so it opens nothing the route did not.
+      const row = { nr: 'K1', email: 'anna@example.com', name: 'Anna' };
+      const id = bulkLedger.recordDryRun({
+        createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'data_store:kunden', targetCollection: 'kunden',
+        targets: [{ key: 'K1', before: { absent: false, value: row }, after: { ...row, name: 'Anna B.' }, title: row.email }],
+      }).id;
+      const read = async (): Promise<{ title?: string; before: unknown }> =>
+        ((await (await jsonFetch(`/api/bulk/runs/${id}/targets?offset=0&limit=1`)).json()) as { targets: { title?: string; before: unknown }[] }).targets[0]!;
+      const resolver = (api as unknown as { _principalResolver: Parameters<typeof api.setPrincipalResolverForTesting>[0] })._principalResolver;
+      try {
+        for (const principal of [OWNER_PRINCIPAL, { kind: 'mandate' as const, email: 'helper@example.invalid', mandateId: 'grant-1' }]) {
+          api.setPrincipalResolverForTesting(() => principal);
+          const t = await read();
+          expect(t.title, principal.kind).toBe('anna@example.com');
+          expect(t.before, principal.kind).toEqual({ absent: false, value: row });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(resolver);
+      }
+      // Control: a request without a session is refused, and the name is not in the answer.
+      const refused = await fetch(`${baseUrl}/api/bulk/runs/${id}/targets?offset=0&limit=1`);
+      expect(refused.status).toBe(401);
+      expect(await refused.text()).not.toContain('anna@example.com');
+    });
+
     it('serves only the changed targets with changed=1, and every target otherwise', async () => {
       const id = bulkLedger.recordDryRun({
         createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',

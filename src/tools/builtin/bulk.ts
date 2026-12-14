@@ -780,10 +780,12 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           }
           const template = judgeTemplate(judge);
           // A verdict replaces F on an existing row; a row that is not there has nothing to judge.
-          targets = planDataStore(source, store, input.target_collection).map((t): PlannedTarget =>
-            'invalid' in t ? t : t.before.absent ? { key: t.key, invalid: 'not_found' } : { key: t.key, before: t.before, after: template, beforeGrants: t.beforeGrants });
+          targets = planDataStore(source, store, input.target_collection, detectSecretInContent).map((t): PlannedTarget =>
+            // A judged run's refusals keep nothing beyond their reason: its page reads verdicts, not plans.
+            'invalid' in t ? { key: t.key, invalid: t.invalid } : t.before.absent ? { key: t.key, invalid: 'not_found' }
+              : { key: t.key, before: t.before, after: template, beforeGrants: t.beforeGrants, ...(t.title !== undefined ? { title: t.title } : {}) });
         } else {
-          targets = planDataStore(source, store, input.target_collection);
+          targets = planDataStore(source, store, input.target_collection, detectSecretInContent);
         }
         scope = `data_store:${input.target_collection}`;
       } else if (input.target_system === 'http') {

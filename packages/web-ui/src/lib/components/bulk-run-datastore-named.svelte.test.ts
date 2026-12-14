@@ -251,3 +251,65 @@ describe('the helpers', () => {
 		expect(before.endsWith('Tabelle ')).toBe(true);
 	});
 });
+
+describe('a data-store run names its rows and what it could not write on them', () => {
+	const ROW = { 'B01': 'Apéro-Brot', 'B02': 'Zopf gross', 'B03': 'Ruchbrot' } as Record<string, string>;
+	const named = (t: BulkTarget): BulkTarget => ({ ...t, title: ROW[t.key]! });
+	const refused = (key: string, i: number, rejected: { field: string; value?: unknown } = { field: 'preis_chf', value: 'plus 0.30' }): BulkTarget => ({
+		...badValue(key, i), title: ROW[key]!,
+		before: { absent: false, value: { sku: key, artikel: ROW[key], preis_chf: 4.5 } },
+		rejected,
+	});
+	const keys = (): string[] => [...target.querySelectorAll('[data-testid="bulk-target-key"]')].map((x) => x.textContent?.trim() ?? '');
+	const titles = (): string[] => [...target.querySelectorAll('tbody [data-testid="bulk-target-title"]')].map((x) => x.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+
+	it('names each row by its name, with the key it is found by below', async () => {
+		await detail(valid, KEYS.map(price).map(named));
+		expect(titles()).toEqual(['Apéro-Brot', 'Zopf gross', 'Ruchbrot']);
+		expect(keys()).toEqual(['B01', 'B02', 'B03']);
+	});
+
+	it('a row without a name keeps its key alone, as before', async () => {
+		await detail(valid, KEYS.map(price));
+		expect(titles()).toEqual([]);
+		expect(keys()).toEqual(['B01', 'B02', 'B03']);
+	});
+
+	it('a name on a row of a run that is not on a data-store table stays as that run shows it', async () => {
+		await detail({ ...valid, targetSystem: 'workspace', targetCollection: null }, KEYS.map(price).map(named));
+		expect(titles()).toEqual([]);
+	});
+
+	it('says on each refused row the column, the value it holds now and the value not written, struck', async () => {
+		await detail(hopeless, KEYS.map((k, i) => refused(k, i)));
+		const lines = [...target.querySelectorAll('[data-testid="bulk-rejected"]')];
+		expect(lines).toHaveLength(3);
+		expect(lines[0]!.textContent?.replace(/\s+/g, ' ').trim()).toBe('preis_chf: 4.5 → plus 0.30 nicht geschrieben');
+		expect(lines[0]!.querySelector('s[data-testid="bulk-rejected-value"]')?.textContent).toBe('plus 0.30');
+		expect(lines[0]!.querySelector('[data-testid="bulk-rejected-now"]')?.textContent).toBe('4.5');
+		// The reason they share stands once above, the rows keep only what is theirs.
+		expect(target.querySelectorAll('[data-testid="bulk-invalid-shared"]')).toHaveLength(1);
+	});
+
+	it('names the column the plan could not write in the head of a run whose every row is refused', async () => {
+		await detail(hopeless, KEYS.map((k, i) => refused(k, i)));
+		expect(text('[data-testid="bulk-columns"]')).toBe('preis_chf');
+	});
+
+	it('shows no planned value that looked like a secret, and says so; a column the table lacks shows no value it holds now', async () => {
+		const withheld = refused('B01', 0, { field: 'preis_chf' });
+		const unknown: BulkTarget = { ...refused('B02', 1, { field: 'rabatt', value: 5 }), error: 'unknown_column' };
+		await detail({ ...hopeless, total: 2 }, [withheld, unknown]);
+		const [first, second] = [...target.querySelectorAll('[data-testid="bulk-rejected"]')];
+		expect(first!.querySelector('[data-testid="bulk-rejected-value"]')).toBeNull();
+		expect(first!.querySelector('[data-testid="bulk-rejected-withheld"]')?.textContent).toBe(t('bulk.rejected.withheld'));
+		expect(second!.querySelector('[data-testid="bulk-rejected-now"]')).toBeNull();
+		expect(second!.textContent?.replace(/\s+/g, ' ').trim()).toBe('rabatt: 5 nicht geschrieben');
+	});
+
+	it('says it in English too', async () => {
+		setLocale('en');
+		await detail(hopeless, KEYS.map((k, i) => refused(k, i)));
+		expect(target.querySelector('[data-testid="bulk-rejected"]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('preis_chf: 4.5 → plus 0.30 not written');
+	});
+});
