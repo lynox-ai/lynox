@@ -90,8 +90,10 @@ function engineContext(): ReturnType<typeof createToolContext> {
   // Everything else the run asks of the store answers nothing.
   ctx.runHistory = new Proxy({
     updatePipelineRun: (_id: string, u: Record<string, unknown>) => { runUpdates.push(u); },
-    // The stored row a person with access's run is judged by: saved, so no chat of it is read.
+    // The stored row a person with access's run is judged by: saved, so only the chats that wrote
+    // it are read, and none is recorded here.
     getWorkflowExact: (id: string) => (id === WF ? planned() : undefined),
+    getContentChats: () => [],
     getWorkflowAuthorship: (id: string) => {
       if (authorship === 'throws') throw new Error('engine.db is gone');
       return id === WF ? authorship : undefined;

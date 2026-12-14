@@ -51,11 +51,20 @@ describe('planChatUnreadable, the one rule', () => {
     expect(planChatUnreadable(WORKFLOW_PLAN, reads([]), grants(reads([])))).toBe(false);
   });
 
-  it('reads a plan on a saved workflow whole, whatever chat it ran from or was written in', () => {
-    const h = reads([CLOSED], { template: true, wrote: { 'workflow:wf-1': [CLOSED] } });
+  it('reads a plan on a saved workflow whole, whatever chat it ran from', () => {
+    const h = reads([CLOSED], { template: true });
     expect(planChatUnreadable(WORKFLOW_PLAN, h, grants(h))).toBe(false);
     // The definition the caller already read decides, not a second read.
     expect(planChatUnreadable(WORKFLOW_PLAN, reads([CLOSED]), grants(reads([CLOSED])), { workflow: { template: true } as unknown as PlannedPipeline })).toBe(false);
+  });
+
+  it('hides the words of a plan on a saved workflow that was written in a chat the reader may not read', () => {
+    const h = reads([], { template: true, wrote: { 'workflow:wf-1': [CLOSED] } });
+    expect(planChatUnreadable(WORKFLOW_PLAN, h, grants(h))).toBe(true);
+    // Saved or not, the chats that wrote it count; and the definition the caller read does not lift that.
+    expect(planChatUnreadable(WORKFLOW_PLAN, h, grants(h), { workflow: { template: true } as unknown as PlannedPipeline })).toBe(true);
+    const open = reads([CLOSED], { template: true, wrote: { 'workflow:wf-1': [OPEN] } });
+    expect(planChatUnreadable(WORKFLOW_PLAN, open, grants(open))).toBe(false);
   });
 
   it('judges by the chats a list read for the workflow, and reads a workflow the list has no entry for on its own', () => {

@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3851,9 +3851,9 @@ export class LynoxHTTPApi {
   }
 
   /**
-   * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
-   * workflow is not saved and ran from such a chat or was written in one, or a chat that wrote it is
-   * gone (`planChatUnreadable`, the rule a plan on it is hidden by). Judged by the workflow, not by
+   * Whether workflow `workflowId`, and a run of it, carries the words of a chat `principal` may not
+   * read: it was written in such a chat, or a chat that wrote it is gone, or it is not saved and ran
+   * from such a chat (`planChatUnreadable`, the rule a plan on it is hidden by). Judged by the workflow, not by
    * the run: a run a schedule started names no chat.
    * Fail-closed. False for the owner and for a run of no workflow.
    */
@@ -3890,7 +3890,7 @@ export class LynoxHTTPApi {
    * its workflow ran from (its title, the workflow's name, its instruction), so where one of those
    * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
    * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
-   * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
+   * without them (`withoutChatWords`). A saved workflow is judged by the chats that wrote it. Fail-closed: what
    * cannot be read hides the words. `known` is what the caller already read (`PlanKnown`).
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
@@ -10223,7 +10223,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -10288,6 +10288,18 @@ export class LynoxHTTPApi {
         const fullSteps = Array.isArray(parsed.steps) ? parsed.steps as import('../types/index.js').InlinePipelineStep[] : [];
         // A mandate learns that a workflow is not its to schedule (UX-058, U-085), never whose it is.
         const refusal = ownerViews ? null : foreignWorkflowScheduleRefusalKind(viewer, row.id, history);
+        // A workflow written from a chat this viewer may not read, or from one that is gone, is
+        // listed without its words, as a plan from such a chat is (`_planChatUnreadable`, the rule
+        // the trigger routes follow; it is read here as the saved workflow it is): that it exists, how many steps it has, its mode and state.
+        if (!ownerViews && this._planChatUnreadable(viewer, { effect: 'run_workflow', pipeline_id: row.id }, { workflow: { ...(parsed as object), id: row.id } as PlannedPipeline })) {
+          workflows.push({
+            id: row.id, name: '', description: '', step_count: Array.isArray(parsed.steps) ? parsed.steps.length : row.step_count,
+            steps: [], parameters: [], created_at: row.started_at, mode, schedulable: false, askingSteps: [],
+            awaitsStamp: history.workflowStampState({ ...(parsed as object), id: row.id } as PlannedPipeline) === 'awaits_owner_stamp',
+            chat_unreadable: true,
+          });
+          continue;
+        }
         workflows.push({
           id: row.id,
           name: typeof parsed.name === 'string' && parsed.name.length > 0 ? parsed.name : row.manifest_name,
@@ -10774,6 +10786,9 @@ export class LynoxHTTPApi {
       const { getPipeline } = await import('../tools/builtin/pipeline.js');
       const planned = getPipeline(params['id']!, history, this._principalOf(_req));
       if (!planned || planned.template !== true) { errorResponse(res, 404, 'Workflow not found'); return; }
+      // What it would bind is the workflow's parameters, its words: not for a person with access who
+      // may not read the chats that wrote it (`_planChatUnreadable`, the rule the library lists by).
+      if (this._planChatUnreadable(this._principalOf(_req), { effect: 'run_workflow', pipeline_id: planned.id }, { workflow: planned })) { errorResponse(res, 403, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, 'chat_unreadable_workflow'); return; }
       // The preview answers what a schedule would bind, so it is refused where the schedule is
       // (`POST /api/tasks`): a mandate does not get another mandate's workflow bound for it.
       const { foreignWorkflowScheduleRefusalKind, FOREIGN_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../core/plan-stamp.js');
@@ -11169,6 +11184,9 @@ export class LynoxHTTPApi {
         const { getPipeline, forgetPipeline } = await import('../tools/builtin/pipeline.js');
         const planned = getPipeline(pipelineId, history, this._principalOf(_req));
         if (!planned || planned.template !== true) { errorResponse(res, 404, `Workflow "${pipelineId}" not found.`, 'missing_workflow'); return; }
+        // A plan takes the workflow's name and parameters: not for a person with access who may not
+        // read the chats that wrote it (`_planChatUnreadable`, the rule the library lists by).
+        if (this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: planned.id }, { workflow: planned })) { errorResponse(res, 403, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, 'chat_unreadable_workflow'); return; }
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
         const { foreignWorkflowScheduleRefusalKind, FOREIGN_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../core/plan-stamp.js');

@@ -646,7 +646,8 @@ const FIXTURES: Fixture[] = [
       _resetPipelineStore();
       const row = { id: 'wf-1', manifest_json: JSON.stringify(planFor()) };
       return {
-        ctx: { runHistory: { obj: workflowHistory({ workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => row) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId'] } },
+        // The rule asks whether a chat wrote the workflow (`workflowHiddenFromReader`): none here.
+        ctx: { runHistory: { obj: workflowHistory({ workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => row), getWorkflowExact: vi.fn(() => planFor()), getContentChats: vi.fn(() => []) }), reads: ['getPlannedPipeline', 'workflowReadsForeign', 'getTriggersByPipelineId', 'getWorkflowExact', 'getContentChats'] } },
         spy: 'ctx.runHistory.insertPlannedPipeline', cleanup: () => _resetPipelineStore(),
       };
     } },

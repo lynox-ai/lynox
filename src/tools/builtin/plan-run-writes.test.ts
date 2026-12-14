@@ -259,13 +259,15 @@ describe('sourceChatsOf', () => {
     expect(runAsRunOfPlan('t-wf', () => sourceChatsOf(agentOf('c-run'))).sort()).toEqual(['c-plan', 'c-run', 'c-started', 'c-workflow']);
   });
 
-  it('leaves out a template\'s chats, which the rule does not judge', () => {
+  it('adds the chats that wrote a saved workflow, and leaves out those its runs started from, which the rule does not judge', () => {
     workflow('wf-t', 'c-template', true);
+    history.insertPipelineRun({ id: 'run-t', manifestName: 'Workflow wf-t', status: 'completed', manifestJson: '{}', workflowId: 'wf-t', originThreadId: 'c-anyone' });
     history.insertTrigger({
       id: 't-tpl', title: 'Runs wf-t', source: 'cron', effect: 'run_workflow', pipelineId: 'wf-t',
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-plan',
     });
-    expect(runAsRunOfPlan('t-tpl', () => sourceChatsOf(agentOf()))).toEqual(['c-plan']);
+    expect(history.getWorkflowOriginChats('wf-t')).toEqual(['c-anyone']);
+    expect(runAsRunOfPlan('t-tpl', () => sourceChatsOf(agentOf())).sort()).toEqual(['c-plan', 'c-template']);
   });
 
   it('is the agent\'s chat alone outside a plan\'s run', () => {

@@ -525,9 +525,9 @@ export class WorkflowStore {
    * from would no longer count for them (`planChatUnreadable`). Before the row goes, each of its
    * plans takes those chats as its own, in the same transaction, so a reader who could not read
    * the plan's words before the delete cannot read them after it. A plan keeps the chats it had;
-   * a chat it already has is not added twice. A saved workflow's chats do not count for its plans
-   * (it is the tenant's), so its plans take none; nor do they for a plan that only names the
-   * workflow and does not run it (an effect other than `run_workflow`), which takes none either.
+   * a chat it already has is not added twice. For a saved workflow only the chats that wrote it
+   * count (`planChatUnreadable`), so its plans take those and not the chats it ran from. A plan that
+   * only names the workflow and does not run it (an effect other than `run_workflow`) takes none.
    *
    * Once copied, the chats the workflow ran from count as chats that wrote the plan: a reader who
    * may not read one, or one that is gone, keeps the plan's words from that reader. Before the
@@ -542,14 +542,14 @@ export class WorkflowStore {
     })();
   }
 
-  /** Record on every plan that runs the workflow `id` the chats that wrote it and the chats it ran from ({@link _delete}). */
+  /** Record on every plan that runs the workflow `id` the chats that wrote it and, for one that is not saved, the chats it ran from ({@link _delete}). */
   private _keepChatsOnPlans(id: string, originChats: WorkflowOriginChats): void {
     const row = this.db.prepare('SELECT is_template FROM workflows WHERE id = ?').get(id) as { is_template: number } | undefined;
-    if (row === undefined || row.is_template === 1) return;
+    if (row === undefined) return;
     // Only the plans that run it: `planChatUnreadable` counts a workflow's chats for those alone.
     const plans = (this.db.prepare("SELECT id FROM triggers WHERE target_workflow_id = ? AND effect = 'run_workflow'").all(id) as Array<{ id: string }>).map((r) => r.id);
     if (plans.length === 0) return;
-    const chats = new Set([...readContentChats(this.db, 'workflow', id), ...originChats(id)]);
+    const chats = new Set([...readContentChats(this.db, 'workflow', id), ...(row.is_template === 1 ? [] : originChats(id))]);
     for (const plan of plans) {
       for (const chat of chats) recordContentChat(this.db, 'trigger', plan, chat);
     }

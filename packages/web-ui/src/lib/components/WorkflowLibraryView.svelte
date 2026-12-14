@@ -66,6 +66,9 @@
 		// Sent to a mandate for a workflow it may not schedule as it is (UX-058, ux U-085): another
 		// person's, or one whose author lynox cannot read. Never whose it is.
 		schedule_refusal?: 'foreign' | 'unreadable';
+		// Written from a chat this person may not read, or from one that is gone: sent without its
+		// name, description, steps and parameters, as a plan from such a chat is (TriggersView).
+		chat_unreadable?: boolean;
 	}
 
 	let workflows = $state<SavedWorkflow[]>([]);
@@ -867,7 +870,7 @@
 							{:else}
 								<!-- A workflow a person with access made or last changed (`runs_as`, sent to the owner only):
 								     its name may be that person's, so it is set apart, as in the sentence below it. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-workflow-title>{#if accessEnded(wf) || wf.runs_as}<MarkedLine text={shownValue(wf.name)} mono={false} />{:else}{wf.name}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-workflow-title>{#if wf.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-workflow-unreadable>{t('workflow_library.unreadable_chat_title')}</span>{:else if accessEnded(wf) || wf.runs_as}<MarkedLine text={shownValue(wf.name)} mono={false} />{:else}{wf.name}{/if}</p>
 								{#if wf.description}
 									<p class="text-xs text-text-subtle mt-1 line-clamp-2 break-words">{wf.description}</p>
 								{/if}
@@ -969,6 +972,7 @@
 										{t('workflow_library.schedule')}
 									</button>
 								{/if}
+								{#if wf.chat_unreadable !== true}
 								<button
 									onclick={() => onEditInChat(wf)}
 									disabled={accessEnded(wf)}
@@ -977,6 +981,7 @@
 									<Icon name="chat" size="xs" />
 									{t('workflow_library.edit_in_chat')}
 								</button>
+								{/if}
 								{#if ownerActs}
 								<button onclick={() => startRename(wf)} class="flex items-center gap-1 {revealOnHover} rounded-[var(--radius-sm)] border border-border bg-bg-muted {actionSize} text-text-muted hover:bg-bg transition-opacity">
 									<Icon name="pencil" size="xs" />

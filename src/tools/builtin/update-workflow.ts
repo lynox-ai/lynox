@@ -1,5 +1,7 @@
 import type { ToolEntry, InlinePipelineStep, PlannedPipeline } from '../../types/index.js';
 import { applyModifications, quotedId, type StepModification } from '../../orchestrator/workflow-edit.js';
+import { WORKFLOW_WORDS_NOT_SHARED_REFUSAL, workflowHiddenFromReader } from '../../core/plan-chat-words.js';
+import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { isReservedStepId, isStepIdShape, OUTSIDE_SHAPE, reservedStepIdsInWords, runStepIds, STEP_ID_MAX } from '../../orchestrator/step-id.js';
 import { getPipeline, forgetPipeline, buildManifest } from './pipeline.js';
 import { inferPipelineMode, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
@@ -84,6 +86,11 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     const planned = getPipeline(input.workflow_id, runHistory, agent.principal);
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
+    }
+    // A person with access does not change a workflow written in a chat they may not read: what this
+    // call returns quotes its name, step ids and tasks (`workflowHiddenFromReader`). Before anything.
+    if (workflowHiddenFromReader(agent.principal ?? OWNER_PRINCIPAL, { history: runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+      return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
     }
     // What the chat had read before this call (or, when it is 'none', the mark held beside a
     // workflow only this process holds). The save below records this, not the mark the next line
