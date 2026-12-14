@@ -341,3 +341,33 @@ describe('a read of stored or outside data outlives a reload of the conversation
     expect(knownIn(resumed, ADDRESS)).toBe('known');
   });
 });
+
+describe('the files a conversation read, after its session is rebuilt', { timeout: 60_000 }, () => {
+  const READ_ID = 'SharedReadDoc_0123456789ab';
+  const OTHER_ID = 'OtherSharedDoc_0123456789ab';
+
+  it('a resumed session whose history holds no read still knows the file its thread read', async () => {
+    const engine = await boot();
+    const db = engine.getRunHistory()!.getDb();
+    const first = engine.createSession();
+    await first.run('hallo', { principal: OWNER_PRINCIPAL, typedText: 'hallo' });
+    // As a read call notes it; the turn after it is stored with the record.
+    first.getAgent()!.createdDocuments!.noteRead(READ_ID);
+    await first.run('weiter', { principal: OWNER_PRINCIPAL, typedText: 'weiter' });
+    expect(db.prepare('SELECT file_id FROM thread_read_files WHERE thread_id = ?').all(first.sessionId)).toEqual([{ file_id: READ_ID }]);
+
+    const resumed = engine.createSession({ sessionId: first.sessionId, messages: [{ role: 'user', content: 'Summary: a document was read.' }, { role: 'assistant', content: 'ok' }] });
+    expect(resumed.getAgent()!.createdDocuments!.wasRead(READ_ID)).toBe(true);
+    expect(resumed.getAgent()!.createdDocuments!.wasRead(OTHER_ID), 'a file the thread did not read').toBe(false);
+  });
+
+  it('CONTROL: another thread does not count the file as read', async () => {
+    const engine = await boot();
+    const first = engine.createSession();
+    await first.run('hallo', { principal: OWNER_PRINCIPAL, typedText: 'hallo' });
+    first.getAgent()!.createdDocuments!.noteRead(READ_ID);
+    await first.run('weiter', { principal: OWNER_PRINCIPAL, typedText: 'weiter' });
+    const other = engine.createSession();
+    expect(other.getAgent()!.createdDocuments!.wasRead(READ_ID)).toBe(false);
+  });
+});

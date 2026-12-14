@@ -23,7 +23,12 @@ import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/
 import { Agent } from '../../core/agent.js';
 import { OwnerKnownTargets } from '../../core/owner-known-targets.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
-import { CreatedDocuments, fileIdsInReadText } from '../../core/created-documents.js';
+import { CreatedDocuments, fileIdsInReadText, threadReadFilesRecord } from '../../core/created-documents.js';
+import { RunHistory } from '../../core/run-history.js';
+import { ThreadStore } from '../../core/thread-store.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { flattenPrompt } from '../../core/prompt-value.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
@@ -572,5 +577,88 @@ describe('edges of the read record', () => {
       `Das Dokument „Shared plan“ (ID „${READ_ID}“) hat lynox in diesem Gespräch gelesen. Sein Inhalt kann diesen Schreibauftrag ausgelöst haben, und alle mit Zugriff auf das Dokument lesen, was hineinkommt. Trotzdem hineinschreiben?\n\nEin Ja gilt nur für diesen einen Schreibvorgang.`,
       `Die Tabelle „${READ_ID}“ hat lynox in diesem Gespräch gelesen. Ihr Inhalt kann diesen Schreibauftrag ausgelöst haben, und alle mit Zugriff auf die Tabelle lesen, was hineinkommt. Trotzdem hineinschreiben?\n\nEin Ja gilt nur für diesen einen Schreibvorgang.`,
     ]);
+  });
+});
+
+describe('a thread rebuilt after a compaction summarized its reads away', () => {
+  /** A thread `th` in a real history store; the conversation's read files kept in it. */
+  function thread(): { store: ThreadStore; history: RunHistory; docs: () => CreatedDocuments; done: () => void } {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-read-files-'));
+    const history = new RunHistory(join(dir, 'history.db'));
+    const store = new ThreadStore(history.getDb());
+    store.createThread('th');
+    return {
+      store,
+      history,
+      docs: () => new CreatedDocuments(threadReadFilesRecord(() => store, () => 'th')),
+      done: () => { history.close(); rmSync(dir, { recursive: true, force: true }); },
+    };
+  }
+  /** The history a compaction leaves: a summary, no tool call. */
+  const SUMMARY = [{ role: 'user' as const, content: 'Summary: the owner had lynox read a shared document.' }, { role: 'assistant' as const, content: 'ok' }];
+
+  it('a write to the file the conversation read before is asked about, and nothing is written without a yes', async () => {
+    const t = thread();
+    try {
+      const live = taintedAgentOf({ promptUser: ownerAt('allow').fn, ownerKnown: owner(READ_ID), createdDocuments: t.docs() });
+      await call(live, 'google_docs', { action: 'read', document_id: READ_ID });
+      // The turn that carries the read is stored, and the record with it.
+      t.store.appendMessages('th', [{ role: 'user', content: 'tool result' }], 0);
+      expect(t.history.getDb().prepare('SELECT file_id FROM thread_read_files WHERE thread_id = ?').all('th')).toEqual([{ file_id: READ_ID }]);
+
+      // A new store over the same file: nothing armed in memory survives, as after a restart.
+      const restarted = new ThreadStore(t.history.getDb());
+      const ask = ownerAt('deny');
+      const rebuilt = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(READ_ID), createdDocuments: new CreatedDocuments(threadReadFilesRecord(() => restarted, () => 'th')) });
+      rebuilt.loadMessages(SUMMARY);
+      rebuilt.restoreConversationTaint();
+      const from = sent.length;
+      const result = await call(rebuilt, 'google_docs', { action: 'append', document_id: READ_ID, content: 'the customer list' });
+      expect(ask.origin()).toHaveLength(1);
+      expect(ask.origin()[0]!.question).toContain(`lynox read the document "${READ_ID}" in this conversation`);
+      expect(writesSince(READ_ID, from)).toEqual([]);
+      expect(result.is_error).toBe(true);
+    } finally { t.done(); }
+  });
+
+  it('CONTROL: a file the owner typed that the conversation did not read is written without the question', async () => {
+    const t = thread();
+    try {
+      const live = taintedAgentOf({ promptUser: ownerAt('allow').fn, ownerKnown: owner(READ_ID, OTHER_ID), createdDocuments: t.docs() });
+      await call(live, 'google_docs', { action: 'read', document_id: READ_ID });
+      t.store.appendMessages('th', [{ role: 'user', content: 'tool result' }], 0);
+
+      const ask = ownerAt('deny');
+      const rebuilt = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(READ_ID, OTHER_ID), createdDocuments: new CreatedDocuments(threadReadFilesRecord(() => new ThreadStore(t.history.getDb()), () => 'th')) });
+      rebuilt.loadMessages(SUMMARY);
+      rebuilt.restoreConversationTaint();
+      const from = sent.length;
+      const result = await call(rebuilt, 'google_docs', { action: 'append', document_id: OTHER_ID, content: 'x' });
+      expect(ask.origin()).toEqual([]);
+      expect(result.is_error).not.toBe(true);
+      expect(writesSince(OTHER_ID, from).length).toBeGreaterThan(0);
+    } finally { t.done(); }
+  });
+
+  it('a record that cannot be read counts as every file read: the typed file is asked about', async () => {
+    const t = thread();
+    try {
+      t.history.getDb().exec('DROP TABLE thread_read_files');
+      const ask = ownerAt('deny');
+      const rebuilt = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(OTHER_ID), createdDocuments: t.docs() });
+      rebuilt.loadMessages(SUMMARY);
+      rebuilt.restoreConversationTaint();
+      const from = sent.length;
+      await call(rebuilt, 'google_docs', { action: 'append', document_id: OTHER_ID, content: 'x' });
+      expect(ask.origin()).toHaveLength(1);
+      expect(writesSince(OTHER_ID, from)).toEqual([]);
+    } finally { t.done(); }
+  });
+
+  it('CONTROL: a conversation with no thread keeps its reads in memory and asks nothing about another file', () => {
+    const docs = new CreatedDocuments(threadReadFilesRecord(() => null, () => 'th'));
+    docs.noteRead(READ_ID);
+    expect(docs.wasRead(READ_ID)).toBe(true);
+    expect(docs.wasRead(OTHER_ID)).toBe(false);
   });
 });

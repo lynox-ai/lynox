@@ -577,6 +577,9 @@ describe('T3 — the fallback blanks every content column it names and keeps the
     // id to blank it by, deleted with the chat (ON DELETE CASCADE), and cut wherever its message is.
     thread_typed_text: 'the typed words of a chat message: deleted with the chat, cut with its message',
     thread_read_outside: 'a thread id and a time: whether the chat read outside content',
+    // Google file ids a chat read, keyed by the chat: no run id to blank it by, deleted with the chat
+    // (ON DELETE CASCADE); no title or other text of the file.
+    thread_read_files: 'thread ids and Google file ids: which files the chat read',
     threads: 'the chat itself: deleted with the chat',
     triggers: 'the legacy table, superseded by engine.db',
     workflow_run_claims: 'workflow, key and run ids',
