@@ -43,7 +43,7 @@ describe('a paused plan in the Triggers view', () => {
     for (const key of ['triggers.paused_done_hint', 'triggers.paused_done_hint_helper', 'triggers.paused_done_hint_workflow', 'triggers.paused_done_hint_workflow_helper',
       'triggers.paused_done_hint_its_workflow', 'triggers.paused_done_hint_its_workflow_helper', 'triggers.paused_done_hint_none',
       'triggers.paused_done_hint_foreign_workflow_helper', 'triggers.paused_done_hint_foreign_its_workflow_helper',
-      'triggers.paused_done_hint_unreadable_workflow_helper', 'triggers.paused_done_hint_unreadable_its_workflow_helper',
+      'triggers.paused_done_hint_unreadable_workflow_helper', 'triggers.paused_done_hint_unreadable_its_workflow_helper', 'triggers.paused_done_hint_chat_unreadable_helper',
       'triggers.paused_done_hint_not_saved_workflow', 'triggers.paused_done_hint_not_saved_its_workflow',
       'triggers.paused_done_hint_asks_more_workflow', 'triggers.paused_done_hint_asks_more_its_workflow',
       'triggers.paused_done_hint_asks_more_workflow_helper', 'triggers.paused_done_hint_asks_more_its_workflow_helper',

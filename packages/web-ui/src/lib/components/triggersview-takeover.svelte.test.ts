@@ -1011,6 +1011,8 @@ describe('a completed plan says so, and a completed paused one its workflow case
 		rows = [{ ...HELPER, paused_done_workflow: { name: null, refused: 'chat_unreadable' } }];
 		await render();
 		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('chat_unreadable');
+		// "this chat" is the one the title above names: the list holds this one row.
+		expect(target.querySelector('[data-trigger-unreadable]')?.textContent).toBe('Plan aus einem Chat, den du nicht lesen kannst');
 		expect(text()).toBe('Ein Zugang endete. Weil der Workflow dieses Plans aus diesem Chat stammt, darf nur der Inhaber einen neuen Plan darauf anlegen. Soll der Plan wieder laufen, bitte den Inhaber darum, oder lass lynox im Chat einen eigenen Workflow für diese Aufgabe schreiben.');
 		setLocale('en');
 		await remount();
