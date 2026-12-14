@@ -7,7 +7,7 @@ import {
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n,
 	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
-	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
+	bulkRestartNoneNote, bulkResumeNoneShown, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkHostGlued, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
@@ -774,6 +774,23 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
+	// A run planned before a WooCommerce field was refused, or its undo: the send refuses that field
+	// on a reason of its own, never as outside the contract. Going on halts at the same target.
+	it('words a halt on a WooCommerce field lynox cannot read as stored, for a run and an undo, and offers no going on', () => {
+		expect(bulkResumeKind(w('shownFormOnly'))).toBe('none');
+		expect(bulkResumeKind(w('shownFormOnly', { kind: 'undo' }))).toBe('none');
+		// No box that continuing does not help: the sentence says it, and the undo's box would name a way that halts again.
+		expect(bulkResumeNoneShown('shownFormOnly')).toBe(false);
+		expect(bulkResumeNoneShown('contract')).toBe(true);
+		expect(bulkResumeNoneShown('storeRequestRefused')).toBe(true);
+		expect(bulkResumeText(w('shownFormOnly'), true, DE, false)?.cause).toBe('lynox hat für dieses Ziel nichts gesendet. Der Lauf ändert hier ein Feld, das WooCommerce nur so herausgibt, wie es auf der Seite erscheint, nicht so, wie es gespeichert ist. lynox könnte die Änderung darum nicht genau zurücknehmen. Weiterschreiben hilft hier nicht, der Lauf hielte wieder an diesem Ziel. Was der Lauf schon geschrieben hat, bleibt. Bitte lynox im Chat, den Lauf ohne dieses Feld neu zu planen.');
+		expect(bulkResumeText(w('shownFormOnly'), true, EN, false)?.cause).toBe('lynox sent nothing for this target. Here the run changes a field that WooCommerce only returns as the page shows it, not as it is stored. So lynox could not take the change back exactly. Writing on does not help here: the run would stop at this target again. What the run already wrote stays. Ask lynox in the chat to plan the run again without this field.');
+		expect(bulkResumeText(w('shownFormOnly', { kind: 'undo' }), true, DE, false)?.cause).toBe('lynox hat dieses Ziel nicht zurückgenommen, auch nicht seine übrigen Werte, und nimmt in dieser Rücknahme nichts mehr zurück. Ein Feld davon gibt WooCommerce nur so heraus, wie es auf der Seite erscheint. lynox kennt den Wert von vorher nur in dieser Form und könnte ihn nicht so zurücksetzen, wie er gespeichert war. Fortsetzen hilft hier nicht, und eine neu gestartete Rücknahme hält wieder an diesem Ziel. Was schon zurückgenommen ist, bleibt so. Setz die noch nicht zurückgenommenen Werte selbst in WordPress unter Produkte zurück. Die Werte von vorher stehen auf dieser Seite, beim betroffenen Feld aber so, wie die Seite es zeigte, nicht so, wie es gespeichert war.');
+		expect(bulkResumeText(w('shownFormOnly', { kind: 'undo' }), true, EN, false)?.cause).toBe('lynox did not undo this target, nor its other values, and undoes nothing more in this undo. WooCommerce only returns one of its fields as the page shows it. lynox knows the earlier value only in that form and could not reset it the way it was stored. Continuing does not help here, and an undo started again stops at this target again. What is already undone stays so. Reset the values not yet undone yourself in WordPress under Products. The earlier values are shown on this page, but for the affected field as the page showed it, not as it was stored.');
+		// Not the contract's sentence: the target lies inside what the run may write.
+		expect(bulkResumeText(w('shownFormOnly'), true, DE, false)?.cause).not.toBe(bulkResumeText(w('contract'), true, DE, false)?.cause);
+	});
+
 	it('moves a run on by what it does next, and refuses where a restart would halt again', () => {
 		for (const haltKey of AS_IS) expect(bulkRestartKind({ ...base, haltKey }), haltKey).toBe('read');
 		for (const haltKey of NONE) expect(bulkRestartKind({ ...base, haltKey }), haltKey).toBe('none');
@@ -803,7 +820,7 @@ describe('going on from a run that halted', () => {
 	it('places every halt the engine names', () => {
 		const STARTS = ['awaitingStart', 'listed'];
 		const ENDS_THE_RUN = ['superseded', 'mandateEnded', 'discarded'];
-		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged', 'forbiddenWrite'];
+		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged', 'forbiddenWrite', 'shownFormOnly'];
 		const left = [...STARTS, ...ENDS_THE_RUN, ...WRITE_RUNS_ONLY];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkRestartKind({ ...base, haltKey });

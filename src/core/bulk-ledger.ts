@@ -556,6 +556,10 @@ export const BULK_HALT_REASONS = {
   // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
   // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
   markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
+  // A WooCommerce field the run writes is one no read returns as stored (`shownOnlyFieldOf`,
+  // bulk-external.ts), in a run planned before planning refused it, or an undo of one: refused
+  // where the request leaves, not as `contract`, so the reason names the field's cause.
+  shownFormOnly: 'WooCommerce returns a field this run writes only as a page shows it, never as stored, so lynox could not take a change of it back exactly; nothing was sent for this target; the run cannot be continued, only planned again without that field',
   stoppedByOwner: 'the owner stopped the run',
   bulkRunsOff: 'the lynox team turned off bulk runs for this instance',
   mandateEnded: 'the access that planned this run has ended before it was approved',

@@ -10,10 +10,10 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import {
   BulkHostBudget, externalClient, externalWriter, mintBulkContract, planExternal, refuseExternalAfter, shownOnlyFieldOf, storedReadAddressOf,
-  type BulkWriteMethod, type ExternalClient,
+  type BulkWriteMethod, type ExternalClient, type ExternalPlanned,
 } from './bulk-external.js';
 import { runBulkPreview } from './bulk-preview.js';
 import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
@@ -136,8 +136,8 @@ function seedProbe(method: BulkWriteMethod, path: string): void {
     .run(HOST, method, resourceKindOf(path), runId, '2026-09-30T00:00:00.000Z');
 }
 
-async function approvedRun(rows: { target: string; after: unknown }[], c: ExternalClient, method: BulkWriteMethod = 'PATCH'): Promise<string> {
-  const targets = planExternal(rows, HOST, detectSecretInContent);
+async function approvedRun(rows: { target: string; after: unknown }[], c: ExternalClient, method: BulkWriteMethod = 'PATCH', planned?: ExternalPlanned[]): Promise<string> {
+  const targets = planned ?? planExternal(rows, HOST, detectSecretInContent);
   const out = ledger.recordExternalPlan({
     createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets, contract: mintBulkContract(HOST, targets.filter((t) => !('invalid' in t)).map((t) => t.key), method),
   });
@@ -146,7 +146,8 @@ async function approvedRun(rows: { target: string; after: unknown }[], c: Extern
   const preview = await runBulkPreview(out.status.id, { ledger, clientFor: () => c, budget: new BulkHostBudget(10_000, 0), sleep: noSleep });
   if (preview.status !== 'done') throw new Error(`preview ${preview.status}`);
   seedProbe(method, new URL(rows[0]!.target).pathname);
-  const approved = ledger.approve(out.status.id, { checksum: ledger.computeChecksum(out.status.id)! });
+  // A variation's write form is unmeasured: the owner confirms it, as the run page asks.
+  const approved = ledger.approve(out.status.id, { checksum: ledger.computeChecksum(out.status.id)!, ...(planned !== undefined ? { unmeasuredConfirmed: true } : {}) });
   if (!approved.ok) throw new Error(approved.reason);
   return out.status.id;
 }
@@ -260,13 +261,31 @@ describe('a field WooCommerce answers only as shown', () => {
     const restore = serve(s);
     try {
       const c = client();
-      expect((await c.write(at(VARIATION), 'PATCH', { description: 'Neu' })).kind).toBe('not_granted');
-      expect((await c.write(at(VARIATION), 'PATCH', { regular_price: '8.00', description: '<p>Kurz c</p>' })).kind).toBe('not_granted');
+      expect((await c.write(at(VARIATION), 'PATCH', { description: 'Neu' })).kind).toBe('shown_form_only');
+      expect((await c.write(at(VARIATION), 'PATCH', { regular_price: '8.00', description: '<p>Kurz c</p>' })).kind).toBe('shown_form_only');
       expect(s.requests).toEqual([]);
       expect(s.stored.get(VARIATION)!['description']).toBe(STORED_SHORT);
       // CONTROL: the same address takes a write that leaves the field alone.
       expect((await c.write(at(VARIATION), 'PATCH', { regular_price: '8.00' })).kind).toBe('ok');
       expect(s.stored.get(VARIATION)!['regular_price']).toBe('8.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('halts a run planned before the refusal on a reason of its own, not as outside the contract, and writes nothing to the target', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      // As planned before the refusal: the target and its after-image, unchecked by today's plan.
+      const planned: ExternalPlanned[] = [{ key: at(VARIATION), after: { regular_price: '8.00', description: 'Neu' } }];
+      const runId = await approvedRun([{ target: at(VARIATION), after: null }], c, 'PATCH', planned);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c, 'PATCH') });
+      expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.shownFormOnly, applied: 0 });
+      expect(ledger.getStatus(runId)!.haltReason).not.toBe(BULK_HALT_REASONS.contract);
+      expect(s.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+      expect(s.stored.get(VARIATION)).toMatchObject({ description: STORED_SHORT, regular_price: '9.00' });
     } finally {
       restore();
     }

@@ -83,6 +83,8 @@ export type ExternalRead =
   | { kind: 'store_request_refused' }
   /** The run's contract does not grant this call; nothing was sent. */
   | { kind: 'not_granted' }
+  /** The body sets a WooCommerce field no read returns as stored (`shownOnlyFieldOf`); nothing was sent. */
+  | { kind: 'shown_form_only' }
   /** The address or the body looked like it carries a secret; nothing was sent. */
   | { kind: 'secret' }
   /** The profile's own rate limit is spent; nothing was sent. `ms`: how long until the limit lets
@@ -565,8 +567,9 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     if (isOutboundEffectFieldWrite(url, gated, payload, BULK_SENT_HEADERS)) return { kind: 'not_granted' };
     // A field WooCommerce answers only as shown (`shownOnlyFieldOf`) is refused when the run is
     // planned; here as well, so a run planned before that refusal, and an undo of one, cannot
-    // write the page's form of the text into the field either.
-    if (!isReadMethod(gated) && graphql === undefined && isPlainObject(body) && shownOnlyFieldOf(url, body) !== null) return { kind: 'not_granted' };
+    // write the page's form of the text into the field either. The run halts on a reason of its
+    // own (`shownFormOnly`), not as `contract`: the contract grants the target.
+    if (!isReadMethod(gated) && graphql === undefined && isPlainObject(body) && shownOnlyFieldOf(url, body) !== null) return { kind: 'shown_form_only' };
     const hostname = new URL(url).hostname;
     // On a connected account a run writes only in a measured form; any other write is not
     // granted, whatever the run's approval said. A GraphQL read is no write. A write of the
@@ -927,6 +930,7 @@ export function externalWriter(client: ExternalClient, opts: {
       case 'blocked': throw new BulkWriterHalt(BULK_HALT_REASONS.blocked);
       case 'store_request_refused': throw new BulkWriterHalt(BULK_HALT_REASONS.storeRequestRefused);
       case 'not_granted': throw new BulkWriterHalt(BULK_HALT_REASONS.contract);
+      case 'shown_form_only': throw new BulkWriterHalt(BULK_HALT_REASONS.shownFormOnly);
       case 'unrecorded': throw new BulkWriterHalt(BULK_HALT_REASONS.unrecorded);
       case 'secret': throw new BulkSecretError();
       case 'redirect': throw new BulkRedirectError();
