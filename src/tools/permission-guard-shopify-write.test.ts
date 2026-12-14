@@ -82,7 +82,7 @@ describe('withShopifyApply — what it refuses', () => {
     expect(() => withShopifyApply({ ...base, httpMethods: ['GET', 'POST'] }, HOST, { form: 'shopify_product', reads: [P1], writes: [] })).toThrow(/no write verb/);
     expect(() => withShopifyApply({ ...base, origin: 'authorship' }, HOST, { form: 'shopify_product', reads: [P1], writes: [] })).toThrow(/reviewed/);
     // The run's one form decides: a write of another form, or a read of a GID of another form's type, is no grant.
-    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [P1], writes: [{ form: 'shopify_product', gid: P1, after: { title: 'x' } }] })).toThrow(/can write/);
+    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: ['gid://shopify/MediaImage/1'], writes: [{ form: 'shopify_product', gid: P1, after: { title: 'x' } }] })).toThrow(/can write/);
     expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [P1], writes: [] })).toThrow(/can write/);
   });
 });
