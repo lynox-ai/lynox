@@ -496,6 +496,8 @@
 	// long as it is what the page says: any other error that replaces it stands where errors stand.
 	let sampleRefusalText = $state('');
 	const sampleRefusal = $derived(sampleRefusalText !== '' && actionError === sampleRefusalText);
+	// The undo approval's refusal for an unconfirmed form says to tick the box above: it stands by the box.
+	const undoUnmeasuredRefusal = $derived(actionError !== '' && actionError === t('bulk.resume.refused.unmeasured_unconfirmed_undo_approve'));
 	// Refused for a marked target not on screen (U-638): the refusal stands under the button row too,
 	// where the owner clicked; any other error stands where errors stand.
 	let unsourcedRefused = false;
@@ -720,7 +722,11 @@
 			});
 			if (r.ok) resumeConfirmAsked = null;
 			// No approval confirmed the form the undo writes: the page asks for it above the button.
-			else if (r.body.code === 'unmeasured_unconfirmed') { resumeConfirmAsked = id; unmeasuredOk = false; }
+			else if (r.body.code === 'unmeasured_unconfirmed') {
+				resumeConfirmAsked = id;
+				unmeasuredOk = false;
+				return t('bulk.resume.refused.unmeasured_unconfirmed_undo_approve');
+			}
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
@@ -762,7 +768,7 @@
 			else if (r.body.code === 'unmeasured_unconfirmed') {
 				resumeConfirmAsked = id;
 				await load({ quiet: true });
-				return t('bulk.resume.refused.unmeasured_unconfirmed');
+				return t(undoWords('bulk.resume.refused.unmeasured_unconfirmed'));
 			}
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
@@ -888,7 +894,7 @@
 			if (!r.ok && r.body.code === 'unmeasured_unconfirmed') {
 				resumeConfirmAsked = id;
 				unmeasuredOk = false;
-				return t('bulk.resume.refused.unmeasured_unconfirmed');
+				return t(undoWords('bulk.resume.refused.unmeasured_unconfirmed'));
 			}
 			// Written on: the confirmation is recorded with the approval, and a later halt does not ask again.
 			if (r.ok) resumeConfirmAsked = null;
@@ -1029,6 +1035,8 @@
 		filterLine?.focus();
 	}
 	const resumeKind = $derived(run ? bulkResumeKind(run) : null);
+	// An undo's own words where the sentence names writing on: neither its button nor its refusal says "write on".
+	const undoWords = (key: string): string => (run?.kind === 'undo' ? `${key}_undo` : key);
 	// Writing on asks for the confirmation of an unmeasured form: the run halted for it, or the engine
 	// refused writing on without it.
 	const resumeConfirm = $derived(run !== null && (bulkResumeNeedsConfirm(run) || resumeConfirmAsked === run.id));
@@ -1979,7 +1987,7 @@
 							<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-resume-unmeasured-note">{unmeasuredNote}</p>
 							<label class="flex gap-2 items-start text-sm">
 								<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-resume-unmeasured-confirm" />
-								<span>{t('bulk.resume.unmeasured_confirm')}</span>
+								<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
 							</label>
 						{/if}
 						<div class="flex flex-wrap gap-2">
@@ -1988,7 +1996,7 @@
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
 						{#if resumeConfirm && !unmeasuredOk}
-							<p id="bulk-resume-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-resume-confirm-first">{t('bulk.resume.confirm_first')}</p>
+							<p id="bulk-resume-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-resume-confirm-first">{t(undoWords('bulk.resume.confirm_first'))}</p>
 						{/if}
 						{#if resumeSample && sampleRefusal && actionError}
 							<p id="bulk-resume-sample-first" class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
@@ -2130,7 +2138,7 @@
 						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-probe-unmeasured-note">{unmeasuredNote}</p>
 						<label class="flex gap-2 items-start text-sm">
 							<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-probe-unmeasured-confirm" />
-							<span>{t('bulk.resume.unmeasured_confirm')}</span>
+							<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
 						</label>
 					{/if}
 					<div class="flex flex-wrap gap-2">
@@ -2146,7 +2154,7 @@
 						<!-- The sample first; once it was seen, what still holds the button is the tick. -->
 						<p id="bulk-probe-tick-first" class="text-xs text-text-subtle" data-testid="bulk-probe-tick-first">{t('bulk.probe.tick_first')}</p>
 					{:else if hopelessReason === null && probeConfirm && !unmeasuredOk}
-						<p id="bulk-probe-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-probe-confirm-first">{t('bulk.resume.confirm_first')}</p>
+						<p id="bulk-probe-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-probe-confirm-first">{t(undoWords('bulk.resume.confirm_first'))}</p>
 					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-probe-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-probe-hopeless">{hopelessReason}</p>
@@ -2191,6 +2199,9 @@
 					{:else if undoConfirm && !unmeasuredOk && bulkWriting(run) > 0}
 						<p id="bulk-undo-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-undo-confirm-first">{t('bulk.approve.confirm_first')}</p>
 					{/if}
+					{#if undoUnmeasuredRefusal}
+						<p class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
+					{/if}
 				</div>
 			{:else if canUndo}
 				{@render undoOffer()}
@@ -2214,7 +2225,7 @@
 					{/if}
 				</div>
 			{/if}
-			{#if actionError && !sampleRefusal && !unsourcedRefusal}
+			{#if actionError && !sampleRefusal && !unsourcedRefusal && !undoUnmeasuredRefusal}
 				<p class="text-sm text-danger" data-testid="bulk-action-error">{#if actionError.includes(VALUE_OPEN)}<MarkedLine text={actionError} mono={false} />{:else}{actionError}{/if}</p>
 			{/if}
 		</section>

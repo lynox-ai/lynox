@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { t } from '../i18n.svelte.js';
+import { t, setLocale, getLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 
 // Writing on a run whose form became unmeasured after an approval that did not confirm it: the
@@ -291,16 +291,23 @@ describe('approving an undo of a run whose form is unmeasured now', () => {
 		expect(posts).toEqual([{ action: 'approve', body: { checksum: 'c1' } }]);
 	});
 
-	it('asks for it once the engine refuses the approval without it, in the page\'s words, and approves with it', async () => {
+	it('asks for it once the engine refuses the approval without it, in the page\'s words by the box, and approves with it', async () => {
 		shown = UNDO;
 		approveRefusals = ['unmeasured_unconfirmed'];
 		await render();
 		expect(undoBox()).toBeNull();
 		approveButton().click();
 		await settle();
-		expect(errorLines()).toEqual([t('bulk.resume.refused.unmeasured_unconfirmed')]);
+		// The undo's own words at its approval: approve it, never write on.
+		expect(errorLines()).toEqual([t('bulk.resume.refused.unmeasured_unconfirmed_undo_approve')]);
 		expect(target.textContent).not.toContain('engine English');
 		expect(undoBox()).not.toBeNull();
+		// By the box it names ("tick the box above"), before the discard offer below the block.
+		const line = target.querySelector('[data-testid="bulk-action-error"]')!;
+		expect(undoBox()!.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const discardOffer = target.querySelector('[data-testid="bulk-discard"]');
+		if (discardOffer !== null) expect(line.compareDocumentPosition(discardOffer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(line.closest('[data-testid="bulk-discard"]')).toBeNull();
 		expect(approveButton().disabled).toBe(true);
 		undoBox()!.click();
 		await settle();
@@ -327,5 +334,103 @@ describe('a run whose form became unmeasured where writing on needs a probe of i
 		await render();
 		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed'));
 		expect(confirmBox()).not.toBeNull();
+	});
+});
+
+describe('taking an undo on whose form became unmeasured after its approval', () => {
+	// An undo halted while writing back: one target taken back, one left.
+	const UNDO_HALTED: BulkRunDetailData = { ...RUN, kind: 'undo', sourceRunId: 'r0' };
+	const undoOn = (): HTMLButtonElement =>
+		[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('bulk.resume.write_undo'))!;
+	const undoBlock = (): Element => undoOn().closest('div.space-y-3')!;
+
+	it('says the undo\'s halt, asks with the undo\'s statement and hint, and never says writing on', async () => {
+		shown = UNDO_HALTED;
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed_undo'));
+		expect(confirmBox()).not.toBeNull();
+		expect(undoBlock().contains(confirmBox())).toBe(true);
+		expect(confirmBox()!.closest('label')?.textContent?.trim()).toBe(t('bulk.resume.unmeasured_confirm_undo'));
+		expect(undoOn().disabled).toBe(true);
+		const hint = target.querySelector('[data-testid="bulk-resume-confirm-first"]');
+		expect(hint?.textContent?.trim()).toBe(t('bulk.resume.confirm_first_undo'));
+		expect(undoOn().getAttribute('aria-describedby')).toBe(hint?.id);
+		// None of the apply run's words that name writing on.
+		for (const key of ['bulk.halt.writeFormUnconfirmed', 'bulk.resume.unmeasured_confirm', 'bulk.resume.confirm_first', 'bulk.resume.write']) {
+			expect(target.textContent, key).not.toContain(t(key));
+		}
+		confirmBox()!.click();
+		await settle();
+		expect(undoOn().disabled).toBe(false);
+		expect(target.querySelector('[data-testid="bulk-resume-confirm-first"]')).toBeNull();
+		undoOn().click();
+		await settle();
+		expect(resumeBodies).toEqual([{ checksum: 'c1', unmeasuredConfirmed: true }]);
+	});
+
+	it('refuses taking it on without the confirmation in the undo\'s words, and sends it with the next try', async () => {
+		shown = { ...UNDO_HALTED, haltKey: 'unavailable' };
+		refusals = ['unmeasured_unconfirmed'];
+		await render();
+		expect(confirmBox()).toBeNull();
+		undoOn().click();
+		await settle();
+		expect(errorLines()).toEqual([t('bulk.resume.refused.unmeasured_unconfirmed_undo')]);
+		expect(target.textContent).not.toContain('engine English');
+		expect(confirmBox()!.closest('label')?.textContent?.trim()).toBe(t('bulk.resume.unmeasured_confirm_undo'));
+		expect(target.querySelector('[data-testid="bulk-resume-confirm-first"]')?.textContent?.trim()).toBe(t('bulk.resume.confirm_first_undo'));
+		confirmBox()!.click();
+		await settle();
+		undoOn().click();
+		await settle();
+		expect(resumeBodies).toEqual([{ checksum: 'c1' }, { checksum: 'c1', unmeasuredConfirmed: true }]);
+	});
+
+	it('control: an apply run halted the same way keeps the words that name writing on', async () => {
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed'));
+		expect(confirmBox()!.closest('label')?.textContent?.trim()).toBe(t('bulk.resume.unmeasured_confirm'));
+		expect(target.querySelector('[data-testid="bulk-resume-confirm-first"]')?.textContent?.trim()).toBe(t('bulk.resume.confirm_first'));
+		expect(target.textContent).not.toContain(t('bulk.halt.writeFormUnconfirmed_undo'));
+	});
+});
+
+describe('the words of a halt on a form no approval confirmed', () => {
+	it('holds the approved wording, word for word, in both languages', () => {
+		const was = getLocale();
+		const want: Record<string, { de: string; en: string }> = {
+			'bulk.halt.writeFormUnconfirmed_replan': {
+				de: 'Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft, und weitere Ziele schreibt lynox erst nach einer neuen Probe. Diese Probe kannst du für diesen Lauf hier nicht bestätigen. Bitte lynox im Chat, den Lauf neu zu planen.',
+				en: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked and writes further targets only after a new probe. You cannot confirm that probe for this run here. Ask lynox in the chat to plan the run again.',
+			},
+			'bulk.halt.writeFormUnconfirmed_undo': {
+				de: 'Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft. Die Rücknahme geht erst weiter, wenn du das bestätigst.',
+				en: 'When the undo was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. The undo goes on only once you confirm that.',
+			},
+			'bulk.resume.unmeasured_confirm_undo': {
+				de: 'Ich weiss, dass lynox diese Art Änderung nicht geprüft hat, und setze die Rücknahme trotzdem fort.',
+				en: 'I know lynox has not checked this kind of change, and I continue the undo anyway.',
+			},
+			'bulk.resume.confirm_first_undo': {
+				de: 'Setz zuerst das Häkchen oben, dann kannst du die Rücknahme fortsetzen.',
+				en: 'Tick the box above first, then you can continue the undo.',
+			},
+			'bulk.resume.refused.unmeasured_unconfirmed_undo': {
+				de: 'Inzwischen gilt diese Art Änderung bei diesem Anbieter als ungeprüft. Setz das Häkchen oben, wenn du die Rücknahme trotzdem fortsetzen willst.',
+				en: 'lynox now counts this kind of change with this provider as unchecked. Tick the box above if you want to continue the undo anyway.',
+			},
+			'bulk.resume.refused.unmeasured_unconfirmed_undo_approve': {
+				de: 'Inzwischen gilt diese Art Änderung bei diesem Anbieter als ungeprüft. Setz das Häkchen oben, wenn du die Rücknahme trotzdem freigeben willst.',
+				en: 'lynox now counts this kind of change with this provider as unchecked. Tick the box above if you want to approve the undo anyway.',
+			},
+		};
+		try {
+			for (const lang of ['de', 'en'] as const) {
+				setLocale(lang);
+				for (const [key, words] of Object.entries(want)) expect(t(key), `${key} ${lang}`).toBe(words[lang]);
+			}
+		} finally {
+			setLocale(was);
+		}
 	});
 });

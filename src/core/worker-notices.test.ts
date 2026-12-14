@@ -786,8 +786,8 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     },
     // The fact is the owner's alone: the history and the mandate read only the way.
     writeFormUnconfirmed: {
-      de: ['Der Inhaber kann das beim Fortsetzen bestätigen.', 'Der Inhaber kann das beim Fortsetzen bestätigen.'],
-      en: ['The owner can confirm that when continuing the run.', 'The owner can confirm that when continuing the run.'],
+      de: ['Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.', 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.'],
+      en: ['The run waits for the owner. What it takes to go on is shown on the run page.', 'The run waits for the owner. What it takes to go on is shown on the run page.'],
     },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as
@@ -828,7 +828,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
 
   it('leaves the fact of a form no approval confirmed out of the history and the mandate, and keeps it in the owner\'s push', () => {
     const FACT = {
-      de: ['Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft.', 'Inzwischen gilt sie als ungeprüft.'],
+      de: ['Bei der Freigabe galt diese Art Änderung bei diesem Anbieter als geprüft, inzwischen als ungeprüft.'],
       en: ['When the run was approved, lynox had checked this kind of change with this provider.', 'lynox now counts it as unchecked.'],
     } as const;
     for (const lang of ['de', 'en'] as const) {
@@ -839,6 +839,26 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
         expect(readers.record, lang).not.toContain(fact);
         expect(readers.mandate, lang).not.toContain(fact);
       }
+    }
+  });
+
+  it('pushes the owner the whole approved sentence of a form no approval confirmed, the way last, and the readers the way alone', () => {
+    const PUSH = {
+      de: 'Bei der Freigabe galt diese Art Änderung bei diesem Anbieter als geprüft, inzwischen als ungeprüft. Was es zum Weitermachen braucht, steht auf der Laufseite.',
+      en: 'When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked. What it takes to go on is shown on the run page.',
+    } as const;
+    const WAY = {
+      de: 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.',
+      en: 'The run waits for the owner. What it takes to go on is shown on the run page.',
+    } as const;
+    for (const lang of ['de', 'en'] as const) {
+      const lead = BULK_NOTICES[lang].halted('apply', R.writeFormUnconfirmed);
+      expect(lead, lang).toBe(PUSH[lang]);
+      // The sentence that names the way is the push's last one, and the readers' as well.
+      const last = lang === 'de' ? 'Was es zum Weitermachen braucht, steht auf der Laufseite.' : 'What it takes to go on is shown on the run page.';
+      expect(lead.endsWith(last), lang).toBe(true);
+      const readers = bulkHaltForReaders(R.writeFormUnconfirmed, `${lead}${COUNTS[lang]}`, lang)!;
+      expect(readers, lang).toEqual({ record: `${WAY[lang]}${COUNTS[lang]}`, mandate: `${WAY[lang]}${COUNTS[lang]}` });
     }
   });
 
