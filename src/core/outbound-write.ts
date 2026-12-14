@@ -1116,6 +1116,8 @@ const WP_ABILITIES = /\/wp-abilities\/v\d+(?:\/.*)?$/;
  * before WooCommerce 11.3.
  */
 const WP_MCP = /\/(?:mcp\/mcp-adapter-[a-z0-9-]+|mcp-adapter\/v\d+\/[^/]+|woocommerce\/mcp)(?:\/.*)?$/;
+/** Jetpack's connection of the site to WordPress.com, every route under it. */
+const WP_JETPACK = /\/jetpack\/v\d+(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1266,6 +1268,31 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // so does every write to a route that serves the abilities over MCP.
   { path: WP_ABILITIES, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
   { path: WP_MCP, fields: 'any', effect: 'third_party_mail', says: 'An MCP route on the site can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
+  // The site's connection to WordPress.com (Jetpack, which WooCommerce ships): its writes register
+  // the site, connect a user's account to it or move the connection to another owner, and
+  // WordPress.com then acts on the site with that user's rights. Every write under it counts.
+  { path: WP_JETPACK, fields: 'any', effect: 'credential', says: 'Jetpack connects the site to WordPress.com or changes whose account the connection runs under, and WordPress.com can then act on the site with that user\'s rights' },
+  // WooCommerce's store checkout places an order and takes its payment with the payment method the
+  // request names, for a new order or one awaiting payment, and the store batch route runs checkout
+  // requests as well. The cart's own routes act on the cart of the signed-in user and keep their flow.
+  { path: WOO('store(?:/v\\d+)?/(?:checkout(?:/\\d+)?|batch)', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store checkout places an order and takes its payment with the payment method the request names, and emails the order to the customer and the shop' },
+  // PayPal's routes in WooCommerce: one creates a payment order at PayPal for an order, the other
+  // takes a webhook as PayPal's word that a payment was approved or completed, which captures the
+  // payment and completes the order.
+  { path: WOO('(?:paypal-webhooks|paypal-buttons/create-order)', ''), fields: 'any', effect: 'money', says: 'WooCommerce creates a payment at PayPal for an order, or takes a message as PayPal\'s word that a payment was approved or completed, captures it and emails the customer' },
+  // The system status tools: one resets the shop's user roles and their rights, others delete tax
+  // rates or sessions, and a plugin may add a tool of its own.
+  { path: WOO('system_status/tools/[a-z0-9_-]+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs a system tool, which can reset the shop\'s user roles and their rights, delete its tax rates or sessions, or run a tool a plugin added' },
+  // An admin note's action runs what the note offers: in WooCommerce itself that installs and
+  // activates plugins, or turns on sending the shop's usage data to WooCommerce.com, and a plugin
+  // may hook its own.
+  { path: WOO('admin/notes/\\d+/action/\\d+', ''), fields: 'any', effect: 'credential', says: 'WooCommerce runs an admin note\'s action, which can install and activate plugins or start sending the shop\'s data to WooCommerce.com' },
+  // The onboarding profile is sent to WooCommerce.com, and an address set in it with marketing
+  // agreed is signed up for WooCommerce's marketing mail.
+  { path: WOO('onboarding/profile', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce sends the shop\'s onboarding profile to WooCommerce.com, and an email address set in it with marketing agreed is signed up for WooCommerce\'s marketing mail' },
+  // An order's receipt is written as a file readable at a public address without a sign-in, for as
+  // long as the request names.
+  { path: WOO('orders/\\d+/receipt', ''), fields: 'any', effect: 'data_to_third_party', says: 'WooCommerce makes a receipt of the order, with the customer\'s details, readable by anyone at a public address for as long as the request names' },
   { path: WP_XMLRPC, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
@@ -1532,8 +1559,8 @@ function bodyCallsTool(text: string): boolean {
  * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
  * WooCommerce namespace, or WooCommerce.com's or the email editor's (`wccom-site/v3`,
  * `woocommerce-email-editor/v1`): a path a WordPress site serves, under its own REST prefix or a
- * renamed one, and the routes that run the site's abilities (`wp-abilities/v1`, the MCP adapter's
- * and WooCommerce's MCP routes). Each namespace the field table names is here, so a path of it that does not
+ * renamed one, the routes that run the site's abilities (`wp-abilities/v1`, the MCP adapter's
+ * and WooCommerce's MCP routes), and Jetpack's connection to WordPress.com (`jetpack/v4`). Each namespace the field table names is here, so a path of it that does not
  * normalize cleanly is held wherever it is served. A version counts where a slash, a space or a
  * line break follows it or the path ends: WordPress matches a route up to a final line break. A
  * `&` or `=` right after it does not count, and WordPress does not reach that route either, since
@@ -1544,7 +1571,7 @@ function bodyCallsTool(text: string): boolean {
  * endpoint (`xmlrpc.php`, with trailing dots) counts where a slash, a space or a line break follows it
  * or the path ends.
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor|wp-abilities|mcp-adapter)\/v\d+(?:[/\s]|$)|\/(?:woocommerce\/mcp|mcp\/mcp-adapter-[a-z0-9-]+)(?:[/\s]|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor|wp-abilities|mcp-adapter|jetpack)\/v\d+(?:[/\s]|$)|\/(?:woocommerce\/mcp|mcp\/mcp-adapter-[a-z0-9-]+)(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every

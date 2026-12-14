@@ -971,7 +971,9 @@ describe('isOutboundEffectFieldWrite', () => {
       '/wp/v2/templates', '/wp/v2/templates/mytheme/wooemailtemplate', '/xmlrpc.php',
       '/wc-admin/blueprint/import-step', '/wc-admin/launch-your-store/initialize-coming-soon',
       '/wp-abilities/v1/abilities/woocommerce/order-update-status/run', '/mcp/mcp-adapter-default-server',
-      '/wc-admin/mobile-app/qr-login-token',
+      '/wc-admin/mobile-app/qr-login-token', '/jetpack/v4/connection/register', '/wc/store/v1/checkout',
+      '/wc/v3/paypal-webhooks', '/wc/v3/system_status/tools/reset_roles', '/wc-analytics/admin/notes/3/action/4',
+      '/wc-admin/onboarding/profile', '/wc/v3/orders/5/receipt',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1240,6 +1242,29 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a password issued for the mobile app behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/mobile-app/qr-login-token', 'POST', '{}'],
       ['a password issued for the mobile app with a trailing slash', `${WP}/wc-admin/mobile-app/qr-login-token/`, 'POST', '{}'],
       ['a password issued for the mobile app in capitals', `${WP}/WC-ADMIN/Mobile-App/QR-Login-Token`, 'POST', '{}'],
+      // The site's connection to WordPress.com: every write under it.
+      ['the site registered at WordPress.com', `${WP}/jetpack/v4/connection/register`, 'POST', '{"from":"x"}'],
+      ['a user connected to WordPress.com', `${WP}/jetpack/v4/connection/user`, 'POST', '{}'],
+      ['the connection moved to another owner', `${WP}/jetpack/v4/connection/owner`, 'POST', '{"owner":7}'],
+      ['a user token set for the connection', `${WP}/jetpack/v4/user-token`, 'POST', '{"user_token":"x"}'],
+      ['the connection ended', `${WP}/jetpack/v4/connection`, 'POST', '{"isActive":false}'],
+      ['a connection write behind a rest_route', 'https://shop.example.com/?rest_route=/jetpack/v4/connection/register', 'POST', '{}'],
+      ['a connection write in capitals with a trailing slash', `${WP}/Jetpack/V4/Connection/Register/`, 'POST', '{}'],
+      // The store checkout and the store batch route.
+      ['an order placed through the store checkout', `${WP}/wc/store/v1/checkout`, 'POST', '{"payment_method":"cod","billing_address":{}}'],
+      ['an order placed through the unversioned store checkout', `${WP}/wc/store/checkout`, 'PUT', '{"payment_method":"cod"}'],
+      ['an order awaiting payment paid through the store checkout', `${WP}/wc/store/v1/checkout/12`, 'POST', '{"payment_method":"bacs"}'],
+      ['a checkout run in a store batch', `${WP}/wc/store/v1/batch`, 'POST', '{"requests":[{"path":"/wc/store/v1/checkout","method":"POST","body":{}}]}'],
+      ['a store checkout behind a rest_route', 'https://shop.example.com/?rest_route=/wc/store/v1/checkout', 'POST', '{}'],
+      // PayPal's payment routes.
+      ['a message taken as PayPal\'s', `${WP}/wc/v3/paypal-webhooks`, 'POST', '{"event_type":"PAYMENT.CAPTURE.COMPLETED"}'],
+      ['a payment created at PayPal', `${WP}/wc/v3/paypal-buttons/create-order`, 'POST', '{"order_id":5}'],
+      // The system tools, the admin note actions, the onboarding profile and the order receipt.
+      ['the shop\'s user roles reset', `${WP}/wc/v3/system_status/tools/reset_roles`, 'PUT', '{"confirm":true}'],
+      ['a tool a plugin added', `${WP}/wc/v2/system_status/tools/my_plugin_tool`, 'POST', '{}'],
+      ['an admin note\'s action', `${WP}/wc-analytics/admin/notes/3/action/4`, 'POST', '{}'],
+      ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`, 'POST', '{"store_email":"a@example.test","is_agree_marketing":true}'],
+      ['an order receipt', `${WP}/wc/v3/orders/5/receipt`, 'POST', '{"expiration_days":365}'],
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
       ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
       ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
@@ -1345,8 +1370,8 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a route under the admin whose name only starts like its plugins route', `${WP}/wc-admin/pluginsx/install`, 'POST', '{"plugins":"x"}'],
       ['a route under the admin whose name only starts like its themes route', `${WP}/wc-admin/themes-report`, 'POST', '{}'],
       ['a plugins route of another plugin\'s namespace', `${WP}/myplugin/v1/plugins/install`, 'POST', '{"plugins":"x"}'],
-      // The onboarding profile's other writes and a route whose name only starts like these keep their flow.
-      ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`, 'POST', '{"industry":["x"]}'],
+      // A route whose name only starts like the onboarding profile, and routes whose name only starts like these, keep their flow.
+      ['a route under the admin whose name only starts like the onboarding profile', `${WP}/wc-admin/onboarding/profilex`, 'POST', '{"industry":["x"]}'],
       ['a route under WooCommerce whose name only starts like the marketplace', `${WP}/wc/v3/marketplacex/subscriptions/connect`, 'POST', '{}'],
       ['a namespace that only starts like WooCommerce.com\'s', `${WP}/wccom-sitex/v3/installer`, 'POST', '{}'],
       ['a namespace that only starts like the email editor\'s', `${WP}/woocommerce-email-editorx/v1/send_preview_email`, 'POST', '{"email":"a@example.test"}'],
@@ -1364,6 +1389,14 @@ describe('isOutboundEffectFieldWrite', () => {
       ['an ordinary write to a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"name":"x"}'],
       ['a route whose name only starts like WooCommerce\'s MCP route', `${WP}/woocommerce/mcpx`, 'POST', '{}'],
       ['a route under the admin whose name only starts like the mobile app routes', `${WP}/wc-admin/mobile-appx/qr-login-token`, 'POST', '{}'],
+      ['a namespace whose name only starts like Jetpack\'s', `${WP}/jetpackx/v4/connection/register`, 'POST', '{}'],
+      ['an item added to the cart', `${WP}/wc/store/v1/cart/add-item`, 'POST', '{"id":5,"quantity":1}'],
+      ['a route whose name only starts like the store checkout', `${WP}/wc/store/v1/checkoutx`, 'POST', '{}'],
+      ['PayPal\'s shipping callback', `${WP}/wc/v3/paypal-standard/update-shipping`, 'POST', '{}'],
+      ['a payment at PayPal cancelled back to a draft', `${WP}/wc/v3/paypal-buttons/cancel-payment`, 'POST', '{}'],
+      ['the onboarding progress', `${WP}/wc-admin/onboarding/profile/progress/core-profiler/complete`, 'POST', '{"step":"x"}'],
+      ['an admin note marked as read', `${WP}/wc-analytics/admin/notes/3`, 'PUT', '{"is_read":true}'],
+      ['a fulfillment\'s meta', `${WP}/wc/v3/orders/5/fulfillments/2/metadata`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
@@ -1390,6 +1423,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the list of abilities', `${WP}/wp-abilities/v1/abilities`],
       ['the MCP adapter\'s default route', `${WP}/mcp/mcp-adapter-default-server`],
       ['whether the mobile app may sign in', `${WP}/wc-admin/mobile-app/qr-login-availability`],
+      ['the site\'s connection to WordPress.com', `${WP}/jetpack/v4/connection`],
+      ['the system tools', `${WP}/wc/v3/system_status/tools`],
+      ['the onboarding profile', `${WP}/wc-admin/onboarding/profile`],
+      ['the store cart', `${WP}/wc/store/v1/cart`],
       ['a plugin', `${WP}/wp/v2/plugins/akismet/akismet`],
       ['the admin\'s active plugins', `${WP}/wc-admin/plugins/active`],
       ['the admin\'s installed plugins', `${WP}/wc-admin/plugins/installed`],
@@ -2542,6 +2579,15 @@ describe('outboundEffectReasons', () => {
     outboundEffectReasons(url, 'POST', body, headers);
   const STATUS = 'WooCommerce emails the customer and the shop when an order changes status';
   const PAID = 'WooCommerce completes the payment, reduces stock and emails the customer';
+
+  it('names the sender of every shop email as the reason of a template write that sets it', () => {
+    const SENDER = 'WooCommerce changes the sender name and address of every shop email, so customers who answer an order email write to the new address';
+    const TEMPLATE = 'WordPress changes, creates or deletes a block template, which sets the text and links around the site\'s pages or the shop\'s emails rendered in it';
+    const url = 'https://shop.example.com/wp-json/wp/v2/templates/twentytwentyfive//wooemailtemplate';
+    expect(says(url, '{"woocommerce_data":{"sender_settings":{"from_address":"a@example.test"}}}')).toEqual([SENDER, TEMPLATE]);
+    // CONTROL: a template write that does not set it names the template's reason alone.
+    expect(says(url, '{"content":"x"}')).toEqual([TEMPLATE]);
+  });
 
   it('names a request that may reach a second route by the route reason, never by its path\'s entry', () => {
     const url = `${WC}/orders/1?rest_route=/wp/v2/users/1`;
