@@ -798,6 +798,8 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
   const localesHold = async (locale: string): Promise<ExternalRead | null> => {
     if (localesHeld) return null;
     const got = await client.graphqlRead(endpoint, { form: 'shopify_shop_locales' });
+    // A refusal halts as on any read (a 403 as a refused read), not as a refused write.
+    if (got.kind === 'unauthorized') throw new BulkWriterHalt(got.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized);
     if (got.kind !== 'ok') return got;
     const standing = shopifyLocaleStanding(got.value, locale);
     if (standing !== 'published' && standing !== 'unpublished') throw new BulkWriterHalt(BULK_HALT_REASONS.contract);

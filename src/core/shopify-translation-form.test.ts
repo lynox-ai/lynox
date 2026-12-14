@@ -103,6 +103,16 @@ describe('the apply of a translation run', () => {
     expect(graphqlRead.mock.calls.filter((c) => (c as unknown[])[1] !== undefined && ((c as unknown[])[1] as { form: string }).form === 'shopify_shop_locales')).toHaveLength(1);
   });
 
+  it('halts as a refused read, not a refused write, when the locales read before its first write is refused', async () => {
+    for (const [answer, reason] of [[{ kind: 'unauthorized', status: 403 }, BULK_HALT_REASONS.forbiddenRead], [{ kind: 'unauthorized' }, BULK_HALT_REASONS.unauthorized]] as const) {
+      const graphqlWrite = vi.fn();
+      const graphqlRead = vi.fn(() => Promise.resolve(answer));
+      const io = shopifyTranslationTargetIo({ graphqlWrite, graphqlRead } as unknown as ExternalClient, ENDPOINT, [register]);
+      await expect(io.write(T1, { tr_title: 'Titre' })).rejects.toMatchObject({ name: 'BulkWriterHalt', reason });
+      expect(graphqlWrite).not.toHaveBeenCalled();
+    }
+  });
+
   it('halts before its first write once its locale has become the primary one or is gone', async () => {
     for (const locales of [[{ locale: 'fr', primary: true, published: true }], [{ locale: 'de', primary: true, published: true }]]) {
       const graphqlWrite = vi.fn();

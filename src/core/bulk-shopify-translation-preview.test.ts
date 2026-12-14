@@ -143,7 +143,7 @@ let engineDb: EngineDb;
 let ledger: BulkLedger;
 let restore: () => void;
 
-const deps = (): BulkPreviewDeps =>
+let deps = (): BulkPreviewDeps =>
   ({ ledger, clientFor: workerClientFor, budget: new BulkHostBudget(100_000, 0), sleep: async () => {}, shopifyEnabled: () => true });
 
 function startedList(after: Record<string, unknown>, locale = 'fr'): string {
@@ -241,6 +241,22 @@ describe('a translation run\'s preview', () => {
     expect(s.requests.filter((r) => 'id' in r.variables)).toEqual([]);
   });
 
+  it('halts after three fast failures under the host\'s real spacing between reads, not left pending', async () => {
+    fill();
+    let clock = Date.now();
+    const plain = deps;
+    deps = () => ({ ...plain(), budget: new BulkHostBudget(), now: () => clock, sleep: async (ms: number) => { clock += ms; } });
+    try {
+      s.answer = (query) => query.includes('shopLocales') ? new Response('', { status: 503 }) : null;
+      const { id, status } = await previewed({ tr_title: 'Titre' });
+      expect(status).toBe('halted');
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.consecutiveFailures);
+      expect(s.requests.filter((r) => r.query.includes('shopLocales'))).toHaveLength(3);
+    } finally {
+      deps = plain;
+    }
+  });
+
   it('halts on a locales answer in another shape', async () => {
     fill();
     s.locales = [{ locale: 'fr', primary: 'no', published: true } as unknown as Store['locales'][number]];
@@ -325,6 +341,7 @@ describe('applying a translation run, and taking it back', () => {
     await apply(undo, 'bulk_undo');
     expect(french(20)).toEqual({ title: 'Titre corrigé' });
     expect(mutations().filter((m) => m.query.includes('translationsRemove'))).toEqual([]);
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: null, conflicts: 1, applied: 1 });
   });
 
   it('halts before its first write once the run\'s locale has become the store\'s primary one', async () => {

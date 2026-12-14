@@ -308,12 +308,20 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   if (translation && unread.length > 0) {
     const locale = list?.source.locale;
     // A read that failed on the way (a 5xx, a timeout) is tried again within this tick, a few times
-    // as a target's read would be, then halts as failures in a row: never left pending for good.
+    // as a target's read would be, then halts as failures in a row: never left pending for good. The
+    // host's spacing between reads is slept within the tick, as for a target's read, so a fast
+    // failure does not end the tick and start the count again.
     let got: ExternalRead | null = null;
-    for (let tries = 0; got === null || got.kind === 'failed'; tries++) {
+    for (let tries = 0; got === null || got.kind === 'failed';) {
       if (got !== null && tries >= HALT_CONSECUTIVE) return halt(BULK_HALT_REASONS.consecutiveFailures);
       const wait = budget.take(host, now());
-      if (wait > 0) return pending(now() + wait, 'Bulk preview waiting for the host budget.');
+      if (wait > 0) {
+        if (wait > SLEEP_MAX_MS) return pending(now() + wait, 'Bulk preview waiting for the host budget.');
+        await sleep(wait, deps.signal);
+        if (deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
+        continue;
+      }
+      tries++;
       got = await targetClient.graphqlRead(endpoint!, { form: 'shopify_shop_locales' }, deps.signal);
       if (got.kind === 'failed' && deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
       if (got.kind === 'rate_limited' || got.kind === 'retry_after') return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview waiting for the API rate limit.');
