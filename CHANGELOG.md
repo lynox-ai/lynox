@@ -79,8 +79,9 @@ read.
   first, also after the chat is reloaded. A schedule set up in such a
   conversation starts each run with that mark, so its shell commands wait for
   the owner's answer. Its confirmation now lists the sites its title and
-  description name, and its runs read from those without asking; other reads
-  ask as before, and a run nobody watches refuses them. A schedule set up
+  description name, and a plain read from those sites goes ahead without
+  asking; a read that sends its own headers or a body asks, as do other
+  reads, and a run nobody watches refuses them. A schedule set up
   before this release has no confirmed sites; when its title or description
   names a site, the trigger list shows "Check sites", and confirming it again
   lets its runs read from them. (#3153, #3262)
@@ -246,8 +247,8 @@ read.
 - An instance that goes back to 2.21.1 after 2.22.0 has run starts on the
   upgraded files, but its data export is marked incomplete until 2.22.0 or
   later runs again. While 2.21.1 runs, it does not read what 2.22.0 recorded
-  in new columns, such as a workflow's outside-content mark or the hold on a
-  judged run's first run.
+  in new columns, such as a workflow's outside-content mark or the cap a bulk
+  run was first approved with.
 - A later 2.21.x patch, if one is released, changes no schema: a migration in
   it would be skipped on an instance that already ran 2.22.0.
 - A schedule set up before this release in a conversation that had read
