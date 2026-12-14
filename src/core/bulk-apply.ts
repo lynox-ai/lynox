@@ -354,9 +354,10 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.checksum, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.checksum), say) };
   }
-  // A form measured at the approval that an engine update has made unmeasured since: the approval
-  // did not confirm it, so nothing more is sent until the owner confirms it on a resume. Checked
-  // on every call, so a run picked up again after a restart is held before it sends anything.
+  // A form measured at the approval that an engine update has made unmeasured since: no approval
+  // confirmed it (for an undo, neither its own nor its chain's apply run's), so nothing more is sent
+  // until the owner confirms it on a resume. Checked on every call, so a run picked up again after
+  // a restart is held before it sends anything.
   if (ledger.writeFormUnconfirmed(runId)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.writeFormUnconfirmed, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.writeFormUnconfirmed), say) };

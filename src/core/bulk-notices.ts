@@ -584,8 +584,10 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
  * (reconnect, fix the profile, switch writing on, continue): the owner's push keeps the sentence
  * with its way; the run's history (`record`), which a mandate reads too, keeps only the fact; the
  * push to every live grant (`mandate`) gets the fact and that only the owner can resolve it, or,
- * where the way is to continue the run, that the owner can (U-383). Null for every other halt,
- * whose sentence holds for any reader.
+ * where the way is to continue the run, that the owner can (U-383). A form no approval confirmed
+ * (`writeFormUnconfirmed`) is the exception: its fact is the owner's alone, so the history and the
+ * mandate read only that the owner can confirm it. Null for every other halt, whose sentence holds
+ * for any reader.
  */
 export interface BulkHaltReaders {
   readonly record: string;
@@ -655,7 +657,15 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
       const apply = say.halted('apply', reason);
       return [goingOn(judge, firstSentence(judge).length, `judge|${reason}`), goingOn(apply, firstSentence(apply).length, `apply|${reason}`)];
     }
-    case R.shopifyNotSetUp: case R.shopifyNotCleared: case R.shopifyUnconfirmed: case R.containmentUnwritable: case R.writeFormUnconfirmed: {
+    case R.writeFormUnconfirmed: {
+      // The fact (which write form lynox counts as unchecked) is for the owner's surfaces only, as
+      // the run's status keeps it (`BulkRunStatus.writeForm`): the history and a mandate, which the
+      // model reads, get the way alone, never the fact. The owner's push keeps both.
+      const apply = say.halted('apply', reason);
+      const way = ownerContinues()[lang][reason] ?? '';
+      return [[apply, way, way]];
+    }
+    case R.shopifyNotSetUp: case R.shopifyNotCleared: case R.shopifyUnconfirmed: case R.containmentUnwritable: {
       // The way is the last sentence; what comes before it (who sets it up) holds for every reader.
       const apply = say.halted('apply', reason);
       return [goingOn(apply, apply.lastIndexOf('. ') + 1, reason)];

@@ -12121,6 +12121,11 @@ export class LynoxHTTPApi {
           // that writes on asks for nothing.
           : status.phase === 'writing' && status.haltReason !== null ? heldMarksOf(ledger, params['id']!) : undefined
         : undefined;
+      // Whether approving or writing on this run asks the owner's confirmation of an unmeasured
+      // form (`writeFormUnconfirmed` on the ledger): an unmeasured apply run before its approval,
+      // one whose form became unmeasured after an approval that did not confirm it, and an undo
+      // whose own approval and whose chain's apply run both lack the confirmation.
+      const writeFormAsks = ledger.writeFormUnconfirmed(params['id']!);
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -12178,10 +12183,13 @@ export class LynoxHTTPApi {
         // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
         wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
-        // An unmeasured apply run is approved only with this confirmation. An undo is not: it
-        // restores what its source wrote, under the source's confirmation.
-        writeFormNote: status.writeForm === 'unmeasured' && status.kind === 'apply' ? BULK_UNMEASURED_NOTE : null,
-        writeFormConfirmation: status.writeForm === 'unmeasured' && status.kind === 'apply' ? BULK_UNMEASURED_CONFIRMATION : null,
+        // The page asks for the confirmation up front by this: at the approval, at the probe and
+        // at writing on.
+        writeFormAsks,
+        // An unmeasured apply run is approved only with this confirmation. An undo only where it is
+        // asked: where its chain's apply run confirmed the form, it is not.
+        writeFormNote: status.writeForm === 'unmeasured' && (status.kind === 'apply' || writeFormAsks) ? BULK_UNMEASURED_NOTE : null,
+        writeFormConfirmation: status.writeForm === 'unmeasured' && (status.kind === 'apply' || writeFormAsks) ? BULK_UNMEASURED_CONFIRMATION : null,
         // A probe this run confirmed stays a step it went through, after it holds.
         probeOwn: ledger.probeOwn(params['id']!),
         // The context C goes to the judge's provider with the record (PRD shopify-preset §20.2 item 7):

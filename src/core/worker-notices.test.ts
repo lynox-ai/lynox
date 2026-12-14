@@ -784,9 +784,10 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
       de: goesOn('lynox konnte nicht festhalten, dass dieser Lauf den Shop liest; gesendet wurde nichts.', 'Der Inhaber kann den Lauf später fortsetzen.'),
       en: goesOn('lynox could not record that this run reads the store; nothing was sent.', 'The owner can continue the run later.'),
     },
+    // The fact is the owner's alone: the history and the mandate read only the way.
     writeFormUnconfirmed: {
-      de: goesOn('Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft. Inzwischen gilt sie als ungeprüft.', 'Der Inhaber kann das beim Fortsetzen bestätigen.'),
-      en: goesOn('When the run was approved, lynox had checked this kind of change with this provider. lynox now counts it as unchecked.', 'The owner can confirm that when continuing the run.'),
+      de: ['Der Inhaber kann das beim Fortsetzen bestätigen.', 'Der Inhaber kann das beim Fortsetzen bestätigen.'],
+      en: ['The owner can confirm that when continuing the run.', 'The owner can confirm that when continuing the run.'],
     },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as
@@ -821,6 +822,22 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
           const [record, mandate] = (phase === 'judge' ? want.judge?.[lang] : undefined) ?? want[lang];
           expect(got, `${key} ${phase} ${lang}`).toEqual({ record: `${record}${COUNTS[lang]}`, mandate: `${mandate}${COUNTS[lang]}` });
         }
+      }
+    }
+  });
+
+  it('leaves the fact of a form no approval confirmed out of the history and the mandate, and keeps it in the owner\'s push', () => {
+    const FACT = {
+      de: ['Bei der Freigabe hatte lynox diese Art Änderung bei diesem Anbieter geprüft.', 'Inzwischen gilt sie als ungeprüft.'],
+      en: ['When the run was approved, lynox had checked this kind of change with this provider.', 'lynox now counts it as unchecked.'],
+    } as const;
+    for (const lang of ['de', 'en'] as const) {
+      const push = `${BULK_NOTICES[lang].halted('apply', R.writeFormUnconfirmed)}${COUNTS[lang]}`;
+      const readers = bulkHaltForReaders(R.writeFormUnconfirmed, push, lang)!;
+      for (const fact of FACT[lang]) {
+        expect(push, lang).toContain(fact);
+        expect(readers.record, lang).not.toContain(fact);
+        expect(readers.mandate, lang).not.toContain(fact);
       }
     }
   });

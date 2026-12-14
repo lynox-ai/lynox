@@ -78,7 +78,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     triggerId trigger_origin triggers truncated type tz unchanged unclear unclearStays undo undoable undoableParts undone
     undoneBy undoOpen undoUntil uniqueKey unit_label unread unsnoozeOnReply unsourced update updatedAt _updated_at
     updated_at user_turn_runs user_turns user_wait_ms version viewer viewer_tag window wooProductsOnly
-    workflow_awaits_stamp workflow_id writeForm writeFormConfirmation writeFormNote writeMethod written
+    workflow_awaits_stamp workflow_id writeForm writeFormAsks writeFormConfirmation writeFormNote writeMethod written
     api_key api_base_url bugsink google api_cost_source avg_duration_ms default_context_window_tokens
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt
     preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method

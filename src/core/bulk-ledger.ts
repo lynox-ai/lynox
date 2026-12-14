@@ -614,6 +614,10 @@ export const BULK_HALT_REASONS = {
   judgeProvider: 'the provider or endpoint that serves this run has no judge model',
 } as const;
 
+/** How far up `source_run_id` an undo's confirmation of an unmeasured form is looked for: a chain
+ *  is one run per undo, and one longer than this is unconfirmed rather than walked on. */
+const UNMEASURED_CHAIN_MAX = 32;
+
 /** A stored `approved_by` read as the JSON object the route writes; undefined for NULL, for text
  *  that is not JSON, and for JSON that is not an object. */
 function approvalRecordOf(approvedBy: string | null): Record<string, unknown> | undefined {
@@ -3876,16 +3880,42 @@ export class BulkLedger {
   }
 
   /**
-   * Whether an apply run writes an unmeasured form ({@link writeFormOfRun}) that its approval did
-   * not confirm ({@link approvalConfirmsUnmeasured}): a form measured when it was approved that an
-   * engine update has since made unmeasured. Such a run writes no further until the owner confirms
-   * it on a resume. An undo is never held for it: it restores what its source wrote, and the
-   * source's approver gave the confirmation (as at {@link approve}). False for a run not found.
+   * Whether the owner confirmed the unmeasured form a run writes. An apply run: its own approval
+   * carries the confirmation. An undo writes with its source's host and contract, so the same
+   * form: its own approval carries it, or the approval of the apply run its chain starts from
+   * (followed up by `source_run_id`), which confirmed that form. Not an intermediate undo's: only
+   * the chain's apply run and the undo itself count. Fails closed: a source not found, a cycle, a
+   * chain longer than {@link UNMEASURED_CHAIN_MAX}, and an approval that does not read as one are
+   * unconfirmed.
+   */
+  private unmeasuredConfirmedFor(run: RunRow): boolean {
+    if (approvalConfirmsUnmeasured(run.approved_by)) return true;
+    if (run.kind !== 'undo') return false;
+    const seen = new Set<string>([run.id]);
+    let up = run.source_run_id;
+    for (let depth = 0; depth < UNMEASURED_CHAIN_MAX; depth++) {
+      if (up === null || seen.has(up)) return false;
+      seen.add(up);
+      const source = this.runRow(up);
+      if (source === undefined) return false;
+      if (source.kind === 'apply') return approvalConfirmsUnmeasured(source.approved_by);
+      up = source.source_run_id;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a run writes an unmeasured form ({@link writeFormOfRun}) that the owner has not
+   * confirmed ({@link unmeasuredConfirmedFor}). An apply run approved on a measured form that an
+   * engine update has since made unmeasured, and an undo whose own approval and whose chain's
+   * apply run both lack the confirmation: such a run writes no further until the owner confirms it
+   * on a resume. A run not approved yet has no approval to carry it, so an unmeasured apply run is
+   * unconfirmed until its approval gives it. False for a run not found.
    */
   writeFormUnconfirmed(runId: string): boolean {
     const run = this.runRow(runId);
-    if (run === undefined || run.kind !== 'apply') return false;
-    return this.writeFormOfRun(run) === 'unmeasured' && !approvalConfirmsUnmeasured(run.approved_by);
+    if (run === undefined) return false;
+    return this.writeFormOfRun(run) === 'unmeasured' && !this.unmeasuredConfirmedFor(run);
   }
 
   /**
@@ -4201,8 +4231,12 @@ export class BulkLedger {
     if (this.isShopifyRunSwitchedOff(run)) return { ok: false, reason: 'shopify_off' };
     if (contractWritesMail(run.target_system, run.contract_json)) return { ok: false, reason: 'mail_api' };
     if (params.checksum !== this.computeChecksum(runId)) return { ok: false, reason: 'checksum' };
-    // An undo restores what its source wrote; the source's approver already confirmed the form.
-    if (run.kind === 'apply' && this.writeFormOfRun(run) === 'unmeasured' && params.unmeasuredConfirmed !== true) {
+    // An unmeasured apply run is approved only with the confirmation. An undo writes with its
+    // source's host and contract: it needs one only where neither its chain's apply run nor an
+    // earlier approval of its own gave it (the form may have become unmeasured after that apply
+    // run was approved). It is never refused for good: with the confirmation it is approved.
+    if (this.writeFormOfRun(run) === 'unmeasured' && params.unmeasuredConfirmed !== true
+      && (run.kind === 'apply' || !this.unmeasuredConfirmedFor(run))) {
       return { ok: false, reason: 'unmeasured_unconfirmed' };
     }
     const writing = this.countWriting(runId);
@@ -4287,7 +4321,7 @@ export class BulkLedger {
     checksum: string; maxTargets?: number | undefined;
     /** As at {@link approve}: the engine's marks, for a resume that widens a run that needs its sample seen. */
     marked?: readonly number[] | undefined;
-    /** The owner's confirmation that the run writes an unmeasured form its approval did not confirm
+    /** The owner's confirmation that the run writes an unmeasured form no approval confirmed
      *  ({@link writeFormUnconfirmed}); asked only of such a run. */
     unmeasuredConfirmed?: boolean | undefined;
     /** Who confirmed it, as the route records an approval (`{ auth }` as JSON). */
@@ -4311,8 +4345,9 @@ export class BulkLedger {
     if (params.checksum !== run.approval_checksum || params.checksum !== this.computeChecksum(runId)) {
       return { ok: false, reason: 'checksum' };
     }
-    // A form measured when the run was approved and unmeasured now: the approval did not confirm
-    // it, so the owner does, here. Whatever the run halted on, it goes on only with that.
+    // An unmeasured form no approval confirmed (measured when the run, or an undo's chain, was
+    // approved, and unmeasured now): the owner confirms it here. Whatever the run halted on, it goes
+    // on only with that, and with it, it goes on: an undo is not left stuck for want of it.
     const confirming = this.writeFormUnconfirmed(runId);
     if (confirming && params.unmeasuredConfirmed !== true) return { ok: false, reason: 'unmeasured_unconfirmed' };
     // A resume may widen the cap — after a confirmed probe, the way from one target to N.

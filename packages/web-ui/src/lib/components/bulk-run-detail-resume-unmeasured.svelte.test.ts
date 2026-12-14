@@ -38,6 +38,12 @@ let shown: BulkRunDetailData;
 let resumeBodies: Record<string, unknown>[];
 /** The code each resume is refused with, in order; once used up, the resume is accepted. */
 let refusals: string[];
+/** Every action sent, in order: the route's last segment and the body. */
+let posts: { action: string; body: Record<string, unknown> }[];
+/** The code each approval is refused with, in order; once used up, the approval is accepted. */
+let approveRefusals: string[];
+/** What the run reads as once an action of this name went through. */
+let after: Record<string, BulkRunDetailData>;
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -45,15 +51,21 @@ beforeEach(() => {
 	shown = RUN;
 	resumeBodies = [];
 	refusals = [];
+	posts = [];
+	approveRefusals = [];
+	after = {};
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 		if (init?.method === 'POST') {
-			if (u.endsWith('/resume')) {
-				resumeBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-				const code = refusals.shift();
-				return code === undefined ? reply({}) : reply({ error: 'engine English', code }, 409);
-			}
+			const action = u.slice(u.lastIndexOf('/') + 1);
+			const body = (init.body === undefined || init.body === null ? {} : JSON.parse(String(init.body))) as Record<string, unknown>;
+			posts.push({ action, body });
+			const code = action === 'resume' ? refusals.shift() : action === 'approve' ? approveRefusals.shift() : undefined;
+			if (action === 'resume') resumeBodies.push(body);
+			if (code !== undefined) return reply({ error: 'engine English', code }, 409);
+			const next = after[action];
+			if (next !== undefined) shown = next;
 			return reply({});
 		}
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
@@ -139,5 +151,181 @@ describe('writing on a run whose form became unmeasured after its approval', () 
 		writeOn().click();
 		await settle();
 		expect(resumeBodies).toEqual([{ checksum: 'c1' }, { checksum: 'c1', unmeasuredConfirmed: true }]);
+	});
+});
+
+const errorLines = (): string[] => [...target.querySelectorAll('[data-testid="bulk-action-error"]')].map((p) => p.textContent?.trim() ?? '');
+
+describe('confirming the probe of a run whose form became unmeasured after its approval', () => {
+	// Halted at its probe: one target written, waiting for the owner to check it.
+	const AT_PROBE: BulkRunDetailData = {
+		...RUN, haltKey: 'probeRequired', haltReason: 'probeRequired', probeConfirmed: false, maxTargets: null,
+		probe: { key: 'gid://shopify/Product/1', fields: ['title'], found: true },
+	};
+	// The probe confirmed, halted at its maximum of one: writing on goes on under a higher maximum.
+	const PROBE_CONFIRMED: BulkRunDetailData = { ...RUN, haltKey: 'maxTargets', haltReason: 'maxTargets', probeConfirmed: true, maxTargets: 1, probe: null };
+	const go = (): HTMLButtonElement =>
+		[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('bulk.probe.continue'))!;
+	const probeBox = (): HTMLInputElement => target.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+	const probeConfirmBox = (): HTMLInputElement | null => target.querySelector<HTMLInputElement>('[data-testid="bulk-probe-unmeasured-confirm"]');
+
+	it('asks for the confirmation where the engine refuses writing on without it, never in the engine\'s words, and a click with the tick writes on', async () => {
+		shown = AT_PROBE;
+		refusals = ['unmeasured_unconfirmed'];
+		after = { 'confirm-probe': PROBE_CONFIRMED, resume: { ...PROBE_CONFIRMED, haltKey: null, haltReason: null, phase: 'writing' } };
+		await render();
+		expect(probeConfirmBox()).toBeNull();
+		probeBox().click();
+		await settle();
+		go().click();
+		await settle();
+		expect(posts.map((p) => p.action)).toEqual(['confirm-probe', 'resume']);
+		expect(posts[1]!.body).not.toHaveProperty('unmeasuredConfirmed');
+		// The run is loaded again: the probe stands, and writing on asks for the confirmation.
+		expect(errorLines()).toEqual([t('bulk.resume.refused.unmeasured_unconfirmed')]);
+		expect(target.textContent).not.toContain('engine English');
+		expect(confirmBox()).not.toBeNull();
+		expect(block().contains(confirmBox())).toBe(true);
+		expect(writeOn().disabled).toBe(true);
+		confirmBox()!.click();
+		await settle();
+		expect(writeOn().disabled).toBe(false);
+		writeOn().click();
+		await settle();
+		expect(posts.map((p) => p.action)).toEqual(['confirm-probe', 'resume', 'resume']);
+		expect(posts[2]!.body).toMatchObject({ checksum: 'c1', unmeasuredConfirmed: true });
+		expect(errorLines()).toEqual([]);
+	});
+
+	it('asks for it in the probe block where the engine says so, holds the button until it is given, and sends it with the one click', async () => {
+		shown = { ...AT_PROBE, writeFormAsks: true };
+		await render();
+		expect(probeConfirmBox()).not.toBeNull();
+		expect(probeConfirmBox()!.closest('label')?.textContent?.trim()).toBe(t('bulk.resume.unmeasured_confirm'));
+		expect(target.querySelector('[data-testid="bulk-probe-unmeasured-note"]')?.textContent?.trim()).toBe(t('bulk.approve.unmeasured_note'));
+		probeBox().click();
+		await settle();
+		expect(go().disabled).toBe(true);
+		const hint = target.querySelector('[data-testid="bulk-probe-confirm-first"]');
+		expect(hint?.textContent?.trim()).toBe(t('bulk.resume.confirm_first'));
+		expect(go().getAttribute('aria-describedby')).toBe(hint?.id);
+		probeConfirmBox()!.click();
+		await settle();
+		expect(go().disabled).toBe(false);
+		go().click();
+		await settle();
+		expect(posts.map((p) => p.action)).toEqual(['confirm-probe', 'resume']);
+		expect(posts[1]!.body).toMatchObject({ checksum: 'c1', unmeasuredConfirmed: true });
+		expect(errorLines()).toEqual([]);
+	});
+
+	it('does not ask a probe whose run the engine does not ask, and sends no confirmation', async () => {
+		shown = { ...AT_PROBE, writeFormAsks: false };
+		await render();
+		expect(probeConfirmBox()).toBeNull();
+		probeBox().click();
+		await settle();
+		go().click();
+		await settle();
+		expect(posts[1]!.body).not.toHaveProperty('unmeasuredConfirmed');
+	});
+});
+
+describe('writing on again after the confirmation went through', () => {
+	it('does not ask again when the run halts on something else while the page stays open', async () => {
+		shown = { ...RUN, haltKey: 'unavailable' };
+		refusals = ['unmeasured_unconfirmed'];
+		after = { resume: { ...RUN, haltKey: 'unavailable', haltReason: 'unavailable' } };
+		await render();
+		writeOn().click();
+		await settle();
+		expect(confirmBox()).not.toBeNull();
+		confirmBox()!.click();
+		await settle();
+		writeOn().click();
+		await settle();
+		expect(resumeBodies).toEqual([{ checksum: 'c1' }, { checksum: 'c1', unmeasuredConfirmed: true }]);
+		// Halted again on its own reason: the confirmation is recorded, and the page no longer asks.
+		expect(confirmBox()).toBeNull();
+		expect(writeOn().disabled).toBe(false);
+		writeOn().click();
+		await settle();
+		expect(resumeBodies[2]).toEqual({ checksum: 'c1' });
+	});
+});
+
+describe('approving an undo of a run whose form is unmeasured now', () => {
+	const UNDO: BulkRunDetailData = {
+		...RUN, id: 'r1', kind: 'undo', sourceRunId: 'r0', phase: 'previewed', haltKey: null, haltReason: null, applied: 0, probeConfirmed: true, maxTargets: null,
+	};
+	const approveButton = (): HTMLButtonElement =>
+		[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('bulk.undo.approve'))!;
+	const undoBox = (): HTMLInputElement | null => target.querySelector<HTMLInputElement>('[data-testid="bulk-undo-unmeasured-confirm"]');
+
+	it('asks for the confirmation where no approval of its chain gave it, holds the button until it is given, and sends it', async () => {
+		shown = { ...UNDO, writeFormAsks: true };
+		await render();
+		expect(undoBox()).not.toBeNull();
+		expect(undoBox()!.closest('label')?.textContent?.trim()).toBe(t('bulk.approve.unmeasured_confirm'));
+		expect(target.querySelector('[data-testid="bulk-undo-unmeasured-note"]')?.textContent?.trim()).toBe(t('bulk.approve.unmeasured_note'));
+		expect(approveButton().disabled).toBe(true);
+		const hint = target.querySelector('[data-testid="bulk-undo-confirm-first"]');
+		expect(hint?.textContent?.trim()).toBe(t('bulk.approve.confirm_first'));
+		expect(approveButton().getAttribute('aria-describedby')).toBe(hint?.id);
+		undoBox()!.click();
+		await settle();
+		expect(approveButton().disabled).toBe(false);
+		approveButton().click();
+		await settle();
+		expect(posts).toEqual([{ action: 'approve', body: { checksum: 'c1', unmeasuredConfirmed: true } }]);
+	});
+
+	it('does not ask an undo whose chain\'s run confirmed the form, and sends no confirmation', async () => {
+		shown = { ...UNDO, writeFormAsks: false };
+		await render();
+		expect(undoBox()).toBeNull();
+		expect(target.querySelector('[data-testid="bulk-undo-unmeasured-note"]')).toBeNull();
+		expect(approveButton().disabled).toBe(false);
+		approveButton().click();
+		await settle();
+		expect(posts).toEqual([{ action: 'approve', body: { checksum: 'c1' } }]);
+	});
+
+	it('asks for it once the engine refuses the approval without it, in the page\'s words, and approves with it', async () => {
+		shown = UNDO;
+		approveRefusals = ['unmeasured_unconfirmed'];
+		await render();
+		expect(undoBox()).toBeNull();
+		approveButton().click();
+		await settle();
+		expect(errorLines()).toEqual([t('bulk.resume.refused.unmeasured_unconfirmed')]);
+		expect(target.textContent).not.toContain('engine English');
+		expect(undoBox()).not.toBeNull();
+		expect(approveButton().disabled).toBe(true);
+		undoBox()!.click();
+		await settle();
+		approveButton().click();
+		await settle();
+		expect(posts.map((p) => p.body)).toEqual([{ checksum: 'c1' }, { checksum: 'c1', unmeasuredConfirmed: true }]);
+	});
+});
+
+describe('a run whose form became unmeasured where writing on needs a probe of its own', () => {
+	// Approved wide on a probe of the form as it was measured: the probe no longer holds, so the
+	// page offers no writing on (`bulkResumeKind` null).
+	it('says the way there is, planning it again, and promises no confirmation', async () => {
+		shown = { ...RUN, probeConfirmed: false, maxTargets: 2 };
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed_replan'));
+		expect(target.textContent).not.toContain(t('bulk.halt.writeFormUnconfirmed'));
+		expect(target.textContent).not.toContain('engine English');
+		expect(confirmBox()).toBeNull();
+		expect(target.querySelector('[data-testid="bulk-resume-unmeasured-note"]')).toBeNull();
+	});
+
+	it('control: a run whose probe holds keeps the sentence that asks for the confirmation', async () => {
+		await render();
+		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim()).toBe(t('bulk.halt.writeFormUnconfirmed'));
+		expect(confirmBox()).not.toBeNull();
 	});
 });

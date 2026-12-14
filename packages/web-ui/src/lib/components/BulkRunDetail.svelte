@@ -22,7 +22,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
+		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
@@ -55,8 +55,9 @@
 	// The owner asked to discard the run and is shown the confirmation (U-324).
 	let confirmingDiscard = $state(false);
 	let unmeasuredOk = $state(false);
-	// The run the engine refused to write on until its unmeasured form is confirmed: the page then
-	// asks for it there too, whatever the run halted on.
+	// The run the engine refused to approve or write on until its unmeasured form is confirmed: the
+	// page then asks for it there too, whatever the run halted on. Cleared once the act went through,
+	// which recorded the confirmation with the run's approval.
 	let resumeConfirmAsked = $state<string | null>(null);
 	// Unchanged targets fold away: the owner checks what is written and what lynox leaves out.
 	let showUnchanged = $state(false);
@@ -541,6 +542,9 @@
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
+		// Wherever the engine asks for the confirmation of an unmeasured form, the page asks for it
+		// above the button (`resumeConfirmAsked`): never the engine's English.
+		unmeasured_unconfirmed: 'bulk.resume.refused.unmeasured_unconfirmed',
 		purged: 'bulk.purged.sentence',
 		first_judged_run: 'bulk.approve.refused.first_judged_run',
 		sample_unseen: 'bulk.approve.refused.sample_unseen',
@@ -710,7 +714,13 @@
 	function approveUndo(): Promise<void> {
 		return act(async (id) => {
 			if (!run?.checksum) return loadFailedText();
-			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/approve`, { checksum: run.checksum });
+			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/approve`, {
+				checksum: run.checksum,
+				...(undoConfirm ? { unmeasuredConfirmed: unmeasuredOk } : {}),
+			});
+			if (r.ok) resumeConfirmAsked = null;
+			// No approval confirmed the form the undo writes: the page asks for it above the button.
+			else if (r.body.code === 'unmeasured_unconfirmed') { resumeConfirmAsked = id; unmeasuredOk = false; }
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
@@ -741,8 +751,19 @@
 			const confirmed = await post(`/bulk/runs/${encodeURIComponent(id)}/confirm-probe`);
 			if (!confirmed.ok) return refusalOf(confirmed);
 			if (runId !== id) return null;
-			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, { checksum: shown, maxTargets });
+			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, {
+				checksum: shown, maxTargets,
+				...(probeConfirm ? { unmeasuredConfirmed: unmeasuredOk } : {}),
+			});
 			if (r.status === 429) return tf('bulk.probe.confirmed_rate_limited', { button: t('bulk.probe.continue') });
+			if (r.ok) resumeConfirmAsked = null;
+			// No approval confirmed the form the run writes: the probe stands, and writing on waits for
+			// the confirmation. The run is loaded again, so the page offers writing on with it.
+			else if (r.body.code === 'unmeasured_unconfirmed') {
+				resumeConfirmAsked = id;
+				await load({ quiet: true });
+				return t('bulk.resume.refused.unmeasured_unconfirmed');
+			}
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
@@ -869,6 +890,8 @@
 				unmeasuredOk = false;
 				return t('bulk.resume.refused.unmeasured_unconfirmed');
 			}
+			// Written on: the confirmation is recorded with the approval, and a later halt does not ask again.
+			if (r.ok) resumeConfirmAsked = null;
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}
@@ -1009,6 +1032,11 @@
 	// Writing on asks for the confirmation of an unmeasured form: the run halted for it, or the engine
 	// refused writing on without it.
 	const resumeConfirm = $derived(run !== null && (bulkResumeNeedsConfirm(run) || resumeConfirmAsked === run.id));
+	// Confirming the probe writes on: where the engine asks for the confirmation, the probe block asks
+	// for it too, and the one click sends both.
+	const probeConfirm = $derived(run !== null && (run.writeFormAsks === true || resumeConfirmAsked === run.id));
+	// An undo is asked only where no approval of its chain confirmed the form it writes.
+	const undoConfirm = $derived(run !== null && (bulkUndoNeedsConfirm(run) || resumeConfirmAsked === run.id));
 	// Writing on was refused for good: only where the page offers writing on at all. A refusal that
 	// answers after a load the owner set off can meet a run that halted otherwise meanwhile.
 	/** An undo refused because the run it takes back changed since it was planned (`undo_stale`). */
@@ -2097,9 +2125,17 @@
 						<input type="number" class={inputClass} min="1" max={bulkApproveMost(run)} bind:value={maxTargets} />
 						{t('bulk.probe.targets')}
 					</label>
+					{#if probeConfirm}
+						<!-- Writing on past the probe asks for the confirmation of the unmeasured form no approval gave: the same note and statement as at writing on, sent with the one click. -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-probe-unmeasured-note">{unmeasuredNote}</p>
+						<label class="flex gap-2 items-start text-sm">
+							<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-probe-unmeasured-confirm" />
+							<span>{t('bulk.resume.unmeasured_confirm')}</span>
+						</label>
+					{/if}
 					<div class="flex flex-wrap gap-2">
-						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen}
-							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
+						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen || (probeConfirm && !unmeasuredOk)}
+							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : probeConfirm && !unmeasuredOk ? 'bulk-probe-confirm-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
 						<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.probe.undo_one')}</button>
 					</div>
 					{#if hopelessReason === null && sampleRefusal && actionError}
@@ -2109,6 +2145,8 @@
 					{:else if hopelessReason === null && !probeOk}
 						<!-- The sample first; once it was seen, what still holds the button is the tick. -->
 						<p id="bulk-probe-tick-first" class="text-xs text-text-subtle" data-testid="bulk-probe-tick-first">{t('bulk.probe.tick_first')}</p>
+					{:else if hopelessReason === null && probeConfirm && !unmeasuredOk}
+						<p id="bulk-probe-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-probe-confirm-first">{t('bulk.resume.confirm_first')}</p>
 					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-probe-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-probe-hopeless">{hopelessReason}</p>
@@ -2133,15 +2171,25 @@
 							</ul>
 						</div>
 					{/if}
+					{#if undoConfirm && !staleUndo}
+						<!-- The form the undo writes is unmeasured now, and no approval of its chain confirmed it: the approval's note and statement. -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-undo-unmeasured-note">{unmeasuredNote}</p>
+						<label class="flex gap-2 items-start text-sm">
+							<input type="checkbox" bind:checked={unmeasuredOk} class="mt-1" data-testid="bulk-undo-unmeasured-confirm" />
+							<span>{unmeasuredConfirmation}</span>
+						</label>
+					{/if}
 					<div class="flex flex-wrap gap-2">
 						<!-- The ledger refuses an approval with nothing to write (`nothing_to_apply`): every target that would get a value back taken out, or every target refused. -->
-						<button type="button" class={btnPrimary} disabled={busy || hopelessReason !== null || creates.length !== run.changes.delete || bulkWriting(run) === 0}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : bulkWriting(run) === 0 ? 'bulk-undo-approve-explain' : undefined} onclick={approveUndo}>{t('bulk.undo.approve')}</button>
+						<button type="button" class={btnPrimary} disabled={busy || hopelessReason !== null || creates.length !== run.changes.delete || bulkWriting(run) === 0 || (undoConfirm && !unmeasuredOk)}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : bulkWriting(run) === 0 ? 'bulk-undo-approve-explain' : undoConfirm && !unmeasuredOk ? 'bulk-undo-confirm-first' : undefined} onclick={approveUndo}>{t('bulk.undo.approve')}</button>
 						<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 					</div>
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
 						{@render staleSource()}
+					{:else if undoConfirm && !unmeasuredOk && bulkWriting(run) > 0}
+						<p id="bulk-undo-confirm-first" class="text-xs text-text-subtle" data-testid="bulk-undo-confirm-first">{t('bulk.approve.confirm_first')}</p>
 					{/if}
 				</div>
 			{:else if canUndo}
