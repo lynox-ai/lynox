@@ -7,14 +7,21 @@
  * - every link, e-mail address, phone number and script marker of the target stands in the
  *   source of the same key, hidden ones included (`markersOf`);
  * - every number of the target stands in the source, counted: a number written twice needs two
- *   in the source. Thousands separators and the decimal comma are read alike on both sides;
+ *   in the source, a measure needs the same unit, a number without one a number without one.
+ *   Thousands separators, the decimal comma, trailing decimal zeros and the French, Italian and
+ *   German spellings of a unit are read alike on both sides. Every run of digits counts too,
+ *   wherever it stands (`CHF19.90`, `2x500`, `m²`), so a number glued to a word is no hidden one;
+ * - a character reference (`&#x37;`, `&amp;`) stands in the target only as the source writes it:
+ *   a page may show it as the character it names;
  * - the SEO value check (`checkSeoText`) holds for the target, with the source as the value it
  *   replaces, so a domain the source names is no new one; it refuses any e-mail address;
  * - a meta title holds at most 60 characters, a meta description at most 155;
  * - the target holds only Latin letters (Basic Latin, Latin-1, Latin Extended-A) and the
- *   punctuation French and Italian typography uses: no letter of another script that looks like
- *   a Latin one, no control or format character;
- * - the target's length stays within a band of the source's.
+ *   punctuation French and Italian typography uses, or a character the source holds itself
+ *   (`€`, `™`): no letter of another script that looks like a Latin one, and never a control or
+ *   format character, the source's own included. A superscript or a vulgar fraction needs the
+ *   source to hold it;
+ * - the source holds text, and the target's length stays within a band of the source's.
  * A new proper name is no refusal: {@link translationNewNames} lists the words a reviewer must see.
  */
 
@@ -29,11 +36,13 @@ export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
 export type TranslationRefusal =
   | 'new_link' | 'new_email' | 'new_phone' | 'new_script'
   | 'new_number'
+  | 'character_reference'
   | 'seo_link' | 'seo_address' | 'seo_markup'
   | 'too_long'
   | 'foreign_character'
   | 'length_out_of_band'
-  | 'empty';
+  | 'empty'
+  | 'empty_source';
 
 /** The most characters a meta title and a meta description hold, as search results show them. */
 export const META_TITLE_MAX = 60;
@@ -63,53 +72,107 @@ const SEO_REFUSAL = { link: 'seo_link', address: 'seo_address', markup: 'seo_mar
  *  the curly single and double quotes, the en and em dash, the ellipsis. */
 const TYPOGRAPHY = new Set(['\u202f', '\u2019', '\u201c', '\u201d', '\u2013', '\u2014', '\u2026']);
 
-/** Whether a character may stand in a target: printable Basic Latin, Latin-1 but its controls and
- *  the soft hyphen (a format character a page does not show), Latin Extended-A, and {@link TYPOGRAPHY}. */
+/** Latin-1 characters that are a number: the superscripts one to three and the vulgar fractions. */
+const NUMBER_SIGNS = new Set([0xb2, 0xb3, 0xb9, 0xbc, 0xbd, 0xbe]);
+
+/** Whether a character may stand in any target: printable Basic Latin, Latin-1 but its controls,
+ *  the soft hyphen (a format character a page does not show) and {@link NUMBER_SIGNS}, Latin
+ *  Extended-A, and {@link TYPOGRAPHY}. */
 function allowedChar(ch: string): boolean {
   const point = ch.codePointAt(0)!;
   if (point >= 0x20 && point <= 0x7e) return true;
-  if (point >= 0xa0 && point <= 0xff) return point !== 0xad;
+  if (point >= 0xa0 && point <= 0xff) return point !== 0xad && !NUMBER_SIGNS.has(point);
   if (point >= 0x100 && point <= 0x17f) return true;
   return TYPOGRAPHY.has(ch);
 }
 
-/** Characters between digits that group thousands: a space, a no-break space, a narrow no-break
- *  space, a thin space, an apostrophe (straight or curly). */
-const GROUP_GAP = /(?<=\p{Nd})[ \u00a0\u202f\u2009'\u2019](?=\p{Nd}{3}(?!\p{Nd}))/gu;
+/** Characters no target holds, whatever the source does: controls, format characters (the
+ *  direction marks and overrides among them), line and paragraph separators. */
+const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/** A character reference as a page reads one: numeric, decimal or hex, or named. */
+const CHARACTER_REFERENCE = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/giu;
+
+/** Characters between digits that group thousands, after NFKC (which reads every no-break and
+ *  thin space as a space): a space, an apostrophe (straight or curly). */
+const GROUP_GAP = /(?<=\p{Nd})[ '\u2019](?=\p{Nd}{3}(?!\p{Nd}))/gu;
 
 /** A number grouped by `.` in threes, and nothing of a number after it: `1.000` and `12.500.000`
  *  are thousands, `1.5`, `1.50` and `1.000,5` are not read here. */
 const DOT_GROUPED = /(?<![\p{Nd}.,])\p{Nd}{1,3}(?:\.\p{Nd}{3})+(?![\p{Nd}]|[.,]\p{Nd})/gu;
 
-/** The numbers a text states, thousands separators read alike: `1.000`, `1 000` and `1'000` are one
- *  thousand; `numbersIn` then reads a comma as the decimal point, so `1,500` is one and a half. */
-function numbersOf(text: string): TokenAt[] {
-  const ungrouped = text.normalize('NFKC').replace(GROUP_GAP, '').replace(DOT_GROUPED, (m) => m.replace(/\./g, ''));
-  return numbersIn(ungrouped);
+/** A decimal number, comma or point: compared without its trailing zeros, so `1,50` and `1,5` are
+ *  one value and `1,0` is `1`. */
+const DECIMAL = /(\p{Nd}+)[.,](\p{Nd}+)/gu;
+
+/**
+ * The spellings of a unit that `numbersIn` does not read, in French, Italian and German, each
+ * with the unit it is read as. A closed list: a unit it does not hold leaves its number bare, and
+ * a bare number is carried only by a bare one.
+ */
+export const UNIT_SPELLINGS: Readonly<Record<string, string>> = Object.freeze({
+  litre: 'l', litres: 'l', litro: 'l', litri: 'l',
+  millilitre: 'ml', millilitres: 'ml', millilitro: 'ml', millilitri: 'ml', milliliter: 'ml',
+  centilitre: 'cl', centilitres: 'cl', centilitro: 'cl', centilitri: 'cl', zentiliter: 'cl',
+  'décilitre': 'dl', 'décilitres': 'dl', decilitro: 'dl', decilitri: 'dl', deziliter: 'dl',
+  gramme: 'g', grammes: 'g', grammo: 'g', grammi: 'g', gramm: 'g',
+  kilogramme: 'kg', kilogrammes: 'kg', chilogrammo: 'kg', chilogrammi: 'kg', kilogramm: 'kg',
+  milligramme: 'mg', milligrammes: 'mg', milligrammo: 'mg', milligrammi: 'mg', milligramm: 'mg',
+  'mètre': 'm', 'mètres': 'm', metro: 'm', metri: 'm', meter: 'm',
+  'centimètre': 'cm', 'centimètres': 'cm', centimetro: 'cm', centimetri: 'cm', zentimeter: 'cm',
+  'millimètre': 'mm', 'millimètres': 'mm', millimetro: 'mm', millimetri: 'mm', millimeter: 'mm',
+  'kilomètre': 'km', 'kilomètres': 'km', chilometro: 'km', chilometri: 'km', kilometer: 'km',
+  'pièce': 'stk', 'pièces': 'stk', pezzo: 'stk', pezzi: 'stk',
+});
+
+/** A number and a spelling of {@link UNIT_SPELLINGS} after it, longest spelling first. */
+const SPELLED_UNIT = new RegExp(
+  String.raw`(\p{Nd}\s?)(${Object.keys(UNIT_SPELLINGS).sort((a, b) => b.length - a.length).join('|')})(?![\p{L}\p{Nd}])`,
+  'giu',
+);
+
+/** A text as its numbers are compared: NFKC (`²` is `2`, `½` is `1⁄2`), thousands separators
+ *  dropped, decimals without trailing zeros, a spelled unit as the unit `numbersIn` reads. */
+function numberText(text: string): string {
+  return text.normalize('NFKC')
+    .replace(GROUP_GAP, '')
+    .replace(DOT_GROUPED, (m) => m.replace(/\./g, ''))
+    .replace(DECIMAL, (_m, whole: string, part: string) => {
+      const kept = part.replace(/0+$/u, '');
+      return kept === '' ? whole : `${whole}.${kept}`;
+    })
+    .replace(SPELLED_UNIT, (_m, number: string, spelled: string) => `${number}${UNIT_SPELLINGS[spelled.toLowerCase()] ?? spelled}`);
+}
+
+/** Every key of `wanted` stands in `held` as often. */
+function contained(held: readonly string[], wanted: readonly string[]): boolean {
+  const left = new Map<string, number>();
+  for (const k of held) left.set(k, (left.get(k) ?? 0) + 1);
+  for (const k of wanted) {
+    const n = left.get(k) ?? 0;
+    if (n === 0) return false;
+    left.set(k, n - 1);
+  }
+  return true;
+}
+
+function tokensOf(text: string): string[] {
+  return numbersIn(text).map((t: TokenAt) => `${t.value}|${t.unit}`);
+}
+
+function digitRunsOf(text: string): string[] {
+  return text.match(/\p{Nd}+/gu) ?? [];
 }
 
 /**
- * Whether every number of `target` stands in `source`, counted. A number with a unit needs the same
- * value and unit; one without a unit is carried by any of the source's of the same value ("3 pièces"
- * for "3 Stück", a unit this does not know). Those with a unit are matched first, so a bare number
- * never takes the one a measure needs.
+ * Whether every number of `target` stands in `source`, counted: each number and measure as
+ * `numbersIn` reads it, value and unit alike (a number without a unit only by one without), and
+ * each run of digits wherever it stands.
  */
 function numbersCarried(source: string, target: string): boolean {
-  const left = new Map<string, number>();
-  for (const t of numbersOf(source)) left.set(`${t.value}|${t.unit}`, (left.get(`${t.value}|${t.unit}`) ?? 0) + 1);
-  const wanted = numbersOf(target);
-  for (const t of wanted.filter((w) => w.unit !== '')) {
-    const key = `${t.value}|${t.unit}`;
-    const n = left.get(key) ?? 0;
-    if (n === 0) return false;
-    left.set(key, n - 1);
-  }
-  for (const t of wanted.filter((w) => w.unit === '')) {
-    const key = [...left.keys()].find((k) => k.startsWith(`${t.value}|`) && left.get(k)! > 0);
-    if (key === undefined) return false;
-    left.set(key, left.get(key)! - 1);
-  }
-  return true;
+  const from = numberText(source);
+  const to = numberText(target);
+  return contained(tokensOf(from), tokensOf(to)) && contained(digitRunsOf(from), digitRunsOf(to));
 }
 
 function length(text: string): number {
@@ -123,15 +186,22 @@ function length(text: string): number {
  * meta text the SEO check refuses one.
  */
 export function translationRefusal(key: TranslationKey, source: string, target: string): TranslationRefusal | null {
+  if (source.trim() === '') return 'empty_source';
   if (target.trim() === '') return 'empty';
+  const own = new Set(Array.from(source));
   for (const ch of target) {
-    if (!allowedChar(ch)) return 'foreign_character';
+    if (NEVER.test(ch) || !(allowedChar(ch) || own.has(ch))) return 'foreign_character';
   }
   const had = markersOf(source);
   for (const [kind, found] of markersOf(target)) {
     for (const marker of found) {
       if (!had.get(kind)!.has(marker)) return MARKER_REFUSAL[kind];
     }
+  }
+  // After the markers, so a link a reference hides is refused as the link it is.
+  const references = new Set(Array.from(source.matchAll(CHARACTER_REFERENCE), (m) => m[0].toLowerCase()));
+  for (const m of target.matchAll(CHARACTER_REFERENCE)) {
+    if (!references.has(m[0].toLowerCase())) return 'character_reference';
   }
   if (!numbersCarried(source, target)) return 'new_number';
   const seo = checkSeoText('shopify', SEO_FIELD_OF[key], target, source, []);
@@ -174,6 +244,12 @@ function wordsOf(text: string): { word: string; opens: boolean }[] {
  * sentence and that `source` does not hold in any case or accent. A translation names what the
  * source names; a new name may be a competitor's brand or a place the product is not from. Each
  * once, in the order the target has them.
+ *
+ * A word that opens the text or a sentence is never listed: a translation renders the source's
+ * first word ("Olivenöl" as "Huile"), so nearly every first word would be one, and a brand the
+ * source already puts first is no new name. What is left is a name made up and put first; the
+ * back-translation, read on its own, and the review of every row before a translation run is
+ * released are what show it.
  */
 export function translationNewNames(source: string, target: string): string[] {
   const held = new Set(wordsOf(source).map((w) => folded(w.word)));

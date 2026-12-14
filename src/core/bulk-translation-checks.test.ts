@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LENGTH_RATIO_MAX, LENGTH_RATIO_MIN, LENGTH_SLACK, META_DESCRIPTION_MAX, META_TITLE_MAX,
-  translationNewNames, translationRefusal,
+  UNIT_SPELLINGS, translationNewNames, translationRefusal,
 } from './bulk-translation-checks.js';
 
 /** A character by its code point, so this file holds no invisible one as written. */
@@ -17,9 +17,14 @@ describe('translationRefusal: markers', () => {
     expect(translationRefusal('meta_description', de, fr)).toBeNull();
   });
 
-  it('refuses an e-mail address even where the source holds it: the stricter check holds', () => {
-    const de = 'Fragen an info@example.ch';
-    expect(translationRefusal('meta_description', de, 'Questions à info@example.ch')).toBe('seo_address');
+  it('refuses an e-mail address in every key even where the source holds it: the stricter check holds', () => {
+    for (const key of ['title', 'meta_title', 'meta_description'] as const) {
+      expect(translationRefusal(key, 'Fragen an info@example.ch', 'Questions à info@example.ch')).toBe('seo_address');
+    }
+  });
+
+  it('refuses a phone number the source writes another way: its digits differ', () => {
+    expect(translationRefusal('title', 'Bestellung +41 44 123 45 67', 'Commande 044 123 45 67')).toBe('new_number');
   });
 
   it('refuses a link, an e-mail address and a phone number the source does not hold', () => {
@@ -51,7 +56,7 @@ describe('translationRefusal: numbers', () => {
     expect(translationRefusal('title', 'Gewicht 1.000 g', `Poids 1${THIN}000 g`)).toBe('foreign_character');
   });
 
-  it('reads 1.500 as a thousand and 1,500 as one and a half, so neither stands for the other', () => {
+  it('reads 1.500 as fifteen hundred and 1,500 as one and a half, so neither stands for the other', () => {
     expect(translationRefusal('title', 'Gewicht 1.500 kg netto', 'Poids 1,500 kg net')).toBe('new_number');
     expect(translationRefusal('title', 'Gewicht 1,500 kg netto', 'Poids 1 500 kg net')).toBe('new_number');
     expect(translationRefusal('title', 'Gewicht 1.500 kg netto', 'Poids 1 500 kg net')).toBeNull();
@@ -67,8 +72,45 @@ describe('translationRefusal: numbers', () => {
     expect(translationRefusal('title', 'Set 2 Gläser, 2 Deckel', 'Lot 2 verres, 2 couvercles')).toBeNull();
   });
 
-  it('carries a bare number by the source one of the same value under a unit it does not read', () => {
-    expect(translationRefusal('title', 'Teller 3 Stück', 'Assiettes lot de 3 pièces')).toBeNull();
+  it('carries a bare number only by a bare one: a unit the spellings do not hold leaves it bare', () => {
+    expect(translationRefusal('title', 'Set 2 Gläser', 'Lot de 2 verres')).toBeNull();
+    expect(translationRefusal('title', 'Vitamin C 500 mg', 'Vitamine C 500 µg')).toBe('new_number');
+    expect(translationRefusal('title', 'Ofen bis 200 °C', 'Four jusqu’à 200 °F')).toBe('new_number');
+  });
+
+  it('reads 1,5 and 1,50 as one value, and 1,0 as 1, but 15 and 150 as two', () => {
+    expect(translationRefusal('title', 'Flasche 1,50 l', 'Bouteille 1,5 l')).toBeNull();
+    expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1,50 l')).toBeNull();
+    expect(translationRefusal('title', 'Kanne 1,0 l', 'Carafe 1 l')).toBeNull();
+    expect(translationRefusal('title', 'Preis 15', 'Prix 150')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis 150', 'Prix 15')).toBe('new_number');
+  });
+
+  it('reads digits glued to a letter as a number', () => {
+    expect(translationRefusal('title', 'Olivenöl', 'Huile CHF19.90')).toBe('new_number');
+    expect(translationRefusal('title', 'Olivenöl 500 ml', 'Huile 2x500 ml')).toBe('new_number');
+    expect(translationRefusal('title', 'Olivenöl 2x500 ml', 'Huile 2x500 ml')).toBeNull();
+  });
+
+  it('reads digits glued to a dot as a number', () => {
+    expect(translationRefusal('title', 'Olivenöl', 'Huile réf.4711')).toBe('new_number');
+    expect(translationRefusal('title', 'Olivenöl Art.4711', 'Huile réf.4711')).toBeNull();
+  });
+
+  it('reads a superscript as its digit, counted', () => {
+    // Glued to a letter: only the runs of digits read them.
+    expect(translationRefusal('title', 'Würfel x³ oder Fläche x²', 'Cube x² ou surface x²')).toBe('new_number');
+    expect(translationRefusal('title', 'Würfel x³ oder Fläche x²', 'Cube x³ ou surface x²')).toBeNull();
+  });
+
+  it('reads a vulgar fraction as its digits, counted', () => {
+    expect(translationRefusal('title', 'Rezept ½ Tasse und ¼ Tasse', 'Recette ½ tasse et ½ tasse')).toBe('new_number');
+    expect(translationRefusal('title', 'Rezept ½ Tasse und ¼ Tasse', 'Recette ½ tasse et ¼ tasse')).toBeNull();
+  });
+
+  it('reads a gap before three digits as grouping, so 3 750 ml stands for 3750 ml', () => {
+    // The strict reading would refuse an ordinary French thousand; this one is shown in the review.
+    expect(translationRefusal('title', 'Fass 3750 ml', 'Fût 3 750 ml')).toBeNull();
   });
 
   it('never lets a bare number take the measure a unit needs', () => {
@@ -78,6 +120,53 @@ describe('translationRefusal: numbers', () => {
 
   it('does not carry a measure by the same value under another unit', () => {
     expect(translationRefusal('title', 'Kanne 2 l', 'Carafe 2 kg')).toBe('new_number');
+  });
+});
+
+describe('translationRefusal: spelled units', () => {
+  // Each spelling, written out: a spelling dropped from the list leaves its number bare, and a bare
+  // number is not carried by a measure.
+  const SPELLED: ReadonlyArray<readonly [string, string]> = [
+    ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
+    ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'], ['milliliter', 'ml'],
+    ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'], ['zentiliter', 'cl'],
+    ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'], ['deziliter', 'dl'],
+    ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'], ['gramm', 'g'],
+    ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'], ['kilogramm', 'kg'],
+    ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'], ['milligramm', 'mg'],
+    ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'], ['meter', 'm'],
+    ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'], ['zentimeter', 'cm'],
+    ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'], ['millimeter', 'mm'],
+    ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'], ['kilometer', 'km'],
+    ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'],
+  ];
+
+  it.each(SPELLED)('reads "5 %s" as 5 %s', (spelled, unit) => {
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${spelled}`)).toBeNull();
+  });
+
+  it('holds exactly the spellings written out above', () => {
+    expect(Object.keys(UNIT_SPELLINGS).sort()).toEqual(SPELLED.map(([w]) => w).sort());
+  });
+
+  it('reads a spelling in any case and refuses it under another value', () => {
+    expect(translationRefusal('title', 'Inhalt 5 l', 'Contenu 5 Litres')).toBeNull();
+    expect(translationRefusal('title', 'Inhalt 5 l', 'Contenu 6 litres')).toBe('new_number');
+    expect(translationRefusal('title', 'Inhalt 5 kg', 'Contenu 5 litres')).toBe('new_number');
+  });
+});
+
+describe('translationRefusal: character references', () => {
+  it('refuses a character reference the source does not write', () => {
+    expect(translationRefusal('title', 'Olivenöl 500 ml', 'Huile &#x37;&#x35;&#x30; ml')).toBe('character_reference');
+    expect(translationRefusal('title', 'Olivenöl', 'Huile&#x202e; d’olive')).toBe('character_reference');
+    expect(translationRefusal('title', 'Olivenöl', 'Huile d&#x430;rtisanale')).toBe('character_reference');
+    expect(translationRefusal('title', 'Öl und Essig', 'Huile &#38; vinaigre')).toBe('character_reference');
+    expect(translationRefusal('title', 'Öl und Essig', 'Huile &amp; vinaigre')).toBe('character_reference');
+  });
+
+  it('passes a character reference the source writes itself', () => {
+    expect(translationRefusal('title', 'Öl &amp; Essig', 'Huile &amp; vinaigre')).toBeNull();
   });
 });
 
@@ -151,6 +240,23 @@ describe('translationRefusal: characters', () => {
     // The low German opening quote is not French or Italian typography.
     expect(translationRefusal('title', 'Olivenöl', `${c(0x201e)}Huile”`)).toBe('foreign_character');
   });
+
+  it('passes a character outside the list that the source holds, and refuses it otherwise', () => {
+    expect(translationRefusal('title', 'Olivenöl 9,90 €', 'Huile 9,90 €')).toBeNull();
+    expect(translationRefusal('title', 'Olivarra™ Olivenöl', 'Huile Olivarra™')).toBeNull();
+    expect(translationRefusal('title', 'Olivenöl 9,90', 'Huile 9,90 €')).toBe('foreign_character');
+  });
+
+  it('refuses a superscript or a vulgar fraction the source does not hold', () => {
+    expect(translationRefusal('title', 'Fläche 10 m', 'Surface 10 m²')).toBe('foreign_character');
+    expect(translationRefusal('title', 'Rezept 1 Tasse', 'Recette ½ tasse')).toBe('foreign_character');
+  });
+
+  it('refuses a format or control character even where the source holds it', () => {
+    for (const point of [0x200b, 0x202e, 0xad, 0x09]) {
+      expect(translationRefusal('title', `Oliven${c(point)}öl`, `Huile${c(point)} d’olive`), point.toString(16)).toBe('foreign_character');
+    }
+  });
 });
 
 describe('translationRefusal: length band', () => {
@@ -174,6 +280,11 @@ describe('translationRefusal: length band', () => {
   it('refuses an empty or blank target', () => {
     expect(translationRefusal('title', 'Olivenöl', '')).toBe('empty');
     expect(translationRefusal('title', 'Olivenöl', '   ')).toBe('empty');
+  });
+
+  it('refuses any target of an empty or blank source: there is nothing to translate', () => {
+    expect(translationRefusal('title', '', 'Huile')).toBe('empty_source');
+    expect(translationRefusal('title', '  ', 'Huile')).toBe('empty_source');
   });
 });
 
