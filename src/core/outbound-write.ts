@@ -1240,7 +1240,7 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders' },
   // WooCommerce's mobile app routes sign the app in to the shop: they issue an application
   // password for the user and revoke it. Every write under them counts.
-  { path: WOO('mobile-app(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s mobile app route can issue a new password that signs in as this user on another device' },
+  { path: WOO('mobile-app(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s mobile app route can issue a new password with which another device signs in as the user this request is signed in with' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
@@ -1264,8 +1264,8 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // delete a product, its stock fields included (src/Internal/Abilities). A read-only ability runs
   // by GET and keeps its flow; every other run counts, whichever plugin registered the ability, and
   // so does every write to a route that serves the abilities over MCP.
-  { path: WP_ABILITIES, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing an order\'s status, which emails the customer, adding a note it emails to the customer, or changing a product\'s stock' },
-  { path: WP_MCP, fields: 'any', effect: 'third_party_mail', says: 'an MCP route on the site can run an ability a plugin registered, such as WooCommerce changing an order\'s status, which emails the customer, adding a note it emails to the customer, or changing a product\'s stock' },
+  { path: WP_ABILITIES, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
+  { path: WP_MCP, fields: 'any', effect: 'third_party_mail', says: 'An MCP route on the site can run an ability a plugin registered, such as WooCommerce changing a product\'s stock, or changing an order\'s status or adding a customer note to it, which can email the customer' },
   { path: WP_XMLRPC, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
@@ -1369,6 +1369,7 @@ export function outboundEffectReasons(
       || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
     if (hit && !reasons.includes(entry.says)) reasons.push(entry.says);
   }
+  if (reading.toolCall && !reasons.includes(TOOL_CALL_SAYS)) reasons.push(TOOL_CALL_SAYS);
   if (reading.unclear) {
     const unclear = UNCLEAR_SAYS[reading.unclearWhy ?? 'route'];
     if (!reasons.includes(unclear)) reasons.push(unclear);
@@ -1417,7 +1418,24 @@ interface WriteRequestReading {
    * reads as an entry that cannot be read.
    */
   readonly metaValues: readonly unknown[];
+  /**
+   * It calls a tool of an MCP server, on any host: a JSON-RPC request with the method
+   * `tools/call`, alone or in a batch, or a body not read that names that method. A WordPress
+   * site serves its abilities over MCP on routes a plugin may name freely, and a tool there runs
+   * the same abilities as the abilities route; elsewhere a tool's effect is not known either.
+   * Another JSON-RPC method keeps its flow.
+   */
+  readonly toolCall: boolean;
 }
+
+/** A JSON-RPC request with the method `tools/call`, alone or as an element of a batch. */
+function callsMcpTool(json: unknown): boolean {
+  const one = (value: unknown): boolean => isObjectValue(value) && Object.hasOwn(value, 'jsonrpc')
+    && typeof value['method'] === 'string' && value['method'].trim().toLowerCase() === 'tools/call';
+  return Array.isArray(json) ? json.some(one) : one(json);
+}
+/** `tools/call` in a body that was not parsed, its slash as written or escaped. */
+const NAMES_TOOL_CALL = /tools(?:\/|\\\/|\\u002f)call/i;
 
 /**
  * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
@@ -1456,7 +1474,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [] }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1474,6 +1492,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const fields = new Set<string>();
   const jsonBodies: unknown[] = [];
   const metaValues: unknown[] = [];
+  let toolCall = false;
   const addRoute = (value: string): void => {
     const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
     routes.push(route.path);
@@ -1533,6 +1552,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     }
     // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
     if (jsonAlone && parses) continue;
+    if (!parses) toolCall ||= NAMES_TOOL_CALL.test(text);
     if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
     for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
@@ -1548,6 +1568,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   }
   for (const json of jsonBodies) for (const name of jsonFieldNames(json)) fields.add(name);
   for (const json of jsonBodies) metaValues.push(...jsonMetaValues(json));
+  for (const json of jsonBodies) toolCall ||= callsMcpTool(json);
   // Only a request that may reach WordPress is unclear for these reasons: elsewhere a `+` or `;`
   // in a path is plain data, and a write there keeps its grant.
   // A path that does not normalize cleanly is read every way a server may decode it: WordPress
@@ -1558,7 +1579,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const legacyApi = namesLegacyApi(url, parsed, body);
   const routeUnclear = (unclear || routeUnread) && wordpress;
   const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues };
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField, metaValues, toolCall };
 }
 
 /**
@@ -1632,6 +1653,9 @@ export const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
   part_unread: 'a part of this request cannot be read here, so what it sets is not known',
 };
 
+/** The fixed text a write that calls a tool of an MCP server gets ({@link WriteRequestReading.toolCall}). */
+export const TOOL_CALL_SAYS = 'A tool call to an MCP server runs a tool the server offers, which on a WordPress site can change a product\'s stock, or change an order\'s status or add a customer note to it, which can email the customer';
+
 /**
  * The entries of {@link OUTBOUND_EFFECT_FIELDS} on a reading's routes, in table order. A path that
  * does not normalize cleanly counts for the entries bound to its host, as in
@@ -1659,6 +1683,7 @@ function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null
     const metaField = reading.everyField ? 'meta_data' : reading.metaValues.map((v) => metaDataField(v, fields, meta)).find((f) => f !== null);
     if (metaField !== undefined) return { field: metaField, effect: entry.effect, says: entry.says };
   }
+  if (reading.toolCall) return { field: 'method', effect: 'third_party_mail', says: TOOL_CALL_SAYS };
   if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS[reading.unclearWhy ?? 'route'] };
   return null;
 }

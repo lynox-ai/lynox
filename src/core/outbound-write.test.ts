@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -1361,7 +1361,7 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a file whose name only ends like the XML-RPC endpoint', 'https://shop.example.com/myxmlrpc.php', 'POST', '{}'],
       ['a namespace whose name only starts like the abilities route', `${WP}/wp-abilitiesx/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
       ['a namespace whose name only ends like the abilities route', `${WP}/my-wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
-      ['a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['an ordinary write to a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"name":"x"}'],
       ['a route whose name only starts like WooCommerce\'s MCP route', `${WP}/woocommerce/mcpx`, 'POST', '{}'],
       ['a route under the admin whose name only starts like the mobile app routes', `${WP}/wc-admin/mobile-appx/qr-login-token`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
@@ -2605,5 +2605,42 @@ describe('outboundEffectReasons', () => {
     expect(says(`${WC}/orders/7`, four)).toEqual([]);
     expect(says(`${WC}/orders/7`, '{"customer_note":"x"}')).toEqual([]);
     expect(outboundEffectReasons(`${WC}/orders/7`, 'GET', '{"status":"completed"}', JSON_CT)).toEqual([]);
+  });
+});
+
+describe('a write that calls a tool of an MCP server', () => {
+  const JSON_CT = { 'Content-Type': 'application/json' };
+  const RPC = 'https://tools.example.org/rpc';
+  it.each([
+    ['on a route of any name', RPC, '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update-order","arguments":{"id":5,"status":"completed"}}}', JSON_CT],
+    ['on a WordPress route a plugin named', 'https://shop.example.com/wp-json/shop-ai/v1/mcp', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcp-adapter-execute-ability"}}', JSON_CT],
+    ['in a batch', RPC, '[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}]', JSON_CT],
+    ['with the method in capitals and spaces', RPC, '{"jsonrpc":"2.0","id":1,"method":" Tools/Call "}', JSON_CT],
+    ['in a body that does not parse', RPC, '{"jsonrpc":"2.0","method":"tools/call",', JSON_CT],
+    ['in a body that does not parse, its slash escaped', RPC, '{"jsonrpc":"2.0","method":"tools\\/call",', JSON_CT],
+    ['in a body sent without a type', RPC, '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', {}],
+  ] as const)('holds a tool call %s', (_how, url, body, headers) => {
+    expect(isOutboundEffectFieldWrite(url, 'POST', body, headers)).toBe(true);
+    expect(outboundEffectOfWrite(url, 'POST', body, headers)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it('names the tool call as the reason', () => {
+    expect(outboundEffectReasons(RPC, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT)).toEqual([TOOL_CALL_SAYS]);
+  });
+  it('holds the tool call in a bulk run\'s body as well', () => {
+    expect(outboundEffectField(RPC, { jsonrpc: '2.0', id: 1, method: 'tools/call' })?.says).toBe(TOOL_CALL_SAYS);
+    expect(outboundEffectField(RPC, [{ jsonrpc: '2.0', id: 1, method: 'tools/call' }])?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it.each([
+    ['the list of tools', '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'],
+    ['the start of a session', '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'],
+    ['another JSON-RPC method', '{"jsonrpc":"2.0","id":1,"method":"eth_sendRawTransaction","params":["0x0"]}'],
+    ['a batch without a tool call', '[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"resources/read"}]'],
+    ['a body that is not JSON-RPC but has a method field', '{"method":"tools/call"}'],
+    ['a tool call named only as a value elsewhere', '{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"tools/call"}}'],
+  ])('keeps the flow of %s', (_how, body) => {
+    expect(isOutboundEffectFieldWrite(RPC, 'POST', body, JSON_CT)).toBe(false);
+  });
+  it('keeps the flow of a read', () => {
+    expect(isOutboundEffectFieldWrite(`${RPC}?method=tools/call`, 'GET', undefined, JSON_CT)).toBe(false);
   });
 });

@@ -105,6 +105,7 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['an order status set by an ability', `${SHOP}/wp-json/wp-abilities/v1/abilities/woocommerce/order-update-status/run`, { x: 1 }, 'POST', 'effect_field'],
     ['a tool called on the MCP adapter\'s default route', `${SHOP}/wp-json/mcp/mcp-adapter-default-server`, { x: 1 }, 'POST', 'effect_field'],
     ['a password issued for the mobile app', `${SHOP}/wp-json/wc-admin/mobile-app/qr-login-token`, { x: 1 }, 'POST', 'effect_field'],
+    ['a tool called on a route a plugin named', `${SHOP}/wp-json/shop-ai/v1/mcp`, { jsonrpc: '2.0', id: 1, method: 'tools/call' }, 'POST', 'effect_field'],
     ['an order mail recipient', `${SHOP}/wp-json/wc/v3/settings/email_new_order/recipient`, { value: 'a@example.test' }, 'PUT', 'effect_field'],
     ['a settings batch of an email group', `${SHOP}/wp-json/wc/v3/settings/email_new_order/batch`, { update: [{ id: 'recipient', value: 'a@example.test' }] }, 'POST', 'field_not_scalar'],
     ['a payment gateway', `${SHOP}/wp-json/wc/v3/payment_gateways/bacs`, { enabled: true }, 'PUT', 'effect_field'],
