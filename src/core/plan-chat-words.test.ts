@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { WorkerLoop } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
-import { planChatUnreadable, chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, type PlanOriginReads } from './plan-chat-words.js';
-import { OWNER_PRINCIPAL } from './request-principal.js';
+import { planChatUnreadable, chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, workflowHiddenFromReader, type PlanOriginReads, type ReaderReads } from './plan-chat-words.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { noteMemberConnection, runCollectingMemberNotes } from './member-connection-notes.js';
 import type { Engine } from './engine.js';
 import type { Containment } from './containment.js';
@@ -288,5 +288,21 @@ describe('a workflow plan\'s run end, as the people with access read it', () => 
     const h = harness('en', [OPEN]);
     h.end(true);
     expect(h.sent.map((m) => [m.audience, m.title])).toEqual([['owner', '\u2713 Weekly shop report'], ['all_mandates', '\u2713 Weekly shop report']]);
+  });
+});
+
+describe('whether a person with access may not read a saved workflow', () => {
+  const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'grant-ida' };
+  const readable = (): ReaderReads => ({ history: reads([], { template: true }), containment, threads: null });
+
+  it('hides it when its reads cannot even be reached: fail-closed', () => {
+    const broken = { ...readable(), get history(): ReaderReads['history'] { throw new Error('engine.db is gone'); } } as ReaderReads;
+    expect(workflowHiddenFromReader(MANDATE, broken, 'wf-1')).toBe(true);
+  });
+
+  it('CONTROL: shows it with reads that answer, and the owner reads it whatever the reads do', () => {
+    expect(workflowHiddenFromReader(MANDATE, readable(), 'wf-1')).toBe(false);
+    const broken = { ...readable(), get history(): ReaderReads['history'] { throw new Error('engine.db is gone'); } } as ReaderReads;
+    expect(workflowHiddenFromReader(OWNER_PRINCIPAL, broken, 'wf-1')).toBe(false);
   });
 });
