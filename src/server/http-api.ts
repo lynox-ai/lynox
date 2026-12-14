@@ -612,8 +612,8 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
  * `{ name }` when its workflow's takeover comes first (`name` null when its definition names none),
  * `null` when no workflow needs one. `{ name, refused }` only for a person with access whose new plan
  * on that workflow would be refused (`foreign`: another live person's; `unreadable`: its marks cannot
- * be read, or it comes from a chat they may not read, then with no name), whatever a takeover would
- * say (U-489). Absent for
+ * be read; `chat_unreadable`: it comes from a chat they may not read, then with no name), whatever a
+ * takeover would say (U-489). Absent for
  * any other plan, with the pause off, and when the case could not be read.
  */
 export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null } {
@@ -621,9 +621,8 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   const c = pausedDoneWorkflow(trigger, reader);
   // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489);
   // for anyone, a new plan on it would be refused for what the workflow is (U-522).
-  // A workflow from a chat the reader may not read reads as `unreadable` in the view, the case whose
-  // way is the same (only the owner may plan on it), and with no name.
-  if (c.kind === 'chat_unreadable') return { paused_done_workflow: { name: null, refused: 'unreadable' } };
+  // A workflow from a chat the reader may not read has its own line in the view, and no name (U-705).
+  if (c.kind === 'chat_unreadable') return { paused_done_workflow: { name: null, refused: 'chat_unreadable' } };
   if (c.kind === 'foreign' || c.kind === 'unreadable' || c.kind === 'not_saved' || c.kind === 'asks_more' || c.kind === 'awaits_stamp') {
     return { paused_done_workflow: { name: c.name, refused: c.kind } };
   }
@@ -670,7 +669,7 @@ export function hostsUnconfirmed(trigger: TriggerRecord, history: Pick<RunHistor
 }
 
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
-export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
+export type PausedDoneRefused = 'foreign' | 'unreadable' | 'chat_unreadable' | NewPlanRefusalKind;
 
 /**
  * The reader for a completed paused plan's case, as `principal` reads it: for a person with access

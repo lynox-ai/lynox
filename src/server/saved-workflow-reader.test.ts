@@ -226,9 +226,9 @@ describe('a saved workflow and a person with access who may not read the chat th
         expect(pausedDoneRefusedApi(c)).toBe(PAUSED_DONE_CHAT_UNREADABLE_API);
         expect(pausedDoneModelText(c)).not.toContain('offer to set up a new plan');
         expect(pausedDoneModelText(c)).toContain('only the owner may schedule a new plan');
-        // The list's case, as the view knows it: only the owner may plan on it, and no name.
+        // The list's case: its own, with no name.
         const row = { ...plan, id: 'p-paused', status: 'completed', paused_at: 1 } as never;
-        expect(pausedDoneWorkflowField(row, reader)).toEqual({ paused_done_workflow: { name: null, refused: 'unreadable' } });
+        expect(pausedDoneWorkflowField(row, reader)).toEqual({ paused_done_workflow: { name: null, refused: 'chat_unreadable' } });
         // Control: a workflow that only ran from such a chat keeps its own case.
         expect(pausedDoneWorkflow({ effect: 'run_workflow', pipeline_id: 'wf-ran-closed' }, reader).kind).not.toBe('chat_unreadable');
       } finally {
