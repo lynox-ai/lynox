@@ -167,7 +167,8 @@ describe('reading a list', () => {
       const out = await runBulkPreview(id, deps());
       expect(out.status).toBe('done');
       expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', total: 3, changes: { update: 3 } });
-      expect(s.requests.map((r) => `${r.method} ${r.path}${r.search}`)).toEqual([1, 2, 3].map((i) => `GET ${PATH}/${String(i)}`));
+      // A WooCommerce product is read as stored (`storedReadAddressOf`), the edit context its only query.
+      expect(s.requests.map((r) => `${r.method} ${r.path}${r.search}`)).toEqual([1, 2, 3].map((i) => `GET ${PATH}/${String(i)}?context=edit`));
     } finally {
       restore();
     }

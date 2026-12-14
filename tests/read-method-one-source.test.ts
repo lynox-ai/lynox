@@ -90,6 +90,7 @@ const LISTED: ReadonlyArray<readonly [string, string, number, string]> = [
   ["src/core/bulk-external.ts", CONTRACT_SHAPE, 1, "const writes = contract.httpMethods.filter((m) => m !== 'GET');"],
   ["src/core/bulk-external.ts", BULK_WIRE, 1, "const payload = graphql !== undefined ? graphql.body : method !== 'GET' ? JSON.stringify(body) : undefined;"],
   ["src/core/bulk-external.ts", BULK_WIRE, 1, "if (method !== 'GET') headers['content-type'] = 'application/json';"],
+  ["src/core/bulk-external.ts", BULK_WIRE, 1, "const sentTo = method === 'GET' && graphql === undefined ? storedReadAddressOf(url) : url;"],
   ["src/core/bulk-ledger.ts", CONTRACT_SHAPE, 1, "const writes = methods.filter((m) => m !== 'GET');"],
   ["src/core/network-guard.ts", REDIRECT, 1, "if (response.status === 303 && method !== 'GET' && method !== 'HEAD') {"],
   ["src/core/network-guard.ts", REDIRECT, 1, "} else if ((response.status === 301 || response.status === 302) && method !== 'GET' && method !== 'HEAD') {"],

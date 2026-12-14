@@ -175,6 +175,9 @@ export type BulkInvalidReason =
   /** The after-state sets a field whose value sets off an effect at the provider
    *  (`OUTBOUND_EFFECT_FIELDS`); a bulk run never writes one. */
   | 'effect_field'
+  /** The after-state sets a WooCommerce field whose stored value no read returns
+   *  (`shownOnlyFieldOf`): an undo could not restore it. */
+  | 'shown_form_only'
   // Elements of a list source (`bulk-list.ts`):
   /** the list element is not a JSON object */
   | 'list_item_not_object'
@@ -557,6 +560,10 @@ export const BULK_HALT_REASONS = {
   // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
   // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
   markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
+  // A WooCommerce field the run writes is one no read returns as stored (`shownOnlyFieldOf`,
+  // bulk-external.ts), in a run planned before planning refused it, or an undo of one: refused
+  // where the request leaves, not as `contract`, so the reason names the field's cause.
+  shownFormOnly: 'WooCommerce returns a field this run writes only as a page shows it, never as stored, so lynox could not take a change of it back exactly. Nothing was sent for this target, and continuing would halt there again. For a write run, plan it again without that field. An undo stops at this target and undoes nothing more: the owner resets the values not yet undone in WordPress under Products',
   stoppedByOwner: 'the owner stopped the run',
   bulkRunsOff: 'the lynox team turned off bulk runs for this instance',
   mandateEnded: 'the access that planned this run has ended before it was approved',

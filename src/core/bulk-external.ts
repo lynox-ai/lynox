@@ -83,6 +83,8 @@ export type ExternalRead =
   | { kind: 'store_request_refused' }
   /** The run's contract does not grant this call; nothing was sent. */
   | { kind: 'not_granted' }
+  /** The body sets a WooCommerce field no read returns as stored (`shownOnlyFieldOf`); nothing was sent. */
+  | { kind: 'shown_form_only' }
   /** The address or the body looked like it carries a secret; nothing was sent. */
   | { kind: 'secret' }
   /** The profile's own rate limit is spent; nothing was sent. `ms`: how long until the limit lets
@@ -149,6 +151,74 @@ export function externalTargetKey(host: string, raw: string): string | null {
   }
   if (!/^[A-Za-z0-9._~\-/:@!$'(),]*$/.test(decoded)) return null;
   return url.toString();
+}
+
+/**
+ * The WooCommerce resources whose REST answer depends on the context it is read in: a product
+ * (`wc/v2`, `wc/v3`) and a product review (`wc/v3`). Read in the default `view` context,
+ * WooCommerce sends their text as a page shows it (a product's `description`,
+ * `short_description` and `purchase_note` through `wpautop` and `do_shortcode`, a review through
+ * `wpautop`); in `edit` context as stored. The route is matched after any prefix, so a site in a
+ * subfolder and a REST prefix other than `wp-json` are named as well. Case does not matter:
+ * WordPress matches its REST routes without it.
+ */
+const WOO_CONTEXT_READ_PATH = /\/wc\/v[23]\/products\/(?:reviews\/)?\d+\/?$/i;
+
+/**
+ * The address a read of `key` is sent to: a target {@link WOO_CONTEXT_READ_PATH} names is read
+ * in `edit` context, everything else at its key. A before-image, the image a read-back compares
+ * and the value an undo writes back are then what the shop stores, not what it shows: read as
+ * shown, an undo would write a shortcode's output, and paragraphs the store never held, back
+ * into the field. The path is tested as sent, decoded and as a server normalises it, so no
+ * spelling of such a route reads as shown. A key carries no query (`externalTargetKey`); one
+ * that does is sent as it is.
+ */
+export function storedReadAddressOf(key: string): string {
+  let url: URL;
+  try {
+    url = new URL(key);
+  } catch {
+    return key;
+  }
+  if (url.search !== '' || url.hash !== '' || key.includes('?') || key.includes('#')) return key;
+  return pathNamed(url, WOO_CONTEXT_READ_PATH) ? `${key}?context=edit` : key;
+}
+
+/** Whether `pattern` names the URL's path as it is sent, decoded, or as a server normalises it. */
+function pathNamed(url: URL, pattern: RegExp): boolean {
+  let decoded = url.pathname;
+  try { decoded = decodeURIComponent(url.pathname); } catch { /* the raw path is tested */ }
+  const { path } = normalizeWritePath(url.pathname);
+  return [url.pathname, decoded, path].some((p) => pattern.test(p));
+}
+
+/**
+ * The WooCommerce fields whose stored value no REST read returns, in any context: a product under
+ * `wc/v1` answers its `description` and `purchase_note` through `wpautop` and `do_shortcode` and
+ * its `short_description` through the shop's display filter; a variation under `wc/v2` or `wc/v3`
+ * answers its `description` through `wc_format_content`. Read either way, an undo would write the
+ * page's form of the text back into the field. Matched after any prefix, as
+ * {@link WOO_CONTEXT_READ_PATH} is.
+ */
+const WOO_SHOWN_ONLY_FIELDS: readonly { path: RegExp; fields: readonly string[] }[] = [
+  { path: /\/wc\/v1\/products\/\d+\/?$/i, fields: ['description', 'short_description', 'purchase_note'] },
+  { path: /\/wc\/v[23]\/products\/\d+\/variations\/\d+\/?$/i, fields: ['description'] },
+];
+
+/** The first field of `after` a WooCommerce target answers only as shown ({@link WOO_SHOWN_ONLY_FIELDS}), or null. */
+export function shownOnlyFieldOf(key: string, after: Readonly<Record<string, unknown>>): string | null {
+  let url: URL;
+  try {
+    url = new URL(key);
+  } catch {
+    return null;
+  }
+  for (const { path, fields } of WOO_SHOWN_ONLY_FIELDS) {
+    if (!pathNamed(url, path)) continue;
+    const field = fields.find((f) => Object.hasOwn(after, f));
+    if (field !== undefined) return field;
+  }
+  return null;
 }
 
 export function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -228,13 +298,15 @@ export function planExternal(source: readonly SourceRow[], host: string, scan: (
  */
 export function refuseExternalAfter(
   key: string, after: unknown, scan: (text: string) => string | null,
-): 'after_not_object' | 'field_not_scalar' | 'target_too_large' | 'secret_in_after' | 'effect_field' | null {
+): 'after_not_object' | 'field_not_scalar' | 'target_too_large' | 'secret_in_after' | 'effect_field' | 'shown_form_only' | null {
   if (!isPlainObject(after) || Object.keys(after).length === 0) return 'after_not_object';
   if (!Object.values(after).every(isScalar)) return 'field_not_scalar';
   const text = JSON.stringify(after);
   if (Buffer.byteLength(text, 'utf8') > BULK_MAX_TARGET_BYTES) return 'target_too_large';
   if (scan(text) !== null) return 'secret_in_after';
   if (outboundEffectField(key, after) !== null) return 'effect_field';
+  // A field whose stored value no read returns: its undo could not restore it.
+  if (shownOnlyFieldOf(key, after) !== null) return 'shown_form_only';
   return null;
 }
 
@@ -493,6 +565,11 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     // the one place every body leaves, whichever source the run was planned from, and an undo's.
     // Read from the body as it goes out, the way the http tool reads one (`isOutboundEffectFieldWrite`).
     if (isOutboundEffectFieldWrite(url, gated, payload, BULK_SENT_HEADERS)) return { kind: 'not_granted' };
+    // A field WooCommerce answers only as shown (`shownOnlyFieldOf`) is refused when the run is
+    // planned; here as well, so a run planned before that refusal, and an undo of one, cannot
+    // write the page's form of the text into the field either. The run halts on a reason of its
+    // own (`shownFormOnly`), not as `contract`: the contract grants the target.
+    if (!isReadMethod(gated) && graphql === undefined && isPlainObject(body) && shownOnlyFieldOf(url, body) !== null) return { kind: 'shown_form_only' };
     const hostname = new URL(url).hostname;
     // On a connected account a run writes only in a measured form; any other write is not
     // granted, whatever the run's approval said. A GraphQL read is no write. A write of the
@@ -548,8 +625,13 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     sent++;
     const answer = await (async (): Promise<ExternalRead> => {
       let res: Response;
+      // A plain read goes to the address that answers what the target stores
+      // (`storedReadAddressOf`). Everything above judged the key: the contract, the scans, the
+      // attach and the trail row name it. The address adds only the fixed `context=edit` query,
+      // which selects the form of the answer, never a method or a resource.
+      const sentTo = method === 'GET' && graphql === undefined ? storedReadAddressOf(url) : url;
       try {
-        res = await fetchPinned(url, {
+        res = await fetchPinned(sentTo, {
           method, headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           ...(payload !== undefined ? { body: payload } : {}),
         }, attached.pass);
@@ -848,6 +930,7 @@ export function externalWriter(client: ExternalClient, opts: {
       case 'blocked': throw new BulkWriterHalt(BULK_HALT_REASONS.blocked);
       case 'store_request_refused': throw new BulkWriterHalt(BULK_HALT_REASONS.storeRequestRefused);
       case 'not_granted': throw new BulkWriterHalt(BULK_HALT_REASONS.contract);
+      case 'shown_form_only': throw new BulkWriterHalt(BULK_HALT_REASONS.shownFormOnly);
       case 'unrecorded': throw new BulkWriterHalt(BULK_HALT_REASONS.unrecorded);
       case 'secret': throw new BulkSecretError();
       case 'redirect': throw new BulkRedirectError();

@@ -59,7 +59,7 @@ const BULK_UNDO_HALT_WORDS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more', 'bulk.halt.contract', 'bulk.halt.markupAddedByShop',
 	'bulk.halt.markupAddedByShop_before', 'bulk.halt.atomicRolledBack', 'bulk.halt.atomicTimeRolledBack', 'bulk.halt.discarded', 'bulk.halt.runUnrecorded',
 	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept', 'bulk.halt.bulkRunsOff',
-	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused', 'bulk.halt.writeFormUnconfirmed',
+	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused', 'bulk.halt.writeFormUnconfirmed', 'bulk.halt.shownFormOnly',
 ]);
 
 /** A halt sentence's key in the words of the run's kind: an undo's `_undo` form where it has one. */
@@ -477,8 +477,9 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 	return run.writeForm === 'unmeasured' && run.writeFormAsks === true;
 }
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
- *  refuses), or a target lies outside what it may write (it would halt there again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing']);
+ *  refuses), or a target lies outside what it may write (it would halt there again), or a target
+ *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */
@@ -614,6 +615,8 @@ export function bulkResumeText(
 			field: bulkConsentFields(run.consentFields, i18n), path: `${i18n.t('nav.settings')} → ${i18n.t('settings.apis')}`,
 		})
 		: key === 'productWriteNotAsked' ? i18n.t(bulkHaltKeyOf(run, bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.productWriteNotAsked' : 'bulk.halt.productWriteNotAsked_more'))
+		// An undo's way is to reset the values in WooCommerce, which the sentence names.
+		: key === 'shownFormOnly' ? i18n.tf(bulkHaltKeyOf(run, 'bulk.halt.shownFormOnly'), { where: i18n.t('bulk.invalid.where_woocommerce') })
 		: key === 'markupRuleChanged' ? i18n.t(bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.markupRuleChanged' : 'bulk.halt.markupRuleChanged_more')
 		: i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), vars);
 	// "Check the targets with an error in the preview" only where the preview marks one.
@@ -780,6 +783,14 @@ function bulkResumeAllows(limit: number, open: number, i18n: BulkI18n, undo: boo
 	}
 	if (open >= 3) return i18n.t(k('allows_only_consecutive'));
 	return open === 1 ? i18n.t(k('allows_no_failure_stop_one')) : i18n.tf(k('allows_no_failure_stop'), { open: String(open) });
+}
+
+/** Whether the page shows the sentence that continuing does not help beside a halt no resume moves
+ *  on. Not where the halt's own sentence says it and names the way: for a WooCommerce field lynox
+ *  cannot read as stored, the undo's sentence (start the undo again) would be wrong, as a new undo
+ *  halts at the same target. */
+export function bulkResumeNoneShown(haltKey: string | null): boolean {
+	return haltKey !== 'shownFormOnly';
 }
 
 /** The words of a halted run's resume that do not depend on why it halted: its button, the
@@ -2877,6 +2888,8 @@ export function bulkInvalidText(
 		const where = shopify ? 'where_shopify' : context.listForm === 'woocommerce' ? 'where_woocommerce' : 'where_other';
 		return i18n.tf('bulk.invalid.cut_off_html', { where: i18n.t(`bulk.invalid.${where}`) });
 	}
+	// Recorded only for a WooCommerce address whose field no read returns as stored: the sentence names WooCommerce.
+	if (reason === 'shown_form_only') return i18n.tf('bulk.invalid.shown_form_only', { where: i18n.t('bulk.invalid.where_woocommerce') });
 	if (reason === 'effect_field') {
 		const app = bulkEffectApp(context?.host ?? null, context?.target);
 		return i18n.tf('bulk.invalid.effect_field', { in_app: i18n.t(app === null ? 'bulk.invalid.in_app_unknown' : `bulk.invalid.in_app_${app}`) });

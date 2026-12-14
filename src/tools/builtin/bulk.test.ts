@@ -400,6 +400,20 @@ describe('bulk_plan over data-store rows', () => {
     expect(result).toContain('effect_field: the after-state sets a field whose value sets off an effect at the provider');
   });
 
+  it('plans a WooCommerce variation\'s description as invalid and says why, and a product\'s as a target', async () => {
+    seed();
+    store.createCollection({ name: 'staged_var', scope, columns: [{ name: 'target', type: 'string' }, { name: 'description', type: 'string' }] });
+    store.insertRecords({ collection: 'staged_var', records: [
+      { target: 'https://shop.example.com/wp-json/wc/v3/products/5/variations/9', description: 'Neu' },
+      { target: 'https://shop.example.com/wp-json/wc/v3/products/5', description: 'Neu' },
+    ], stamp: TEST_STAMP });
+    const result = await bulkPlanAnswer(
+      { target_system: 'http', target_host: 'shop.example.com', source_collection: 'staged_var' }, agent(),
+    );
+    expect(result).toContain('Targets: 2 — update 1, create 0, unchanged 0, invalid 1 (shown_form_only 1).');
+    expect(result).toContain('shown_form_only: WooCommerce returns this field only as the page shows it');
+  });
+
   it('pages a staging collection past one query page, and caps it at the target limit', async () => {
     seed();
     store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] });
