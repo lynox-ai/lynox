@@ -23,7 +23,7 @@ import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/
 import { Agent } from '../../core/agent.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
 import { runInCallSlot } from '../../core/call-connection.js';
-import { withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
+import { boundSheetId, withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -477,6 +477,12 @@ describe('the sheet the run\'s contract binds (contractSheetOf)', () => {
     expect(runAgent(runContract).contractSheetOf({ kind: 'document', value: OTHER_SHEET })).toBeUndefined();
     expect(runAgent(runContract).contractSheetOf({ kind: 'calendar', value: CAL })).toBeUndefined();
     expect(runAgent(runContractWithoutSheet).contractSheetOf(named)).toBeUndefined();
+  });
+
+  it('reads only a sheet the contract holds itself, never one its prototype carries', () => {
+    const inherited = Object.create({ [SHEET]: GID }) as Record<string, number>;
+    expect(boundSheetId({ documents: [SHEET], calendars: [], sheets: inherited }, SHEET)).toBeUndefined();
+    expect(boundSheetId({ documents: [SHEET], calendars: [], sheets: { [SHEET]: GID } }, SHEET)).toBe(GID);
   });
 });
 
