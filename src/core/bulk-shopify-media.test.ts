@@ -354,6 +354,16 @@ afterEach(() => {
 });
 
 describe('reading a store\'s images', () => {
+  it('asks for the read of its targets by the run\'s image form, never as a product\'s', async () => {
+    fill(1);
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    const asked: (ShopifyReadPhase | 'none')[] = [];
+    await runBulkPreview(id, deps({ clientFor: (_run, _q, read) => { asked.push(read ?? 'none'); return null; } }));
+    expect(asked).toEqual([{ phase: 'read', form: 'shopify_media_alt', targets: [image(11), image(12)] }]);
+  });
+
   it('lists the images of each product, not its video, each page under a grant for the media list\'s one body', async () => {
     fill(2);
     const id = startedList();
