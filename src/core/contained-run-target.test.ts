@@ -230,6 +230,20 @@ describe('the unknown host stays, on each way a chat comes to it', () => {
   });
 });
 
+describe('a copy that cannot be read plans no run', () => {
+  it('a plan from a chat while history.db\'s copy cannot be read is refused, and nothing of it stays; control: the same plan with a copy that reads is planned', () => {
+    const broken = { connections: () => { throw new Error('disk I/O error'); } } as unknown as ContainmentMirror;
+    expect(() => new BulkLedger(engineDb, broken).recordExternalPlan({
+      createdBy: 'chat', planningThread: 'chat', principal: OWNER_PRINCIPAL, host: ACME,
+      targets: [{ key: `https://${ACME}/admin/api/2025-10/products/1.json`, after: { status: 'draft' } }],
+      contract: { version: 1, grants: [] } as never,
+    })).toThrow(/disk I\/O error/);
+    expect(db().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
+    expect(db().prepare('SELECT COUNT(*) AS n FROM contained').get()).toEqual({ n: 0 });
+    expect(() => externalRun(ACME, 'chat')).not.toThrow();
+  });
+});
+
 describe('runTargetLock', () => {
   it('a run that is not contained has no lock', () => {
     expect(runTargetLock(db(), 'r0', 'workspace')).toEqual({ kind: 'clean' });
