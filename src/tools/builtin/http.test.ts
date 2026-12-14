@@ -10184,14 +10184,25 @@ describe('write approvals for the write the question showed (270)', () => {
       const STORE_GQL = 'https://acme.myshopify.com/admin/api/2026-10/graphql.json';
       const REGISTER = 'translationsRegister(resourceId: "gid://shopify/Product/1", translations: [{ locale: "fr", key: "title", value: "Titre", translatableContentDigest: "d" }]) { userErrors { message } }';
 
+      const RUN = (mutation: string): string => `mutation { bulkOperationRunMutation(mutation: "${mutation}", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`;
+      // Each link resolves to a backslash that starts the next escape: one more link than the
+      // rounds `resolveEscapes` takes leaves an escape standing.
+      const UNSETTLED = '\\u005C' + 'u005C'.repeat(10) + 'u0041';
+
       it.each([
         ['an alias in front of the field', doc(`mutation { a: ${REGISTER} }`)],
         ['the remove field', doc('mutation { translationsRemove(resourceId: "gid://shopify/Product/1", translationKeys: ["title"], locales: ["fr"]) { userErrors { message } } }')],
-        ['a market variant', doc('mutation { translationsRegisterMarketLocalizations(resourceId: "x") { userErrors { message } } }')],
+        ['the market localization register field', doc('mutation { marketLocalizationsRegister(resourceId: "x", marketLocalizations: []) { userErrors { message } } }')],
+        ['the market localization remove field', doc('mutation { marketLocalizationsRemove(resourceId: "x", marketLocalizationKeys: ["title"], marketIds: ["m"]) { userErrors { message } } }')],
         ['a fragment on the mutation type', doc(`mutation M { ...F } fragment F on Mutation { ${REGISTER} }`)],
         ['a second operation picked by operationName', doc(`query A { shop { name } } mutation B { ${REGISTER} }`, { operationName: 'B' })],
         ['the field name written with a JSON escape', `{"query":"mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }"}`],
         ['the field name in other letter case', doc('mutation { TranslationsRemove(resourceId: "x") { userErrors { message } } }')],
+        ['a mutation passed on in the variables', doc('mutation Run($m: String!) { bulkOperationRunMutation(mutation: $m, stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }', { variables: { m: `mutation call { ${REGISTER} }` } })],
+        ['a mutation passed on with a GraphQL escape in its string', doc(RUN('mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['a mutation passed on with a braced escape in its string', doc(RUN('mutation { \\u{0074}ranslationsRemove(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['a mutation passed on with a line break escaped right before the field', doc(RUN('mutation {\\ntranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['escapes that do not settle', doc(`{ shop { name(note: "${UNSETTLED}") } }`)],
       ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
         const fetchMock = vi.fn().mockImplementation(async () => ok());
         vi.stubGlobal('fetch', fetchMock);
@@ -10205,6 +10216,12 @@ describe('write approvals for the write the question showed (270)', () => {
       it('CONTROL: a product mutation to the store is not refused for a translation', async () => {
         const { agent } = agent270();
         const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "T" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: a product mutation to the store with an ordinary escape in its text is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "Caf\\u00e9" }) { userErrors { message } } }') }, agent);
         expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
       });
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, namesShopifyTranslationWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, STORE_CHECKOUT_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -1675,11 +1675,11 @@ describe('graphqlWrite', () => {
     ['the word in upper case', { query: 'MUTATION { a }' }, true],
     ['the word as a field name prefix only', { query: '{ mutationCount }' }, false],
   ] as const)('%s → mutates %s', (_k, fields, mutates) => {
-    expect(graphqlWrite(JSON_CT, body(fields))).toEqual({ mutates, query: fields.query });
+    expect(graphqlWrite(JSON_CT, body(fields))).toEqual({ mutates });
   });
 
   it('accepts application/json with charset utf-8', () => {
-    expect(graphqlWrite({ 'content-type': 'application/json; charset=UTF-8' }, body({ query: '{ a }' }))).toEqual({ mutates: false, query: '{ a }' });
+    expect(graphqlWrite({ 'content-type': 'application/json; charset=UTF-8' }, body({ query: '{ a }' }))).toEqual({ mutates: false });
   });
 
   it.each([
@@ -1705,12 +1705,12 @@ describe('graphqlWrite', () => {
   });
 
   it('CONTROL: the same key in two sibling objects is not a repeat', () => {
-    expect(graphqlWrite(JSON_CT, '{"query":"{ a }","variables":{"a":{"x":1},"b":{"x":2}}}')).toEqual({ mutates: false, query: '{ a }' });
+    expect(graphqlWrite(JSON_CT, '{"query":"{ a }","variables":{"a":{"x":1},"b":{"x":2}}}')).toEqual({ mutates: false });
   });
 
   it('a body nested far deeper than any request needs is read without throwing', () => {
     const deep = `{"query":"{ a }","variables":{"v":${'['.repeat(200_000)}${']'.repeat(200_000)}}}`;
-    expect(graphqlWrite(JSON_CT, deep)).toEqual({ mutates: false, query: '{ a }' });
+    expect(graphqlWrite(JSON_CT, deep)).toEqual({ mutates: false });
   });
 });
 
@@ -2829,28 +2829,5 @@ describe('the classic checkout', () => {
   });
   it('keeps the flow of a read', () => {
     expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=checkout`, 'GET', undefined, FORM)).toBeNull();
-  });
-});
-
-describe('namesShopifyTranslationWrite', () => {
-  it.each([
-    ['the register field', 'mutation { translationsRegister(resourceId: "x") { userErrors { message } } }'],
-    ['the remove field', 'mutation { translationsRemove(resourceId: "x") { userErrors { message } } }'],
-    ['a market variant', 'mutation { translationsRegisterMarket(resourceId: "x") { userErrors { message } } }'],
-    ['an alias in front', 'mutation { a:translationsRegister(resourceId: "x") { userErrors { message } } }'],
-    ['a fragment on the mutation type', 'mutation { ...F } fragment F on Mutation { translationsRemove(resourceId: "x") { userErrors { message } } }'],
-    ['other letter case', 'mutation { TRANSLATIONSREGISTER(resourceId: "x") { userErrors { message } } }'],
-    ['the name in a string, which only refuses more', '{ shop(note: "translationsRegister") { name } }'],
-  ])('%s → named', (_k, query) => {
-    expect(namesShopifyTranslationWrite(query)).toBe(true);
-  });
-
-  it.each([
-    ['a product write', 'mutation { productUpdate(product: { id: "x" }) { userErrors { message } } }'],
-    ['a translation read', '{ translatableResource(resourceId: "x") { translations(locale: "fr") { key value } } }'],
-    ['a longer name that only contains it', 'mutation { myTranslationsRegister { ok } }'],
-    ['the plural without a verb', '{ translations { key } }'],
-  ])('CONTROL: %s → not named', (_k, query) => {
-    expect(namesShopifyTranslationWrite(query)).toBe(false);
   });
 });

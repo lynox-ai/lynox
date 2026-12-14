@@ -156,6 +156,29 @@ function asksPersisted(text: string): boolean {
   return PERSISTED_WORD.test(resolveEscapes(text));
 }
 
+/**
+ * The Admin API mutations that write or remove a translation or a market localization: the known
+ * writers under the `write_translations` scope (shopify.dev, API 2026-10: translationsRegister,
+ * translationsRemove, marketLocalizationsRegister, marketLocalizationsRemove), and any longer name
+ * that starts with one of them. Matched anywhere, also inside a longer word: a name the store does
+ * not know only makes the request fail there, while a boundary could be dodged by an escape in
+ * front of the name (`\n` in a string literal is no letter to JSON but is one before the name here).
+ */
+const TRANSLATION_WRITE_WORD = /(?:translations|marketLocalizations)(?:Register|Remove)/i;
+
+/**
+ * Whether a GraphQL request body to a store may write a translation: it names a translation writer
+ * ({@link TRANSLATION_WRITE_WORD}) anywhere, as sent or with its escapes resolved, or its escapes do
+ * not settle within the rounds {@link resolveEscapes} takes. The whole body is read, not the query
+ * alone: a mutation passed on as a string (`bulkOperationRunMutation(mutation: …)`) may stand in
+ * the variables, and a string literal decodes its escapes once more at the store.
+ */
+export function mayWriteTranslation(body: string): boolean {
+  if (TRANSLATION_WRITE_WORD.test(body)) return true;
+  const resolved = resolveEscapes(body);
+  return TRANSLATION_WRITE_WORD.test(resolved) || new RegExp(UNICODE_ESCAPE.source).test(resolved);
+}
+
 /** The `Content-Type` values a credential request may send, as `http.ts` lets a connected write send them. */
 const JSON_CONTENT_TYPES: ReadonlySet<string> = new Set(['application/json', 'application/json; charset=utf-8']);
 
