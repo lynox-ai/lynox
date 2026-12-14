@@ -629,8 +629,8 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
 /**
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
- * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address
- * and what it looks for there), the host a bulk plan's run works on (`bulk_host`) and its workflow's
+ * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
+ * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
  * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
  * watch the network policy holds keeps no reason either: that reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
