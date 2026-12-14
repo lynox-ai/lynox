@@ -301,6 +301,13 @@ describe('applying a translation run, and taking it back', () => {
     ]);
   });
 
+  it('removes a translation it added even after the text translated changed: a removal names no digest', async () => {
+    const undo = plannedUndo(await written());
+    s.products.get(20)!.content['title'] = { value: 'Neue Seife', digest: digest('e') };
+    await apply(undo, 'bulk_undo');
+    expect(french(20)).toEqual({});
+  });
+
   it('writes nothing, the run nor its undo, once no confirmed customer text covers translations', async () => {
     const id = await written();
     const undo = plannedUndo(id);
@@ -309,6 +316,17 @@ describe('applying a translation run, and taking it back', () => {
     expect(ledger.getStatus(undo)!.haltReason).toBe(BULK_HALT_REASONS.contract);
     expect(s.requests).toEqual([]);
     expect(french(10)).toEqual({ title: 'Titre' });
+  });
+
+  it('writes one text first in each run, whatever another run into another locale wrote', async () => {
+    await written();
+    const { id } = await previewed({ tr_title: 'Titolo' }, 'it');
+    const wide = ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 2 });
+    expect(wide).toMatchObject({ ok: false });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    await apply(id);
+    expect(mutations()).toHaveLength(1);
   });
 
   it('writes nothing without one from the start', async () => {
