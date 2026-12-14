@@ -1,5 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
-import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
+import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, externalHostOf, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
@@ -119,6 +119,9 @@ export function formatStatus(s: BulkRunStatus): string {
       `${s.deselected > 0 ? `, taken out by the owner ${String(s.deselected)}` : ''}.`,
     `Undo class if applied: ${s.undo}.`,
   ];
+  // What an undo takes back, said where the run is described, so no reply promises more.
+  const undoScope = undoScopeNote(s);
+  if (undoScope !== null) lines.push(undoScope);
   const nothing = nothingToApprove(s);
   if (nothing) lines.push(NOTHING_TO_APPROVE_NOTE);
   if ((s.invalidReasons.effect_field ?? 0) > 0) {
@@ -571,6 +574,32 @@ export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run i
 
 /** For a run the owner approves next: what the plain reply says about it. */
 export const WAITS_FOR_APPROVAL_NOTE = 'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
+
+const NO_FULL_RETURN = 'Never promise that everything returns to how it was.';
+
+/**
+ * What an undo of this run would take back and what it leaves, built from the run's own state so
+ * that each sentence holds for it: an atomic run's undo is atomic too (planUndo carries `atomic`,
+ * and one conflict rolls it back), an undo removes what the run created, and only a host run has a
+ * provider whose reactions stay. Null where no undo can follow: nothing to undo, already taken back,
+ * a run that ended without writing anything, or an atomic run that rolled back (planUndo refuses it,
+ * and a rollback leaves its count of written targets as it was). An undo run gets only the last
+ * sentence: its own undo leaves out targets whose value the shop kept with markup, which no count
+ * here shows, so its scope is not said, only that no reply may promise a full return.
+ */
+export function undoScopeNote(s: Pick<BulkRunStatus, 'kind' | 'undo' | 'phase' | 'applied' | 'changes' | 'atomic' | 'targetSystem' | 'judge'>): string | null {
+  if (s.undo === 'none' || s.phase === 'undone') return null;
+  if ((s.phase === 'done' || s.phase === 'aborted') && s.applied === 0) return null;
+  if (s.atomic && s.phase === 'aborted') return null;
+  if (s.kind === 'undo') return NO_FULL_RETURN;
+  const list = s.changes.create > 0 ? 'restores the values this run replaced and removes the targets it created' : 'restores the values this run replaced';
+  const sentences = [`An undo ${list}, and only where a target still stands as this run left it: a target changed since keeps its newer value.`];
+  if (s.atomic) sentences.push('This run is atomic, and so is its undo: if even one target was changed since, the undo changes none of them.');
+  if (externalHostOf(s.targetSystem) !== null) sentences.push('It does not take back what the run\'s changes set off at the provider, such as a notification, a sync or an export.');
+  if (s.judge !== null) sentences.push('An undo does not return the model cost the run already spent.');
+  sentences.push(NO_FULL_RETURN);
+  return sentences.join(' ');
+}
 
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
   `(in a German interface: ${BULK_RUNS_PLACE.de.menu} › ${BULK_RUNS_PLACE.de.tab}). There they follow it: once its targets are read, they see each target's before and after, can take single targets out of the run and approve the rest. ` +
