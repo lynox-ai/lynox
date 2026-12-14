@@ -260,6 +260,7 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
     }
     const address = send(`${GRAPHQL}?v=${encodeURIComponent('"""x\\y"""')}`, { [H]: TOKEN }, pass());
     await expect(address).rejects.toThrow(/the address holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
+    await expect(address).rejects.not.toThrow(/access token/);
     expect(sent).toHaveLength(0);
   });
 
