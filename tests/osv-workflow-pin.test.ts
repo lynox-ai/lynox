@@ -415,6 +415,8 @@ const PINNED_JOB: Readonly<Record<string, unknown>> = {
     "timeout-minutes": 15
   },
   "release.yml:test": {
+    "if": "${{ always() }}",
+    "needs": "test-shard",
     "permissions": {
       "contents": "read"
     },
@@ -446,7 +448,7 @@ const PINNED_JOB: Readonly<Record<string, unknown>> = {
         "run": "set -euo pipefail\nset +e\nosv-scanner scan source --lockfile=pnpm-lock.yaml --format=json --output-file=/tmp/osv.json\nOSV_RC=$?\nosv-scanner scan source --lockfile=docs/pnpm-lock.yaml --format=json --output-file=/tmp/osv-docs.json\nOSV_DOCS_RC=$?\nset -e\nnode scripts/osv-report-gate.mjs --report /tmp/osv.json --rc \"${OSV_RC}\" --report /tmp/osv-docs.json --rc \"${OSV_DOCS_RC}\"\n"
       }
     ],
-    "timeout-minutes": 75
+    "timeout-minutes": 15
   },
   "dep-scan-daily.yml:dep-scan": {
     "runs-on": "ubuntu-latest",
