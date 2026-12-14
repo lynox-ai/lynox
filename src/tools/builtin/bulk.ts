@@ -119,6 +119,8 @@ export function formatStatus(s: BulkRunStatus): string {
       `${s.deselected > 0 ? `, taken out by the owner ${String(s.deselected)}` : ''}.`,
     `Undo class if applied: ${s.undo}.`,
   ];
+  // What an undo takes back, said where the run is described, so no reply promises more.
+  if (s.undo !== 'none' && s.kind !== 'undo') lines.push(undoScopeNote(s.judge !== null));
   const nothing = nothingToApprove(s);
   if (nothing) lines.push(NOTHING_TO_APPROVE_NOTE);
   if ((s.invalidReasons.effect_field ?? 0) > 0) {
@@ -571,6 +573,14 @@ export const REPLY_FOR_USER_NOTE = 'Write your reply for the user: give no run i
 
 /** For a run the owner approves next: what the plain reply says about it. */
 export const WAITS_FOR_APPROVAL_NOTE = 'Say in plain words that nothing is written yet, that the run waits for approval, and whether it can be undone.';
+
+/** What an undo of an applied run restores and what it leaves: the run's own values on targets that
+ *  still hold them, nothing beyond. A judged run adds the model cost, which no undo returns. */
+export function undoScopeNote(judged: boolean): string {
+  return 'An undo restores the values this run replaced, and only on targets that still hold this run\'s values: a target changed since keeps its newer value. ' +
+    'It does not take back what the run\'s changes set off at the provider, such as a notification, a sync or an export. ' +
+    `${judged ? 'The model cost the run already spent is not returned either. ' : ''}Never promise that everything returns to how it was.`;
+}
 
 export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
   `(in a German interface: ${BULK_RUNS_PLACE.de.menu} › ${BULK_RUNS_PLACE.de.tab}). There they follow it: once its targets are read, they see each target's before and after, can take single targets out of the run and approve the rest. ` +

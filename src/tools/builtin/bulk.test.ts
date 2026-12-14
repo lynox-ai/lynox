@@ -3,7 +3,7 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
+import { APPROVE_LABEL_NOTE, BULK_APPROVE_LABEL, BULK_RUNS_PLACE, REPLY_FOR_USER_NOTE, WAITS_FOR_APPROVAL_NOTE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal, undoScopeNote } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -514,6 +514,38 @@ describe('bulk_plan over data-store rows', () => {
     expect(judged).not.toContain(APPROVE_LABEL_NOTE);
     expect(judged).not.toContain(WAITS_FOR_APPROVAL_NOTE);
     expect(judged).toContain(REPLY_FOR_USER_NOTE);
+  });
+
+  // The tools said a run can be undone and not what an undo leaves: a reply could promise a full
+  // return where effects at the provider, a target changed since, or a judged run's spend remain.
+  it('says what an undo restores and what it leaves, in the plan and in bulk_status, and the model cost only for a judged run', async () => {
+    seed();
+    writeFileSync(join(ws, 'up.json'), JSON.stringify([{ target: 'S1', after: { price: 11 } }]));
+    const plain = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'up.json' }, agent());
+    expect(plain).toContain(undoScopeNote(false));
+    expect(undoScopeNote(false)).toContain('a target changed since keeps its newer value');
+    expect(undoScopeNote(false)).toContain('at the provider');
+    expect(undoScopeNote(false)).not.toContain('model cost');
+    const status = await bulkStatusTool.handler({ run_id: runIdOf(plain) }, agent());
+    expect(status).toContain(undoScopeNote(false));
+
+    writeFileSync(join(ws, 'judged.json'), JSON.stringify([{ target: 'S3' }]));
+    const judged = await bulkPlanAnswer({
+      target_system: 'data_store', target_collection: 'products', source_file: 'judged.json',
+      judge: { rule: 'raise the price by one', schema: { price: { type: 'number' } } },
+    } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
+    expect(judged).toContain(undoScopeNote(true));
+    expect(undoScopeNote(true)).toContain('The model cost the run already spent is not returned either.');
+
+    // Control: a run with nothing to undo, and an undo run itself, say nothing of it.
+    writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'S2', after: { price: 'abc' } }]));
+    const refused = await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_file: 'bad.json' }, agent());
+    const s = ledger.getStatus(runIdOf(refused))!;
+    expect(s.undo).toBe('none');
+    expect(refused).not.toContain('An undo restores');
+    const planned = ledger.getStatus(runIdOf(plain))!;
+    expect(formatStatus(planned)).toContain(undoScopeNote(false));
+    expect(formatStatus({ ...planned, kind: 'undo' })).not.toContain('An undo restores');
   });
 });
 
