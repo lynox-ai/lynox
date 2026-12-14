@@ -300,6 +300,7 @@ describe('a saved workflow and a person with access who may not read the chat th
         return runReadChats();
       });
       expect(edited).toEqual(['c-ida-closed']);
+      expect(engine.getRunHistory()!.getWorkflowExact('wf-wrote-own')?.goal).toBe('Goal of wf-wrote-own, changed');
     });
 
     it('control: outside the run of a plan nothing is noted, so a change after an export records only its own chat', async () => {
