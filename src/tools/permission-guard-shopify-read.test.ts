@@ -141,10 +141,10 @@ describe('withShopifyRead — what it mints from', () => {
     }
     expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: Number.MAX_SAFE_INTEGER + 2, filters: {} })).toThrow(/safe cursor/);
     expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: -1, filters: {} })).toThrow(/safe cursor/);
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1, 'gid://shopify/Collection/1'] })).toThrow(/product or image GIDs/);
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: ['gid://shopify/Product/99999999999999999'] })).toThrow(/product or image GIDs/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: [P1, 'gid://shopify/Collection/1'] })).toThrow(/GIDs of the form the run writes/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_product', targets: ['gid://shopify/Product/99999999999999999'] })).toThrow(/GIDs of the form the run writes/);
     // Read by the run's form, not by the GID's type: a product's GID is no read of an image run.
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [P1] })).toThrow(/product or image GIDs/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [P1] })).toThrow(/GIDs of the form the run writes/);
   });
 
   it('only on the contract\'s one host', () => {

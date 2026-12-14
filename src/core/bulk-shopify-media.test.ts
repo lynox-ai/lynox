@@ -215,7 +215,7 @@ describe('the grants for a media run', () => {
     expect(await client(products).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).toEqual({ kind: 'not_granted' });
     const read = withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [image(1)] });
     expect(await client(read).graphqlRead(ENDPOINT, { form: 'shopify_media_read', gid: image(2) })).toEqual({ kind: 'not_granted' });
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/product or image GIDs/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/GIDs of the form the run writes/);
     expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(/after-states their form can write/);
     expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(/after-states their form can write/);
   });

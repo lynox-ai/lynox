@@ -1066,7 +1066,7 @@ export function withShopifyRead(contract: CapabilityContract, host: string, read
   const bodies = shopifyReadBodies(read);
   if (bodies.some((b) => b === null)) {
     mintShopify(contract, host, [], []);
-    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, product or image GIDs and metafields of custom');
+    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, GIDs of the form the run writes and metafields of custom');
   }
   return mintShopify(contract, host, bodies as string[], []);
 }

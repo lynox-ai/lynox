@@ -2456,6 +2456,8 @@ describe('applying a Shopify run', () => {
         expect(ledger.isWriteSwitchedOff(id)).toBe(true);
         vi.stubEnv(FLAG, '1');
         expect(ledger.isWriteSwitchedOff(id)).toBe(false);
+        // Its writes are not measured: no form says how the store saves them.
+        expect(ledger.getStatus(id)).toMatchObject({ writeForm: 'unmeasured' });
         s.requests.length = 0;
         // The approval covers the list source, so its own check stops the run first; nothing is sent.
         expect((await apply(id)).status).toBe('refused');
@@ -2463,6 +2465,20 @@ describe('applying a Shopify run', () => {
         expect(s.requests).toEqual([]);
         expect(s.products.get(10)!['title']).not.toBe('Neu');
       }
+    });
+
+    it('halts an approved run whose form cannot be told on its contract, even under a matching checksum', async () => {
+      fill(1);
+      const id = await previewedWith({ title: 'Neu' });
+      approvedOne(id);
+      engineDb.getDb().prepare('UPDATE bulk_runs SET list_source = NULL, list_form = NULL WHERE id = ?').run(id);
+      // Sealed again over the changed row, so the checksum no longer stops it first.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET approval_checksum = ? WHERE id = ?').run(ledger.computeChecksum(id), id);
+      s.requests.length = 0;
+      expect((await apply(id)).status).toBe('refused');
+      expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+      expect(s.requests).toEqual([]);
+      expect(s.products.get(10)!['title']).not.toBe('Neu');
     });
 
     describe('a run previewed under an older markup rule', () => {

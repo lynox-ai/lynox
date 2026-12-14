@@ -383,7 +383,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     }
     if (read.kind === 'ok' && endpoint !== null) {
       // A product or an image is read under its GID, and must answer as that target; its fields made flat.
-      const image = shopifyTargetBeforeImage(shopifyForm ?? 'shopify_product', read.value, target.key);
+      // A run without a form was halted before its reads; none is assumed here either.
+      if (shopifyForm === null) return halt(BULK_HALT_REASONS.unavailable);
+      const image = shopifyTargetBeforeImage(shopifyForm, read.value, target.key);
       // Stored beside the title only, so an image (no title) keeps none either.
       const handleOf = (): string | undefined => shopifyForm === 'shopify_media_alt' ? undefined : shopifyProductHandleOf(read.value) ?? undefined;
       if ('invalid' in image) {
