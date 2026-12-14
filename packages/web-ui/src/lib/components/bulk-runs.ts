@@ -59,7 +59,7 @@ const BULK_UNDO_HALT_WORDS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more', 'bulk.halt.contract', 'bulk.halt.markupAddedByShop',
 	'bulk.halt.markupAddedByShop_before', 'bulk.halt.atomicRolledBack', 'bulk.halt.atomicTimeRolledBack', 'bulk.halt.discarded', 'bulk.halt.runUnrecorded',
 	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept', 'bulk.halt.bulkRunsOff',
-	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused',
+	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step', 'bulk.halt.metafieldDefinitionRefused', 'bulk.halt.writeFormUnconfirmed',
 ]);
 
 /** A halt sentence's key in the words of the run's kind: an undo's `_undo` form where it has one. */
@@ -182,6 +182,12 @@ export interface BulkRunDetailData extends BulkRun {
 	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
+	/** Whether the engine asks the owner's confirmation of an unmeasured form before approving or
+	 *  writing on this run: an unmeasured apply run before its approval, one whose form became
+	 *  unmeasured after an approval that did not confirm it, an undo whose chain's run did not
+	 *  confirm it. Absent on an engine without it: then an apply run is asked at its approval and
+	 *  writing on only once the engine refuses it. */
+	writeFormAsks?: boolean | undefined;
 	judgeModel: string | null;
 	resumesAt: string | null;
 	/** The target the run waits on as its probe. `found`: lynox sent to it without a clear answer
@@ -455,7 +461,21 @@ const BULK_RESUME_WRITE = new Set([
 	'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'markupAddedByShop',
 	'storeAccessEnded', 'storeClientMisnamed',
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable', 'bulkRunsOff',
+	// A form that became unmeasured after an approval that did not confirm it: writing on with the
+	// owner's confirmation gets past it (the page asks for it, `bulkResumeNeedsConfirm`).
+	'writeFormUnconfirmed',
 ]);
+/** Whether writing on a run asks the owner to confirm an unmeasured form first: the run halted
+ *  because no approval confirmed the form it writes, or the engine says it asks for it. */
+export function bulkResumeNeedsConfirm(run: Pick<BulkRunDetailData, 'haltKey'> & Partial<Pick<BulkRunDetailData, 'writeFormAsks'>>): boolean {
+	return run.haltKey === 'writeFormUnconfirmed' || run.writeFormAsks === true;
+}
+/** Whether approving an undo asks the owner to confirm an unmeasured form first: only where the
+ *  engine says so. An undo's form is measured on what it writes back, and the confirmation its
+ *  chain's run gave holds for it, which only the engine can tell. */
+export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> & Partial<Pick<BulkRunDetailData, 'writeFormAsks'>>): boolean {
+	return run.writeForm === 'unmeasured' && run.writeFormAsks === true;
+}
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again). */
 const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing']);
@@ -2338,7 +2358,15 @@ export function bulkHaltCause(
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n, mandate)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
 		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined)
-		?? (run.haltKey !== null && BULK_CAUSES_EVERY_PHASE.has(run.haltKey) ? bulkEveryPhaseCause(run, i18n)!.text : undefined);
+		?? (run.haltKey !== null && BULK_CAUSES_EVERY_PHASE.has(run.haltKey) ? bulkEveryPhaseCause(run, i18n)!.text : undefined)
+		// A form no approval confirmed, where the page offers no writing on (`bulkResumeKind` null):
+		// a run approved wide on a probe of the form as it was measured needs a probe of its own of
+		// the unmeasured form now, which no page confirms for it. Its sentence names the way there
+		// is, never a confirmation the page does not offer. A run at its probe is not such a run: its
+		// probe block offers the confirmation, so the cause is the form's own sentence that asks for it.
+		?? (run.haltKey === 'writeFormUnconfirmed' && (run.phase === 'approved' || run.phase === 'writing')
+			? i18n.t(bulkAtProbe(run) ? bulkHaltKeyOf(run, 'bulk.halt.writeFormUnconfirmed') : 'bulk.halt.writeFormUnconfirmed_replan')
+			: undefined);
 	if (own !== undefined) {
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;

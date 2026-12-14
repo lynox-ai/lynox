@@ -11916,7 +11916,9 @@ export class LynoxHTTPApi {
       outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
-      unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve it with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
+      // Approving an unmeasured run, and continuing one whose form became unmeasured after an
+      // approval that did not confirm it: the same confirmation, sent with either.
+      unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve or continue the run with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
       undo_open: [409, 'Another run over the same targets — the run itself, an undo of it, or an undo of that — is approved or still writing. Let it finish first.'],
       source_running: [409, 'The bulk run this undo takes back is still writing. Approve the undo once that run has stopped.'],
       phase_not_kept: [409, BULK_PHASE_NOT_KEPT],
@@ -12119,6 +12121,11 @@ export class LynoxHTTPApi {
           // that writes on asks for nothing.
           : status.phase === 'writing' && status.haltReason !== null ? heldMarksOf(ledger, params['id']!) : undefined
         : undefined;
+      // Whether approving or writing on this run asks the owner's confirmation of an unmeasured
+      // form (`writeFormUnconfirmed` on the ledger): an unmeasured apply run before its approval,
+      // one whose form became unmeasured after an approval that did not confirm it, and an undo
+      // whose own approval and whose chain's apply run both lack the confirmation.
+      const writeFormAsks = ledger.writeFormUnconfirmed(params['id']!);
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -12176,10 +12183,13 @@ export class LynoxHTTPApi {
         // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
         wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
-        // An unmeasured apply run is approved only with this confirmation. An undo is not: it
-        // restores what its source wrote, under the source's confirmation.
-        writeFormNote: status.writeForm === 'unmeasured' && status.kind === 'apply' ? BULK_UNMEASURED_NOTE : null,
-        writeFormConfirmation: status.writeForm === 'unmeasured' && status.kind === 'apply' ? BULK_UNMEASURED_CONFIRMATION : null,
+        // The page asks for the confirmation up front by this: at the approval, at the probe and
+        // at writing on.
+        writeFormAsks,
+        // An unmeasured apply run is approved only with this confirmation. An undo only where it is
+        // asked: where its chain's apply run confirmed the form, it is not.
+        writeFormNote: status.writeForm === 'unmeasured' && (status.kind === 'apply' || writeFormAsks) ? BULK_UNMEASURED_NOTE : null,
+        writeFormConfirmation: status.writeForm === 'unmeasured' && (status.kind === 'apply' || writeFormAsks) ? BULK_UNMEASURED_CONFIRMATION : null,
         // A probe this run confirmed stays a step it went through, after it holds.
         probeOwn: ledger.probeOwn(params['id']!),
         // The context C goes to the judge's provider with the record (PRD shopify-preset §20.2 item 7):
@@ -12635,7 +12645,7 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { checksum: out.checksum, taken: out.taken });
     }, ownerOnly('take the marked targets out of a bulk run')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (_req, res, params, body) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/resume', async (req, res, params, body) => {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
@@ -12732,7 +12742,13 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'lynox cannot show who planned this run, so it does not continue it. Have it planned again in a chat.', 'planner_unknown');
         return;
       }
-      const out = ledger.resume(params['id']!, { checksum, maxTargets: resumeMax, marked });
+      // As at the approval: the confirmation of an unmeasured form, asked only of a run whose
+      // approval did not give it, and recorded with who gave it.
+      const unmeasuredConfirmed = (body as Record<string, unknown>)['unmeasuredConfirmed'] === true;
+      const out = ledger.resume(params['id']!, {
+        checksum, maxTargets: resumeMax, marked, unmeasuredConfirmed,
+        confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }),
+      });
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('resume a bulk run')));
