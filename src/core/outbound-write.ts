@@ -1430,10 +1430,10 @@ interface WriteRequestReading {
 }
 
 /**
- * The text of a body as a server that detects JSON's encoding reads it: UTF-32 or UTF-16 by a byte
- * order mark or by the NUL bytes among its first bytes, otherwise UTF-8 (without a byte order
- * mark). The body leaves as UTF-8, so text written with NUL between its characters arrives as
- * UTF-16 or UTF-32.
+ * The text of a body as a server that detects JSON's encoding reads it: UTF-32 or UTF-16 by the
+ * NUL bytes among its first bytes, otherwise UTF-8 (without a byte order mark). The body leaves as
+ * UTF-8, so text written with NUL between its characters arrives as UTF-16 or UTF-32; a UTF-16 or
+ * UTF-32 byte order mark (bytes FE and FF) cannot arrive that way, a UTF-8 one can.
  */
 function decodedJsonText(text: string): string {
   const bytes = Buffer.from(text, 'utf8');
@@ -1450,10 +1450,6 @@ function decodedJsonText(text: string): string {
     const even = Buffer.from(bytes.subarray(from, from + ((bytes.length - from) & ~1)));
     return (bigEndian ? even.swap16() : even).toString('utf16le');
   };
-  if (at(0) === 0 && at(1) === 0 && at(2) === 0xfe && at(3) === 0xff) return utf32(4, true);
-  if (at(0) === 0xff && at(1) === 0xfe && at(2) === 0 && at(3) === 0) return utf32(4, false);
-  if (at(0) === 0xfe && at(1) === 0xff) return utf16(2, true);
-  if (at(0) === 0xff && at(1) === 0xfe) return utf16(2, false);
   if (at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf) return text.slice(1);
   if (bytes.length >= 4) {
     if (at(0) === 0) return at(1) !== 0 ? utf16(0, true) : utf32(0, true);
@@ -1466,11 +1462,17 @@ function decodedJsonText(text: string): string {
 }
 
 /** A JSON string token, whole: on text that parses as JSON, matched from the start, these align. */
-const JSON_STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
+const JSON_STRING_TOKEN = /"(?:[^"\\]+|\\.)*"/g;
+
+/**
+ * A key or value folded as a server that matches keys without regard to case folds it: Unicode
+ * simple folding also takes the long s and the Kelvin sign for `s` and `k`.
+ */
+const foldedName = (value: string): string => value.toUpperCase().toLowerCase();
 
 /**
  * Whether JSON that parses calls a tool: a key spelled `jsonrpc` in any case, and a key spelled
- * `method` in any case whose value is `tools/call` in any case. Every key counts, a repeated one
+ * `method` in any case whose value is `tools/call` in any case ({@link foldedName}). Every key counts, a repeated one
  * and one at any depth too, since a server may keep a repeated key's first value or match a key
  * without regard to case; a batch is covered with it.
  */
@@ -1484,14 +1486,14 @@ function jsonCallsTool(json: string): boolean {
     colonAt.lastIndex = token.index + token[0].length;
     const colon = colonAt.exec(json);
     if (colon === null) continue;
-    const key = (JSON.parse(token[0]) as string).toLowerCase();
+    const key = foldedName(JSON.parse(token[0]) as string);
     if (key === 'jsonrpc') rpc = true;
     const next = tokens[i + 1];
     if (key === 'method' && next !== undefined && next.index === token.index + token[0].length + colon[0].length) {
       methods.push(JSON.parse(next[0]) as string);
     }
   }
-  return rpc && methods.some((method) => method.trim().toLowerCase() === 'tools/call');
+  return rpc && methods.some((method) => foldedName(method.trim()) === 'tools/call');
 }
 
 /**
@@ -1505,16 +1507,22 @@ function namesToolCall(text: string): boolean {
 }
 
 /**
- * Whether a body calls a tool of an MCP server ({@link WriteRequestReading.toolCall}), read as sent
- * and as decoded by its encoding: JSON that parses by its keys, other text by what it names.
+ * Whether a body calls a tool of an MCP server ({@link WriteRequestReading.toolCall}): JSON that
+ * parses as sent, or once decoded by its encoding, by its keys; a body that parses neither way by
+ * what it names, read both ways. A reading that fails holds.
  */
 function bodyCallsTool(text: string): boolean {
-  for (const candidate of new Set([text, decodedJsonText(text)])) {
-    let parses = true;
-    try { JSON.parse(candidate); } catch { parses = false; }
-    if (parses ? jsonCallsTool(candidate) : namesToolCall(candidate)) return true;
+  const parses = (candidate: string): boolean => {
+    try { JSON.parse(candidate); return true; } catch { return false; }
+  };
+  try {
+    if (parses(text)) return jsonCallsTool(text);
+    const decoded = decodedJsonText(text);
+    if (decoded !== text && parses(decoded)) return jsonCallsTool(decoded);
+    return namesToolCall(text) || namesToolCall(decoded);
+  } catch {
+    return true;
   }
-  return false;
 }
 
 /**

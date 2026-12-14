@@ -2642,6 +2642,10 @@ describe('a write that calls a tool of an MCP server', () => {
     ['UTF-32BE', (t: string) => utf32(t, true)],
     ['UTF-8 with a byte order mark', (t: string) => `\uFEFF${t}`],
   ] as const;
+  it.each(ENCODINGS)('keeps the flow of a body written in %s that names a tool call only as a value', (_name, encode) => {
+    const body = '{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"tools/call"}}';
+    expect(isOutboundEffectFieldWrite(RPC, 'POST', encode(body), JSON_CT)).toBe(false);
+  });
   it.each(ENCODINGS)('holds a tool call written in %s', (_name, encode) => {
     expect(encode(CALL)).not.toBe(CALL);
     expect(outboundEffectOfWrite(RPC, 'POST', encode(CALL), JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
@@ -2656,6 +2660,8 @@ describe('a write that calls a tool of an MCP server', () => {
     ['a letter escaped', '{"jsonrpc":"2.0","id":1,"method":"\\u0074ools/call"}'],
     ['the key escaped', '{"jsonrpc":"2.0","id":1,"\\u006dethod":"tools/call"}'],
     ['the keys in capitals', '{"JSONRPC":"2.0","id":1,"Method":"tools/call"}'],
+    ['a key with a letter a server folds to s', '{"j\u017Fonrpc":"2.0","id":1,"method":"tools/call"}'],
+    ['a key with a letter a server folds to s, escaped', '{"j\\u017Fonrpc":"2.0","id":1,"method":"tools/call"}'],
     ['the value in capitals', '{"jsonrpc":"2.0","id":1,"method":"TOOLS/CALL"}'],
     ['the method repeated, the call first', '{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping"}'],
     ['the method repeated, the call last', '{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}'],
