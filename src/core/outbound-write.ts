@@ -1108,6 +1108,14 @@ const WP_TEMPLATES = /\/wp\/v2\/templates(?:\/.*)?$/;
  * with, and with trailing dots, which IIS drops.
  */
 const WP_XMLRPC = /\/xmlrpc\.php\.*(?:\/.*)?$/;
+/** WordPress's abilities route, every route under it (`wp-abilities/v1`). */
+const WP_ABILITIES = /\/wp-abilities\/v\d+(?:\/.*)?$/;
+/**
+ * The routes that serve the site's abilities over MCP, every route under them: the MCP adapter
+ * plugin's default route and its own namespace, and WooCommerce's own route, which served them
+ * before WooCommerce 11.3.
+ */
+const WP_MCP = /\/(?:mcp\/mcp-adapter-[a-z0-9-]+|mcp-adapter\/v\d+\/[^/]+|woocommerce\/mcp)(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type', 'variations'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1230,6 +1238,9 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // launch setup switches on. Every write under either counts.
   { path: WOO('blueprint(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s blueprint route can import a step that sets the site\'s options, the sender of every shop email included, installs and activates plugins and themes whose code then runs with every right the site has, or changes the site\'s database' },
   { path: WOO('launch-your-store(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'WooCommerce\'s store launch route can put the shop into coming-soon mode, which hides it from its customers and lets a blueprint be imported, or delete the shop\'s WooPayments test orders' },
+  // WooCommerce's mobile app routes sign the app in to the shop: they issue an application
+  // password for the user and revoke it. Every write under them counts.
+  { path: WOO('mobile-app(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce\'s mobile app route can issue a new password that signs in as this user on another device' },
   { path: WOO('marketplace(?:/.*)?', ''), fields: 'any', effect: 'credential', says: 'WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has' },
   { path: WCCOM_SITE, fields: 'any', effect: 'credential', says: 'WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has' },
   { path: WC_EMAIL_EDITOR, fields: 'any', effect: 'third_party_mail', says: 'WooCommerce\'s email editor sends a preview of a shop email to the address the request names, or resets, rewrites or restores an email\'s content' },
@@ -1248,6 +1259,13 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // is on by default. Its post methods write and publish a post of any type, a shop email included,
   // which this reading does not follow into the XML body: every write there counts. A read, by GET,
   // keeps its flow.
+  // WordPress's abilities route runs an ability a plugin registered, and WooCommerce registers
+  // abilities that change an order's status, add a note for the customer, and create, update or
+  // delete a product, its stock fields included (src/Internal/Abilities). A read-only ability runs
+  // by GET and keeps its flow; every other run counts, whichever plugin registered the ability, and
+  // so does every write to a route that serves the abilities over MCP.
+  { path: WP_ABILITIES, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing an order\'s status, which emails the customer, adding a note it emails to the customer, or changing a product\'s stock' },
+  { path: WP_MCP, fields: 'any', effect: 'third_party_mail', says: 'an MCP route on the site can run an ability a plugin registered, such as WooCommerce changing an order\'s status, which emails the customer, adding a note it emails to the customer, or changing a product\'s stock' },
   { path: WP_XMLRPC, fields: 'any', effect: 'third_party_mail', says: 'WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written' },
   // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at the top
   // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
@@ -1405,7 +1423,8 @@ interface WriteRequestReading {
  * WordPress's own path segments, its core or batch namespace (`wp/v2`, `batch/v1`), a
  * WooCommerce namespace, or WooCommerce.com's or the email editor's (`wccom-site/v3`,
  * `woocommerce-email-editor/v1`): a path a WordPress site serves, under its own REST prefix or a
- * renamed one. Each namespace the field table names is here, so a path of it that does not
+ * renamed one, and the routes that run the site's abilities (`wp-abilities/v1`, the MCP adapter's
+ * and WooCommerce's MCP routes). Each namespace the field table names is here, so a path of it that does not
  * normalize cleanly is held wherever it is served. A version counts where a slash, a space or a
  * line break follows it or the path ends: WordPress matches a route up to a final line break. A
  * `&` or `=` right after it does not count, and WordPress does not reach that route either, since
@@ -1416,7 +1435,7 @@ interface WriteRequestReading {
  * endpoint (`xmlrpc.php`, with trailing dots) counts where a slash, a space or a line break follows it
  * or the path ends.
  */
-const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor)\/v\d+(?:[/\s]|$)/i;
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\.php\.*(?:[/\s]|$)|\/wc(?:-[a-z0-9]+)*(?:\/|$)|\/(?:wp|batch|wccom-site|woocommerce-email-editor|wp-abilities|mcp-adapter)\/v\d+(?:[/\s]|$)|\/(?:woocommerce\/mcp|mcp\/mcp-adapter-[a-z0-9-]+)(?:[/\s]|$)/i;
 
 /**
  * Read a write request the way a server that receives it may: one reading, shared by every

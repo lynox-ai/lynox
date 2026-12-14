@@ -970,6 +970,8 @@ describe('isOutboundEffectFieldWrite', () => {
       '/woocommerce-email-editor/v1/send_preview_email', '/wp/v2/woo_email/5',
       '/wp/v2/templates', '/wp/v2/templates/mytheme/wooemailtemplate', '/xmlrpc.php',
       '/wc-admin/blueprint/import-step', '/wc-admin/launch-your-store/initialize-coming-soon',
+      '/wp-abilities/v1/abilities/woocommerce/order-update-status/run', '/mcp/mcp-adapter-default-server',
+      '/wc-admin/mobile-app/qr-login-token',
     ];
     it('has a route for every entry that runs on the shop\'s own host', () => {
       const local = OUTBOUND_EFFECT_FIELDS.filter((entry) => entry.host === undefined);
@@ -1213,6 +1215,31 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the launch survey status', `${WP}/wc-admin/launch-your-store/update-survey-status`, 'POST', '{"status":"yes"}'],
       ['a write to the launch survey route', `${WP}/wc-admin/launch-your-store/survey-completed`, 'POST', '{}'],
       ['a write to the XML-RPC endpoint with trailing dots and a path after it', 'https://shop.example.com/xmlrpc.php../x', 'POST', '{}'],
+      // An ability run that writes, whichever plugin registered the ability, and every write to a
+      // route that serves the abilities over MCP.
+      ['an order status set by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['a note for the customer added by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/order-add-note/run`, 'POST', '{"input":{"order_id":5,"note":"x","customer_note":true}}'],
+      ['a product\'s stock set by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/product-update/run`, 'PUT', '{"input":{"id":5,"stock_status":"instock"}}'],
+      ['a product deleted by an ability', `${WP}/wp-abilities/v1/abilities/woocommerce/product-delete/run?input[id]=5`, 'DELETE', undefined],
+      ['an ability another plugin registered', `${WP}/wp-abilities/v1/abilities/my-plugin/send-newsletter/run`, 'POST', '{"input":{}}'],
+      ['an ability run without a body', `${WP}/wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'PATCH', undefined],
+      ['an ability run behind a rest_route', 'https://shop.example.com/?rest_route=/wp-abilities/v1/abilities/woocommerce/order-update-status/run', 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['an ability run with a trailing slash', `${WP}/wp-abilities/v1/abilities/woocommerce/order-update-status/run/`, 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['an ability run in capitals', `${WP}/WP-Abilities/V1/abilities/woocommerce/order-update-status/run`, 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['an ability run under a renamed prefix', 'https://shop.example.com/api/wp-abilities/v1/abilities/woocommerce/order-update-status/run', 'POST', '{"input":{"id":5,"status":"completed"}}'],
+      ['a tool called on the MCP adapter\'s default route', `${WP}/mcp/mcp-adapter-default-server`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcp-adapter-execute-ability","arguments":{}}}'],
+      ['a tool called on a server the MCP adapter serves under its own namespace', `${WP}/mcp-adapter/v1/mcp`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a tool called on another server of the MCP adapter', `${WP}/mcp/mcp-adapter-shop-tools`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a tool called on WooCommerce\'s MCP route', `${WP}/woocommerce/mcp`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a tool called on the MCP adapter behind a rest_route', 'https://shop.example.com/?rest_route=/mcp/mcp-adapter-default-server', 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a session closed on the MCP adapter', `${WP}/mcp/mcp-adapter-default-server`, 'DELETE', undefined],
+      // The mobile app's sign-in: every write under its routes.
+      ['a password issued for the mobile app', `${WP}/wc-admin/mobile-app/qr-login-token`, 'POST', '{}'],
+      ['a mobile app sign-in approved', `${WP}/wc-admin/mobile-app/qr-login-approve`, 'POST', '{"token":"x"}'],
+      ['a mobile app sign-in revoked', `${WP}/wc-admin/mobile-app/qr-login-revoke`, 'DELETE', undefined],
+      ['a password issued for the mobile app behind a rest_route', 'https://shop.example.com/?rest_route=/wc-admin/mobile-app/qr-login-token', 'POST', '{}'],
+      ['a password issued for the mobile app with a trailing slash', `${WP}/wc-admin/mobile-app/qr-login-token/`, 'POST', '{}'],
+      ['a password issued for the mobile app in capitals', `${WP}/WC-ADMIN/Mobile-App/QR-Login-Token`, 'POST', '{}'],
       ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
       ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
       ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
@@ -1332,6 +1359,11 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a route under the admin whose name only starts like the launch routes', `${WP}/wc-admin/launch-your-storex/initialize-coming-soon`, 'POST', '{}'],
       ['a file whose name only starts like the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.phpx', 'POST', '{}'],
       ['a file whose name only ends like the XML-RPC endpoint', 'https://shop.example.com/myxmlrpc.php', 'POST', '{}'],
+      ['a namespace whose name only starts like the abilities route', `${WP}/wp-abilitiesx/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
+      ['a namespace whose name only ends like the abilities route', `${WP}/my-wp-abilities/v1/abilities/woocommerce/order-update-status/run`, 'POST', '{}'],
+      ['a route under the MCP namespace that is not the adapter\'s', `${WP}/mcp/other-server`, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}'],
+      ['a route whose name only starts like WooCommerce\'s MCP route', `${WP}/woocommerce/mcpx`, 'POST', '{}'],
+      ['a route under the admin whose name only starts like the mobile app routes', `${WP}/wc-admin/mobile-appx/qr-login-token`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
     });
@@ -1354,6 +1386,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['the count of the shop\'s WooPayments test orders', `${WP}/wc-admin/launch-your-store/woopayments/test-orders/count`],
       ['whether the launch survey is completed', `${WP}/wc-admin/launch-your-store/survey-completed`],
       ['the XML-RPC endpoint', 'https://shop.example.com/xmlrpc.php'],
+      ['a read-only ability, run as it runs', `${WP}/wp-abilities/v1/abilities/woocommerce/orders-query/run?input[status]=processing`],
+      ['the list of abilities', `${WP}/wp-abilities/v1/abilities`],
+      ['the MCP adapter\'s default route', `${WP}/mcp/mcp-adapter-default-server`],
+      ['whether the mobile app may sign in', `${WP}/wc-admin/mobile-app/qr-login-availability`],
       ['a plugin', `${WP}/wp/v2/plugins/akismet/akismet`],
       ['the admin\'s active plugins', `${WP}/wc-admin/plugins/active`],
       ['the admin\'s installed plugins', `${WP}/wc-admin/plugins/installed`],

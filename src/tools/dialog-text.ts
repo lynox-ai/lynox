@@ -486,6 +486,8 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'WooCommerce verbindet den Shop mit einem WooCommerce.com-Konto oder installiert oder aktiviert ein Plugin oder ein Theme, dessen Code danach im Shop mit allen Rechten der Website läuft',
   ['WooCommerce switches the store currency, its number format and its weight and size units to those of a country, and every price then shows its stored amount in that currency, rounded to that country\'s number of decimals']:
     'WooCommerce stellt die Shopwährung, ihr Zahlenformat und die Gewichts- und Grösseneinheiten auf die eines Landes um, und jeder Preis zeigt danach seinen gespeicherten Betrag in dieser Währung, gerundet auf die Nachkommastellen dieses Landes',
+  ['WooCommerce\'s mobile app route can issue a new password that signs in as this user on another device']:
+    'Über die Route der Mobile-App kann WooCommerce ein neues Passwort ausstellen, mit dem sich ein anderes Gerät als dieser Benutzer anmeldet',
   ['WooCommerce connects or disconnects the shop\'s WooCommerce.com subscriptions, switches their automatic updates, or activates a subscribed plugin or theme, whose code then runs on the shop with every right the site has']:
     'WooCommerce verbindet oder trennt die WooCommerce.com-Abos des Shops, schaltet ihre automatischen Updates um oder aktiviert ein abonniertes Plugin oder Theme, dessen Code danach im Shop mit allen Rechten der Website läuft',
   ['WooCommerce.com\'s routes on the shop disconnect the shop from WooCommerce.com, reset the installation of a WooCommerce.com product, or install one, whose code then runs on the shop with every right the site has']:
@@ -504,6 +506,10 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'Über die Route zum Shop-Start kann WooCommerce den Shop in den Coming-soon-Modus versetzen, der ihn vor seinen Kunden verbirgt und den Import eines Blueprints zulässt, oder die WooPayments-Testbestellungen des Shops löschen',
   ['WordPress\'s XML-RPC endpoint writes and publishes posts of any type with the site\'s sign-in, a shop email included, which WooCommerce then sends as written']:
     'Die XML-RPC-Schnittstelle von WordPress schreibt und veröffentlicht mit der Anmeldung der Website Beiträge jeder Art, auch eine Shop-E-Mail, die WooCommerce dann so versendet, wie sie geschrieben ist',
+  ['WordPress\'s abilities route can run an ability a plugin registered, such as WooCommerce changing an order\'s status, which emails the customer, adding a note it emails to the customer, or changing a product\'s stock']:
+    'Über die Abilities-Route kann WordPress eine Fähigkeit ausführen, die ein Plugin registriert hat, etwa wenn WooCommerce den Status einer Bestellung ändert und dem Kunden eine E-Mail schickt, eine Notiz hinzufügt, die es dem Kunden per E-Mail schickt, oder den Lagerbestand eines Produkts ändert',
+  ['an MCP route on the site can run an ability a plugin registered, such as WooCommerce changing an order\'s status, which emails the customer, adding a note it emails to the customer, or changing a product\'s stock']:
+    'Über eine MCP-Route der Website kann eine Fähigkeit ausgeführt werden, die ein Plugin registriert hat, etwa wenn WooCommerce den Status einer Bestellung ändert und dem Kunden eine E-Mail schickt, eine Notiz hinzufügt, die es dem Kunden per E-Mail schickt, oder den Lagerbestand eines Produkts ändert',
   ['the legacy WooCommerce API sets order status and payment, customer sign-in, webhooks and stock from fields nested in the body']:
     'Die alte WooCommerce-API setzt Bestellstatus und Zahlung, Kundenanmeldung, Webhooks und Lagerbestand aus Feldern, die im Body verschachtelt sind',
   ['each request of a batch runs against the route it names']:
